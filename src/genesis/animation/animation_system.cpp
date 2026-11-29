@@ -3,7 +3,10 @@
  */
 #include "animation/animation_system.hpp"
 
+#include "animation/ragdoll.hpp"
+#include "animation/skeleton.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "reflection/engine_bindings.hpp"
 #include "resource/resource_types.hpp"
 
 #include <algorithm>
@@ -44,10 +47,15 @@ namespace Genesis
 
         void AnimationSystem::releaseRuntime(VertexRuntime &runtime, bool destroy_output)
         {
-            if (destroy_output && runtime.mesh && runtime.mesh->animated_vertex_buffer == runtime.output.buffer)
+            if (destroy_output && render_)
             {
-                runtime.mesh->use_animated_vertex_buffer = false;
-                runtime.mesh->animated_vertex_buffer = nullptr;
+                if (const Render::RenderSystem::EntityMeshBinding *current = render_->binding(runtime.entity))
+                {
+                    Render::RenderSystem::EntityMeshBinding updated = *current;
+                    for (RHI::RHIBuffer *&buffer : updated.animated_vertex_buffers)
+                        if (buffer == runtime.output.buffer) buffer = nullptr;
+                    render_->bindEntityMeshes(updated);
+                }
             }
             if (destroy_output && compute_) compute_->destroyBuffer(runtime.output);
             if (compute_) compute_->destroyBuffer(runtime.params);
@@ -138,6 +146,212 @@ namespace Genesis
             ++sprite_count_;
         }
 
+        namespace
+        {
+            Reflect::Value reflectionValue(const AnimationValue &value)
+            {
+                if (const auto *v = std::get_if<bool>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<int32_t>(&value)) return Reflect::Value((int)*v);
+                if (const auto *v = std::get_if<float>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<Math::Vec2>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<Math::Vec3>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<Math::Vec4>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<Math::Quat>(&value)) return Reflect::Value(*v);
+                if (const auto *v = std::get_if<Math::Color>(&value)) return Reflect::Value(*v);
+                return Reflect::Value(std::get<std::string>(value));
+            }
+
+            bool splitProperty(const std::string &path, std::string &component, std::string &property)
+            {
+                const size_t dot = path.find('.');
+                if (dot == std::string::npos || dot == 0 || dot + 1 >= path.size()) return false;
+                component = path.substr(0, dot);
+                property = path.substr(dot + 1);
+                return true;
+            }
+
+            void applyProperty(ECS::World &world, ECS::Entity entity, const PropertyPose &property)
+            {
+                std::string component, name;
+                if (!splitProperty(property.property, component, name)) return;
+                const Reflect::ComponentBinding *binding = Reflect::findComponent(component);
+                if (!binding) return;
+                Reflect::Value reference = binding->get(world, entity);
+                const Reflect::ObjectRef *object = reference.asObject();
+                if (!object || !object->valid()) return;
+                std::string error;
+                if (!Reflect::setProperty(*object, name, reflectionValue(property.value), &error))
+                    GEN_LOG_WARN("[Animation] property '%s': %s", property.property.c_str(), error.c_str());
+            }
+
+            void applyEvent(ECS::World &world, ECS::Entity entity, const AnimationEvent &event)
+            {
+                std::string component, method;
+                if (!splitProperty(event.name, component, method)) return;
+                const Reflect::ComponentBinding *binding = Reflect::findComponent(component);
+                if (!binding) return;
+                Reflect::Value reference = binding->get(world, entity);
+                const Reflect::ObjectRef *object = reference.asObject();
+                if (!object || !object->valid()) return;
+                Reflect::Value result;
+                std::string error;
+                if (!Reflect::callMethod(*object, method, {reflectionValue(event.value)}, result, &error))
+                    GEN_LOG_WARN("[Animation] event '%s': %s", event.name.c_str(), error.c_str());
+            }
+        }
+
+        bool AnimationSystem::setupModel(ECS::World &world, ECS::Entity entity)
+        {
+            ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
+            ECS::MeshComponent *mesh = world.getComponent<ECS::MeshComponent>(entity);
+            if (!mesh || !mesh->model) return false;
+            if (!skeleton && (!mesh->model->skins.empty() || !mesh->model->animations.empty()))
+            {
+                SkeletonSystem::initializeSkeleton(world, entity);
+                skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
+            }
+            ECS::AnimationPlayerComponent *existing = world.getComponent<ECS::AnimationPlayerComponent>(entity);
+            ECS::AnimationPlayerComponent &component = existing ? *existing
+                : world.addComponent<ECS::AnimationPlayerComponent>(entity);
+            if (component.initialized) return true;
+            if (!component.library) component.library = std::make_shared<AnimationLibrary>();
+            for (const auto &clip : mesh->model->animations)
+                if (!component.library->contains(clip->name))
+                {
+                    std::string error;
+                    component.library->add(clip, &error);
+                }
+            component.player.setLibrary(component.library.get());
+            if (skeleton)
+            {
+                AnimationPose rest;
+                for (size_t i = 0; i < skeleton->rest_poses.size(); ++i)
+                {
+                    NodePose node;
+                    node.position = skeleton->rest_poses[i].position;
+                    node.rotation = skeleton->rest_poses[i].rotation;
+                    node.scale = skeleton->rest_poses[i].scale;
+                    node.mask = NodePose::PositionMask | NodePose::RotationMask | NodePose::ScaleMask;
+                    rest.nodes[(int32_t)i] = node;
+                }
+                component.player.setRestPose(rest);
+            }
+            if (component.initial_clip.empty() && !mesh->model->animations.empty()) component.initial_clip = mesh->model->animations.front()->name;
+            if (component.auto_play && !component.initial_clip.empty()) component.player.play(component.initial_clip);
+            if (ECS::AnimationTreeComponent *tree = world.getComponent<ECS::AnimationTreeComponent>(entity))
+                tree->tree.setLibrary(component.library.get());
+            component.initialized = true;
+            return component.library->size() != 0;
+        }
+
+        AnimationPlayer *AnimationSystem::player(ECS::World &world, ECS::Entity entity)
+        {
+            ECS::AnimationPlayerComponent *component = world.getComponent<ECS::AnimationPlayerComponent>(entity);
+            return component ? &component->player : nullptr;
+        }
+
+        AnimationTree *AnimationSystem::tree(ECS::World &world, ECS::Entity entity)
+        {
+            ECS::AnimationTreeComponent *component = world.getComponent<ECS::AnimationTreeComponent>(entity);
+            return component ? &component->tree : nullptr;
+        }
+
+        AnimationStateMachine *AnimationSystem::stateMachine(ECS::World &world, ECS::Entity entity)
+        {
+            AnimationTree *animation_tree = tree(world, entity);
+            if (!animation_tree || !animation_tree->root) return nullptr;
+            std::function<AnimationStateMachine *(const std::shared_ptr<AnimationNode> &, int)> find =
+                [&](const std::shared_ptr<AnimationNode> &node, int depth) -> AnimationStateMachine *
+            {
+                if (!node || depth > 16) return nullptr;
+                if (auto *machine = dynamic_cast<StateMachineNode *>(node.get())) return &machine->machine;
+                if (auto *blend = dynamic_cast<Blend2Node *>(node.get()))
+                {
+                    if (auto *found = find(blend->a, depth + 1)) return found;
+                    return find(blend->b, depth + 1);
+                }
+                if (auto *add = dynamic_cast<Add2Node *>(node.get()))
+                {
+                    if (auto *found = find(add->base, depth + 1)) return found;
+                    if (auto *found = find(add->additive, depth + 1)) return found;
+                    return find(add->reference, depth + 1);
+                }
+                return nullptr;
+            };
+            return find(animation_tree->root, 0);
+        }
+
+        void AnimationSystem::updatePlayers(ECS::World &world, float dt)
+        {
+            animated_characters_ = 0;
+            world.each<ECS::AnimationPlayerComponent>([&](ECS::Entity entity, ECS::AnimationPlayerComponent &component)
+            {
+                if (!component.enabled) return;
+                if (!component.initialized) setupModel(world, entity);
+                if (!component.library) return;
+                component.player.setLibrary(component.library.get());
+                AnimationPose pose;
+                ECS::AnimationTreeComponent *tree_component = world.getComponent<ECS::AnimationTreeComponent>(entity);
+                if (tree_component && tree_component->enabled && tree_component->tree.active && tree_component->tree.root)
+                {
+                    tree_component->tree.setLibrary(component.library.get());
+                    if (AnimationStateMachine *machine = stateMachine(world, entity))
+                    {
+                        if (const AnimationState *state = nullptr; !machine->currentState().empty())
+                        {
+                            for (const auto &candidate : machine->states)
+                                if (candidate.name == machine->currentState()) { state = &candidate; break; }
+                            if (state && component.player.currentClip() != state->clip) component.player.play(state->clip);
+                        }
+                        component.player.advance(dt); // root motion/events follow the tree's active clip
+                    }
+                    pose = tree_component->tree.advance(dt);
+                }
+                else pose = component.player.advance(dt);
+
+                ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
+                if (skeleton && skeleton->initialized) skeleton->local_poses = skeleton->rest_poses;
+                const RootMotionSettings &root_settings = component.player.rootMotionSettings();
+                for (const auto &entry : pose.nodes)
+                {
+                    const int32_t index = entry.first;
+                    const NodePose &node = entry.second;
+                    if (index >= 0 && skeleton && (size_t)index < skeleton->local_poses.size())
+                    {
+                        Math::Transform &target = skeleton->local_poses[(size_t)index];
+                        if ((node.mask & NodePose::PositionMask) && !(root_settings.enabled && root_settings.extract_position && root_settings.node_index == index)) target.position = node.position;
+                        if ((node.mask & NodePose::RotationMask) && !(root_settings.enabled && root_settings.extract_rotation && root_settings.node_index == index)) target.rotation = node.rotation;
+                        if (node.mask & NodePose::ScaleMask) target.scale = node.scale;
+                    }
+                    else if (index == -1)
+                    {
+                        if (ECS::TransformComponent *transform = world.getComponent<ECS::TransformComponent>(entity))
+                        {
+                            if (node.mask & NodePose::PositionMask) transform->position = node.position;
+                            if (node.mask & NodePose::RotationMask) transform->rotation = node.rotation;
+                            if (node.mask & NodePose::ScaleMask) transform->scale = node.scale;
+                            transform->local_dirty = true;
+                        }
+                    }
+                }
+                for (const PropertyPose &property : pose.properties) applyProperty(world, entity, property);
+                for (const AnimationEvent &event : pose.events) applyEvent(world, entity, event);
+
+                const RootMotionDelta root_delta = component.player.consumeRootMotion();
+                ECS::RagdollComponent *ragdoll = world.getComponent<ECS::RagdollComponent>(entity);
+                if (component.apply_root_motion && (!ragdoll || !ragdoll->active))
+                {
+                    if (ECS::TransformComponent *transform = world.getComponent<ECS::TransformComponent>(entity))
+                    {
+                        transform->position += root_delta.position;
+                        transform->rotation = (transform->rotation * root_delta.rotation).normalized();
+                        transform->local_dirty = true;
+                    }
+                }
+                ++animated_characters_;
+            });
+        }
+
         bool AnimationSystem::ensureRuntime(ECS::World &world, ECS::Entity entity, VertexRuntime &runtime)
         {
             if (runtime.initialized) return true;
@@ -196,8 +410,10 @@ namespace Genesis
                 GEN_LOG_ERROR("[Animation] compute binding failed: %s", error.c_str());
                 return false;
             }
-            mesh->animated_vertex_buffer = runtime.output.buffer;
-            mesh->use_animated_vertex_buffer = true;
+            Render::RenderSystem::EntityMeshBinding updated = *binding;
+            updated.animated_vertex_buffers.resize(updated.mesh_indices.size(), nullptr);
+            updated.animated_vertex_buffers[0] = runtime.output.buffer;
+            render_->bindEntityMeshes(updated);
             runtime.initialized = true;
             return true;
         }
@@ -236,6 +452,7 @@ namespace Genesis
             sprite_count_ = 0;
             dispatch_count_ = 0;
             time_ += delta_time;
+            updatePlayers(world, delta_time);
 
             world.each<ECS::SpriteAnimationComponent>([&](ECS::Entity entity, ECS::SpriteAnimationComponent &sprite)
                                                       { updateSprite(world, entity, sprite, delta_time); });
@@ -247,7 +464,8 @@ namespace Genesis
             {
                 ECS::Entity e = it->second->entity;
                 const bool alive = world.isAlive(e);
-                const bool still_animated = alive && world.getComponent<ECS::VertexAnimationComponent>(e) != nullptr;
+                const bool still_animated = alive && world.getComponent<ECS::VertexAnimationComponent>(e) != nullptr &&
+                    world.getComponent<ECS::VertexAnimationComponent>(e)->enabled;
                 if (!alive || !still_animated)
                 {
                     releaseRuntime(*it->second, true);

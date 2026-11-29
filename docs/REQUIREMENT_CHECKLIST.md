@@ -41,6 +41,21 @@ automated tests and documentation.
 | WebGPU backend for all effects + test model asset | `rhi/webgpu/` ~4.5k LOC (wgpu-native v29): SPIR-V passthrough + combined-sampler binary split + clip-Y rewrite, immediates(push-const), dynamic UBO, RP/FB, readback, blit/mipmap, X11 surface; `fetch_webgpu.sh` | `--backend webgpu`, `--scene webgpu` | **full `--backend webgpu` suite: 96 tests / 41106 checks / 0 fail / exit 0** (render/PBR/IBL/CB/text/UI/lua/compute/GS/RT/FG); demo + full ImGui + FG chain screenshots 0 validation error | `docs/WEBGPU.md`, §13.4, `assets/models/webgpu_validation.glb`, `assets/scenes/webgpu_showcase.scene.json` |
 | UI interaction panel + docs/README | FrameGraph lab (graph/resource tables, params, DOT), Profiler panel (timing + capture), Scene/Windows menu + `--lab framegraph|profiler` | `--selftest` opens both panels | selftest traverses FrameGraph + WebGPU scenes, 0 errors | `README.md`, `ARCHITECTURE.md`, 架构文档 v6 |
 
+## Fourth round (v7 / v2 fused): Animation / Particles / 4-Backend & Resize Hardening
+
+| Requirement | Implementation | Demo / editor | Tests / verification | Docs |
+|---|---|---|---|---|
+| Read source/docs, build/run baseline and preserve old features | Clean branch from baseline `338a4ad`; preserved `ModelViewer`, drag-and-drop GLB and all v4/v5/v6 scenes | existing scenes + `--selftest` across 4 backends | **268 tests / 153,096 checks / 0 fail**, 4-backend pixel-exact `MATCH` (`0.000/255`) | `docs/TEST_REPORT.md` |
+| Metal startup black screen / error fix | `SDL_WINDOW_METAL` + Retina drawable sync, `D32S8` `Nearest` depth sampler, `passesCompatible()` RP check, balanced semaphore, device-lost handling | native Metal visible window + all ImGui editors | `MTL_DEBUG_LAYER=1` across 268 tests + windowed captures (`0 warnings, 0 errors`) | `docs/METAL_VALIDATION.md`, §14.7 |
+| Vulkan window resize, minimize/restore & validation fixes | `0x0` minimize suspend/resume, semaphore-safe resize, per-image `render_finished`, depth-only `sample_view`, `RenderTarget` `SAMPLED_BIT`, position-only shadow vertex layout, `in_frame_` guard | dynamic window resize + `--backend vulkan` | `GENESIS_VALIDATION=1` across 268 tests incl. `resize.*` (`0 warnings, 0 errors`) | `docs/BACKEND_COMPATIBILITY.md`, §14.7 |
+| Shader regeneration cannot erase Metal/WGSL variants | staged outputs, atomic publish, `--require-msl/--require-wgsl`, strict CMake `AUTO` toolchain check, WGSL coordinate fix | normal build / `--shaders` | `tests/test_shader_generation.py` (3/3 OK) | `docs/BUILD.md` |
+| Keyframes, tracks, AnimationPlayer | typed values, TRS/Value/Method tracks, nearest/linear/cubic + `computeAutoTangents()`, loops/reverse/events, crossfade/queue, exact whole-cycle root motion | clip transport/dopesheet timeline/pose key capture, JSON save/load | `animation.*` CPU tests | `docs/ANIMATION.md` |
+| AnimationTree and state machine | `Clip` / `Blend2` / `Add2` / `BlendSpace1D` / `StateMachine`, `*` any-state, float expressions, transition modes/priority/reset/travel | state/trigger/`BlendSpace1D` speed slider, tree JSON | runtime travel/blend/JSON roundtrip tests + demo selftest | `docs/ANIMATION.md` |
+| Skeletal animation | glTF skins/clips/IBM import, shared immutable model, independent CPU skinning uploaded once per frame for both shadow and main passes | two characters, skeleton/bounds debug | `skeleton.*`, `animation3d.*` CPU + 4-backend GPU | `docs/ANIMATION.md` |
+| Ragdoll | world-space physical bones, `BallJoint`, group filtering, whole/subtree, impulse, smooth recovery | ragdoll controls in Animation3D panel | solver/ragdoll lifecycle + 4-backend GPU scene | `docs/ANIMATION.md` |
+| Complete particle feature set and editor | deterministic fixed-step pools, sub-step safe `local_coords`, shapes/bursts/curves/turbulence/6 presets/collision, sorted 3D quads | independent Particles scene and full emitter editor | `particles.*` CPU + 4-backend GPU | `docs/PARTICLES.md` |
+| Multi-backend implementation (GL/Metal/Vulkan/WebGPU) | backend-neutral simulation, native `CAMetalLayer` WebGPU surface, unified RHI paths | `--backend gl|vulkan|metal|webgpu` | all 4 backends executed natively on Apple M4 Max | `docs/BACKEND_COMPATIBILITY.md`, `docs/TEST_REPORT.md` |
+
 ## Verification summary
 
 ```text

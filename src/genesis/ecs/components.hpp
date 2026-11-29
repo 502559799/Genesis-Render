@@ -317,6 +317,12 @@ namespace Genesis
             Math::Vec3 center = Math::Vec3(0.0f);
             bool is_trigger = false;
             bool debug_draw = true;
+            // Two colliders interact only when each group is in the other's
+            // mask.  Defaults preserve the original collide-with-everything
+            // behaviour; ragdolls can exclude self-collision without hiding
+            // themselves from the environment.
+            uint32_t collision_group = 1;
+            uint32_t collision_mask = 0xFFFFFFFFu;
         };
 
         struct HingeJointComponent
@@ -337,6 +343,21 @@ namespace Genesis
 
             // Solver bookkeeping (radians, accumulated around `axis`).
             float current_angle = 0.0f;
+        };
+
+        // Ball-socket / cone-twist joint used by physical animation.  Anchors
+        // are body-local, unlike the legacy world-space hinge anchor, so the
+        // connection follows both bodies without stretching.
+        struct BallJointComponent
+        {
+            static constexpr const char *kComponentName = "BallJoint";
+
+            ECS::EntityId other = kInvalidEntityId;
+            Math::Vec3 local_anchor_a = Math::Vec3(0.0f);
+            Math::Vec3 local_anchor_b = Math::Vec3(0.0f);
+            float swing_limit_degrees = 65.0f;
+            float twist_limit_degrees = 45.0f;
+            bool enable_limits = true;
         };
 
         //==================================================================
@@ -403,5 +424,8 @@ namespace Genesis
 
     } // namespace ECS
 } // namespace Genesis
+
+#include "particles/particle_types.hpp"
+#include "animation/animation_components.hpp"
 
 #endif /* __GENESIS_ECS_COMPONENTS_HPP__ */

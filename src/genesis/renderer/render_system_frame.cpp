@@ -21,6 +21,7 @@
  */
 #include "renderer/render_system.hpp"
 #include "renderer/render_internal.hpp"
+#include "animation/skeleton.hpp"
 #include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -410,8 +411,33 @@ namespace Genesis
                     item.mesh = gpu;
                     item.material = material;
                     item.model = model * pm.transform;
-                    item.normal_matrix = item.model.normalMatrix();
                     item.world_bounds = gpu->bounds.transformed(item.model);
+
+                    const ECS::SkeletonComponent *skeleton = world_->getComponent<ECS::SkeletonComponent>(e);
+                    if (skeleton && skeleton->initialized && pm.node_index >= 0 &&
+                        (size_t)pm.node_index < skeleton->global_poses.size())
+                    {
+                        const ECS::SkinnedMeshData *skinned = skeleton->findMesh(pm.node_index, pm.mesh_index);
+                        if (skinned && skinned->skinned && !skinned->vertices.empty())
+                        {
+                            // glTF skinning already includes every joint's node
+                            // transform.  Applying the mesh node again would
+                            // translate/rotate the character twice.
+                            item.model = model;
+                            item.cpu_vertices = skinned->vertices.data();
+                            item.cpu_vertex_count = skinned->vertices.size();
+                            item.world_bounds = skinned->bounds.transformed(model);
+                        }
+                        else
+                        {
+                            item.model = model * skeleton->global_poses[(size_t)pm.node_index];
+                            item.world_bounds = gpu->bounds.transformed(item.model);
+                        }
+                    }
+                    if (slot < binding.animated_vertex_buffers.size() && binding.animated_vertex_buffers[slot])
+                        item.vertex_buffer_override = binding.animated_vertex_buffers[slot];
+
+                    item.normal_matrix = item.model.normalMatrix();
                     item.pick_id = mc.pick_id;
                     item.entity = e;
                     item.depth = Math::length(cam.position - item.world_bounds.center());
@@ -419,6 +445,20 @@ namespace Genesis
                     {
                         ++culled;
                         continue;
+                    }
+                    // Upload visible CPU-skinned vertices once per gather so
+                    // shadow and main scene passes share one transient buffer slice.
+                    if (item.cpu_vertices && item.cpu_vertex_count)
+                    {
+                        TransientAllocation dynamic = rs_.frames_.uploadVertices(
+                            item.cpu_vertices, item.cpu_vertex_count * sizeof(Vertex));
+                        if (dynamic.valid())
+                        {
+                            item.vertex_buffer_override = dynamic.buffer;
+                            item.vertex_buffer_offset = dynamic.offset;
+                            item.cpu_vertices = nullptr;
+                            item.cpu_vertex_count = 0;
+                        }
                     }
                     if (material->isTransparent()) transparent.push_back(item);
                     else opaque.push_back(item);
@@ -467,7 +507,8 @@ namespace Genesis
             }
 
             void drawMeshItem(GpuMesh *mesh, Material *material, const Math::Mat4 &model, const Math::Mat4 &normal_matrix,
-                              uint32_t pick_id)
+                              uint32_t pick_id, RHI::RHIBuffer *vertex_override = nullptr, uint64_t vertex_offset = 0,
+                              const Vertex *cpu_vertices = nullptr, size_t cpu_vertex_count = 0)
             {
                 if (!mesh || !material || !has_target_) return;
                 if (samplesTarget(*material))
@@ -493,10 +534,19 @@ namespace Genesis
                     cmd_->bindPipeline(pipeline);
                     bound_pipeline_ = pipeline;
                 }
-                cmd_->bindVertexBuffer(
-                    (mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer) ? mesh->animated_vertex_buffer
-                                                                                       : mesh->vertex_buffer,
-                    0);
+                RHI::RHIBuffer *vertex_buffer = vertex_override;
+                uint64_t vertex_bind_offset = vertex_offset;
+                if (cpu_vertices && cpu_vertex_count)
+                {
+                    TransientAllocation dynamic = rs_.frames_.uploadVertices(cpu_vertices, cpu_vertex_count * sizeof(Vertex));
+                    if (!dynamic.valid()) return;
+                    vertex_buffer = dynamic.buffer;
+                    vertex_bind_offset = dynamic.offset;
+                }
+                if (!vertex_buffer)
+                    vertex_buffer = (mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer)
+                        ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
+                cmd_->bindVertexBuffer(vertex_buffer, vertex_bind_offset);
                 cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
                 RHI::RHIDescriptorSet *sets[3] = {rs_.scene_set_, material->descriptor_set, rs_.per_draw_set_};
                 const uint32_t offsets[5] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
@@ -509,7 +559,99 @@ namespace Genesis
             void drawItems(const std::vector<RenderItem> &items)
             {
                 for (const RenderItem &item : items)
-                    drawMeshItem(item.mesh, item.material, item.model, item.normal_matrix, item.pick_id);
+                    drawMeshItem(item.mesh, item.material, item.model, item.normal_matrix, item.pick_id,
+                                 item.vertex_buffer_override, item.vertex_buffer_offset,
+                                 item.cpu_vertices, item.cpu_vertex_count);
+            }
+
+            void drawParticle(const ECS::Particle &particle, const ECS::ParticleEmitterComponent &emitter)
+            {
+                Render::GpuTexture texture;
+                RHI::RHITexture *tex = nullptr;
+                RHI::RHISampler *sampler = rs_.linear_clamp_;
+                if (!emitter.texture.empty())
+                {
+                    if (emitter.texture == "builtin:soft" || emitter.texture == "builtin:soft_circle")
+                    {
+                        tex = rs_.soft_particle_;
+                    }
+                    else
+                    {
+                        texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
+                        if (texture.valid() && texture.key == emitter.texture)
+                        {
+                            tex = texture.texture;
+                            sampler = texture.sampler;
+                        }
+                        else if (rs_.soft_particle_)
+                        {
+                            tex = rs_.soft_particle_;
+                        }
+                    }
+                }
+                const BlendPreset blend = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
+                    ? BlendPreset::Additive : BlendPreset::Alpha;
+                const size_t old_segments = segments_.size();
+                beginSegment(tex, sampler, true, blend);
+                if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
+                const float half = std::max(0.0f, particle.size) * 0.5f;
+                const float cs = std::cos(particle.rotation), sn = std::sin(particle.rotation);
+                const Math::Vec3 right = view_.right * (cs * half) + view_.up * (sn * half);
+                const Math::Vec3 up = view_.up * (cs * half) - view_.right * (sn * half);
+                const Math::Vec3 &o = particle.position;
+                const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o + right - up};
+                const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                pushQuad(p, uv, particle.color, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
+                ++rs_.stats_.particles;
+            }
+
+            void drawTransparentScene(const std::vector<RenderItem> &items)
+            {
+                struct Entry
+                {
+                    float depth = 0.0f;
+                    const RenderItem *item = nullptr;
+                    const ECS::Particle *particle = nullptr;
+                    const ECS::ParticleEmitterComponent *emitter = nullptr;
+                    uint64_t stable_id = 0;
+                };
+                std::vector<Entry> entries;
+                entries.reserve(items.size());
+                for (const RenderItem &item : items) entries.push_back({item.depth, &item, nullptr, nullptr, item.pick_id});
+                if (world_)
+                {
+                    const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
+                    world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &emitter)
+                    {
+                        if (!emitter.enabled) return;
+                        for (uint32_t i = 0; i < emitter.alive_count && i < emitter.particles.size(); ++i)
+                        {
+                            const ECS::Particle &p = emitter.particles[i];
+                            if (!p.alive || p.color.a <= 0.001f || p.size <= 0.0f) continue;
+                            if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * 0.75f)) continue;
+                            Entry entry;
+                            entry.depth = Math::length(view_.position - p.position);
+                            entry.particle = &p;
+                            entry.emitter = &emitter;
+                            entry.stable_id = p.id;
+                            entries.push_back(entry);
+                        }
+                    });
+                }
+                std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b)
+                {
+                    if (a.depth != b.depth) return a.depth > b.depth;
+                    return a.stable_id < b.stable_id;
+                });
+                for (const Entry &entry : entries)
+                {
+                    if (entry.item)
+                        drawMeshItem(entry.item->mesh, entry.item->material, entry.item->model, entry.item->normal_matrix,
+                                     entry.item->pick_id, entry.item->vertex_buffer_override, entry.item->vertex_buffer_offset,
+                                     entry.item->cpu_vertices, entry.item->cpu_vertex_count);
+                    else if (entry.particle && entry.emitter) drawParticle(*entry.particle, *entry.emitter);
+                }
+                flushBatch();
             }
 
             void ensureItems()
@@ -532,7 +674,7 @@ namespace Genesis
             {
                 ensureItems();
                 drawItems(view_opaque_);
-                drawItems(view_transparent_);
+                drawTransparentScene(view_transparent_);
             }
 
             void drawEntity(ECS::Entity e)
@@ -707,7 +849,8 @@ namespace Genesis
                 uint32_t index_count = 0;
             };
 
-            void beginSegment(RHI::RHITexture *tex, RHI::RHISampler *samp, bool is3d)
+            void beginSegment(RHI::RHITexture *tex, RHI::RHISampler *samp, bool is3d,
+                              BlendPreset blend = BlendPreset::Alpha)
             {
                 if (!tex) { tex = rs_.white_; samp = rs_.linear_clamp_; }
                 const bool depth = is3d && depth3d_;
@@ -715,7 +858,8 @@ namespace Genesis
                 {
                     Segment &last = segments_.back();
                     if (last.texture == tex && last.sampler == samp && last.is3d == is3d && last.depth_test == depth &&
-                        (!is3d || last_view_serial_ == view_offset_) && (is3d || last_2d_serial_ == viewport_serial()))
+                        last.blend == blend && (!is3d || last_view_serial_ == view_offset_) &&
+                        (is3d || last_2d_serial_ == viewport_serial()))
                         return;
                 }
                 Segment s;
@@ -723,6 +867,7 @@ namespace Genesis
                 s.sampler = samp;
                 s.is3d = is3d;
                 s.depth_test = depth;
+                s.blend = blend;
                 s.first_index = (uint32_t)indices_.size();
                 BatchParamsUBO u;
                 if (is3d)
@@ -1080,7 +1225,7 @@ namespace Genesis
                 runEvent(CameraEvent::AfterOpaque, camera);
                 setTarget(camera);
                 setMainView();
-                drawItems(rs_.transparent_items_);
+                drawTransparentScene(rs_.transparent_items_);
                 drawDebugLines();
                 drawTextComponents(false);
                 runEvent(CameraEvent::AfterTransparent, camera);
@@ -1327,7 +1472,7 @@ namespace Genesis
                         key.vertex_shader = "scene/shadow_depth.vert";
                         key.fragment_shader = "scene/shadow_depth.frag";
                         key.layout = &rs_.shadow_layout_->desc();
-                        key.vertex_layout = VertexLayoutKind::Mesh;
+                        key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
                         key.cull = RHI::CullMode::Back;
                         key.depth_test = true;
                         key.depth_write = true;
@@ -1345,9 +1490,20 @@ namespace Genesis
                                 GpuMesh *mesh = it.mesh;
                                 if (!mesh) continue;
                                 std::memcpy(pc.model, it.model.m, sizeof(pc.model));
-                                cmd_->bindVertexBuffer(mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
-                                                           ? mesh->animated_vertex_buffer
-                                                           : mesh->vertex_buffer, 0);
+                                RHI::RHIBuffer *vb = it.vertex_buffer_override;
+                                uint64_t vb_offset = it.vertex_buffer_offset;
+                                if (it.cpu_vertices && it.cpu_vertex_count)
+                                {
+                                    TransientAllocation dynamic = rs_.frames_.uploadVertices(
+                                        it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
+                                    if (!dynamic.valid()) continue;
+                                    vb = dynamic.buffer;
+                                    vb_offset = dynamic.offset;
+                                }
+                                if (!vb)
+                                    vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
+                                        ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
+                                cmd_->bindVertexBuffer(vb, vb_offset);
                                 cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
                                 cmd_->setPushConstants(&pc, sizeof(pc));
                                 cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
@@ -1376,7 +1532,7 @@ namespace Genesis
                     runEvent(CameraEvent::AfterOpaque, camera);
                     setTarget(camera);
                     setMainView();
-                    drawItems(rs_.transparent_items_);
+                    drawTransparentScene(rs_.transparent_items_);
                     drawDebugLines();
                     drawTextComponents(false);
                     runEvent(CameraEvent::AfterTransparent, camera);

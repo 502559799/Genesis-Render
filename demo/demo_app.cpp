@@ -45,6 +45,8 @@ namespace Demo
         case SceneKind::FrameGraph: return "framegraph";
         case SceneKind::WebGPUShowcase: return "webgpu";
         case SceneKind::Empty: return "empty";
+        case SceneKind::Animation3D: return "animation3d";
+        case SceneKind::Particles: return "particles";
         default: return "?";
         }
     }
@@ -64,6 +66,8 @@ namespace Demo
         if (name == "splat" || name == "gaussians") { out = SceneKind::Gaussian; return true; }
         if (name == "gpkg" || name == "assets") { out = SceneKind::Package; return true; }
         if (name == "anim" || name == "sprite") { out = SceneKind::Animation; return true; }
+        if (name == "anim3d" || name == "anim_showcase" || name == "skeletal" || name == "skeleton" || name == "ragdoll") { out = SceneKind::Animation3D; return true; }
+        if (name == "particle" || name == "particle_showcase" || name == "fx" || name == "vfx") { out = SceneKind::Particles; return true; }
         if (name == "rt" || name == "raytrace") { out = SceneKind::RayTracing; return true; }
         if (name == "video" || name == "player") { out = SceneKind::Media; return true; }
         if (name == "glb" || name == "pbr" || name == "result_glb" || name == "result.glb" || name == "car")
@@ -106,6 +110,9 @@ namespace Demo
         cfg.max_frames = options.frames;
         cfg.vsync = !options.headless;
         if (!options.record_dir.empty()) cfg.fixed_delta_time = 1.0f / std::max(1.0f, options.record_fps);
+        if (options.fixed_delta_time > 0.0f) cfg.fixed_delta_time = options.fixed_delta_time;
+        std::snprintf(animation_io_path_, sizeof(animation_io_path_), "%s", asset("animations/editor_clip.anim.json").c_str());
+        std::snprintf(particle_io_path_, sizeof(particle_io_path_), "%s", asset("particles/editor_emitter.json").c_str());
         if (!engine.initialize(cfg)) return false;
 
         // Textures offered by the material editor.
@@ -153,6 +160,8 @@ namespace Demo
         else if (options.lab == "package") show_package_ = true;
         else if (options.lab == "game") show_game_ = true;
         else if (options.lab == "animation" || options.lab == "anim") show_animation_ = true;
+        else if (options.lab == "animation3d" || options.lab == "skeleton" || options.lab == "ragdoll") show_animation3d_ = true;
+        else if (options.lab == "particles" || options.lab == "particle" || options.lab == "fx") show_particles_ = true;
         else if (options.lab == "raytracing" || options.lab == "rt") show_raytracing_ = true;
         else if (options.lab == "codec") show_codec_ = true;
         else if (options.lab == "apis") show_apis_ = true;
@@ -165,6 +174,8 @@ namespace Demo
         if (options.scene == SceneKind::Game) { show_game_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Package) { show_package_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Animation) { show_animation_ = true; show_material_ = false; }
+        if (options.scene == SceneKind::Animation3D) { show_animation3d_ = true; show_material_ = false; }
+        if (options.scene == SceneKind::Particles) { show_particles_ = true; show_material_ = false; }
         if (options.scene == SceneKind::RayTracing) { show_raytracing_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Media) { show_media_ = true; show_material_ = false; }
 
@@ -236,6 +247,8 @@ namespace Demo
         media_serial_ = 0;
         media_status_.clear();
         anim_sprite_ = anim_vertex_ = ECS::nullEntity();
+        anim3d_character_ = anim3d_second_ = ECS::nullEntity();
+        particle_fountain_ = particle_burst_ = particle_local_ = particle_world_ = ECS::nullEntity();
         rt_scene_.clear();
         rt_status_.clear();
         package_scene_loaded_ = false;
@@ -260,6 +273,8 @@ namespace Demo
         case SceneKind::Gaussian: buildGaussianScene(); break;
         case SceneKind::Game: buildGameScene(); break;
         case SceneKind::Animation: buildAnimationScene(); break;
+        case SceneKind::Animation3D: buildAnimation3DScene(); break;
+        case SceneKind::Particles: buildParticleScene(); break;
         case SceneKind::RayTracing: buildRayTracingScene(); break;
         case SceneKind::Media: buildMediaScene(); break;
         case SceneKind::ResultGlb: buildResultGlbScene(); break;
@@ -1279,6 +1294,7 @@ namespace Demo
         time_ += dt;
         if (preview_rotate_) preview_yaw_ += 0.6f * dt;
         animate(dt);
+        updateFeatureScenes(dt);
         if (scene_ == SceneKind::Gaussian && gaussian_auto_orbit_)
             engine.world().each<ECS::CameraControllerComponent>(
                 [dt](ECS::Entity, ECS::CameraControllerComponent &c) { c.orbit_yaw_degrees += dt * 9.0f; });
@@ -1332,8 +1348,8 @@ namespace Demo
             std::error_code ec;
             std::filesystem::create_directories(capture_dir_, ec);
             char name[512];
-            std::snprintf(name, sizeof(name), "%s/frame_%05u.png", capture_dir_.c_str(),
-                          engine.frameCount());
+            std::snprintf(name, sizeof(name), "%s/frame_%05llu.png", capture_dir_.c_str(),
+                          (unsigned long long)engine.frameCount());
             if (engine.saveScreenshot(name))
                 engine.ui().pushLog(std::string("[Profiler] saved ") + name);
             --capture_frames_left_;

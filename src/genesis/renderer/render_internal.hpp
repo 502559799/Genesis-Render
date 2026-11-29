@@ -109,6 +109,16 @@ namespace Genesis
                 return layout;
             }
 
+            inline RHI::VertexLayout meshPositionVertexLayout()
+            {
+                RHI::VertexLayout layout;
+                layout.stride = kVertexStride;
+                layout.attributes = {
+                    {0, RHI::VertexFormat::Float3, offsetof(Vertex, position)},
+                };
+                return layout;
+            }
+
             inline RHI::VertexLayout quadVertexLayout()
             {
                 RHI::VertexLayout layout;

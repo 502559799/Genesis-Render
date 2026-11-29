@@ -56,6 +56,8 @@ namespace Demo
         FrameGraph,        // Filament-style FrameGraph dynamic pipeline + PBR material models
         WebGPUShowcase,    // dedicated backend-parity validation scene (GLB + all material models)
         Empty,
+        Animation3D,       // keyframes, tree/state machine, skinning and ragdoll
+        Particles,         // deterministic world-space 3D particle playground
         Count
     };
     const char *sceneName(SceneKind k);
@@ -83,6 +85,7 @@ namespace Demo
         bool tour = false;        // scripted feature walkthrough (camera, material edits, pipelines, scenes)
         std::string record_dir;   // save every frame as DIR/frame_NNNN.png (fixed time step)
         float record_fps = 15.0f;
+        float fixed_delta_time = 0.0f;
     };
 
     class DemoApp
@@ -113,6 +116,9 @@ namespace Demo
         void buildGaussianScene();
         void buildGameScene();
         void buildAnimationScene();
+        void buildAnimation3DScene();
+        void buildParticleScene();
+        void updateFeatureScenes(float dt);
         void buildRayTracingScene();
         void buildMediaScene();
         void buildResultGlbScene();
@@ -157,6 +163,11 @@ namespace Demo
         void drawPackagePanel();
         void drawGamePanel();
         void drawAnimationPanel();
+        void drawAnimation3DPanel();
+        void drawParticlePanel();
+        void animationAction(const std::string &action);
+        bool editAnimationKeyTime(int track_index, int key_index, float new_time);
+        void particleAction(const std::string &action);
         void drawRayTracingPanel();
         void drawCodecPanel();
         void drawApisPanel();
@@ -200,6 +211,8 @@ namespace Demo
         bool show_package_ = false;
         bool show_game_ = false;
         bool show_animation_ = false;
+        bool show_animation3d_ = false;
+        bool show_particles_ = false;
         bool show_raytracing_ = false;
         bool show_codec_ = false;
         bool show_apis_ = false;
@@ -308,6 +321,25 @@ namespace Demo
         float vertex_frequency_ = 2.2f;
         float vertex_speed_ = 2.0f;
         bool vertex_animation_enabled_ = true;
+
+        // Keyframe / skeletal animation and particle editors.
+        ECS::Entity anim3d_character_ = ECS::nullEntity();
+        ECS::Entity anim3d_second_ = ECS::nullEntity();
+        ECS::Entity particle_fountain_ = ECS::nullEntity();
+        ECS::Entity particle_burst_ = ECS::nullEntity();
+        ECS::Entity particle_local_ = ECS::nullEntity();
+        ECS::Entity particle_world_ = ECS::nullEntity();
+        int animation_clip_index_ = 0;
+        int animation_track_index_ = 0;
+        int animation_key_index_ = 0;
+        int particle_selected_ = 0;
+        float animation_crossfade_seconds_ = 0.25f;
+        float animation_additive_weight_ = 0.25f;
+        bool animation_use_tree_ = true;
+        char animation_io_path_[512] = "assets/animations/editor_clip.anim.json";
+        char particle_io_path_[512] = "assets/particles/editor_emitter.json";
+        std::string animation_editor_status_;
+        std::string particle_editor_status_;
 
         // Ray tracing lab
         Render::CommandBufferPtr rt_cb_;

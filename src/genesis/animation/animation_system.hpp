@@ -47,6 +47,14 @@ namespace Genesis
             size_t dispatches() const { return dispatch_count_; }
             bool computeAvailable() const;
 
+            // Keyframe / skeletal animation runtime.  Imported clips are kept
+            // in an AnimationLibrary owned by the entity component.
+            bool setupModel(ECS::World &world, ECS::Entity entity);
+            AnimationPlayer *player(ECS::World &world, ECS::Entity entity);
+            AnimationTree *tree(ECS::World &world, ECS::Entity entity);
+            AnimationStateMachine *stateMachine(ECS::World &world, ECS::Entity entity);
+            size_t animatedCharacters() const { return animated_characters_; }
+
         private:
             struct VertexRuntime
             {
@@ -58,6 +66,7 @@ namespace Genesis
                 bool initialized = false;
             };
 
+            void updatePlayers(ECS::World &world, float dt);
             void updateSprite(ECS::World &world, ECS::Entity entity, ECS::SpriteAnimationComponent &sprite, float dt);
             void updateVertex(ECS::World &world, ECS::Entity entity, ECS::VertexAnimationComponent &animation, float dt);
             bool ensureRuntime(ECS::World &world, ECS::Entity entity, VertexRuntime &runtime);
@@ -71,6 +80,7 @@ namespace Genesis
             std::unordered_map<uint32_t, std::unique_ptr<VertexRuntime>> runtimes_;
             size_t sprite_count_ = 0;
             size_t dispatch_count_ = 0;
+            size_t animated_characters_ = 0;
             float time_ = 0.0f;
             bool compute_warned_ = false;
         };

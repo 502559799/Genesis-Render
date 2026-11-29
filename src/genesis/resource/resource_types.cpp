@@ -185,7 +185,7 @@ namespace Genesis
             for (int32_t mi : n.meshes)
             {
                 if (mi >= 0 && (size_t)mi < meshes.size())
-                    out.push_back(PlacedMesh{mi, world, n.name});
+                    out.push_back(PlacedMesh{mi, world, n.name, e.node, n.skin_index});
             }
             for (int32_t c : n.children)
                 stack.push_back(StackEntry{c, world});

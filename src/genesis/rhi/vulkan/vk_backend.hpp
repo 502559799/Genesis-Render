@@ -264,7 +264,10 @@ namespace Genesis
             PixelFormat swapchainFormat() const override { return swapchain_format_rhi_; }
 
             bool beginFrame() override;
-            RHICommandBuffer *currentCommandBuffer() override { return frame_command_buffers_[current_frame_]; }
+            RHICommandBuffer *currentCommandBuffer() override
+            {
+                return in_frame_ ? frame_command_buffers_[current_frame_] : nullptr;
+            }
             RHIRenderPass *swapchainRenderPass() override { return desc_.headless ? nullptr : swapchain_render_pass_; }
             RHIFramebuffer *currentSwapchainFramebuffer() override
             {
@@ -381,6 +384,7 @@ namespace Genesis
             uint64_t frame_number_ = 0;
             bool swapchain_valid_ = false;
             bool swapchain_minimized_ = false;
+            bool in_frame_ = false;
             bool initialized_ = false;
             bool framebuffer_resized_ = false;
 

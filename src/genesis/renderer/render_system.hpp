@@ -125,6 +125,8 @@ namespace Genesis
             uint32_t batched_quads = 0;
             uint32_t passes = 0;
             uint32_t feedback_skips = 0; // draws skipped because they sampled the target being rendered
+            uint32_t particles = 0;
+            uint32_t particle_batches = 0;
             double scene_ms = 0.0;
             double present_ms = 0.0;
             uint64_t uniform_bytes = 0;
@@ -197,6 +199,7 @@ namespace Genesis
                 ECS::Entity entity;
                 std::vector<uint32_t> mesh_indices;
                 std::vector<int32_t> material_overrides;
+                std::vector<RHI::RHIBuffer *> animated_vertex_buffers;
             };
             void bindEntityMeshes(const EntityMeshBinding &binding);
             const std::unordered_map<uint32_t, EntityMeshBinding> &bindings() const { return bindings_; }
@@ -359,7 +362,8 @@ namespace Genesis
 
             // Fullscreen quad
             RHI::RHIBuffer *quad_vb_ = nullptr;
-            RHI::RHITexture *white_ = nullptr; // 1x1 white for untextured batches
+            RHI::RHITexture *white_ = nullptr;         // 1x1 white for untextured batches
+            RHI::RHITexture *soft_particle_ = nullptr; // 64x64 procedural radial soft disc
 
             // Draw lists of the main camera
             std::vector<RenderItem> opaque_items_;

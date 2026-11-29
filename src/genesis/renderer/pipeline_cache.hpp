@@ -22,11 +22,12 @@ namespace Genesis
     {
         enum class VertexLayoutKind : uint8_t
         {
-            Mesh = 0,       // resource/Vertex (88 bytes)
-            Fullscreen = 1, // vec2 position + vec2 uv
-            Line = 2,       // vec3 position + vec4 colour
-            Batch = 3,      // BatchVertex (68 bytes)
-            ImGui = 4,      // ImDrawVert (20 bytes)
+            Mesh = 0,             // resource/Vertex (88 bytes)
+            Fullscreen = 1,       // vec2 position + vec2 uv
+            Line = 2,             // vec3 position + vec4 colour
+            Batch = 3,            // BatchVertex (68 bytes)
+            ImGui = 4,            // ImDrawVert (20 bytes)
+            MeshPositionOnly = 5, // resource/Vertex stride (88 bytes), location 0 position only
         };
 
         enum class BlendPreset : uint8_t

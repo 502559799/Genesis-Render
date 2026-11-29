@@ -122,6 +122,30 @@ namespace Genesis
                 const uint32_t pixel = 0xFFFFFFFFu;
                 if (white_) device_->writeTexture(white_, &pixel, 4, 1, 1, 0, 0, 1);
 
+                RHI::TextureDesc spt;
+                spt.format = RHI::PixelFormat::RGBA8_UNORM;
+                spt.width = spt.height = 64;
+                spt.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+                spt.name = "particle.soft_default";
+                soft_particle_ = device_->createTexture(spt);
+                if (soft_particle_)
+                {
+                    std::vector<uint8_t> soft_rgba(64u * 64u * 4u, 255u);
+                    for (uint32_t py = 0; py < 64; ++py)
+                    {
+                        for (uint32_t px = 0; px < 64; ++px)
+                        {
+                            const float dx = ((float)px + 0.5f) / 32.0f - 1.0f;
+                            const float dy = ((float)py + 0.5f) / 32.0f - 1.0f;
+                            const float r = std::sqrt(dx * dx + dy * dy);
+                            const float t = Math::saturate(1.0f - r);
+                            const float alpha = t * t * (3.0f - 2.0f * t);
+                            soft_rgba[(py * 64u + px) * 4u + 3u] = (uint8_t)std::round(alpha * 255.0f);
+                        }
+                    }
+                    device_->writeTexture(soft_particle_, soft_rgba.data(), soft_rgba.size(), 64, 64, 0, 0, 1);
+                }
+
                 RHI::SamplerDesc sd;
                 sd.min_filter = sd.mag_filter = RHI::FilterMode::Linear;
                 sd.mipmap_mode = RHI::MipmapMode::Linear;
@@ -215,6 +239,7 @@ namespace Genesis
             pipelines_.shutdown();
             if (quad_vb_) { device_->destroyBuffer(quad_vb_); quad_vb_ = nullptr; }
             if (white_) { device_->destroyTexture(white_); white_ = nullptr; }
+            if (soft_particle_) { device_->destroyTexture(soft_particle_); soft_particle_ = nullptr; }
             if (ibl_sampler_) { device_->destroySampler(ibl_sampler_); ibl_sampler_ = nullptr; }
             if (linear_clamp_) { device_->destroySampler(linear_clamp_); linear_clamp_ = nullptr; }
             if (nearest_clamp_) { device_->destroySampler(nearest_clamp_); nearest_clamp_ = nullptr; }

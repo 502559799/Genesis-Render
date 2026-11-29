@@ -3,6 +3,9 @@
  */
 #include "engine/engine.hpp"
 #include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
+#include "animation/ragdoll.hpp"
+#include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
 #include "api/ray_tracing_api.hpp"
@@ -131,6 +134,11 @@ namespace Genesis
 
         animation_ = world_->scheduler().addSystem<Animation::AnimationSystem>();
         animation_->initialize(device_, render_, compute_.get());
+        ragdoll_activation_system_ = world_->scheduler().addSystem<Animation::RagdollActivationSystem>();
+        ragdoll_pose_system_ = world_->scheduler().addSystem<Animation::RagdollPoseSystem>();
+        skeleton_system_ = world_->scheduler().addSystem<Animation::SkeletonSystem>();
+        particles_ = world_->scheduler().addSystem<Particles::ParticleSystem>();
+        particles_->initialize(physics_);
 
         if (config_.enable_script)
         {
@@ -192,12 +200,18 @@ namespace Genesis
         if (script_) script_->shutdown();
         if (js_) js_->shutdown();
         if (animation_) animation_->shutdown();
+        if (particles_) particles_->shutdown();
+        if (physics_) physics_->shutdown();
         if (ray_tracing_) ray_tracing_->shutdown();
         render_ = nullptr;
         script_ = nullptr;
         js_ = nullptr;
         physics_ = nullptr;
         animation_ = nullptr;
+        skeleton_system_ = nullptr;
+        ragdoll_activation_system_ = nullptr;
+        ragdoll_pose_system_ = nullptr;
+        particles_ = nullptr;
         transform_system_ = nullptr;
         camera_controller_system_ = nullptr;
 
@@ -293,14 +307,23 @@ namespace Genesis
             {
                 if (device_->deviceLost())
                 {
-                    GEN_LOG_ERROR("[Engine] RHI device lost; stopping main loop");
+                    GEN_LOG_ERROR("[Engine] rendering device was lost; terminating instead of presenting black frames");
                     GS_FRAME_MARK;
                     return false;
                 }
-                GEN_LOG_WARN("[Engine] device->beginFrame() failed; skipping this frame");
+                if (++frame_acquire_failures_ >= 120)
+                {
+                    GEN_LOG_ERROR("[Engine] frame acquisition failed for 120 consecutive frames");
+                    GS_FRAME_MARK;
+                    return false;
+                }
+                if (frame_acquire_failures_ == 1 || frame_acquire_failures_ % 30 == 0)
+                    GEN_LOG_WARN("[Engine] device->beginFrame() failed; retrying (%u/120)", frame_acquire_failures_);
+                SDL_Delay(8);
                 GS_FRAME_MARK;
                 return true;
             }
+            frame_acquire_failures_ = 0;
         }
         if (!config_.headless && device_->swapchainWidth() > 0 && device_->swapchainHeight() > 0 &&
             (device_->swapchainWidth() != render_->width() || device_->swapchainHeight() != render_->height()))
@@ -318,6 +341,12 @@ namespace Genesis
         {
             GS_ZONE_N("RHI/endFrame+present");
             device_->endFrame();
+            if (device_->deviceLost())
+            {
+                GEN_LOG_ERROR("[Engine] rendering device was lost while submitting a frame");
+                GS_FRAME_MARK;
+                return false;
+            }
         }
 
         ++frame_count_;
@@ -412,9 +441,14 @@ namespace Genesis
             GEN_LOG_ERROR("[Engine] spawnModel failed for '%s'", path.c_str());
             return ECS::nullEntity();
         }
+        return spawnModel(model, name_override.empty() ? ResourceIO::pathFilename(path) : name_override, position, scale);
+    }
 
-        std::string name = name_override.empty() ? ResourceIO::pathFilename(path) : name_override;
-        ECS::Entity entity = world_->createEntity(name);
+    ECS::Entity Engine::spawnModel(const std::shared_ptr<ModelData> &model, const std::string &name,
+                                   const Math::Vec3 &position, float scale)
+    {
+        if (!model) return ECS::nullEntity();
+        ECS::Entity entity = world_->createEntity(name.empty() ? model->name : name);
 
         ECS::TransformComponent transform;
         transform.position = position;
@@ -432,8 +466,13 @@ namespace Genesis
         binding.entity = entity;
         binding.mesh_indices = gpu_meshes;
         render_->bindEntityMeshes(binding);
+        if (!model->skins.empty() || !model->animations.empty())
+        {
+            Animation::SkeletonSystem::initializeSkeleton(*world_, entity);
+            animation_->setupModel(*world_, entity);
+        }
 
-        GEN_LOG_INFO("[Engine] spawned '%s' from %s (%zu meshes, %zu triangles)", name.c_str(), path.c_str(),
+        GEN_LOG_INFO("[Engine] spawned '%s' from %s (%zu meshes, %zu triangles)", name.c_str(), model->source_path.c_str(),
                      model->meshes.size(),
                      [&] { size_t t = 0; for (const auto &m : model->meshes) t += m.indices.size() / 3; return t; }());
         return entity;

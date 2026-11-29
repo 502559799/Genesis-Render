@@ -6,6 +6,7 @@
 #include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "animation/animation_system.hpp"
+#include "animation/animation_io.hpp"
 #include "api/compute_api.hpp"
 #include "api/rendering_api.hpp"
 #include "renderer/render_system.hpp"
@@ -121,6 +122,8 @@ namespace Demo
         if (show_package_) drawPackagePanel();
         if (show_game_) drawGamePanel();
         if (show_animation_) drawAnimationPanel();
+        if (show_animation3d_) drawAnimation3DPanel();
+        if (show_particles_) drawParticlePanel();
         if (show_raytracing_) drawRayTracingPanel();
         if (show_codec_) drawCodecPanel();
         if (show_apis_) drawApisPanel();
@@ -142,7 +145,7 @@ namespace Demo
                                     "Package scene (.gpkg)", "Animation lab (2D sprite + 3D compute)",
                                     "Ray tracing (compute)", "Media player (libavcodec)",
                                     "GLB PBR viewer", "FrameGraph + PBR models",
-                                    "WebGPU validation scene", "Empty"};
+                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles"};
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
                 if (i < sizeof(labels) / sizeof(labels[0]) &&
                     ImGui::MenuItem(labels[i], nullptr, scene_ == (SceneKind)i)) pending_scene_ = (SceneKind)i;
@@ -164,6 +167,8 @@ namespace Demo
             ImGui::MenuItem("Asset package browser", nullptr, &show_package_);
             ImGui::MenuItem("Cascade game", nullptr, &show_game_);
             ImGui::MenuItem("Animation lab", nullptr, &show_animation_);
+            ImGui::MenuItem("Animation3D / Skeleton / Ragdoll", nullptr, &show_animation3d_);
+            ImGui::MenuItem("3D Particle editor", nullptr, &show_particles_);
             ImGui::MenuItem("Ray tracing lab", nullptr, &show_raytracing_);
             ImGui::MenuItem("Encoder / Decoder lab", nullptr, &show_codec_);
             ImGui::MenuItem("Engine APIs (4)", nullptr, &show_apis_);
@@ -218,7 +223,7 @@ namespace Demo
                                 "Cascade mini-game (package)", "Gaussian splat viewer", "Package scene (.gpkg)",
                                 "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)",
                                 "Media player (libavcodec)", "Result GLB PBR (result.glb)",
-                                "FrameGraph + PBR models", "WebGPU validation", "Empty"};
+                                "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles"};
         int sc = (int)scene_;
         if (ImGui::Combo("scene", &sc, scenes, (int)SceneKind::Count)) pending_scene_ = (SceneKind)sc;
         if (ImGui::Button("Screenshot"))
@@ -1346,7 +1351,7 @@ namespace Demo
         };
         show_engine_ = show_render_ = show_inspector_ = show_material_ = show_cb_ = show_text_ = show_console_ = show_log_ =
             show_help_ = show_physics_ = show_gaussian_ = show_package_ = show_game_ = true;
-        show_animation_ = show_raytracing_ = show_codec_ = show_apis_ = show_media_ = true;
+        show_animation_ = show_animation3d_ = show_particles_ = show_raytracing_ = show_codec_ = show_apis_ = show_media_ = true;
         show_framegraph_ = show_profiler_ = true;
         for (uint32_t k = 0; k < (uint32_t)SceneKind::Count; ++k)
         {
@@ -1387,6 +1392,53 @@ namespace Demo
             engine.physics().stepOnce(engine.world());
             frames(1);
             engine.physics().setPaused(false);
+            if (scene_ == SceneKind::Animation3D)
+            {
+                animationAction("walk"); frames(2);
+                animationAction("run"); frames(2);
+                animationAction("wave"); frames(2);
+                animationAction("death"); frames(2);
+                animationAction("ragdoll_on"); frames(4);
+                animationAction("impulse"); frames(4);
+                animationAction("recover"); frames(3);
+                animationAction("idle"); frames(2);
+                auto *player = engine.world().getComponent<ECS::AnimationPlayerComponent>(anim3d_character_);
+                if (player && player->library)
+                {
+                    auto clip = player->library->findMutable("Idle");
+                    if (clip)
+                    {
+                        Animation::AnimationTrack track;
+                        track.node_index = -1; track.channel = Animation::Channel::Value; track.property = "Transform.selftest";
+                        track.addKey({0.0f, 1.0f});
+                        clip->tracks.push_back(track);
+                        const int track_index = (int)clip->tracks.size() - 1;
+                        if (!editAnimationKeyTime(track_index, 0, 0.5f) ||
+                            clip->tracks[(size_t)track_index].keys.size() != 1 ||
+                            std::fabs(clip->tracks[(size_t)track_index].keys[0].time - 0.5f) > 1e-5f)
+                            GEN_LOG_ERROR("[selftest] key move did not preserve exactly one edited key");
+                        const std::string path = "/tmp/genesis_selftest_animation.anim.json";
+                        std::string error;
+                        if (!Animation::saveClip(path, *clip, &error)) GEN_LOG_ERROR("[selftest] animation save failed: %s", error.c_str());
+                        std::shared_ptr<Animation::AnimationClip> loaded;
+                        if (!Animation::loadClip(path, loaded, &error)) GEN_LOG_ERROR("[selftest] animation load failed: %s", error.c_str());
+                        clip->tracks.pop_back();
+                    }
+                }
+            }
+            if (scene_ == SceneKind::Particles)
+            {
+                particleAction("restart_all"); frames(3);
+                particle_selected_ = 1; particleAction("burst"); frames(3);
+                for (ECS::Entity emitter : {particle_fountain_, particle_burst_, particle_local_, particle_world_})
+                    if (auto *config = engine.world().getComponent<ECS::ParticleEmitterComponent>(emitter))
+                    {
+                        config->collision_enabled = !config->collision_enabled;
+                        config->local_coords = !config->local_coords;
+                    }
+                frames(3);
+                particleAction("restart_all"); frames(2);
+            }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");
             material_index_ = m->index;

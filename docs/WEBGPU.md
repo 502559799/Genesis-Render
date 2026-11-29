@@ -489,12 +489,11 @@ build also completes successfully.
   whitelist; extend `scripts/web_stage_assets.sh` for those.
 * **macOS / Windows Chrome, Edge:** the same `emdawnwebgpu` build runs
   unchanged (Chrome uses the real GPU backend: Metal / D3D12 / Vulkan).
-  Safari WebGPU support/version varies.  For **native Dawn on macOS**,
-  section 7 builds the same C++ backend against Dawn's Metal backend and the
-  surface needs a `WGPUSurfaceSourceMetalLayer` from the `NSWindow`
-  `contentView.layer` (the X11 path is implemented; the Metal layer chain is
-  the documented follow-up, while browser/Mac-Chrome already presents via
-  `#canvas`).
+  Safari WebGPU support/version varies.  On **native macOS (`wgpu-native` v29)**,
+  `webgpu_device.cpp` creates a `CAMetalLayer` view via `SDL_Metal_CreateView`
+  and binds it through `WGPUSurfaceSourceMetalLayer` with automatic resize
+  reconfiguration and sRGB view-format compatibility, verified on Apple M4 Max
+  with 0 validation errors and pixel-exact parity with Metal and Vulkan.
 
 ---
 

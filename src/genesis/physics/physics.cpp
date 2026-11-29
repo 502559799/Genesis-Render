@@ -65,6 +65,7 @@ namespace Genesis
             world_ = world;
             bodies_.clear();
             joints_.clear();
+            ball_joints_.clear();
             contacts_.clear();
             GEN_LOG_INFO("[Physics] initialised (gravity %.2f, %.2f, %.2f; %u solver iterations)",
                          settings_.gravity.x, settings_.gravity.y, settings_.gravity.z, settings_.solver_iterations);
@@ -75,6 +76,7 @@ namespace Genesis
         {
             bodies_.clear();
             joints_.clear();
+            ball_joints_.clear();
             contacts_.clear();
         }
 
@@ -124,6 +126,8 @@ namespace Genesis
                     body.shape = col->shape;
                     body.has_collider = true;
                     body.is_trigger = col->is_trigger;
+                    body.collision_group = col->collision_group;
+                    body.collision_mask = col->collision_mask;
                     const float sx = std::fabs(t->scale.x), sy = std::fabs(t->scale.y), sz = std::fabs(t->scale.z);
                     body.half_extents = Math::Vec3(col->half_extents.x * sx, col->half_extents.y * sy,
                                                    col->half_extents.z * sz);
@@ -181,7 +185,33 @@ namespace Genesis
             // Preserve the accumulated hinge angles from the previous frame.
             std::vector<std::pair<ECS::Entity, float>> angles;
             for (const Hinge &j : joints_) angles.push_back({j.a, j.current_angle});
+            const std::vector<BallJoint> previous_balls = ball_joints_;
             joints_.clear();
+            ball_joints_.clear();
+            world.each<ECS::BallJointComponent>([&](ECS::Entity entity, ECS::BallJointComponent &jc)
+            {
+                if (findBody(entity) < 0) return;
+                ECS::Entity other = world.entityFromId(jc.other);
+                if (findBody(other) < 0) return;
+                BallJoint joint;
+                joint.a = entity;
+                joint.b = other;
+                joint.local_a = jc.local_anchor_a;
+                joint.local_b = jc.local_anchor_b;
+                ECS::TransformComponent *ta = world.getComponent<ECS::TransformComponent>(entity);
+                ECS::TransformComponent *tb = world.getComponent<ECS::TransformComponent>(other);
+                if (ta && tb) joint.rest_relative = ta->rotation.inverse() * tb->rotation;
+                for (const BallJoint &previous : previous_balls)
+                    if (previous.a == entity && previous.b == other)
+                    {
+                        joint.rest_relative = previous.rest_relative;
+                        break;
+                    }
+                joint.swing_limit = Math::toRadians(Math::clampf(jc.swing_limit_degrees, 0.0f, 179.0f));
+                joint.twist_limit = Math::toRadians(Math::clampf(jc.twist_limit_degrees, 0.0f, 179.0f));
+                joint.enable_limits = jc.enable_limits;
+                ball_joints_.push_back(joint);
+            });
             world.each<ECS::HingeJointComponent>([&](ECS::Entity entity, ECS::HingeJointComponent &jc)
             {
                 if (findBody(entity) < 0) return;
@@ -731,6 +761,9 @@ namespace Genesis
                 for (size_t j = i + 1; j < bodies_.size(); ++j)
                 {
                     Manifold m;
+                    if ((bodies_[i].collision_group & bodies_[j].collision_mask) == 0 ||
+                        (bodies_[j].collision_group & bodies_[i].collision_mask) == 0)
+                        continue;
                     if (collidePair((int)i, (int)j, m)) out.push_back(m);
                 }
         }
@@ -899,6 +932,86 @@ namespace Genesis
 
         }
 
+        void PhysicsSystem::solveBallJoints(float dt)
+        {
+            (void)dt;
+            for (uint32_t iteration = 0; iteration < settings_.solver_iterations; ++iteration)
+            {
+                for (BallJoint &joint : ball_joints_)
+                {
+                    const int ia = findBody(joint.a), ib = findBody(joint.b);
+                    if (ia < 0 || ib < 0) continue;
+                    Body &a = bodies_[(size_t)ia];
+                    Body &b = bodies_[(size_t)ib];
+                    if (!a.isDynamic() && !b.isDynamic()) continue;
+
+                    const Math::Vec3 ra = a.rotation.rotate(joint.local_a);
+                    const Math::Vec3 rb = b.rotation.rotate(joint.local_b);
+                    const Math::Vec3 pa = a.position + ra;
+                    const Math::Vec3 pb = b.position + rb;
+                    const Math::Vec3 error = pb - pa;
+                    const float inv_sum = a.inv_mass + b.inv_mass;
+                    if (inv_sum <= 1e-9f) continue;
+
+                    // Positional projection keeps the socket together even when
+                    // a large ragdoll impulse temporarily overpowers impulses.
+                    const Math::Vec3 correction = error * (0.32f / inv_sum);
+                    a.position += correction * a.inv_mass;
+                    b.position -= correction * b.inv_mass;
+
+                    const Math::Vec3 va = a.linear_velocity + cross(a.angular_velocity, ra);
+                    const Math::Vec3 vb = b.linear_velocity + cross(b.angular_velocity, rb);
+                    const Math::Vec3 relative = vb - va;
+                    for (int axis_index = 0; axis_index < 3; ++axis_index)
+                    {
+                        const Math::Vec3 axis = axis_index == 0 ? Math::Vec3(1, 0, 0)
+                                               : axis_index == 1 ? Math::Vec3(0, 1, 0)
+                                                                 : Math::Vec3(0, 0, 1);
+                        const Math::Vec3 rxa = cross(ra, axis), rxb = cross(rb, axis);
+                        const float denom = inv_sum + a.inv_inertia * Math::lengthSquared(rxa) +
+                                            b.inv_inertia * Math::lengthSquared(rxb);
+                        if (denom <= 1e-9f) continue;
+                        const Math::Vec3 impulse = axis * (-Math::dot(relative, axis) / denom);
+                        a.linear_velocity -= impulse * a.inv_mass;
+                        a.angular_velocity -= cross(ra, impulse) * a.inv_inertia;
+                        b.linear_velocity += impulse * b.inv_mass;
+                        b.angular_velocity += cross(rb, impulse) * b.inv_inertia;
+                    }
+
+                    if (joint.enable_limits)
+                    {
+                        const Math::Quat current = a.rotation.inverse() * b.rotation;
+                        const Math::Quat delta = (current * joint.rest_relative.inverse()).normalized();
+                        const Math::Vec3 bent = delta.rotate(Math::Vec3(0, 1, 0));
+                        const float swing = std::acos(Math::clampf(bent.y, -1.0f, 1.0f));
+                        const float twist = 2.0f * std::atan2(delta.y, delta.w);
+                        Math::Vec3 relative_w = b.angular_velocity - a.angular_velocity;
+                        if (swing > joint.swing_limit)
+                        {
+                            Math::Vec3 axis = Math::cross(Math::Vec3(0, 1, 0), bent);
+                            if (Math::lengthSquared(axis) > 1e-8f)
+                            {
+                                axis = Math::normalize(axis);
+                                const float excess = Math::dot(relative_w, axis);
+                                const Math::Vec3 impulse = axis * (excess * 0.75f + (swing - joint.swing_limit) * 0.08f);
+                                a.angular_velocity += impulse;
+                                b.angular_velocity -= impulse;
+                            }
+                        }
+                        if (std::fabs(twist) > joint.twist_limit)
+                        {
+                            const Math::Vec3 axis(0, 1, 0);
+                            const float excess = Math::dot(relative_w, axis);
+                            const float sign = twist > 0.0f ? 1.0f : -1.0f;
+                            const Math::Vec3 impulse = axis * (excess * 0.75f + sign * (std::fabs(twist) - joint.twist_limit) * 0.08f);
+                            a.angular_velocity += impulse;
+                            b.angular_velocity -= impulse;
+                        }
+                    }
+                }
+            }
+        }
+
         void PhysicsSystem::step(ECS::World &world, float dt)
         {
             (void)world;
@@ -909,6 +1022,7 @@ namespace Genesis
             collide(manifolds);
             solveContacts(manifolds, dt);
             solveJoints(dt);
+            solveBallJoints(dt);
             correctPositions(manifolds);
 
             // Numerical safety net: never let a solver explosion poison the
@@ -1101,6 +1215,114 @@ namespace Genesis
                     }
                 }
             }
+            return hit;
+        }
+
+        bool PhysicsSystem::sweepSphere(ECS::World &world, const Math::Vec3 &from, const Math::Vec3 &to,
+                                        float radius, SweepHit &out) const
+        {
+            (void)world;
+            const Math::Vec3 delta = to - from;
+            const float distance = Math::length(delta);
+            if (distance <= 1e-7f) return false;
+            const Math::Vec3 direction = delta / distance;
+            const float r = std::max(0.0f, radius);
+            float best = distance;
+            bool hit = false;
+
+            auto accept = [&](const Body &body, float t, const Math::Vec3 &normal)
+            {
+                if (t < 0.0f || t > best) return;
+                best = t;
+                hit = true;
+                out.entity = body.entity;
+                out.point = from + direction * t;
+                out.normal = Math::lengthSquared(normal) > 1e-8f ? Math::normalize(normal) : -direction;
+                out.distance = t;
+            };
+
+            for (const Body &body : bodies_)
+            {
+                if (body.is_trigger || !body.has_collider) continue;
+                if (body.shape == ECS::ColliderShape::Plane)
+                {
+                    Math::Vec3 normal = Math::normalize(body.rotation.rotate(Math::Vec3(0, 1, 0)));
+                    const Math::Vec3 origin = body.position + body.rotation.rotate(body.center);
+                    float side = Math::dot(from - origin, normal) >= 0.0f ? 1.0f : -1.0f;
+                    normal *= side;
+                    const float d0 = Math::dot(from - origin, normal);
+                    const float denominator = Math::dot(direction, normal);
+                    if (denominator >= -1e-7f || d0 < r - 1e-5f) continue;
+                    accept(body, (r - d0) / denominator, normal);
+                    continue;
+                }
+
+                if (body.shape == ECS::ColliderShape::Sphere)
+                {
+                    const Math::Vec3 center = body.position + body.rotation.rotate(body.center);
+                    const Math::Vec3 m = from - center;
+                    const float combined = body.radius + r;
+                    const float b = Math::dot(m, direction);
+                    const float c = Math::dot(m, m) - combined * combined;
+                    const float discriminant = b * b - c;
+                    if (discriminant < 0.0f) continue;
+                    const float t = -b - std::sqrt(discriminant);
+                    accept(body, t, from + direction * t - center);
+                    continue;
+                }
+
+                // Boxes use an exact expanded-OBB slab test.  Capsules use a
+                // conservative expanded AABB, which never lets a fast particle
+                // tunnel through the capsule's bounds.
+                Math::Vec3 local_from, local_direction, extents;
+                Math::Quat rotation = body.rotation;
+                if (body.shape == ECS::ColliderShape::Box)
+                {
+                    local_from = rotation.inverse().rotate(from - (body.position + rotation.rotate(body.center)));
+                    local_direction = rotation.inverse().rotate(direction);
+                    extents = body.half_extents + Math::Vec3(r);
+                }
+                else if (body.shape == ECS::ColliderShape::Capsule)
+                {
+                    Math::Vec3 a, b;
+                    capsuleSegment(body, a, b);
+                    const Math::Vec3 center = (a + b) * 0.5f;
+                    local_from = rotation.inverse().rotate(from - center);
+                    local_direction = rotation.inverse().rotate(direction);
+                    const Math::Vec3 half = Math::abs(rotation.inverse().rotate(b - a)) * 0.5f;
+                    extents = half + Math::Vec3(body.radius + r);
+                }
+                else continue;
+
+                float near_t = 0.0f, far_t = best;
+                int near_axis = -1;
+                float near_sign = 1.0f;
+                bool intersects = true;
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    const float o = local_from[axis], d = local_direction[axis];
+                    if (std::fabs(d) < 1e-8f)
+                    {
+                        if (o < -extents[axis] || o > extents[axis]) { intersects = false; break; }
+                        continue;
+                    }
+                    float t0 = (-extents[axis] - o) / d;
+                    float t1 = (extents[axis] - o) / d;
+                    float sign = -1.0f;
+                    if (t0 > t1) { std::swap(t0, t1); sign = 1.0f; }
+                    if (t0 > near_t) { near_t = t0; near_axis = axis; near_sign = sign; }
+                    far_t = std::min(far_t, t1);
+                    if (near_t > far_t) { intersects = false; break; }
+                }
+                if (intersects && near_t <= best)
+                {
+                    Math::Vec3 normal(0.0f);
+                    if (near_axis >= 0) normal[near_axis] = near_sign;
+                    else normal = -local_direction;
+                    accept(body, near_t, rotation.rotate(normal));
+                }
+            }
+            if (hit) out.point -= out.normal * r;
             return hit;
         }
 

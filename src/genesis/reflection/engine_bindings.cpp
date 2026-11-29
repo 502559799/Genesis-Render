@@ -2,6 +2,8 @@
  * Genesis Render - reflection of the engine types.
  */
 #include "reflection/engine_bindings.hpp"
+#include "animation/ragdoll.hpp"
+#include "animation/skeleton.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "physics/physics.hpp"
@@ -596,7 +598,9 @@ namespace Genesis
                     .property("height", &Col::height).range(0.001f, 100.0f)
                     .property("center", &Col::center)
                     .property("is_trigger", &Col::is_trigger)
-                    .property("debug_draw", &Col::debug_draw);
+                    .property("debug_draw", &Col::debug_draw)
+                    .property("collision_group", &Col::collision_group)
+                    .property("collision_mask", &Col::collision_mask);
                 bindComponent<Col>();
 
                 using HJ = ECS::HingeJointComponent;
@@ -614,6 +618,83 @@ namespace Genesis
                     .property("motor_force", &HJ::motor_force)
                     .readonly("current_angle", [](HJ &j) { return j.current_angle; });
                 bindComponent<HJ>();
+
+                using BJ = ECS::BallJointComponent;
+                registerClass<BJ>("BallJoint", "Body-local ball socket with cone/twist limits")
+                    .property("other", [](BJ &j) { return (int64_t)j.other; }, [](BJ &j, int64_t v) { j.other = (ECS::EntityId)v; })
+                    .property("local_anchor_a", &BJ::local_anchor_a)
+                    .property("local_anchor_b", &BJ::local_anchor_b)
+                    .property("swing_limit", &BJ::swing_limit_degrees).range(0.0f, 179.0f)
+                    .property("twist_limit", &BJ::twist_limit_degrees).range(0.0f, 179.0f)
+                    .property("enable_limits", &BJ::enable_limits);
+                bindComponent<BJ>();
+
+                using AP = ECS::AnimationPlayerComponent;
+                registerClass<AP>("AnimationPlayer", "Keyframe clip playback, crossfades, events and root motion")
+                    .property("enabled", &AP::enabled)
+                    .property("initial_clip", &AP::initial_clip)
+                    .property("apply_root_motion", &AP::apply_root_motion)
+                    .property("current_clip", [](AP &p) { return p.player.currentClip(); }, [](AP &p, const std::string &name) { p.player.play(name); })
+                    .property("time", [](AP &p) { return p.player.currentTime(); }, [](AP &p, float time) { p.player.seek(time); })
+                    .property("speed", [](AP &p) { return p.player.speed(); }, [](AP &p, float speed) { p.player.setSpeed(speed); })
+                    .readonly("playing", [](AP &p) { return p.player.isPlaying(); })
+                    .method("pause", [](AP &p) { p.player.pause(true); })
+                    .method("resume", [](AP &p) { p.player.resume(); })
+                    .method("stop", [](AP &p) { p.player.stop(); })
+                    .method("crossFade", [](AP &p, const std::string &name, float seconds) { return p.player.crossFade(name, seconds); });
+                bindComponent<AP>();
+
+                using AT = ECS::AnimationTreeComponent;
+                registerClass<AT>("AnimationTree", "Clip/Blend2/Add2/state-machine animation graph")
+                    .property("enabled", &AT::enabled)
+                    .property("active", [](AT &t) { return t.tree.active; }, [](AT &t, bool active) { t.tree.active = active; });
+                bindComponent<AT>();
+
+                using SK = ECS::SkeletonComponent;
+                registerClass<SK>("Skeleton", "Runtime node poses and per-instance CPU-skinned meshes")
+                    .property("show_bones", &SK::show_bones)
+                    .property("show_bounds", &SK::show_bounds)
+                    .readonly("joint_count", [](SK &s) { return (int64_t)s.local_poses.size(); })
+                    .readonly("pose_revision", [](SK &s) { return s.pose_revision; });
+                bindComponent<SK>();
+
+                using RD = ECS::RagdollComponent;
+                registerClass<RD>("Ragdoll", "Physical bone bodies and animation recovery")
+                    .property("active", &RD::active)
+                    .property("root_node", &RD::root_node)
+                    .property("swing_limit", &RD::swing_limit_degrees).range(0.0f, 179.0f)
+                    .property("twist_limit", &RD::twist_limit_degrees).range(0.0f, 179.0f)
+                    .property("recovery_duration", &RD::recovery_duration).range(0.0f, 5.0f)
+                    .readonly("initialized", [](RD &r) { return r.initialized; });
+                bindComponent<RD>();
+
+                using PE = ECS::ParticleEmitterComponent;
+                registerClass<PE>("Particles", "Deterministic 3D CPU particle emitter")
+                    .property("enabled", &PE::enabled)
+                    .property("emitting", &PE::emitting)
+                    .property("capacity", &PE::capacity)
+                    .property("emission_rate", &PE::emission_rate).range(0.0f, 5000.0f)
+                    .property("lifetime_min", &PE::lifetime_min).range(0.001f, 60.0f)
+                    .property("lifetime_max", &PE::lifetime_max).range(0.001f, 60.0f)
+                    .property("speed_min", &PE::speed_min).range(0.0f, 100.0f)
+                    .property("speed_max", &PE::speed_max).range(0.0f, 100.0f)
+                    .property("direction", &PE::direction)
+                    .property("gravity", &PE::gravity)
+                    .property("damping", &PE::damping).range(0.0f, 20.0f)
+                    .property("turbulence", &PE::turbulence).range(0.0f, 20.0f)
+                    .property("turbulence_frequency", &PE::turbulence_frequency).range(0.01f, 20.0f)
+                    .property("local_coords", &PE::local_coords)
+                    .property("one_shot", &PE::one_shot)
+                    .property("seed", &PE::seed)
+                    .property("base_size", &PE::base_size).range(0.0f, 20.0f)
+                    .property("texture", &PE::texture)
+                    .property("collision_enabled", &PE::collision_enabled)
+                    .property("bounce", &PE::bounce).range(0.0f, 1.0f)
+                    .property("friction", &PE::friction).range(0.0f, 1.0f)
+                    .readonly("alive", [](PE &p) { return (int64_t)p.alive_count; })
+                    .readonly("emitted", [](PE &p) { return p.emitted; })
+                    .readonly("collisions", [](PE &p) { return p.collisions; });
+                bindComponent<PE>();
             }
 
             void registerRendering()

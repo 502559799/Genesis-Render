@@ -48,7 +48,11 @@ namespace Genesis
     namespace Animation
     {
         class AnimationSystem;
+        class SkeletonSystem;
+        class RagdollActivationSystem;
+        class RagdollPoseSystem;
     }
+    namespace Particles { class ParticleSystem; }
     using AssetPackagePtr = std::shared_ptr<AssetPackage>;
 
     struct EngineConfig
@@ -108,6 +112,8 @@ namespace Genesis
         bool hasAnimation() const { return animation_ != nullptr; }
         Physics::PhysicsSystem &physics() { return *physics_; }
         bool hasPhysics() const { return physics_ != nullptr; }
+        Particles::ParticleSystem &particles() { return *particles_; }
+        bool hasParticles() const { return particles_ != nullptr; }
         Platform::InputSystem &input() { return input_; }
         Platform::WindowSystem &window() { return window_; }
         RHI::RHIDevice *device() { return device_; }
@@ -143,6 +149,10 @@ namespace Genesis
         // Loads a model, creates an entity for it and wires up the GPU meshes.
         ECS::Entity spawnModel(const std::string &path, const Math::Vec3 &position = Math::Vec3(0.0f),
                                float scale = 1.0f, const std::string &name_override = "");
+        // Shares immutable geometry, skins and clips while creating independent
+        // ECS animation/skinning state and GPU mesh bindings.
+        ECS::Entity spawnModel(const std::shared_ptr<ModelData> &model, const std::string &name,
+                               const Math::Vec3 &position = Math::Vec3(0.0f), float scale = 1.0f);
 
     private:
         EngineConfig config_;
@@ -158,6 +168,10 @@ namespace Genesis
         Script::ScriptSystem *script_ = nullptr;
         Script::JSSystem *js_ = nullptr;
         Animation::AnimationSystem *animation_ = nullptr;
+        Animation::SkeletonSystem *skeleton_system_ = nullptr;
+        Animation::RagdollActivationSystem *ragdoll_activation_system_ = nullptr;
+        Animation::RagdollPoseSystem *ragdoll_pose_system_ = nullptr;
+        Particles::ParticleSystem *particles_ = nullptr;
         Physics::PhysicsSystem *physics_ = nullptr;
         ECS::TransformSystem *transform_system_ = nullptr;
         std::unique_ptr<API::RenderingAPI> rendering_;
@@ -179,6 +193,7 @@ namespace Genesis
         float stepDelta(double real_seconds);
         double fps_accumulator_ = 0.0;
         uint32_t fps_frames_ = 0;
+        uint32_t frame_acquire_failures_ = 0;
     };
 
 } // namespace Genesis

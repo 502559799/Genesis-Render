@@ -497,7 +497,7 @@ namespace Genesis
 
         RHICommandBuffer *WebGPUDevice::currentCommandBuffer()
         {
-            return frame_command_buffer_;
+            return (frame_command_buffer_ && frame_command_buffer_->encoder) ? frame_command_buffer_ : nullptr;
         }
 
         void WebGPUDevice::endFrame()

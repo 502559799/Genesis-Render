@@ -46,6 +46,7 @@ fi
 
 # Models actually referenced by the web showcase scenes.
 copy models/webgpu_validation.glb
+copy models/genesis_humanoid.glb
 copy models/Duck.glb 2>/dev/null || true
 # Loaded eagerly by the material-editor preview (DemoApp::initialize).
 copy models/DamagedHelmet.glb 2>/dev/null || true

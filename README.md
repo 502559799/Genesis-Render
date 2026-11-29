@@ -1,10 +1,11 @@
 # Genesis Render
 
-跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal 三后端**严格对齐（GL/VK 软件渲染
-自动化逐像素一致），并提供实验性 **WebGPU（wgpu-native）第四后端**；
+> 最新 v2（v7 融合版）交付快速入口见 [`DELIVERY.md`](DELIVERY.md)，macOS Apple M4 Max 四后端实机验证报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
+
+跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal / WebGPU（wgpu-native & Dawn/Emscripten）四大后端**严格对齐（全套 268 项单测与跨后端两两逐像素比对 `mean diff 0.000/255 -> MATCH`）；
 ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、动态阴影 / SSAO / Bloom、FrameGraph 动态管线、
-Tracy v0.14 性能分析、HDR 色调映射与后处理、ImGui UI，
-以及本版本新增的：
+Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
+以及各阶段核心能力：
 
 - **完整 RTTI 脚本系统**：Lua 通过通用反射绑定访问 **25 个**引擎类型（实体、全部组件、材质、渲染纹理、网格、CommandBuffer、渲染器、设置、输入、物理系统、动画组件），**可以完全用脚本搭建真实场景与渲染管线**；
 - **引擎级 CommandBuffer**：录制（组织逻辑）与执行（渲染）分离；任意网格 × 任意材质 × 任意矩阵、渲染到纹理、带 12 种效果的 blit、2D/3D 图元与文字；可注入内置管线的 6 个时机，或以 **Custom 管线模式**由用户命令缓冲构建整帧；
@@ -67,6 +68,19 @@ Tracy v0.14 性能分析、HDR 色调映射与后处理、ImGui UI，
     - 配套 `assets/scenes/webgpu_showcase.scene.json` 与
       `assets/models/webgpu_validation.glb` 验证资产。绑定映射、构建 flags、CDP 验收与
       已知限制（无头合成层水平镜像、原生窗口 present 循环等）见 [`docs/WEBGPU.md`](docs/WEBGPU.md) §6/§7。
+
+- **v7（v2 融合终极版）新增能力：关键帧动画 / 骨架与 Ragdoll / 3D 粒子 / 四后端全量加固**
+  - **AnimationClip / AnimationPlayer**：多类型关键帧与 Position/Rotation/Scale/Value/Method 轨道、
+    nearest/linear/cubic（含 `computeAutoTangents()` Catmull-Rom 自动平滑切线）、repeat/ping-pong/反向播放、事件、队列、crossfade 和跨循环边界精确根运动提取；clip/tree JSON 持久化。
+  - **AnimationTree / 状态机**：`ClipNode`、`Blend2Node`、`Add2Node`、**`BlendSpace1DNode`（一维参数化混合空间）**、`StateMachineNode` 节点；支持 immediate/sync/at-end 过渡、优先级、reset、布尔条件/触发器、**浮点参数比较表达式（如 `speed >= 0.5`）**、**Any-State 通配符（`*`）** 与 Dijkstra 最短路 `travel()`。
+  - **glTF 骨骼动画与 Ragdoll**：skins、inverse binds、clips、共享不可变 `ModelData` 的多实体独立 CPU 蒙皮（可见网格每帧单次瞬态上传，主场景与动态阴影共享同一流）、整体/子树物理布娃娃、刚体局部球窝约束（`BallJoint`）、冲量响应与平滑动画恢复；内置原创 16 关节人形 GLB 与 5 个动画片段。
+  - **3D CPU 粒子系统**：固定 seed / 固定步长确定性池（高帧率子步精确保持 `local_coords` 位移）、point/sphere/surface/box/cone/ring 发射形状、burst/one-shot/prewarm、gradient/size curve、重力/阻尼/**三维旋度湍流场（Turbulence）**、**6 套内置特效预设（`Fountain`/`Fire`/`Smoke`/`Sparks`/`Snow`/`Magic`）**、`sweepSphere` 连续扫掠碰撞、bounce/friction；真实 3D 透明网格与粒子统一深度排序与合批绘制。
+  - **专用编辑器与演示**：关键帧时间轴（DopeSheet 可视化）、当前骨骼姿态一键录制关键帧、状态机/`BlendSpace1D`/骨骼/Ragdoll 编辑器面板，以及含 6 大预设按钮与湍流控制的 3D 粒子编辑器；新场景 `--scene animation3d`（别名 `anim_showcase`）与 `--scene particles`（别名 `particle_showcase`），保留旧 `--scene animation`。
+  - **多后端稳定性与窗口缩放根治**：
+    - **Metal 启动黑屏与报错根治**：修正 SDL2 `SDL_WINDOW_METAL` 标志与 Retina HiDPI Drawable 同步、`D32_SFLOAT_S8_UINT` 深度采样 `Nearest` 过滤绑定、RenderPass 附件兼容性判定、帧信号量全路径平衡与原子化着色器生成；
+    - **Vulkan 窗口 Resize 与同步修复**：支持动态缩放、最小化（`0x0`）安全挂起与恢复、按 Swapchain Image 索引分配 `render_finished` 信号量、`D32S8` 纯深度采样视图、Shadow Pass 仅位置顶点布局（0 条 `VK_LAYER_KHRONOS_validation` 警告/错误）以及帧外 `currentCommandBuffer()` 保护；
+    - **FrameGraph / RenderTexture / WebGPU 缩放与呈现修复**：缩放销毁旧纹理时同步清理描述符集与 Framebuffer 缓存防止悬空指针，支持 macOS 原生 `CAMetalLayer` WebGPU 窗口呈现与缩放重配，消除 WGSL 双重 Y 翻转。
+  - 详见 [`docs/ANIMATION.md`](docs/ANIMATION.md)、[`docs/PARTICLES.md`](docs/PARTICLES.md)、[`docs/METAL_VALIDATION.md`](docs/METAL_VALIDATION.md)。
 
 ## 效果展示
 
@@ -149,6 +163,8 @@ scripts/fetch_webgpu.sh        # 下载到 ../deps/wgpu-native（Linux/macOS x64
 ./build/bin/genesis_demo --backend webgpu --scene webgpu
 
 ./build.sh --shaders           # 重新生成全部 shader 的 GLSL/SPIR-V/MSL 产物（需 glslangValidator + spirv-cross）
+scripts/verify_all.sh           # Linux：CPU/GL/Vulkan/WebGPU 全套件、selftest 与截图
+scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原生呈现验收说明
 ```
 
 > 重新生成着色器工具：`sudo apt-get install -y glslang-tools spirv-cross`（或 `scripts/fetch_shader_tools.sh`）。
@@ -164,17 +180,20 @@ scripts/fetch_webgpu.sh        # 下载到 ../deps/wgpu-native（Linux/macOS x64
 ./build/bin/genesis_demo --backend gl --scene commandbuffer    # Lua CommandBuffer / 自定义管线示例
 ./build/bin/genesis_demo --lab custom                          # 打开 CommandBuffer 实验室并启用自定义管线
 ./build/bin/genesis_demo --script my_scene.lua                 # 挂载任意 Lua 脚本（start/tick）
+./build/bin/genesis_demo --scene animation3d --lab animation3d  # 关键帧/骨架/状态机/ragdoll
+./build/bin/genesis_demo --scene particles --lab particles      # 独立 3D 粒子验证场景
 ```
 
 | 参数 | 说明 |
 |---|---|
 | `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；metal 仅 macOS；webgpu 为 wgpu-native 实验后端，需 `./build.sh --webgpu`） |
-| `--scene result\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|raytracing\|media\|empty` | 初始场景（默认 result；`framegraph` 为动态管线+四材质模型，`webgpu` 为后端一致性验证场景；菜单 Scene 可切换） |
+| `--scene result\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`animation3d` 为关键帧/骨架/状态机/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
 | `--model FILE.glb\|FILE.gltf` | result 场景的初始模型；支持含空格的路径 |
-| `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|raytracing\|media\|codec\|apis\|framegraph\|profiler` | 启动时打开的功能面板 |
+| `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|animation3d\|particles\|raytracing\|media\|codec\|apis\|framegraph\|profiler` | 启动时打开的功能面板 |
 | `--package FILE.gpkg` | 指定 `--scene package` / `game` 使用的资源包 |
 | `--script FILE.lua\|FILE.js` | 额外挂载一个脚本实体（按扩展名选择 Lua / JS） |
 | `--screenshot out.png` / `--frames N` | 渲染若干帧后截图退出（含 UI） |
+| `--fixed-dt SECONDS` | 用固定时间步推进动画、物理与粒子，便于确定性截图/回归 |
 | `--showcase DIR` | headless 生成一组能力证明图 |
 | `--validation` | 打开后端校验 |
 | `--selftest` | 自动遍历全部场景、面板与交互路径后退出（有错误则非零退出码） |
@@ -182,7 +201,7 @@ scripts/fetch_webgpu.sh        # 下载到 ../deps/wgpu-native（Linux/macOS x64
 | `--record DIR [--record-fps F]` | 以固定时间步把每帧保存为 `DIR/frame_NNNN.png`（配合 `--tour` 录制演示） |
 | `--width/--height`、`--headless`、`--no-ui`、`--no-script`、`--asset-dir` | 常规选项 |
 
-界面入口（菜单 Windows）：**Engine**（后端/设备/统计/截图）、**Render settings**（反射生成）、**Hierarchy / Inspector**（反射编辑任意组件）、**Material editor**（材质库、实时预览、参数、纹理槽、指定给实体）、**CommandBuffer lab**（渲染到纹理的安防摄像头、后处理、自定义管线效果链/画中画/分屏）、**SDF text lab**（2D/3D 文字）、**Physics lab**（暂停/单步/重力/求解迭代、碰撞体调试、生成刚体、接触列表）、**Gaussian splat lab**（PLY 加载、尺寸/透明度/排序/裁剪 + 统计）、**Asset package browser**（运行时加载 `.gpkg`、查看 manifest/文件、载入场景）、**Cascade game**（小游戏入口/重开）、**Animation lab**（2D 序列帧 + 3D compute 顶点动画）、**Ray tracing lab**（GPU compute 光线追踪）、**Media player**（libavcodec 进程内视频 + SDL 音频播放）、**Encoder / Decoder lab**（硬件能力探测 + Raw/PNG/H.264 编解码）、**Engine APIs (4)**（四大 API 能力总览）、**Lua / JS console**（双语言示例片段）、Log、Controls。
+界面入口（菜单 Windows）：**Engine**（后端/设备/统计/截图）、**Render settings**（反射生成）、**Hierarchy / Inspector**（反射编辑任意组件）、**Material editor**（材质库、实时预览、参数、纹理槽、指定给实体）、**CommandBuffer lab**（渲染到纹理的安防摄像头、后处理、自定义管线效果链/画中画/分屏）、**SDF text lab**（2D/3D 文字）、**Physics lab**（暂停/单步/重力/求解迭代、碰撞体调试、生成刚体、接触列表）、**Gaussian splat lab**（PLY 加载、尺寸/透明度/排序/裁剪 + 统计）、**Asset package browser**（运行时加载 `.gpkg`、查看 manifest/文件、载入场景）、**Cascade game**（小游戏入口/重开）、**Animation lab**（2D 序列帧 + 3D compute 顶点动画）、**Animation3D / Skeleton / Ragdoll editor**（关键帧、轨道、状态机、骨骼与布娃娃）、**3D Particle editor**（发射器、曲线、碰撞与统计）、**Ray tracing lab**（GPU compute 光线追踪）、**Media player**（libavcodec 进程内视频 + SDL 音频播放）、**Encoder / Decoder lab**（硬件能力探测 + Raw/PNG/H.264 编解码）、**Engine APIs (4)**（四大 API 能力总览）、**Lua / JS console**（双语言示例片段）、Log、Controls。
 快捷键：拖拽左键环绕、滚轮缩放、F1 UI、F2 着色模型、F3 线框、F4 IBL、F5 自定义管线、F6 下一个后处理、ESC 退出。
 
 **GLB PBR 查看器**：保留四个材质参考球，场景中一次展示一个目标模型。
@@ -261,6 +280,7 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`架构设计文档.md`](架构设计文档.md) | **完整架构**：分层、类关系图、帧时序、三后端约定、材质/CommandBuffer/RTTI/文字/UI 设计、demo 入口、问题根因与修复 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 英文概要 |
 | [`docs/BUILD.md`](docs/BUILD.md) | 构建、依赖、着色器生成、校验环境 |
+| [`docs/METAL_VALIDATION.md`](docs/METAL_VALIDATION.md) | Metal 源码修复说明与 macOS 原生呈现/交互验收入口 |
 | [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) | 本机编译运行与测试报告 |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | 每项能力的验证方法与效果图 |
 | [`docs/PBR.md`](docs/PBR.md) | PBR / IBL 数学（Cook-Torrance、材质模型、阴影/SSAO/Bloom 扩展） |
@@ -272,7 +292,8 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/PHYSICS.md`](docs/PHYSICS.md) | 刚体/碰撞体/接触求解/铰链/触发器、Physics lab、测试 |
 | [`docs/GAUSSIAN_SPLATTING.md`](docs/GAUSSIAN_SPLATTING.md) | 3DGS 实现、限制与后续扩展路线 |
 | [`docs/BACKEND_COMPATIBILITY.md`](docs/BACKEND_COMPATIBILITY.md) | 新增能力的三后端兼容矩阵与验证方法 |
-| [`docs/ANIMATION.md`](docs/ANIMATION.md) | 2D 序列帧 + 3D compute 顶点动画、组件、三端实现与测试 |
+| [`docs/ANIMATION.md`](docs/ANIMATION.md) | 关键帧/轨道、Player/Tree/状态机、glTF 蒙皮、根运动、ragdoll、编辑器与测试 |
+| [`docs/PARTICLES.md`](docs/PARTICLES.md) | 3D 粒子模拟、local/world 坐标、碰撞、透明排序批处理、编辑器与测试 |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |
 | [`docs/RAY_TRACING.md`](docs/RAY_TRACING.md) | 跨后端 GPU 光线追踪实现与扩展点 |
 | [`docs/ENCODER_DECODER.md`](docs/ENCODER_DECODER.md) | 硬件编解码能力探测、软件回退与 API |
@@ -295,7 +316,7 @@ assets/{models,textures,fonts,scripts}
 assets/packages/                    cascade.gpkg / fx_showcase.gpkg + *_src 可编辑源
 assets/splats/                      genesis_gaussians.ply
 assets/media/                       sample.mp4（H.264 + AAC，离线生成）
-src/genesis/rhi/{opengl,vulkan,metal}
+src/genesis/rhi/{opengl,vulkan,metal,webgpu}
 src/genesis/renderer                渲染系统、CommandBuffer、材质、RT、帧资源、管线缓存、Gaussian splat、shaders/
 src/genesis/physics                 刚体、碰撞体、铰链、求解器
 src/genesis/scene                   JSON scene 加载
@@ -305,7 +326,8 @@ src/genesis/script                  Lua VM、V8 JavaScript、沙箱、通用反�
 src/genesis/text                    SDF 字体
 src/genesis/ui                      ImGui RHI 渲染器 + 反射 Inspector
 src/genesis/api                      Rendering / Compute / RayTracing / EncoderDecoder API
-src/genesis/animation                2D 序列帧 + 3D compute 顶点动画系统
+src/genesis/animation                关键帧/Player/Tree/状态机、骨架蒙皮、ragdoll + 旧 sprite/compute
+src/genesis/particles                固定步长 3D CPU 粒子模拟、配置序列化
 src/genesis/{ecs,engine,platform_layer,foundation_layer}
 demo/                               main.cpp · demo_app.{hpp,cpp} · demo_ui.cpp
 tests/                              CPU + GPU(三后端) + 跨后端比对

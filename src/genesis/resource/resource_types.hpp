@@ -17,6 +17,11 @@
 
 namespace Genesis
 {
+    namespace Animation
+    {
+        struct AnimationClip;
+    }
+
     //======================================================================
     // Vertex layout
     //
@@ -218,8 +223,19 @@ namespace Genesis
     {
         std::string name = "node";
         Math::Mat4 local_transform = Math::Mat4::identity();
+        Math::Transform local_pose;
+        int32_t parent = -1;
+        int32_t skin_index = -1; // glTF skin associated with this mesh node
         std::vector<int32_t> children;
         std::vector<int32_t> meshes; // indices into ModelData::meshes
+    };
+
+    struct SkinData
+    {
+        std::string name = "skin";
+        std::vector<int32_t> joints; // indices into ModelData::nodes
+        std::vector<Math::Mat4> inverse_bind_matrices;
+        int32_t skeleton_root = -1;
     };
 
     //======================================================================
@@ -234,6 +250,8 @@ namespace Genesis
         std::vector<std::shared_ptr<ImageData>> images; // embedded images (may be empty)
         std::vector<NodeData> nodes;
         std::vector<int32_t> root_nodes;
+        std::vector<SkinData> skins;
+        std::vector<std::shared_ptr<Animation::AnimationClip>> animations;
         Math::AABB bounds;
         std::string importer; // "gltf" | "fbx" | "obj" | "procedural"
 
@@ -244,6 +262,8 @@ namespace Genesis
             int32_t mesh_index = -1;
             Math::Mat4 transform = Math::Mat4::identity();
             std::string node_name;
+            int32_t node_index = -1;
+            int32_t skin_index = -1;
         };
         std::vector<PlacedMesh> flattenNodes() const;
 

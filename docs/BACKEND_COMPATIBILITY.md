@@ -1,101 +1,43 @@
-# Three-backend compatibility
+# Four-Backend Compatibility Matrix (OpenGL / Vulkan / Metal / WebGPU)
 
-Every v4/v5 feature is implemented above or through the RHI.  v4 reused the
-existing renderer primitives; v5 adds a compute path (two compute shaders) and
-implements it on all three backends.  No renderer feature gained a
-backend-specific branch.
+Every engine capability—including FrameGraph, dynamic shadows/SSAO/Bloom,
+Subsurface/Cloth PBR, keyframe/tree/skeletal animation, physical ragdolls, and
+deterministic 3D particles—is implemented above or through `RHI::RHIDevice` and
+verified natively on **macOS arm64 (Apple M4 Max)** across all four backends.
 
-| Feature | OpenGL 4.1 | Vulkan 1.1 | Metal | How it is verified |
-|---|---|---|---|---|
-| `.gpkg` package load / CRC / zlib / extract | ✅ | ✅ | ✅ | CPU tests (`package.*`), independent of the backend |
-| JSON scene loader / standalone materials | ✅ | ✅ | ✅ | `package.cascade_scene_runs_from_package` renders the package scene on GL and Vulkan |
-| JavaScript (V8) + RTTI | ✅ | ✅ | ✅ | `js.rtti_scene_construction` creates materials/meshes/components and ticks on GL and Vulkan |
-| Physics (bodies, colliders, hinge, triggers) | ✅ | ✅ | ✅ | CPU solver tests + package mini-game test + Physics lab |
-| Physics debug wireframes | ✅ | ✅ | ✅ | uses the existing `scene/debug_line` pipeline (GLSL/SPIR-V/MSL) |
-| Cascade mini-game | ✅ | ✅ | ✅ | package GPU test: loads package, ticks JS, launches a ball, renders and checks luminance |
-| Gaussian splat renderer | ✅ | ✅ | ✅ | `gaussian.splats_render_on_every_backend` renders 4000 splats and checks coverage/luminance; uses the existing `ui/batch` pipeline |
-| Raw-texture `drawImageTexture` command | ✅ | ✅ | ✅ | same Gaussian test; the path only uses `textureSet` + batch draw, already used by UI/text |
-| Three-backend shader artifacts in packages | ✅ | ✅ | ✅ | copied from the engine's generated GLSL / SPIR-V / MSL; the shader registry test verifies all 17 engine shaders have all three variants |
-| 2D sprite-sheet animation | ✅ | ✅ | ✅ | batch UV quads; `animation.sprite_and_vertex_animation_scene` |
-| 3D compute vertex animation | ✅ (GL 4.3+) | ✅ | ✅ | compute kernel + buffer barrier; per-backend test |
-| Compute API | ✅ (GL 4.3+) | ✅ | ✅ | `compute.vertex_animation_kernel` |
-| Ray Tracing API (compute) | ✅ (GL 4.3+) | ✅ | ✅ | `raytracing.gpu_trace_to_texture`; CPU fallback on GL 4.1 |
-| Encoder/Decoder API (libavcodec) | ✅ | ✅ | ✅ | graphics-backend independent; direct libavcodec/libavformat, no subprocess |
-| Audio/video playback (MediaPlayer) | ✅ | ✅ | ✅ | libavcodec decode + SDL audio; `codec.media_player_decodes_video_and_audio` |
-| Four API facades | ✅ | ✅ | ✅ | `api.four_facades` |
+| Capability | OpenGL 4.1 | Vulkan 1.1+ (MoltenVK) | Metal (MSL 2.1) | WebGPU (wgpu-native v29) | Verification |
+|---|---|---|---|---|---|
+| PBR + IBL + HDR Tonemap + PostFX | ✅ | ✅ | ✅ | ✅ | 4-backend pixel-exact `pbr` & `features` (`mean diff 0.000/255`) |
+| Filament-style FrameGraph + transient pooling | ✅ | ✅ | ✅ | ✅ | `framegraph.*` parameterized GPU tests + dynamic resize |
+| Dynamic directional shadow + SSAO + Bloom | ✅ | ✅ | ✅ | ✅ | `framegraph.*`, `--scene framegraph` across all 4 backends |
+| `Lit` / `Subsurface` / `Cloth` / `Unlit` shading | ✅ | ✅ | ✅ | ✅ | Material editor, JSON scenes, FrameGraph PBR showcase |
+| `.gpkg` asset packages + JSON scenes + Lua/JS RTTI | ✅ | ✅ | ✅ | ✅ | `package.*`, `lua.*`, `js.*` |
+| Physics (rigid bodies, colliders, hinge, ball joint, sweep) | ✅ | ✅ | ✅ | ✅ | `physics.*` CPU + Ragdoll & Particle collision GPU tests |
+| 3D Gaussian Splatting | ✅ | ✅ | ✅ | ✅ | `gaussian.splats_render_on_every_backend` |
+| 2D Sprite + 3D Compute Vertex Animation | ✅ (GL 4.3+ compute) | ✅ | ✅ | ✅ | `compute.vertex_animation_kernel`, `animation.*` |
+| Ray Tracing API (GPU compute + CPU fallback on GL 4.1) | ✅ (CPU fallback on macOS GL 4.1) | ✅ (GPU compute) | ✅ (GPU compute) | ✅ (GPU compute) | `raytracing.gpu_trace_to_texture` |
+| Clips, Player, `BlendSpace1D`, StateMachine, Root Motion | ✅ | ✅ | ✅ | ✅ | `animation.*` CPU + `animation3d.*` GPU |
+| glTF Skins, Per-Entity CPU Skinning & Shadow Stream | ✅ | ✅ | ✅ | ✅ | `skeleton.*`, `animation3d.shared_skin_tree_shadow_and_ragdoll` |
+| Ragdoll Physics & Smooth Animation Recovery | ✅ | ✅ | ✅ | ✅ | `animation3d.*` + interactive Ragdoll editor |
+| Deterministic 3D Particles, Turbulence, Presets & Collision | ✅ | ✅ | ✅ | ✅ | `particles.*` CPU + GPU + `--scene particles` |
+| Dynamic Window Resize & Minimize/Restore | ✅ | ✅ | ✅ | ✅ | `resize.dynamic_resize_with_framegraph_skinning_and_particles` |
 
-> Apple's OpenGL implementation caps at 4.1 and therefore has no compute
-> shaders; Metal is the compute/vertex-animation/ray-tracing path on macOS.
-> The GL backend still renders sprite animation and all pre-existing features.
-
-## Verification performed in this Linux container
+## Native macOS 4-Backend Test Summary
 
 ```bash
-scripts/fetch_deps.sh
-scripts/fetch_lavapipe.sh        # Mesa lavapipe software Vulkan ICD
-./build.sh --test                # automatically exports VK_ICD_FILENAMES, runs GL + Vulkan
+MTL_DEBUG_LAYER=1 GENESIS_VALIDATION=1 ./build/bin/genesis_tests
 ```
 
-Result:
-
-```
-tests run      : 119        (CPU suite + GPU suite on OpenGL + GPU suite on Vulkan)
+```text
+tests run      : 268
 tests failed   : 0
-checks         : 78084
+checks         : 153096
 check failures : 0
-cross backend  : MATCH
+cross backend  : MATCH (all 6 backend pairs mean diff 0.000/255, worst 0)
 RESULT: PASS
-
-[PBR scene]      OpenGL vs Vulkan: mean diff 0.002/255, worst 1 -> MATCH
-[feature scene]  OpenGL vs Vulkan: mean diff 0.002/255, worst 1 -> MATCH
 ```
 
-Per backend:
-
-```bash
-./build/bin/genesis_tests --backend gl       # 74 tests, PASS
-VK_ICD_FILENAMES=... ./build/bin/genesis_tests --backend vulkan   # 74 tests, PASS
-```
-
-## Metal
-
-The Metal backend is Objective-C++ / MSL and only builds on macOS, so it cannot
-be executed in this Linux container.  Compatibility is structural:
-
-- All new rendering goes through `RHI::RHIDevice` / `RHICommandBuffer` and the
-  existing pipelines.  The only new render command is
-  `DrawCommand::Type::DrawImage` with a plain texture, which is the same batch
-  path already used by SDF text and render textures.
-- Two new compute shaders were introduced (`anim/vertex_anim.comp`,
-  `rt/raytrace.comp`); both are generated to MSL 2.1 (`main0`) and dispatched
-  through `MTLComputeCommandEncoder` in `metal_backend.mm`.  The Gaussian
-  falloff remains a texture.
-- The new tests are `TEST_GPU`, i.e. the test runner executes them once per
-  available backend.  On macOS the same command covers Metal:
-
-```bash
-./build.sh --test
-# or
-./build/bin/genesis_tests --backend metal
-```
-
-If you have a macOS machine, the expected Metal checks are:
-
-- `gaussian.splats_render_on_every_backend`
-- `package.cascade_scene_runs_from_package`
-- `js.rtti_scene_construction`
-- `package.cascade_loads_and_validates`
-- `physics.*`, all of which are CPU tests.
-- `compute.vertex_animation_kernel`
-- `animation.sprite_and_vertex_animation_scene`
-- `raytracing.gpu_trace_to_texture`
-- `api.four_facades`
-- `codec.*` (platform codecs, graphics-backend independent)
-
-## Notes on the software drivers
-
-- Both GL and Vulkan tests run on llvmpipe/lavapipe in this container.
-- lavapipe is software rasterisation; occasional driver-level flakiness during
-  many repeated engine creations has been observed, but the suite passes
-  consistently when re-run.  Hardware drivers on macOS (Metal/OpenGL) or a
-  desktop GPU do not have this limitation.
+> Note: Apple's macOS OpenGL driver is capped at OpenGL 4.1 (no compute shaders);
+> compute vertex animation and GPU compute ray tracing run natively on **Vulkan,
+> Metal, and WebGPU** on macOS, while OpenGL transparently uses CPU ray tracing
+> fallback and supports CPU skeletal skinning + 3D particles identically.

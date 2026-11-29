@@ -15,11 +15,14 @@
  * Not supported yet: morph targets, sparse accessors, Draco/Meshopt compression.
  */
 #include "resource/resource_types.hpp"
+#include "animation/animation.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "external/json.hpp"
 
 #include "external/cgltf/cgltf.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Genesis
@@ -355,10 +358,13 @@ namespace Genesis
                 NodeData &n = model->nodes[i];
                 n.name = src.name && src.name[0] ? src.name : ("node_" + std::to_string(i));
                 n.local_transform = cgltfNodeMatrix(&src);
+                n.local_pose = Math::Transform::fromMatrix(n.local_transform);
+                n.skin_index = src.skin ? (int32_t)(src.skin - data->skins) : -1;
                 for (cgltf_size c = 0; c < src.children_count; ++c)
                 {
                     ptrdiff_t idx = src.children[c] - data->nodes;
                     n.children.push_back((int32_t)idx);
+                    if (idx >= 0 && (size_t)idx < model->nodes.size()) model->nodes[(size_t)idx].parent = (int32_t)i;
                 }
                 if (src.mesh)
                 {
@@ -388,9 +394,148 @@ namespace Genesis
                     if (!is_child[i]) model->root_nodes.push_back((int32_t)i);
             }
 
-            GEN_LOG_INFO("[glTF] imported '%s': %zu meshes, %zu materials, %zu nodes, %zu roots",
+            //--------------------------------------------------------------
+            // Skins and inverse-bind matrices
+            //--------------------------------------------------------------
+            model->skins.reserve(data->skins_count);
+            for (cgltf_size si = 0; si < data->skins_count; ++si)
+            {
+                const cgltf_skin &source = data->skins[si];
+                SkinData skin;
+                skin.name = source.name && source.name[0] ? source.name : "skin_" + std::to_string(si);
+                skin.skeleton_root = source.skeleton ? (int32_t)(source.skeleton - data->nodes) : -1;
+                bool valid = true;
+                for (cgltf_size j = 0; j < source.joints_count; ++j)
+                {
+                    const ptrdiff_t node = source.joints[j] - data->nodes;
+                    if (node < 0 || (size_t)node >= model->nodes.size())
+                    {
+                        GEN_LOG_WARN("[glTF] skin %zu contains an invalid joint node", (size_t)si);
+                        valid = false;
+                        break;
+                    }
+                    skin.joints.push_back((int32_t)node);
+                }
+                if (source.inverse_bind_matrices)
+                {
+                    if (source.inverse_bind_matrices->count < source.joints_count)
+                    {
+                        GEN_LOG_WARN("[glTF] skin %zu has too few inverse-bind matrices", (size_t)si);
+                        valid = false;
+                    }
+                    for (cgltf_size j = 0; valid && j < source.joints_count; ++j)
+                    {
+                        cgltf_float values[16];
+                        if (!cgltf_accessor_read_float(source.inverse_bind_matrices, j, values, 16))
+                        {
+                            valid = false;
+                            break;
+                        }
+                        for (float value : values) valid = valid && std::isfinite(value);
+                        skin.inverse_bind_matrices.emplace_back(values);
+                    }
+                }
+                if (valid && !skin.joints.empty()) model->skins.push_back(std::move(skin));
+                else model->skins.emplace_back(); // preserve NodeData::skin_index mapping
+            }
+
+            //--------------------------------------------------------------
+            // Animation samplers and channels
+            //--------------------------------------------------------------
+            for (cgltf_size ai = 0; ai < data->animations_count; ++ai)
+            {
+                const cgltf_animation &source = data->animations[ai];
+                auto clip = std::make_shared<Animation::AnimationClip>();
+                clip->name = source.name && source.name[0] ? source.name : "animation_" + std::to_string(ai);
+                clip->loop_mode = Animation::LoopMode::Repeat;
+                cgltf_size extras_size = 0;
+                if (cgltf_copy_extras_json(data, &source.extras, nullptr, &extras_size) == cgltf_result_success && extras_size > 1)
+                {
+                    std::string extras(extras_size + 1, '\0');
+                    if (cgltf_copy_extras_json(data, &source.extras, extras.data(), &extras_size) == cgltf_result_success)
+                    {
+                        try
+                        {
+                            const auto json = nlohmann::json::parse(extras.c_str());
+                            if (json.contains("loop") && !json["loop"].get<bool>()) clip->loop_mode = Animation::LoopMode::None;
+                            if (json.value("loop_mode", "") == "pingpong") clip->loop_mode = Animation::LoopMode::PingPong;
+                        }
+                        catch (const std::exception &) { /* extras are optional metadata */ }
+                    }
+                }
+                for (cgltf_size ci = 0; ci < source.channels_count; ++ci)
+                {
+                    const cgltf_animation_channel &channel = source.channels[ci];
+                    if (!channel.target_node || !channel.sampler) continue;
+                    if (channel.target_path == cgltf_animation_path_type_weights)
+                    {
+                        GEN_LOG_WARN("[glTF] morph-weight animation in '%s' is not supported", clip->name.c_str());
+                        continue;
+                    }
+                    const ptrdiff_t node = channel.target_node - data->nodes;
+                    if (node < 0 || (size_t)node >= model->nodes.size()) continue;
+                    const cgltf_animation_sampler &sampler = *channel.sampler;
+                    if (!sampler.input || !sampler.output || sampler.input->count == 0) continue;
+                    const bool cubic = sampler.interpolation == cgltf_interpolation_type_cubic_spline;
+                    const uint32_t components = channel.target_path == cgltf_animation_path_type_rotation ? 4u : 3u;
+                    if (sampler.output->count < sampler.input->count * (cubic ? 3u : 1u))
+                    {
+                        GEN_LOG_WARN("[glTF] animation '%s' has an undersized sampler output", clip->name.c_str());
+                        continue;
+                    }
+                    Animation::AnimationTrack track;
+                    track.node_index = (int32_t)node;
+                    track.interpolation = sampler.interpolation == cgltf_interpolation_type_step ? Animation::Interpolation::Nearest
+                        : cubic ? Animation::Interpolation::Cubic : Animation::Interpolation::Linear;
+                    if (channel.target_path == cgltf_animation_path_type_translation) track.channel = Animation::Channel::Position;
+                    else if (channel.target_path == cgltf_animation_path_type_rotation) track.channel = Animation::Channel::Rotation;
+                    else if (channel.target_path == cgltf_animation_path_type_scale) track.channel = Animation::Channel::Scale;
+                    else continue;
+                    bool valid = true;
+                    for (cgltf_size k = 0; k < sampler.input->count; ++k)
+                    {
+                        float time = 0.0f;
+                        if (!cgltf_accessor_read_float(sampler.input, k, &time, 1) || !std::isfinite(time)) { valid = false; break; }
+                        cgltf_float values[12] = {};
+                        const cgltf_size output_index = k * (cubic ? 3u : 1u);
+                        const bool read_ok = cubic
+                            ? cgltf_accessor_read_float(sampler.output, output_index, values, components) &&
+                              cgltf_accessor_read_float(sampler.output, output_index + 1, values + components, components) &&
+                              cgltf_accessor_read_float(sampler.output, output_index + 2, values + components * 2, components)
+                            : cgltf_accessor_read_float(sampler.output, output_index, values, components);
+                        if (!read_ok) { valid = false; break; }
+                        Animation::Keyframe key;
+                        key.time = time;
+                        auto make_value = [&](const cgltf_float *v, bool normalize_rotation) -> Animation::AnimationValue
+                        {
+                            if (components == 4)
+                            {
+                                Math::Quat q(v[0], v[1], v[2], v[3]);
+                                return normalize_rotation ? q.normalized() : q;
+                            }
+                            return Math::Vec3(v[0], v[1], v[2]);
+                        };
+                        if (cubic)
+                        {
+                            key.in_tangent = make_value(values, false);
+                            key.value = make_value(values + components, true);
+                            key.out_tangent = make_value(values + components * 2, false);
+                        }
+                        else key.value = make_value(values, true);
+                        clip->duration = std::max(clip->duration, time);
+                        track.addKey(key);
+                    }
+                    if (valid && !track.keys.empty()) clip->tracks.push_back(std::move(track));
+                }
+                clip->sort();
+                std::string validation_error;
+                if (clip->validate(&validation_error)) model->animations.push_back(clip);
+                else GEN_LOG_WARN("[glTF] skipped animation '%s': %s", clip->name.c_str(), validation_error.c_str());
+            }
+
+            GEN_LOG_INFO("[glTF] imported '%s': %zu meshes, %zu materials, %zu nodes, %zu roots, %zu skins, %zu clips",
                          model->name.c_str(), model->meshes.size(), model->materials.size(),
-                         model->nodes.size(), model->root_nodes.size());
+                         model->nodes.size(), model->root_nodes.size(), model->skins.size(), model->animations.size());
 
             cgltf_free(data);
             if (model->meshes.empty())

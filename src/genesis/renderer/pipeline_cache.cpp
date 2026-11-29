@@ -38,6 +38,7 @@ namespace Genesis
             case VertexLayoutKind::Line: return detail::lineVertexLayout();
             case VertexLayoutKind::Batch: return detail::batchVertexLayout();
             case VertexLayoutKind::ImGui: return detail::imguiVertexLayout();
+            case VertexLayoutKind::MeshPositionOnly: return detail::meshPositionVertexLayout();
             }
             return detail::meshVertexLayout();
         }

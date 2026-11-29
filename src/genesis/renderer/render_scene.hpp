@@ -137,6 +137,12 @@ namespace Genesis
             float depth = 0.0f; // distance to camera, used for sorting
             uint32_t pick_id = 0;
             ECS::Entity entity;
+            // Optional per-instance streams.  CPU skinning uses the transient
+            // frame allocator; compute animation supplies a persistent buffer.
+            const Vertex *cpu_vertices = nullptr;
+            size_t cpu_vertex_count = 0;
+            RHI::RHIBuffer *vertex_buffer_override = nullptr;
+            uint64_t vertex_buffer_offset = 0;
         };
 
         //==================================================================

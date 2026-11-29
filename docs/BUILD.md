@@ -37,6 +37,14 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGENESIS_REBUILD_SHADERS=OFF
 cmake --build build -j
 ```
 
+已有 build 目录会沿用原 generator，不会强制切换 Ninja/Makefiles。个别网络文件系统
+在 Ninja 重新生成元数据时报 `failed recompaction: Operation not permitted` 时，
+可在**新的** build 目录使用 `GENESIS_NO_NINJA=1 ./build.sh`（Unix Makefiles）。
+
+随包 libnode 的 libuv/c-ares/ICU 会与前缀一起显式链接，并保留传递 RPATH；标准系统
+FFmpeg 目录不会抢在私有依赖前。完成后应能直接运行 `./build/bin/genesis_demo --help`，
+无需额外设置 `LD_LIBRARY_PATH`。
+
 ### CMake 选项
 
 | 选项 | 默认 | 说明 |
@@ -44,8 +52,9 @@ cmake --build build -j
 | `GENESIS_BACKEND_OPENGL` | ON | `src/genesis/rhi/opengl` |
 | `GENESIS_BACKEND_VULKAN` | ON | `src/genesis/rhi/vulkan`（找不到 Vulkan 时自动关闭） |
 | `GENESIS_BACKEND_METAL` | Apple 上 ON | `src/genesis/rhi/metal/metal_backend.mm`，链接 Metal / QuartzCore / Cocoa |
+| `GENESIS_BACKEND_WEBGPU` | OFF | `src/genesis/rhi/webgpu`；先运行 `scripts/fetch_webgpu.sh`，再用 `./build.sh --webgpu` |
 | `GENESIS_BUILD_DEMO` / `GENESIS_BUILD_TESTS` | ON | `demo/*.cpp`、`tests/*.cpp` |
-| `GENESIS_REBUILD_SHADERS` | AUTO | AUTO：工具齐全时 configure 阶段重新生成；ON：强制；OFF：只用入库产物 |
+| `GENESIS_REBUILD_SHADERS` | AUTO | AUTO：仅在完整工具链齐全时重新生成，否则保留入库变体；ON：严格生成（Metal 必须有 SPIRV-Cross，browser/Dawn 必须有 naga）；OFF：只用入库产物 |
 | `GENESIS_VULKAN_VALIDATION` | OFF | demo/tests 默认打开 validation |
 | `GENESIS_ENABLE_JS` | ON | V8 JavaScript 脚本系统（需要 `GENESIS_V8_ROOT`/`GENESIS_V8_LIBRARY`） |
 | `GENESIS_V8_ROOT` | 自动探测 `../deps/prefix` | 包含 `include/node/v8.h` 与 `lib/libnode.so` 的前缀 |
@@ -101,6 +110,8 @@ scripts/build_demo_packages.sh          # 重新生成 gsplat + 两个示例包
 ```bash
 python3 scripts/gen_assets.py            # assets/textures + assets/models（标准库实现，固定 seed，可复现）
 python3 scripts/gen_fbx_test_asset.py    # FBX 二进制测试资产
+python3 scripts/gen_skeletal_asset.py    # 原创 16 关节人形 + Idle/Walk/Run/Wave/Death
+python3 scripts/gen_particle_texture.py  # 粒子 demo 的径向 RGBA 贴图
 ```
 
 ## 7. Linux headless（CI）
@@ -116,4 +127,13 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 ./build/bin/genesis_tests --backend gl
 ./build/bin/genesis_tests --backend vulkan
 ./build/bin/genesis_demo --backend gl --headless --selftest
+python3 tests/test_shader_generation.py # 缺工具/编译失败时保留已知良好 shader 产物
+
+# WebGPU（wgpu-native + lavapipe）
+scripts/fetch_webgpu.sh
+./build.sh --webgpu
+./build/bin/genesis_tests --backend webgpu
+
+# macOS 原生 Metal 验收（不可在 Linux 上替代执行）
+scripts/verify_macos.sh
 ```

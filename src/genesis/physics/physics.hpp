@@ -67,6 +67,8 @@ namespace Genesis
             float distance = 0.0f;
         };
 
+        using SweepHit = RayHit;
+
         class PhysicsSystem : public ECS::System
         {
         public:
@@ -98,6 +100,12 @@ namespace Genesis
             // Ray cast against every collider; returns the closest hit.
             bool rayCast(ECS::World &world, const Math::Vec3 &origin, const Math::Vec3 &direction,
                          float max_distance, RayHit &out) const;
+
+            // Conservative sphere sweep against the current non-trigger
+            // colliders.  Includes planes, capsules and boxes and returns the
+            // earliest time of impact measured along `to - from`.
+            bool sweepSphere(ECS::World &world, const Math::Vec3 &from, const Math::Vec3 &to,
+                             float radius, SweepHit &out) const;
 
             // Draws collider wireframes through the renderer's debug line buffer.
             void drawDebug(Render::RenderSystem &render) const;
@@ -136,6 +144,8 @@ namespace Genesis
                 bool use_gravity = true;
                 bool has_collider = false;
                 bool is_trigger = false;
+                uint32_t collision_group = 1;
+                uint32_t collision_mask = 0xFFFFFFFFu;
                 bool sleeping = false;
                 float sleep_timer = 0.0f;
 
@@ -159,6 +169,18 @@ namespace Genesis
                 float motor_speed = 0.0f;
                 float motor_force = 0.0f;
                 float current_angle = 0.0f;
+            };
+
+            struct BallJoint
+            {
+                ECS::Entity a = ECS::nullEntity();
+                ECS::Entity b = ECS::nullEntity();
+                Math::Vec3 local_a = Math::Vec3(0.0f);
+                Math::Vec3 local_b = Math::Vec3(0.0f);
+                Math::Quat rest_relative = Math::Quat::identity();
+                float swing_limit = Math::toRadians(65.0f);
+                float twist_limit = Math::toRadians(45.0f);
+                bool enable_limits = true;
             };
 
             struct Manifold
@@ -186,6 +208,7 @@ namespace Genesis
             bool collidePlane(const Body &other, const Body &plane, int ai, int bi, Manifold &out) const;
             void solveContacts(std::vector<Manifold> &manifolds, float dt);
             void solveJoints(float dt);
+            void solveBallJoints(float dt);
             void correctPositions(const std::vector<Manifold> &manifolds);
             void step(ECS::World &world, float dt);
 
@@ -208,6 +231,7 @@ namespace Genesis
             float accumulator_ = 0.0f;
             std::vector<Body> bodies_;
             std::vector<Hinge> joints_;
+            std::vector<BallJoint> ball_joints_;
             std::vector<Manifold> manifolds_;
             std::vector<Contact> contacts_;
             double step_ms_ = 0.0;

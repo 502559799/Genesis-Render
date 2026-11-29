@@ -53,10 +53,11 @@ namespace
         std::printf(
             "usage: genesis_demo [--backend gl|vulkan|metal|webgpu] [--scene NAME] [--package FILE.gpkg]\n"
             "                    [--script file.lua|file.js] [--model FILE.glb|FILE.gltf]\n"
-            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|raytracing|media|codec|apis|framegraph|profiler]\n"
+            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|animation3d|particles|raytracing|media|codec|apis|framegraph|profiler]\n"
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
             "                    [--asset-dir DIR] [--selftest] [--tour] [--record DIR [--record-fps F]]\n"
+            "                    [--fixed-dt SECONDS]  deterministic simulation/capture time step\n"
             "\n"
             "  scenes   showcase       C++ scene: models, material library, labels, monitor\n"
             "           lua            scene built entirely by assets/scripts/scene_builder.lua\n"
@@ -66,6 +67,8 @@ namespace
             "           gaussian       3D gaussian splat viewer\n"
             "           package        scene loaded from a .gpkg package\n"
             "           animation      2D sprite sheets + 3D compute vertex animation\n"
+            "           animation3d    keyframes, AnimationTree, skinning, root motion and ragdoll\n"
+            "           particles      deterministic 3D particle emitters, collision and transparency\n"
             "           raytracing     GPU compute ray tracer page\n"
             "           media          libavcodec video + SDL audio playback\n"
             "           result         GLB PBR viewer + four reference spheres (default)\n"
@@ -75,10 +78,11 @@ namespace
             "  --showcase DIR  headless: render labelled PNGs that each isolate one capability\n");
     }
 
-    DemoOptions parseArgs(int argc, char **argv, bool &exit_now)
+    DemoOptions parseArgs(int argc, char **argv, bool &exit_now, bool &parse_error)
     {
         DemoOptions o;
         exit_now = false;
+        parse_error = false;
         for (int i = 1; i < argc; ++i)
         {
             std::string a = argv[i];
@@ -89,7 +93,12 @@ namespace
                 if (v == "vulkan" || v == "vk") o.backend = RHI::BackendType::Vulkan;
                 else if (v == "metal" || v == "mtl") o.backend = RHI::BackendType::Metal;
                 else if (v == "webgpu" || v == "wgpu" || v == "web") o.backend = RHI::BackendType::WebGPU;
-                else o.backend = RHI::BackendType::OpenGL;
+                else if (v == "gl" || v == "opengl") o.backend = RHI::BackendType::OpenGL;
+                else
+                {
+                    GEN_LOG_ERROR("unknown backend '%s' (expected gl | vulkan | metal | webgpu)", v.c_str());
+                    parse_error = exit_now = true;
+                }
             }
             else if (a == "--headless") o.headless = true;
             else if (a == "--validation") o.validation = true;
@@ -109,6 +118,7 @@ namespace
             else if (a == "--tour") o.tour = true;
             else if (a == "--record") o.record_dir = next("");
             else if (a == "--record-fps") o.record_fps = (float)std::atof(next("15").c_str());
+            else if (a == "--fixed-dt") o.fixed_delta_time = (float)std::atof(next("0").c_str());
             else if (a == "--scene")
             {
                 std::string v = next("result");
@@ -552,9 +562,9 @@ int main(int argc, char **argv)
     Logger::instance().setMinLevel(LogLevel::Info);
     Logger::instance().setColorOutput(true);
 
-    bool exit_now = false;
-    DemoOptions options = parseArgs(argc, argv, exit_now);
-    if (exit_now) return 0;
+    bool exit_now = false, parse_error = false;
+    DemoOptions options = parseArgs(argc, argv, exit_now, parse_error);
+    if (exit_now) return parse_error ? 2 : 0;
 
 #if defined(__EMSCRIPTEN__)
     // The web build only ships the WebGPU backend and presents to #canvas;
@@ -618,7 +628,7 @@ int main(int argc, char **argv)
         for (uint32_t i = 0; i + 1 < options.frames; ++i)
         {
             app.engine.tick();
-            app.tick((float)timer.tick());
+            app.tick(options.fixed_delta_time > 0.0f ? options.fixed_delta_time : (float)timer.tick());
         }
         if (app.engine.saveScreenshot(options.screenshot))
             GEN_LOG_INFO("screenshot written to %s", options.screenshot.c_str());
@@ -632,7 +642,7 @@ int main(int argc, char **argv)
         {
             float dt = (float)timer.tick();
             app.handleShortcuts();
-            app.tick(dt);
+            app.tick(options.fixed_delta_time > 0.0f ? options.fixed_delta_time : dt);
         }
     }
 
