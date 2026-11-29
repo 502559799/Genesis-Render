@@ -28,32 +28,32 @@ float3 gsCubeFaceDirection(thread const int& face, thread const float2& uv)
     t.y = -t.y;
     if (face == 0)
     {
-        return fast::normalize(float3(1.0, t.y, -t.x));
+        return normalize(float3(1.0, t.y, -t.x));
     }
     if (face == 1)
     {
-        return fast::normalize(float3(-1.0, t.y, t.x));
+        return normalize(float3(-1.0, t.y, t.x));
     }
     if (face == 2)
     {
-        return fast::normalize(float3(t.x, 1.0, t.y));
+        return normalize(float3(t.x, 1.0, t.y));
     }
     if (face == 3)
     {
-        return fast::normalize(float3(t.x, -1.0, -t.y));
+        return normalize(float3(t.x, -1.0, -t.y));
     }
     if (face == 4)
     {
-        return fast::normalize(float3(t.x, t.y, 1.0));
+        return normalize(float3(t.x, t.y, 1.0));
     }
-    return fast::normalize(float3(-t.x, t.y, -1.0));
+    return normalize(float3(-t.x, t.y, -1.0));
 }
 
 static inline __attribute__((always_inline))
 float2 gsDirectionToEquirectUV(thread const float3& dir)
 {
-    float3 d = fast::normalize(dir);
-    float u = (precise::atan2(d.z, d.x) / 6.283185482025146484375) + 0.5;
+    float3 d = normalize(dir);
+    float u = (atan2(d.z, d.x) / 6.283185482025146484375) + 0.5;
     float v = acos(fast::clamp(d.y, -1.0, 1.0)) / 3.1415927410125732421875;
     return float2(u, v);
 }

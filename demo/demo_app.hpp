@@ -53,6 +53,8 @@ namespace Demo
         RayTracing,        // GPU compute ray tracer page
         Media,             // libav* video + audio playback
         ResultGlb,         // single GLB target + four PBR reference spheres
+        FrameGraph,        // Filament-style FrameGraph dynamic pipeline + PBR material models
+        WebGPUShowcase,    // dedicated backend-parity validation scene (GLB + all material models)
         Empty,
         Count
     };
@@ -114,6 +116,8 @@ namespace Demo
         void buildRayTracingScene();
         void buildMediaScene();
         void buildResultGlbScene();
+        void buildFrameGraphScene();
+        void buildWebGPUShowcaseScene();
         void refreshModelList();
         void applyPendingModel();
         bool loadPackage(const std::string &path, std::string *error = nullptr);
@@ -156,6 +160,8 @@ namespace Demo
         void drawRayTracingPanel();
         void drawCodecPanel();
         void drawApisPanel();
+        void drawFrameGraphPanel();
+        void drawProfilerPanel();
         void drawMediaPanel();
         void drawConsolePanel();
         void drawLogPanel();
@@ -197,7 +203,11 @@ namespace Demo
         bool show_raytracing_ = false;
         bool show_codec_ = false;
         bool show_apis_ = false;
+        bool show_framegraph_ = false;
+        bool show_profiler_ = false;
         bool show_media_ = false;
+        int capture_frames_left_ = 0;
+        std::string capture_dir_ = "capture";
         bool show_console_ = false;
         bool show_log_ = false;
         bool show_help_ = false;

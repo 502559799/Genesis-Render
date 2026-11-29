@@ -66,6 +66,7 @@ namespace Genesis
         public:
             VkImage image = VK_NULL_HANDLE;
             VkImageView view = VK_NULL_HANDLE;
+            VkImageView sample_view = VK_NULL_HANDLE; // depth-only view for combined depth-stencil sampling
             void *allocation = nullptr; // VmaAllocation
             TextureDesc desc_;
             TextureLayout layout_ = TextureLayout::Undefined;
@@ -379,6 +380,7 @@ namespace Genesis
             uint32_t image_index_ = 0;
             uint64_t frame_number_ = 0;
             bool swapchain_valid_ = false;
+            bool swapchain_minimized_ = false;
             bool initialized_ = false;
             bool framebuffer_resized_ = false;
 

@@ -25,6 +25,7 @@
 #ifndef __GENESIS_ECS_HPP__
 #define __GENESIS_ECS_HPP__
 
+#include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "foundation_layer/math/math.hpp"
 
@@ -585,6 +586,7 @@ namespace Genesis
             for (auto &system : systems_)
             {
                 if (!system->enabled) continue;
+                GS_ZONE_DYNAMIC(std::string("ECS::") + system->name());
                 auto start = std::chrono::steady_clock::now();
                 system->update(world, delta_time);
                 auto end = std::chrono::steady_clock::now();

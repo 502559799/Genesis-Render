@@ -21,12 +21,14 @@
  */
 #include "renderer/render_system.hpp"
 #include "renderer/render_internal.hpp"
+#include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 
 namespace Genesis
 {
@@ -279,6 +281,8 @@ namespace Genesis
                 const RenderSettings &s = rs_.settings_;
                 lights.ambient_color = GpuVec4(s.ambient_color.r, s.ambient_color.g, s.ambient_color.b, s.ambient_intensity);
                 uint32_t count = 0;
+                Math::Vec3 sun_dir;
+                bool has_sun = false;
                 if (world_)
                 {
                     world_->each<ECS::LightComponent>([&](ECS::Entity e, ECS::LightComponent &light)
@@ -296,11 +300,45 @@ namespace Genesis
                         g.color_intensity = GpuVec4(light.color.r, light.color.g, light.color.b, light.intensity);
                         g.type_params = GpuVec4((float)light.type, std::cos(Math::toRadians(light.spot_inner_degrees)),
                                                 std::cos(Math::toRadians(light.spot_outer_degrees)), 1.0f);
+                        if ((int)light.type == 0) { sun_dir = direction; has_sun = true; }
                         ++count;
                     });
                 }
                 lights.light_count_params = GpuVec4((float)count, 0.0f, 0.0f, 0.0f);
                 rs_.stats_.active_lights = count;
+
+                // ---- dynamic directional shadow (sun cascade 0) ----
+                const bool want_shadow = s.shadows_enabled || (s.framegraph && s.fg_shadows);
+                if (want_shadow)
+                {
+                    rs_.ensureShadowMap();
+                    if (rs_.shadow_rt_ && has_sun)
+                    {
+                        const bool z01 = rs_.device_->info().clip_depth_zero_to_one;
+                        const Math::Vec3 focus = main_view_.position + main_view_.forward * 6.0f;
+                        const Math::Vec3 eye = focus + sun_dir * 35.0f;
+                        const Math::Vec3 up = std::abs(sun_dir.y) > 0.95f ? Math::Vec3(0, 0, 1)
+                                                                          : Math::Vec3(0, 1, 0);
+                        const Math::Mat4 light_view = Math::Mat4::lookAt(eye, focus, up);
+                        const float e = 15.0f;
+                        const Math::Mat4 light_proj =
+                            Math::Mat4::ortho(-e, e, -e, e, 1.0f, 90.0f, z01);
+                        rs_.shadow_matrix_ = light_proj * light_view;
+                        rs_.shadow_matrix_valid_ = true;
+                        lights.shadow_matrix = GpuMat4::from(rs_.shadow_matrix_);
+                        const float texel = 1.0f / (float)rs_.shadow_rt_size_;
+                        lights.shadow_params =
+                            GpuVec4(1.0f, texel, s.shadow_bias, s.shadow_normal_bias);
+                        lights.shadow_options =
+                            GpuVec4(s.shadow_pcf_radius, s.shadow_strength, 0.0f, 0.0f);
+                    }
+                }
+                if (!rs_.shadow_matrix_valid_ || !want_shadow)
+                {
+                    // Keep the shader branch off (the bound map is the 1x1 white).
+                    lights.shadow_params.x = 0.0f;
+                }
+
                 lights_offset_ = rs_.frames_.pushUniform(lights);
 
                 EnvironmentUBO env;
@@ -1025,6 +1063,8 @@ namespace Genesis
                 if (!imm.empty()) execute(imm, default_target);
             }
 
+            void frameGraph();
+
             void forward()
             {
                 const TargetRef camera = rs_.hdr_target_->target();
@@ -1100,6 +1140,7 @@ namespace Genesis
 
             void run(bool run_ui)
             {
+                GS_ZONE_N("FrameExecutor::run");
                 main_view_ = rs_.camera_;
                 main_view_.depth_zero_to_one = rs_.device_->info().clip_depth_zero_to_one;
                 if (rs_.hdr_target_)
@@ -1118,13 +1159,23 @@ namespace Genesis
                 rs_.camera_.right = main_view_.right;
                 rs_.camera_.aspect = main_view_.aspect;
                 main_aspect_override_ = rs_.camera_aspect_override_;
-                gather(main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
+                {
+                    GS_ZONE_N("Scene/gather+frustum cull");
+                    gather(main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
+                }
                 main_items_ = true;
-                uploadSharedUniforms();
+                {
+                    GS_ZONE_N("Scene/upload shared uniforms");
+                    uploadSharedUniforms();
+                }
 
-                if (rs_.settings_.pipeline_mode == PipelineMode::Custom) custom();
-                else forward();
-                finish(run_ui);
+                if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
+                else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }
+                else { GS_ZONE_N("Pipeline/forward"); forward(); }
+                {
+                    GS_ZONE_N("Frame/finish + UI composite");
+                    finish(run_ui);
+                }
             }
 
         private:
@@ -1168,6 +1219,341 @@ namespace Genesis
         };
 
         //==================================================================
+        // FrameGraph driven dynamic pipeline (v6)
+        //
+        // The graph is rebuilt every frame from RenderSettings toggles, so
+        // disabling SSAO/Bloom/Shadows removes the corresponding passes at
+        // compile time (culling + ordering + lifetime planning happen in the
+        // generic FrameGraph module).  Pass callbacks reuse the executor's
+        // existing draw / target / batching primitives.
+        //==================================================================
+        void FrameExecutor::frameGraph()
+        {
+            namespace fg = FrameGraph;
+            const RenderSettings &settings = rs_.settings_;
+            const TargetRef camera = rs_.hdr_target_->target();
+            const uint32_t fw = rs_.hdr_target_->width();
+            const uint32_t fh = rs_.hdr_target_->height();
+
+            const bool use_shadow = settings.fg_shadows && settings.shadows_enabled;
+            const bool use_ssao = settings.fg_ssao;
+            const bool use_bloom = settings.fg_bloom;
+            if (use_ssao || use_bloom) rs_.ensureEffectChain(fw, fh);
+
+            if (!rs_.fg_) rs_.fg_ = std::make_unique<fg::FrameGraph>(rs_.device_);
+            fg::FrameGraph &graph = *rs_.fg_;
+            graph.reset();
+            graph.setExtent(fw, fh);
+
+            // ---- shared parameter block writer -----------------------
+            auto push_fg_params = [&](FgParamsUBO &u) -> uint32_t
+            {
+                u.inv_projection = GpuMat4::from(main_view_.projection.inversed());
+                u.projection = GpuMat4::from(main_view_.projection);
+                return rs_.frames_.pushUniform(u);
+            };
+
+            // Fullscreen pass into an engine-owned RenderTexture.
+            auto effect_to_rt = [&](RenderTexture *dst, const char *fragment,
+                                    RHI::RHIDescriptorSet *set, uint32_t offset,
+                                    RHI::RHIResourceLayout *layout)
+            {
+                if (!dst || !set || !layout) return;
+                const TargetRef &t = dst->target();
+                setTarget(t);
+                clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
+                flushBatch();
+                ensurePass();
+                PipelineKey key;
+                key.vertex_shader = "common/fullscreen.vert";
+                key.fragment_shader = fragment;
+                key.layout = &layout->desc();
+                key.vertex_layout = VertexLayoutKind::Fullscreen;
+                key.cull = RHI::CullMode::None;
+                key.depth_test = false;
+                key.depth_write = false;
+                key.color_format = t.color_format;
+                key.depth_format = RHI::PixelFormat::Undefined;
+                RHI::RHIPipeline *p = rs_.pipelines_.get(key, "fg.effect");
+                if (!p) { endPass(); return; }
+                cmd_->bindPipeline(p);
+                bound_pipeline_ = p;
+                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
+                cmd_->draw(6, 0, 1, 0);
+                ++rs_.stats_.draw_calls;
+                endPass();
+            };
+
+            // ---- resource declarations (imported engine targets) -----
+            const fg::ResourceId rid_hdr = graph.importTexture("camera_hdr", rs_.hdr_target_->color());
+            const fg::ResourceId rid_depth = graph.importTexture("camera_depth", camera.depth, true);
+            fg::ResourceId rid_shadow = fg::INVALID_RESOURCE;
+            if (use_shadow && rs_.shadow_rt_)
+                rid_shadow = graph.importTexture("shadow_map", rs_.shadow_rt_->color());
+            fg::ResourceId rid_raw_ao = fg::INVALID_RESOURCE, rid_tmp = fg::INVALID_RESOURCE,
+                             rid_ao = fg::INVALID_RESOURCE, rid_bright = fg::INVALID_RESOURCE,
+                             rid_bloom = fg::INVALID_RESOURCE;
+            if (use_ssao && rs_.fg_ssao_raw_)
+            {
+                rid_raw_ao = graph.importTexture("ssao_raw", rs_.fg_ssao_raw_->color());
+                rid_tmp = graph.importTexture("fg_temp_a", rs_.fg_temp_a_->color());
+                rid_ao = graph.importTexture("ssao", rs_.fg_ao_final_->color());
+            }
+            if (use_bloom && rs_.fg_bright_)
+            {
+                if (rid_tmp == fg::INVALID_RESOURCE)
+                    rid_tmp = graph.importTexture("fg_temp_a", rs_.fg_temp_a_->color());
+                rid_bright = graph.importTexture("bloom_bright", rs_.fg_bright_->color());
+                rid_bloom = graph.importTexture("bloom", rs_.fg_bloom_final_->color());
+            }
+            const fg::ResourceId rid_present = graph.importTexture("present", present_.color);
+
+            auto scene_start = std::chrono::steady_clock::now();
+
+            // ---- 1. shadow map -----------------------------------------
+            if (use_shadow && rs_.shadow_rt_)
+            {
+                graph.addPass("shadow_map")
+                    .write(rid_shadow, fg::Access::ColorWrite)
+                    .execute([&](const fg::ExecuteContext &)
+                    {
+                        const TargetRef st = rs_.shadow_rt_->target();
+                        setTarget(st);
+                        clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
+                        flushBatch();
+                        ensurePass();
+                        PipelineKey key;
+                        key.vertex_shader = "scene/shadow_depth.vert";
+                        key.fragment_shader = "scene/shadow_depth.frag";
+                        key.layout = &rs_.shadow_layout_->desc();
+                        key.vertex_layout = VertexLayoutKind::Mesh;
+                        key.cull = RHI::CullMode::Back;
+                        key.depth_test = true;
+                        key.depth_write = true;
+                        key.color_format = st.color_format;
+                        key.depth_format = st.depth_format;
+                        RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
+                        if (p)
+                        {
+                            cmd_->bindPipeline(p);
+                            bound_pipeline_ = p;
+                            struct ShadowPC { float vp[16]; float model[16]; } pc{};
+                            std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
+                            for (const RenderItem &it : rs_.opaque_items_)
+                            {
+                                GpuMesh *mesh = it.mesh;
+                                if (!mesh) continue;
+                                std::memcpy(pc.model, it.model.m, sizeof(pc.model));
+                                cmd_->bindVertexBuffer(mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
+                                                           ? mesh->animated_vertex_buffer
+                                                           : mesh->vertex_buffer, 0);
+                                cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
+                                cmd_->setPushConstants(&pc, sizeof(pc));
+                                cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
+                                ++rs_.stats_.draw_calls;
+                            }
+                        }
+                        endPass();
+                    });
+            }
+
+            // ---- 2. main scene -----------------------------------------
+            {
+                auto &b = graph.addPass("opaque_scene")
+                              .write(rid_hdr, fg::Access::ColorWrite)
+                              .write(rid_depth, fg::Access::DepthWrite);
+                if (rid_shadow != fg::INVALID_RESOURCE) b.read(rid_shadow, fg::Access::Sample);
+                b.execute([&](const fg::ExecuteContext &)
+                {
+                    if (std::getenv("GENESIS_FG_DEBUG")) GEN_LOG_INFO("[FGDBG] scene lambda begin items=%zu", rs_.opaque_items_.size());
+                    runEvent(CameraEvent::BeforeScene, camera);
+                    setTarget(camera);
+                    setMainView();
+                    clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
+                    if (settings.show_skybox) drawSkybox();
+                    drawItems(rs_.opaque_items_);
+                    runEvent(CameraEvent::AfterOpaque, camera);
+                    setTarget(camera);
+                    setMainView();
+                    drawItems(rs_.transparent_items_);
+                    drawDebugLines();
+                    drawTextComponents(false);
+                    runEvent(CameraEvent::AfterTransparent, camera);
+                    for (const CommandBufferPtr &cb : rs_.once_)
+                        if (cb) execute(*cb, camera);
+                    runEvent(CameraEvent::BeforePost, camera);
+                    flushBatch();
+                    endPass();
+                });
+            }
+
+            // ---- 3. SSAO + separable blur ------------------------------
+            if (use_ssao && rs_.fg_ssao_raw_ && rs_.fg_ao_final_)
+            {
+                graph.addPass("ssao")
+                    .read(rid_depth, fg::Access::Sample)
+                    .write(rid_raw_ao, fg::Access::ColorWrite)
+                    .execute([&](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p0 = GpuVec4(1.0f / fw, 1.0f / fh, main_view_.near_plane, main_view_.far_plane);
+                        u.p1 = GpuVec4(settings.ssao_radius, settings.ssao_bias,
+                                       settings.ssao_intensity, settings.ssao_power);
+                        u.p3.w = rs_.device_->info().clip_depth_zero_to_one ? 1.0f : 0.0f;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_depth_layout_, camera.depth);
+                        effect_to_rt(rs_.fg_ssao_raw_.get(), "post/ssao.frag", set, off,
+                                     rs_.fg_depth_layout_);
+                    });
+
+                const uint32_t hw = rs_.fg_chain_w_, hh = rs_.fg_chain_h_;
+                graph.addPass("ssao_blur_h").read(rid_raw_ao).write(rid_tmp, fg::Access::ColorWrite)
+                    .execute([&, hw](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p2.x = settings.bloom_blur_radius / (float)hw;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_ssao_raw_->color());
+                        effect_to_rt(rs_.fg_temp_a_.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                    });
+                graph.addPass("ssao_blur_v").read(rid_tmp).write(rid_ao, fg::Access::ColorWrite)
+                    .execute([&, hh](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p2.y = settings.bloom_blur_radius / (float)hh;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_temp_a_->color());
+                        effect_to_rt(rs_.fg_ao_final_.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                    });
+            }
+
+            // ---- 4. Bloom bright + H/V blur ----------------------------
+            if (use_bloom && rs_.fg_bright_ && rs_.fg_bloom_final_)
+            {
+                graph.addPass("bloom_bright").read(rid_hdr).write(rid_bright, fg::Access::ColorWrite)
+                    .execute([&](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p1.z = settings.bloom_threshold;
+                        u.p4.z = settings.bloom_knee;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.hdr_target_->color());
+                        effect_to_rt(rs_.fg_bright_.get(), "post/bloom_bright.frag", set, off,
+                                     rs_.fg_single_layout_);
+                    });
+                graph.addPass("bloom_blur_h").read(rid_bright).write(rid_tmp, fg::Access::ColorWrite)
+                    .execute([&](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p2.x = settings.bloom_blur_radius / (float)rs_.fg_chain_w_;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_bright_->color());
+                        effect_to_rt(rs_.fg_temp_a_.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                    });
+                graph.addPass("bloom_blur_v").read(rid_tmp).write(rid_bloom, fg::Access::ColorWrite)
+                    .execute([&](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p2.y = settings.bloom_blur_radius / (float)rs_.fg_chain_h_;
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_temp_a_->color());
+                        effect_to_rt(rs_.fg_bloom_final_.get(), "post/fg_blur.frag", set, off,
+                                     rs_.fg_single_layout_);
+                    });
+            }
+
+            // ---- 5. composite / tonemap -> present ---------------------
+            {
+                auto &c = graph.addPass("composite")
+                              .read(rid_hdr, fg::Access::Sample)
+                              .write(rid_present, fg::Access::ColorWrite)
+                              .sideEffect();
+                if (use_ssao && rs_.fg_ao_final_) c.read(rid_ao, fg::Access::Sample);
+                if (use_bloom && rs_.fg_bloom_final_) c.read(rid_bloom, fg::Access::Sample);
+                c.execute([&](const fg::ExecuteContext &)
+                {
+                    const bool flip = present_.row0_top && !camera.row0_top;
+                    FgParamsUBO u{};
+                    u.p2.z = settings.exposure;
+                    u.p2.w = settings.gamma;
+                    u.p3.x = (float)settings.tonemap_mode;
+                    u.p3.y = flip ? 1.0f : 0.0f;
+                    u.p3.z = settings.bloom_intensity;
+                    u.p4.x = use_ssao ? 1.0f : 0.0f;
+                    u.p4.y = use_bloom ? 1.0f : 0.0f;
+                    u.p4.z = settings.ssao_intensity > 0.0f ? 0.85f : 0.0f;
+                    u.p4.w = settings.vignette;
+                    const uint32_t off = push_fg_params(u);
+
+                    RHI::RHITexture *ao_tex = (use_ssao && rs_.fg_ao_final_) ? rs_.fg_ao_final_->color() : nullptr;
+                    RHI::RHITexture *bloom_tex =
+                        (use_bloom && rs_.fg_bloom_final_) ? rs_.fg_bloom_final_->color() : nullptr;
+                    auto *set = rs_.fgCompositeSet(rs_.hdr_target_->color(), ao_tex, bloom_tex);
+
+                    setTarget(present_);
+                    clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
+                    flushBatch();
+                    ensurePass();
+                    PipelineKey key;
+                    key.vertex_shader = "common/fullscreen.vert";
+                    key.fragment_shader = "post/fg_composite.frag";
+                    key.layout = &rs_.fg_composite_layout_->desc();
+                    key.vertex_layout = VertexLayoutKind::Fullscreen;
+                    key.cull = RHI::CullMode::None;
+                    key.depth_test = false;
+                    key.depth_write = false;
+                    key.color_format = present_.color_format;
+                    key.depth_format = present_.depth_format;
+                    RHI::RHIPipeline *p = rs_.pipelines_.get(key, "fg.composite");
+                    if (std::getenv("GENESIS_FG_DEBUG"))
+                        GEN_LOG_INFO("[FGDBG] composite p=%p set=%p off=%u fmt=%d/%d valid=%d", (void*)p, (void*)set, off,
+                                      (int)present_.color_format, (int)present_.depth_format, (int)present_.valid());
+                    if (p && set)
+                    {
+                        cmd_->bindPipeline(p);
+                        bound_pipeline_ = p;
+                        cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                        cmd_->bindDescriptorSets(p, &set, 1, &off, 1);
+                        cmd_->draw(6, 0, 1, 0);
+                        ++rs_.stats_.draw_calls;
+                    }
+                    // Leave the present pass open for overlay / UI (finish()).
+                });
+            }
+
+            if (!graph.compile())
+            {
+                GEN_LOG_ERROR("[FrameGraph] compile failed - falling back to forward pipeline");
+                forward();
+                return;
+            }
+            if (std::getenv("GENESIS_FG_DEBUG"))
+            {
+                GEN_LOG_INFO("[FGDBG] compiled live=%u resources=%zu", graph.compiledPassCount(),
+                              graph.resourceInfos().size());
+                for (const auto &pi : graph.passInfos())
+                    GEN_LOG_INFO("[FGDBG]  pass '%s' order=%d culled=%d raster=%d", pi.name.c_str(),
+                                  pi.execution_order, (int)pi.culled, (int)pi.raster);
+            }
+            graph.execute(cmd_);
+
+            auto scene_end = std::chrono::steady_clock::now();
+            rs_.stats_.scene_ms =
+                std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
+
+            // ---- overlay / 2D text / injected events on present --------
+            runEvent(CameraEvent::AfterPost, present_);
+            setTarget(present_);
+            setMainView();
+            drawTextComponents(true);
+            runEvent(CameraEvent::Overlay, present_);
+            flushBatch();
+            rs_.stats_.present_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
+        }
+
+        //==================================================================
         // Scene synchronisation (RenderSystem::update)
         //==================================================================
         void RenderSystem::update(ECS::World &world, float delta_time)
@@ -1178,6 +1564,7 @@ namespace Genesis
 
         void RenderSystem::syncFromWorld(ECS::World &world, float delta_time)
         {
+            GS_ZONE_N("RenderSystem::syncFromWorld");
             (void)delta_time;
             if (!scene_) return;
             world_ = &world;
@@ -1226,6 +1613,7 @@ namespace Genesis
         void RenderSystem::executeFrame(RHI::RHICommandBuffer *cmd, ECS::World &world, float delta_time, const TargetRef &present,
                                         bool run_ui)
         {
+            GS_ZONE_N("RenderSystem::executeFrame");
             world_ = &world;
             uint64_t keep_frame = stats_.frame_index;
             stats_ = RenderStats();
@@ -1278,6 +1666,7 @@ namespace Genesis
 
         void RenderSystem::renderFrame(ECS::World &world, float delta_time, bool present_to_swapchain)
         {
+            GS_ZONE_N("RenderSystem::renderFrame");
             if (!initialized_) return;
             RHI::RHICommandBuffer *cmd = device_->currentCommandBuffer();
             if (!cmd)
@@ -1295,6 +1684,7 @@ namespace Genesis
         bool RenderSystem::renderAndCapture(ECS::World &world, float delta_time, std::vector<uint8_t> &rgba_out,
                                             uint32_t &width, uint32_t &height)
         {
+            GS_ZONE_N("RenderSystem::renderAndCapture");
             if (!initialized_ || !capture_target_ || !capture_target_->valid())
             {
                 GEN_LOG_ERROR("[Render] renderAndCapture requires an initialised render system");

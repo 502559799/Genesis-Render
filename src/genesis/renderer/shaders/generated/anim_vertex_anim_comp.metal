@@ -44,7 +44,7 @@ kernel void main0(const device BaseVertexBuffer& base_vertices [[buffer(0)]], de
     p.x += ((sin(((p.y * frequency) * 0.5) + ((time * speed) * 0.4000000059604644775390625)) * amplitude) * 0.25);
     float dx = (cos((p.x * frequency) + (time * speed)) * frequency) * amplitude;
     float dz = ((cos(((p.z * frequency) * 0.699999988079071044921875) + ((time * speed) * 0.60000002384185791015625)) * frequency) * amplitude) * 0.699999988079071044921875;
-    float3 n = fast::normalize(float3(-dx, 1.0, -dz));
+    float3 n = normalize(float3(-dx, 1.0, -dz));
     animated_vertices.data[base + 0u] = p.x;
     animated_vertices.data[base + 1u] = p.y;
     animated_vertices.data[base + 2u] = p.z;

@@ -30,9 +30,30 @@ automated tests and documentation.
 | Encoder & Decoder API | Raw/PNG in-process; H.264 + demux/mux through directly linked libavcodec/libavformat; hardware encoder detection + software fallback; **MediaPlayer** video + SDL audio playback | Encoder / Decoder lab, Media player | `codec.*`, `codec.media_player_decodes_video_and_audio` | `docs/ENCODER_DECODER.md` |
 | Preserve old functionality | Existing code paths untouched; refactor is a facade layer | all scenes | 119 tests, cross-backend MATCH | `docs/TEST_REPORT.md` |
 
+## Third round (v6): FrameGraph / PBR / Tracy / WebGPU
+
+| Requirement | Implementation | Demo / entry | Tests / verification | Docs |
+|---|---|---|---|---|
+| Read code+docs, build & run locally, verify/fix existing features | Linux deps install, clean CMake/Ninja build (GL+VK), fixed missing local `result.glb` test/demo fallback (`ModelViewer::pickDefaultModel`), hardened null target | `./build.sh`, `genesis_tests`, `--selftest` | 139 tests / 78300 checks, GL↔VK mean diff 0.000 MATCH; `--selftest` 0 errors; GL/VK demo screenshots checked | `README.md`, `架构设计文档.md` |
+| Filament-style FrameGraph + dynamic pipeline + new scene | `framegraph/` (handles, pass decls, cull/order/lifetime/pooling, barriers, RP/FB cache, DOT); engine `FrameExecutor::frameGraph()` shadow→scene→SSAO→Bloom→composite graph | `--scene framegraph` (`fg`), FrameGraph/PBR lab, `GENESIS_FRAMEGRAPH=1` | `framegraph.*` 6 cases × GL/VK (clear/readback, cull, aliasing, ping-pong edges, rebuild, engine capture) | `docs/FRAMEGRAPH.md`, §13.1 架构文档 |
+| PBR: Cook-Torrance / IBL / SSAO / Bloom / dynamic shadows / tonemap+color / Lit·Subsurface·Cloth·Unlit | existing CT+IBL+ACES extended with shadow map+PCF, depth-reconstruct SSAO+blur, HDR soft-knee Bloom, material lobes + UBO/RTTI/JSON | FrameGraph scene material balls; lab sliders; Material editor; scene JSON | FG engine capture grows/shrinks passes; GL/VK screenshots; existing PBR/IBL tests still MATCH | §13.2, `docs/PBR.md`, `docs/FRAMEGRAPH.md` |
+| Tracy v0.14+ profiler: full-chain zones, timing, frame capture, multi-backend (GL/Metal/Vulkan) | vendored Tracy **0.14.1**, `GENESIS_ENABLE_TRACY`/`--tracy`, `debug/profiler.hpp` GS_ZONE macros across Engine/ECS/Render/FG; FrameMark+plots; PNG/sequence capture panel+CLI | Profiler/Tracy panel, `--record`, `tracy-capture` | live `tracy-capture -s8`: 186 frames / 5673 zones / valid .tracy; instrumented demo runs headless GL; backend-neutral macros compile on all RHIs incl. Metal | `docs/PROFILING.md`, §13.3 |
+| WebGPU backend for all effects + test model asset | `rhi/webgpu/` ~4.5k LOC (wgpu-native v29): SPIR-V passthrough + combined-sampler binary split + clip-Y rewrite, immediates(push-const), dynamic UBO, RP/FB, readback, blit/mipmap, X11 surface; `fetch_webgpu.sh` | `--backend webgpu`, `--scene webgpu` | **full `--backend webgpu` suite: 96 tests / 41106 checks / 0 fail / exit 0** (render/PBR/IBL/CB/text/UI/lua/compute/GS/RT/FG); demo + full ImGui + FG chain screenshots 0 validation error | `docs/WEBGPU.md`, §13.4, `assets/models/webgpu_validation.glb`, `assets/scenes/webgpu_showcase.scene.json` |
+| UI interaction panel + docs/README | FrameGraph lab (graph/resource tables, params, DOT), Profiler panel (timing + capture), Scene/Windows menu + `--lab framegraph|profiler` | `--selftest` opens both panels | selftest traverses FrameGraph + WebGPU scenes, 0 errors | `README.md`, `ARCHITECTURE.md`, 架构文档 v6 |
+
 ## Verification summary
 
 ```text
+# v6 (this round, Ubuntu 22.04 + llvmpipe/lavapipe)
+genesis_tests (GL + Vulkan): 139 run, 0 failed, 78300 checks, cross backend MATCH (mean 0.000/255)
+framegraph tests: 6 cases x 2 backends OK
+genesis_demo --backend gl --headless --selftest : [selftest] done: 0 error(s), exit 0
+Tracy 0.14.1: tracy-capture 8s live trace OK (186 frames, 5673 zones)
+WebGPU (wgpu-native v29 / lavapipe): full suite 96 run / 0 failed / 41106 checks / exit 0;
+  webgpu_rhi cube+IBL tests OK; --scene webgpu and --scene framegraph demo captures 0 validation errors;
+  full ImGui (FrameGraph/Profiler panels) on WebGPU verified
+
+# v5 baseline
 tests run      : 119
 tests failed   : 0
 checks         : 78084

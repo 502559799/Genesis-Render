@@ -30,6 +30,8 @@
 #define GS_SHADING_COOK_TORRANCE 0
 #define GS_SHADING_BLINN_PHONG 1
 #define GS_SHADING_UNLIT 2
+#define GS_SHADING_SUBSURFACE 3
+#define GS_SHADING_CLOTH 4
 
 const float GS_PI = 3.14159265358979323846;
 const float GS_MIN_ROUGHNESS = 0.045; // keeps D/G finite (Piccolo clamps to 0.05)
@@ -140,13 +142,30 @@ vec2 gsEnvBRDFApprox(float NoV, float roughness)
     return gsSaturate(ab);
 }
 
+// Charlie sheen distribution used by the cloth model (Estevez-Kulla style
+// power lobe in sin(theta_h)).  Roughness is perceptual and remapped to an
+// inverse power so rough fabric gives a broad, soft grazing highlight.
+float gsDistributionCharlie(float NoH, float sheen_roughness)
+{
+    float r = clamp(sheen_roughness, 0.04, 1.0);
+    float inv_alpha = 1.0 / (r * r);
+    float sinH = sqrt(max(1.0 - NoH * NoH, 0.0));
+    float norm = (2.0 + inv_alpha) / (2.0 * GS_PI);
+    return norm * pow(max(sinH, 0.0), inv_alpha);
+}
+
 //----------------------------------------------------------------------
 // Direct light evaluation
 //
 // `radiance` is the incident light radiance already attenuated by distance /
-// spot cone / NdotL-free geometry (the caller multiplies by NoL).
+// spot cone / shadow.  `ext` = (unused, subsurface, sheen, sheen_roughness),
+// `lobe_color` = rgb tint of the SSS / sheen lobe, a = thickness.
+//
+// The classic Cook-Torrance / Blinn-Phong path is bit-for-bit unchanged when
+// the material model is Lit (0/1); models 3 (Subsurface) and 4 (Cloth) swap
+// the diffuse lobe and add their physical extension terms.
 //----------------------------------------------------------------------
-vec3 gsEvaluateDirectLight(PbrSurface s, vec3 L, vec3 radiance)
+vec3 gsEvaluateDirectLight(PbrSurface s, vec3 L, vec3 radiance, vec4 ext, vec4 lobe_color)
 {
     vec3 Lv = normalize(L);
     vec3 H = normalize(s.V + Lv);
@@ -156,22 +175,63 @@ vec3 gsEvaluateDirectLight(PbrSurface s, vec3 L, vec3 radiance)
     float NoH = max(dot(s.N, H), 0.0);
     float VoH = max(dot(s.V, H), 0.0);
 
-    if (NoL <= 0.0)
-        return vec3(0.0);
+    int model = s.shading_mode;
+    float sss_amount = clamp(ext.y, 0.0, 1.0);
+    float sheen_amount = clamp(ext.z, 0.0, 1.0);
+    float sheen_rough = clamp(ext.w, 0.04, 1.0);
 
-    float D = gsDistribution(NoH, s.roughness, s.shading_mode);
-    float G = gsGeometrySmith(NoV, NoL, s.roughness);
+    float D = gsDistribution(NoH, s.roughness, model);
+    float G = gsGeometrySmith(NoV, max(NoL, 1e-4), s.roughness);
     vec3 F = gsFresnelSchlick(VoH, s.F0);
-
-    vec3 specular = (D * G * F) / max(4.0 * NoV * NoL, 1e-4);
+    vec3 specular = (D * G * F) / max(4.0 * NoV * max(NoL, 1e-4), 1e-4);
 
     // Energy conservation: what is not reflected specularly is diffuse, and
     // metals have no diffuse response.
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - s.metallic);
-    vec3 diffuse = kD * s.albedo / GS_PI;
+    vec3 diffuse_lambert = kD * s.albedo / GS_PI;
 
-    return (diffuse + specular) * radiance * NoL;
+    // ---- Subsurface: wrapped diffuse + back-scattered transmission -------
+    if (model == GS_SHADING_SUBSURFACE)
+    {
+        // Wrap the terminator so scattering softens the light boundary.
+        float wrap_width = mix(0.08, 0.85, sss_amount);
+        float wrapped_NoL = clamp((NoL + wrap_width) / (1.0 + wrap_width), 0.0, 1.0);
+        vec3 wrapped_diffuse = kD * s.albedo / GS_PI * wrapped_NoL;
+
+        // Light shining through a thin surface towards the viewer.
+        float through = pow(clamp(dot(s.V, -Lv), 0.0, 1.0), 3.0);
+        float thickness = clamp(lobe_color.a, 0.05, 4.0);
+        vec3 back_scatter = lobe_color.rgb * through * sss_amount / thickness;
+
+        vec3 result = specular * max(NoL, 0.0) + wrapped_diffuse + back_scatter;
+        return result * radiance;
+    }
+
+    // ---- Cloth: soft wrapped diffuse + Charlie sheen fuzz lobe -----------
+    if (model == GS_SHADING_CLOTH)
+    {
+        const float cloth_wrap = 0.5;
+        float wrapped_NoL = clamp((NoL + cloth_wrap) / (1.0 + cloth_wrap), 0.0, 1.0);
+        vec3 cloth_diffuse = kD * s.albedo / GS_PI * wrapped_NoL;
+
+        float Dc = gsDistributionCharlie(NoH, sheen_rough);
+        // Grazing-angle coloured Fresnel for the fabric rim.
+        vec3 Fsheen = lobe_color.rgb * (0.25 + 0.75 * pow(clamp(1.0 - NoH, 0.0, 1.0), 5.0));
+        // Visibility approximation keeps the lobe energy bounded.
+        vec3 sheen = Dc * Fsheen * sheen_amount / max(4.0 * NoV + 0.5, 1.0);
+
+        // Fabric has a weak rough specular under the sheen; scale the
+        // metallic workflow specular down for dielectric cloth.
+        vec3 cloth_spec = specular * mix(1.0, 0.35, 1.0 - s.metallic);
+        return (cloth_diffuse + cloth_spec * NoL + sheen * max(NoL, 0.0)) * radiance;
+    }
+
+    // ---- Lit (Cook-Torrance) / Blinn-Phong --------------------------------
+    if (NoL <= 0.0)
+        return vec3(0.0);
+
+    return (diffuse_lambert + specular) * radiance * NoL;
 }
 
 //----------------------------------------------------------------------

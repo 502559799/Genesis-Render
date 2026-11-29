@@ -135,6 +135,17 @@ namespace Genesis
                 stage.code_size = binary->msl_size;
                 stage.entry = "main0";
             }
+            else if (backend == RHI::BackendType::WebGPU)
+            {
+                if (!binary->wgsl || !binary->wgsl_size)
+                {
+                    if (error) *error = "shader '" + desc.shader + "' has no WGSL variant";
+                    return nullptr;
+                }
+                stage.code_type = RHI::ShaderCodeType::WgslSource;
+                stage.code = binary->wgsl;
+                stage.code_size = binary->wgsl_size;
+            }
             else
             {
                 if (!binary->glsl || !binary->glsl_size)

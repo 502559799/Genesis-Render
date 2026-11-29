@@ -46,6 +46,12 @@ endif()
 # ---------------------------------------------------------------------------
 option(GENESIS_BACKEND_OPENGL "Build the OpenGL backend" ON)
 option(GENESIS_BACKEND_VULKAN "Build the Vulkan backend" ON)
+option(GENESIS_BACKEND_WEBGPU "Build the WebGPU (wgpu-native / Dawn) backend" ON)
+option(GENESIS_ENABLE_TRACY "Enable Tracy profiler client instrumentation (v0.14+)" OFF)
+# Asset root baked into the demo/tests.  Cross builds (Emscripten MEMFS) override
+# this to the in-browser preload path, e.g. -DGENESIS_ASSET_DIR=/assets.
+set(GENESIS_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets" CACHE PATH
+    "Asset directory compiled into binaries (runtime --asset-dir overrides)")
 option(GENESIS_BUILD_DEMO "Build the demo application" ON)
 option(GENESIS_BUILD_TESTS "Build the test suite" ON)
 option(GENESIS_ENABLE_JS "Embed V8 and build the JavaScript scripting system" ON)
@@ -65,7 +71,40 @@ if(NOT APPLE)
     set(GENESIS_BACKEND_METAL OFF CACHE BOOL "Build the Metal backend (macOS only)" FORCE)
 endif()
 
-if(NOT GENESIS_BACKEND_OPENGL AND NOT GENESIS_BACKEND_VULKAN AND NOT GENESIS_BACKEND_METAL)
+# ---------------------------------------------------------------------------
+# Emscripten / browser target (emcmake cmake ...).
+#
+# The browser build ships ONLY the WebGPU backend (emdawnwebgpu port), uses the
+# SDL2 + zlib ports instead of host packages, and drops optional native deps
+# (V8, FFmpeg, Tracy, tests).  Desktop configure paths are untouched because
+# EMSCRIPTEN is only set by the Emscripten toolchain file.
+# ---------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    set(GENESIS_BACKEND_OPENGL OFF CACHE BOOL "" FORCE)
+    set(GENESIS_BACKEND_VULKAN OFF CACHE BOOL "" FORCE)
+    set(GENESIS_BACKEND_METAL OFF CACHE BOOL "" FORCE)
+    set(GENESIS_BACKEND_WEBGPU ON  CACHE BOOL "" FORCE)
+    set(GENESIS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GENESIS_ENABLE_JS OFF CACHE BOOL "" FORCE)
+    set(GENESIS_ENABLE_FFMPEG OFF CACHE BOOL "" FORCE)
+    set(GENESIS_ENABLE_TRACY OFF CACHE BOOL "" FORCE)
+    set(GENESIS_BUILD_DEMO ON CACHE BOOL "" FORCE)
+    if(NOT GENESIS_WEB_STAGE)
+        set(GENESIS_WEB_STAGE "${CMAKE_BINARY_DIR}/web-stage" CACHE PATH
+            "Directory containing assets/ staged by scripts/web_stage_assets.sh")
+    endif()
+    # In-browser MEMFS mount point produced by --preload-file.  build_web.sh also
+    # passes this explicitly; force it so a stale host path in the cache cannot
+    # leak into the wasm build.
+    set(GENESIS_ASSET_DIR "/assets" CACHE PATH "Browser MEMFS asset root" FORCE)
+    # Selectable WebGPU port flag (new emsdk: --use-port=emdawnwebgpu; older:
+    # -sUSE_WEBGPU=1).  Override with -DGENESIS_EM_WEBGPU_FLAG=... if needed.
+    set(GENESIS_EM_WEBGPU_FLAG "--use-port=emdawnwebgpu" CACHE STRING
+        "emcc flag enabling the WebGPU (emdawnwebgpu) port")
+endif()
+
+if(NOT GENESIS_BACKEND_OPENGL AND NOT GENESIS_BACKEND_VULKAN AND NOT GENESIS_BACKEND_METAL
+   AND NOT GENESIS_BACKEND_WEBGPU)
     message(FATAL_ERROR "At least one rendering backend must be enabled")
 endif()
 
@@ -87,12 +126,26 @@ message(STATUS " Genesis Render ${PROJECT_VERSION}")
 message(STATUS "   platform : ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}")
 message(STATUS "   compiler : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "   build    : ${CMAKE_BUILD_TYPE}")
-message(STATUS "   backends : OpenGL=${GENESIS_BACKEND_OPENGL} Vulkan=${GENESIS_BACKEND_VULKAN} Metal=${GENESIS_BACKEND_METAL}")
+message(STATUS "   backends : OpenGL=${GENESIS_BACKEND_OPENGL} Vulkan=${GENESIS_BACKEND_VULKAN} Metal=${GENESIS_BACKEND_METAL} WebGPU=${GENESIS_BACKEND_WEBGPU} Tracy=${GENESIS_ENABLE_TRACY}")
 message(STATUS "----------------------------------------------------------")
 
 # ---------------------------------------------------------------------------
 # Dependencies
 # ---------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    # -----------------------------------------------------------------------
+    # Browser: SDL2 / zlib / WebGPU come from Emscripten ports, not the host.
+    # The interface target propagates the port flags to engine + demo.
+    # -----------------------------------------------------------------------
+    add_library(GenesisEmPorts INTERFACE)
+    target_compile_options(GenesisEmPorts INTERFACE
+        "-sUSE_SDL=2" "-sUSE_ZLIB=1" "${GENESIS_EM_WEBGPU_FLAG}")
+    target_link_options(GenesisEmPorts INTERFACE
+        "-sUSE_SDL=2" "-sUSE_ZLIB=1" "${GENESIS_EM_WEBGPU_FLAG}")
+    set(GENESIS_SDL_TARGET GenesisEmPorts)
+    message(STATUS "Emscripten ports: SDL2 + zlib + ${GENESIS_EM_WEBGPU_FLAG}")
+else()
+
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 
@@ -132,6 +185,8 @@ else()
     set(GENESIS_SDL_TARGET GenesisSDL2)
 endif()
 
+endif() # NOT EMSCRIPTEN (host Threads/ZLIB/SDL2 discovery)
+
 # Vulkan (optional - the build degrades to OpenGL only when missing)
 if(GENESIS_BACKEND_VULKAN)
     find_package(Vulkan QUIET)
@@ -149,6 +204,69 @@ if(GENESIS_BACKEND_VULKAN)
         set(GENESIS_BACKEND_VULKAN OFF)
     else()
         message(STATUS "Vulkan found: ${Vulkan_LIBRARIES}")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# WebGPU vendor selection
+#
+#   Emscripten : emdawnwebgpu port (headers + JS bridge from the port flag).
+#   Dawn native: -DGENESIS_WEBGPU_DAWN=ON, located via GENESIS_DAWN_ROOT /
+#                cmake/FindDawn.cmake (scripts/fetch_dawn.sh prepares it).
+#   wgpu-native: default desktop distribution (webgpu.h + libwgpu_native),
+#                fetched with scripts/fetch_webgpu.sh / GENESIS_WGPU_ROOT.
+#
+# The same RHI sources build all three; vendor differences are concentrated in
+# src/genesis/rhi/webgpu/webgpu_platform.h.
+# ---------------------------------------------------------------------------
+option(GENESIS_WEBGPU_DAWN "Build the WebGPU backend against Google Dawn (native) instead of wgpu-native" OFF)
+
+if(GENESIS_BACKEND_WEBGPU AND EMSCRIPTEN)
+    # Headers and implementation come from ${GENESIS_EM_WEBGPU_FLAG} on the
+    # GenesisEmPorts interface target; nothing to find on the host.
+    set(GENESIS_WGPU_VENDOR "emdawnwebgpu" CACHE INTERNAL "")
+    message(STATUS "WebGPU: Emscripten ${GENESIS_EM_WEBGPU_FLAG} port")
+elseif(GENESIS_BACKEND_WEBGPU AND GENESIS_WEBGPU_DAWN)
+    set(GENESIS_WGPU_VENDOR "dawn" CACHE INTERNAL "")
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+    if(NOT GENESIS_DAWN_ROOT AND DEFINED ENV{DAWN_ROOT})
+        set(GENESIS_DAWN_ROOT "$ENV{DAWN_ROOT}" CACHE PATH "Dawn install/build root")
+    endif()
+    find_package(Dawn REQUIRED) # provides dawn::webgpu / dawn_native or variables
+    message(STATUS "WebGPU: Dawn native (includes: ${GENESIS_DAWN_INCLUDE_DIRS}, libs: ${GENESIS_DAWN_LIBRARIES})")
+elseif(GENESIS_BACKEND_WEBGPU)
+    set(GENESIS_WGPU_VENDOR "wgpu-native" CACHE INTERNAL "")
+    if(NOT GENESIS_WGPU_ROOT)
+        foreach(_wgpu_guess
+                "$ENV{WGPU_NATIVE_ROOT}"
+                "$ENV{WGPU_ROOT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../deps/wgpu-native"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../deps"
+                "$ENV{HOME}/Downloads/deps/wgpu-native"
+                "$ENV{HOME}/Downloads/Genesis-ogive/deps/wgpu-native")
+            if(_wgpu_guess AND EXISTS "${_wgpu_guess}/include/webgpu/webgpu.h")
+                set(GENESIS_WGPU_ROOT "${_wgpu_guess}" CACHE PATH "wgpu-native distribution root" FORCE)
+                break()
+            endif()
+        endforeach()
+    endif()
+    find_path(GENESIS_WGPU_INCLUDE_DIR webgpu/webgpu.h
+              HINTS ${GENESIS_WGPU_ROOT}/include)
+    if(APPLE)
+        find_library(GENESIS_WGPU_LIBRARY NAMES wgpu_native libwgpu_native
+                     HINTS ${GENESIS_WGPU_ROOT}/lib ${GENESIS_WGPU_ROOT}/lib/macos-aarch64-release)
+    elseif(WIN32)
+        find_library(GENESIS_WGPU_LIBRARY NAMES wgpu_native
+                     HINTS ${GENESIS_WGPU_ROOT}/lib ${GENESIS_WGPU_ROOT}/lib/windows-x86_64-release)
+    else()
+        find_library(GENESIS_WGPU_LIBRARY NAMES wgpu_native
+                     HINTS ${GENESIS_WGPU_ROOT}/lib ${GENESIS_WGPU_ROOT}/lib/linux-x86_64-release)
+    endif()
+    if(NOT GENESIS_WGPU_INCLUDE_DIR OR NOT GENESIS_WGPU_LIBRARY)
+        message(WARNING "wgpu-native not found (set GENESIS_WGPU_ROOT or run scripts/fetch_webgpu.sh) - disabling WebGPU backend")
+        set(GENESIS_BACKEND_WEBGPU OFF)
+    else()
+        message(STATUS "WebGPU (wgpu-native) found: ${GENESIS_WGPU_LIBRARY}")
     endif()
 endif()
 
@@ -236,6 +354,23 @@ set(IMGUI_SOURCES
 
 file(GLOB LUA_SOURCES CONFIGURE_DEPENDS ${GENESIS_EXTERNAL_DIR}/lua/*.c)
 
+# Tracy profiler client (vendored 0.14.x under src/external/tracy).  Compiled
+# only when GENESIS_ENABLE_TRACY=ON; otherwise the engine's GS_* profiling
+# macros expand to nothing and TracyClient.cpp is not part of the build.
+set(GENESIS_TRACY_SOURCES "")
+if(GENESIS_ENABLE_TRACY)
+    set(GENESIS_TRACY_DIR ${GENESIS_EXTERNAL_DIR}/tracy)
+    if(EXISTS "${GENESIS_TRACY_DIR}/TracyClient.cpp")
+        set(GENESIS_TRACY_SOURCES "${GENESIS_TRACY_DIR}/TracyClient.cpp")
+        set_source_files_properties(${GENESIS_TRACY_SOURCES} PROPERTIES
+            COMPILE_FLAGS "-w -DTRACY_ENABLE -DTRACY_ON_DEMAND")
+        message(STATUS "Tracy client: ${GENESIS_TRACY_DIR} (on-demand)")
+    else()
+        message(WARNING "GENESIS_ENABLE_TRACY=ON but TracyClient.cpp missing under ${GENESIS_TRACY_DIR}")
+        set(GENESIS_ENABLE_TRACY OFF)
+    endif()
+endif()
+
 # ---------------------------------------------------------------------------
 # Engine sources
 # ---------------------------------------------------------------------------
@@ -246,12 +381,15 @@ file(GLOB_RECURSE GENESIS_ENGINE_SOURCES CONFIGURE_DEPENDS
 
 set(GENESIS_GL_SOURCES "")
 set(GENESIS_VK_SOURCES "")
+set(GENESIS_WGPU_SOURCES "")
 set(GENESIS_COMMON_SOURCES "")
 foreach(src ${GENESIS_ENGINE_SOURCES})
     if(src MATCHES "/rhi/opengl/")
         list(APPEND GENESIS_GL_SOURCES ${src})
     elseif(src MATCHES "/rhi/vulkan/")
         list(APPEND GENESIS_VK_SOURCES ${src})
+    elseif(src MATCHES "/rhi/webgpu/")
+        list(APPEND GENESIS_WGPU_SOURCES ${src})
     else()
         list(APPEND GENESIS_COMMON_SOURCES ${src})
     endif()
@@ -264,6 +402,9 @@ endif()
 if(GENESIS_BACKEND_VULKAN)
     list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_VK_SOURCES})
 endif()
+if(GENESIS_BACKEND_WEBGPU)
+    list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_WGPU_SOURCES})
+endif()
 
 # Metal backend is Objective-C++ (.mm) and only on macOS; it is not picked
 # up by the *.cpp glob, so add it explicitly.
@@ -272,7 +413,7 @@ if(GENESIS_BACKEND_METAL)
          ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm)
 endif()
 
-add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES})
+add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 
 # The Metal backend is Objective-C++ with ARC: every Metal object lives in a
 # strong id<> member of a C++ class defined inside metal_backend.mm, so the
@@ -292,14 +433,23 @@ target_include_directories(GenesisEngine PUBLIC
     ${CMAKE_BINARY_DIR}/generated
 )
 
+if(GENESIS_ENABLE_TRACY)
+    # PUBLIC so demo/tests and backend TUs see the same TRACY_ENABLE / layout.
+    target_include_directories(GenesisEngine PUBLIC ${GENESIS_TRACY_DIR})
+    target_compile_definitions(GenesisEngine PUBLIC
+        GENESIS_ENABLE_TRACY=1 TRACY_ENABLE TRACY_ON_DEMAND)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(GenesisEngine PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
+    endif()
+endif()
+
 if(GENESIS_FFMPEG_FOUND)
     target_include_directories(GenesisEngine PUBLIC ${GENESIS_FFMPEG_INCLUDE_DIR})
     target_link_libraries(GenesisEngine PUBLIC ${_ffmpeg_libs})
     target_compile_definitions(GenesisEngine PUBLIC GENESIS_ENABLE_FFMPEG=1)
     list(GET _ffmpeg_libs 0 _genesis_ffmpeg_first_lib)
     get_filename_component(_genesis_ffmpeg_libdir "${_genesis_ffmpeg_first_lib}" DIRECTORY)
-    set_target_properties(GenesisEngine PROPERTIES
-        INTERFACE_LINK_OPTIONS "-Wl,-rpath,${_genesis_ffmpeg_libdir}")
+    target_link_options(GenesisEngine PUBLIC "-Wl,-rpath,${_genesis_ffmpeg_libdir}")
 else()
     target_compile_definitions(GenesisEngine PUBLIC GENESIS_ENABLE_FFMPEG=0)
 endif()
@@ -313,11 +463,9 @@ if(GENESIS_ENABLE_JS)
     if(UNIX AND NOT APPLE)
         # DT_RPATH (not RUNPATH) is transitive, so libnode's own dependencies
         # (ICU, c-ares, libuv) are found next to it.
-        set_target_properties(GenesisEngine PROPERTIES
-            INTERFACE_LINK_OPTIONS "-Wl,-rpath,${_genesis_v8_libdir};-Wl,--disable-new-dtags")
+        target_link_options(GenesisEngine PUBLIC "-Wl,-rpath,${_genesis_v8_libdir}" "-Wl,--disable-new-dtags")
     else()
-        set_target_properties(GenesisEngine PROPERTIES
-            INTERFACE_LINK_OPTIONS "-Wl,-rpath,${_genesis_v8_libdir}")
+        target_link_options(GenesisEngine PUBLIC "-Wl,-rpath,${_genesis_v8_libdir}")
     endif()
     if(GENESIS_V8_ROOT)
         set(CMAKE_BUILD_RPATH "${_genesis_v8_libdir}" "${GENESIS_V8_ROOT}/lib")
@@ -331,6 +479,7 @@ target_compile_definitions(GenesisEngine PUBLIC
     GENESIS_RHI_OPENGL=$<BOOL:${GENESIS_BACKEND_OPENGL}>
     GENESIS_RHI_VULKAN=$<BOOL:${GENESIS_BACKEND_VULKAN}>
     GENESIS_RHI_METAL=$<BOOL:${GENESIS_BACKEND_METAL}>
+    GENESIS_RHI_WEBGPU=$<BOOL:${GENESIS_BACKEND_WEBGPU}>
     GENESIS_PLATFORM_MACOS=$<BOOL:${GENESIS_PLATFORM_MACOS}>
     GENESIS_PLATFORM_LINUX=$<BOOL:${GENESIS_PLATFORM_LINUX}>
     GENESIS_ENGINE_VERSION="${PROJECT_VERSION}"
@@ -339,22 +488,49 @@ target_compile_definitions(GenesisEngine PUBLIC
 target_compile_definitions(GenesisEngine PRIVATE
     _CRT_SECURE_NO_WARNINGS
 )
-if(GENESIS_PLATFORM_LINUX)
+if(GENESIS_PLATFORM_LINUX AND NOT EMSCRIPTEN)
     target_compile_definitions(GenesisEngine PRIVATE LUA_USE_LINUX)
 elseif(GENESIS_PLATFORM_MACOS)
     target_compile_definitions(GenesisEngine PRIVATE LUA_USE_MACOSX GL_SILENCE_DEPRECATION)
 endif()
 
+# Dawn-native vendor macro (Emscripten defines __EMSCRIPTEN__ itself; wgpu-native
+# is the platform header default when neither is set).
+if(GENESIS_WGPU_VENDOR STREQUAL "dawn")
+    target_compile_definitions(GenesisEngine PUBLIC GS_WGPU_DAWN=1 GENESIS_WEBGPU_DAWN=1)
+endif()
+
 target_link_libraries(GenesisEngine PUBLIC
     ${GENESIS_SDL_TARGET}
-    Threads::Threads
-    ZLIB::ZLIB
     GenesisShaderHeaders
 )
+if(NOT EMSCRIPTEN)
+    target_link_libraries(GenesisEngine PUBLIC Threads::Threads ZLIB::ZLIB)
+endif()
 
 if(GENESIS_BACKEND_VULKAN)
     target_include_directories(GenesisEngine PUBLIC ${Vulkan_INCLUDE_DIRS})
     target_link_libraries(GenesisEngine PUBLIC ${Vulkan_LIBRARIES})
+endif()
+
+if(GENESIS_BACKEND_WEBGPU AND EMSCRIPTEN)
+    # WebGPU headers + JS bridge and SDL/zlib ports all arrive through the
+    # GenesisEmPorts interface (linked as GENESIS_SDL_TARGET above).
+    target_compile_definitions(GenesisEngine PUBLIC GENESIS_WGPU_EMSCRIPTEN=1)
+elseif(GENESIS_BACKEND_WEBGPU AND GENESIS_WGPU_VENDOR STREQUAL "dawn")
+    target_include_directories(GenesisEngine PUBLIC ${GENESIS_DAWN_INCLUDE_DIRS})
+    target_link_libraries(GenesisEngine PUBLIC ${GENESIS_DAWN_LIBRARIES})
+elseif(GENESIS_BACKEND_WEBGPU)
+    target_include_directories(GenesisEngine PUBLIC ${GENESIS_WGPU_INCLUDE_DIR})
+    target_link_libraries(GenesisEngine PUBLIC ${GENESIS_WGPU_LIBRARY})
+    get_filename_component(_wgpu_libdir "${GENESIS_WGPU_LIBRARY}" DIRECTORY)
+    if(UNIX AND NOT APPLE)
+        target_link_options(GenesisEngine PUBLIC "-Wl,-rpath,${_wgpu_libdir}")
+        # wgpu-native links dl/pthread; make sure they are present.
+        target_link_libraries(GenesisEngine PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
+    elseif(APPLE)
+        target_link_options(GenesisEngine PUBLIC "-Wl,-rpath,${_wgpu_libdir}")
+    endif()
 endif()
 
 if(GENESIS_PLATFORM_MACOS)
@@ -367,11 +543,11 @@ if(GENESIS_PLATFORM_MACOS)
     if(GENESIS_BACKEND_OPENGL)
         list(APPEND GENESIS_MACOS_FRAMEWORKS "-framework OpenGL")
     endif()
-    if(GENESIS_BACKEND_METAL)
+    if(GENESIS_BACKEND_METAL OR GENESIS_BACKEND_WEBGPU)
         list(APPEND GENESIS_MACOS_FRAMEWORKS "-framework Metal")
     endif()
     target_link_libraries(GenesisEngine PUBLIC ${GENESIS_MACOS_FRAMEWORKS})
-else()
+elseif(NOT EMSCRIPTEN)
     target_link_libraries(GenesisEngine PUBLIC ${CMAKE_DL_LIBS})
     if(GENESIS_BACKEND_OPENGL)
         find_library(GENESIS_GL_LIBRARY NAMES GL)
@@ -381,6 +557,9 @@ else()
             message(WARNING "libGL not found; the OpenGL backend may fail to link")
         endif()
     endif()
+else()
+    # Emscripten: no host libdl/libGL; SDL/zlib/WebGPU come from ports and the
+    # browser provides the graphics API.
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
@@ -402,9 +581,43 @@ if(GENESIS_BUILD_DEMO)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
             ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
         target_compile_definitions(GenesisDemo PRIVATE
-            GENESIS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+            GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}"
             GENESIS_VULKAN_VALIDATION_DEFAULT=$<BOOL:${GENESIS_VULKAN_VALIDATION}>)
         set_target_properties(GenesisDemo PROPERTIES OUTPUT_NAME "genesis_demo")
+
+        if(EMSCRIPTEN)
+            # Emit genesis_demo.html (+ .js/.wasm and the preloaded .data).
+            set_target_properties(GenesisDemo PROPERTIES SUFFIX ".html")
+
+            set(_gen_web_link_opts
+                "-sALLOW_MEMORY_GROWTH=1"
+                "-sINITIAL_MEMORY=128MB"
+                "-sSTACK_SIZE=5MB"
+                "-sFORCE_FILESYSTEM=1"
+                "-sFETCH=1"
+                "-sEXIT_RUNTIME=0"
+                # Asyncify lets the RHI yield to the browser event loop while
+                # waiting for adapter/device/pop-scope/map callbacks (no busy
+                # wait).  Single-threaded: no SharedArrayBuffer / COOP/COEP.
+                "-sASYNCIFY=1"
+                "-sASYNCIFY_STACK_SIZE=1048576"
+                "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+            )
+
+            # Pack the staged asset tree into MEMFS at /assets.  Run
+            # scripts/web_stage_assets.sh (or scripts/build_web.sh) first.
+            if(IS_DIRECTORY "${GENESIS_WEB_STAGE}/assets")
+                list(APPEND _gen_web_link_opts
+                    "--preload-file" "${GENESIS_WEB_STAGE}/assets@/assets")
+                message(STATUS "Web assets: preloading ${GENESIS_WEB_STAGE}/assets @ /assets")
+            else()
+                message(WARNING "Web asset stage not found at ${GENESIS_WEB_STAGE}/assets; "
+                                "linking WITHOUT --preload-file. Run scripts/web_stage_assets.sh "
+                                "then reconfigure to embed assets.")
+            endif()
+
+            target_link_options(GenesisDemo PRIVATE ${_gen_web_link_opts})
+        endif()
     endif()
 endif()
 
@@ -421,7 +634,7 @@ if(GENESIS_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
             ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
         target_compile_definitions(GenesisTests PRIVATE
-            GENESIS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+            GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}"
             GENESIS_VULKAN_VALIDATION_DEFAULT=$<BOOL:${GENESIS_VULKAN_VALIDATION}>)
         set_target_properties(GenesisTests PROPERTIES OUTPUT_NAME "genesis_tests")
         enable_testing()

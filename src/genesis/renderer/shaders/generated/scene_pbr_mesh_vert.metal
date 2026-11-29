@@ -19,6 +19,7 @@ struct Material
     float4 u_texture_mask;
     float4 u_material_extra;
     float4 u_uv_transform;
+    float4 u_material_color2;
 };
 
 struct PerFrame
@@ -47,6 +48,9 @@ struct Lights
     GpuLight u_lights[8];
     float4 u_light_count_params;
     float4 u_ambient_color;
+    float4x4 u_shadow_matrix;
+    float4 u_shadow_params;
+    float4 u_shadow_options;
 };
 
 struct Environment
@@ -82,9 +86,9 @@ vertex main0_out main0(main0_in in [[stage_in]], constant PerFrame& _110 [[buffe
     float4 world_position = _13.u_model * float4(in.a_position, 1.0);
     out.v_world_position = world_position.xyz;
     float3x3 normal_matrix = float3x3(_13.u_normal_matrix[0].xyz, _13.u_normal_matrix[1].xyz, _13.u_normal_matrix[2].xyz);
-    out.v_normal = fast::normalize(normal_matrix * in.a_normal);
-    float3 tangent = fast::normalize(normal_matrix * in.a_tangent.xyz);
-    tangent = fast::normalize(tangent - (out.v_normal * dot(out.v_normal, tangent)));
+    out.v_normal = normalize(normal_matrix * in.a_normal);
+    float3 tangent = normalize(normal_matrix * in.a_tangent.xyz);
+    tangent = normalize(tangent - (out.v_normal * dot(out.v_normal, tangent)));
     out.v_tangent = float4(tangent, in.a_tangent.w);
     out.v_uv0 = (in.a_uv0 * _89.u_uv_transform.xy) + _89.u_uv_transform.zw;
     out.v_uv1 = in.a_uv1;

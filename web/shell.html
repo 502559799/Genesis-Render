@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Genesis Render — WebGPU (Emscripten)</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0d12; }
+    #canvas {
+      display: block; width: 100vw; height: 100vh; outline: none;
+      touch-action: none; object-fit: contain; background: #000;
+    }
+    #loading {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px;
+      color: #cdd6e4; font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(1200px 800px at 50% 30%, #16202e 0%, #0b0d12 70%);
+      z-index: 10; transition: opacity .4s ease;
+    }
+    #loading.hidden { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 3px solid rgba(120,170,255,.25); border-top-color: #78aaff;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #status { max-width: 640px; text-align: center; opacity: .8; white-space: pre-wrap; }
+    #hud {
+      position: fixed; left: 10px; bottom: 8px; z-index: 5;
+      color: rgba(220,230,245,.72); font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace;
+      text-shadow: 0 1px 2px #000; pointer-events: none; user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+  <div id="loading">
+    <div class="spinner" id="spinner"></div>
+    <div id="title">Genesis Render · WebGPU</div>
+    <div id="status">Downloading engine and assets…</div>
+  </div>
+  <div id="hud">WebGPU build · drag to orbit · wheel to zoom · F1 UI · Scene menu to switch to “FrameGraph + PBR” / “WebGPU validation”</div>
+
+  <script>
+    // Explicit failure markers the headless CDP harness can poll.
+    window.__genesisError = null;
+    function genesisRecordError(msg) {
+      window.__genesisError = String(msg || 'unknown error');
+      window.__genesis = window.__genesis || {};
+      window.__genesis.fatal = window.__genesisError;
+      var s = document.getElementById('status');
+      if (s) s.textContent = 'WebGPU initialization/runtime error:\n' + window.__genesisError;
+    }
+    window.addEventListener('error', function (e) {
+      genesisRecordError(e.message || (e.error && e.error.message) || 'window error');
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      var r = e.reason;
+      genesisRecordError((r && (r.message || r.toString())) || 'unhandled promise rejection');
+    });
+
+    // Optional command-line style args:  genesis_demo.html?args=--scene%20framegraph
+    // Also accept a few friendly params (?scene=framegraph&ui=0).
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search);
+        var a = [];
+        if (q.get('args')) a = q.get('args').split(/\s+/).filter(Boolean);
+        if (q.get('scene')) a.push('--scene', q.get('scene'));
+        if (q.get('noui') === '1') a.push('--no-ui');
+        if (q.get('headless') === '1') a.push('--headless');
+        if (a.length) window.__genesisArgs = a;
+      } catch (e) {}
+    })();
+
+    // Emscripten Module configuration (consumed by the generated glue).
+    var Module = {
+      canvas: (function () { return document.getElementById('canvas'); })(),
+      arguments: window.__genesisArgs || [],
+      print: function (t) { console.log('[genesis]', t); },
+      printErr: function (t) {
+        // RHI validation errors are logged but non-fatal; only surface the first
+        // hard runtime failure in the loading overlay.
+        console.warn('[genesis]', t);
+      },
+      setStatus: function (text) {
+        var el = document.getElementById('status');
+        if (el && text) el.textContent = text;
+      },
+      totalDependencies: 0,
+      monitorRunDependencies: function (left) {
+        this.totalDependencies = Math.max(this.totalDependencies, left);
+        Module.setStatus(left ? ('Preparing… (' + (this.totalDependencies - left) + '/' + this.totalDependencies + ')')
+                              : 'Requesting WebGPU device…');
+      },
+      onRuntimeInitialized: function () {
+        window.__genesisRuntime = true;
+        var sp = document.getElementById('spinner');
+        if (sp) sp.style.display = '';
+        Module.setStatus('Requesting WebGPU device…');
+        // The overlay is hidden by the C++ frame loop after the first presented
+        // frame (window.__genesis.frames > 1).
+      }
+    };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

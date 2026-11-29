@@ -247,6 +247,9 @@ namespace Genesis
             virtual BackendType backend() const = 0;
             virtual const DeviceInfo &info() const = 0;
             virtual const DeviceDesc &desc() const = 0;
+            // True after an unrecoverable backend/device failure. Backends
+            // without device-lost reporting retain the default implementation.
+            virtual bool deviceLost() const { return false; }
 
             // Window / swapchain.  `native_window` is an SDL_Window*.
             virtual bool createSwapchain(void *native_window, uint32_t width, uint32_t height) = 0;

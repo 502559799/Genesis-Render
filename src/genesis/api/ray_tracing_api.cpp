@@ -4,6 +4,7 @@
 #include "api/ray_tracing_api.hpp"
 
 #include "foundation_layer/genesis_log.hpp"
+#include "renderer/render_system.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -133,10 +134,11 @@ namespace Genesis
 
         RayTracingAPI::~RayTracingAPI() { shutdown(); }
 
-        bool RayTracingAPI::initialize(ComputeAPI *compute, RHI::RHIDevice *device)
+        bool RayTracingAPI::initialize(ComputeAPI *compute, RHI::RHIDevice *device, Render::RenderSystem *render)
         {
             compute_ = compute;
             device_ = device;
+            render_ = render;
             sampler_ = nullptr;
             return device_ != nullptr;
         }
@@ -153,6 +155,7 @@ namespace Genesis
             scene_buffer_ = ComputeAPI::Buffer{};
             params_buffer_ = ComputeAPI::Buffer{};
             output_buffer_ = ComputeAPI::Buffer{};
+            if (render_ && output_texture_) render_->forgetTexture(output_texture_);
             if (device_ && output_texture_) device_->destroyTexture(output_texture_);
             if (device_ && sampler_) device_->destroySampler(sampler_);
             output_texture_ = nullptr;
@@ -166,6 +169,7 @@ namespace Genesis
             releaseResources();
             compute_ = nullptr;
             device_ = nullptr;
+            render_ = nullptr;
         }
 
         std::string RayTracingAPI::backendName() const
@@ -194,6 +198,7 @@ namespace Genesis
             if (width_ != width || height_ != height || !output_texture_)
             {
                 if (compute_ && output_buffer_.valid()) compute_->destroyBuffer(output_buffer_);
+                if (render_ && output_texture_) render_->forgetTexture(output_texture_);
                 if (output_texture_) device_->destroyTexture(output_texture_);
                 RHI::TextureDesc desc;
                 desc.format = RHI::PixelFormat::RGBA8_UNORM;

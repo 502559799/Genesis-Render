@@ -5,13 +5,6 @@
 
 using namespace metal;
 
-// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
-template<typename Tx, typename Ty>
-inline Tx mod(Tx x, Ty y)
-{
-    return x - y * floor(x / y);
-}
-
 struct Hit
 {
     float t;
@@ -40,6 +33,13 @@ struct RtOutput
 };
 
 constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);
+
+// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
+template<typename Tx, typename Ty>
+inline Tx mod(Tx x, Ty y)
+{
+    return x - y * floor(x / y);
+}
 
 static inline __attribute__((always_inline))
 float hash12(thread const float2& p)
@@ -99,7 +99,7 @@ Hit traceScene(thread const float3& ro, thread const float3& rd, thread const bo
         if (_170)
         {
             hit.t = t;
-            hit.normal = fast::normalize((ro + (rd * t)) - sphere.xyz);
+            hit.normal = normalize((ro + (rd * t)) - sphere.xyz);
             float4 mat = scene_data.scene[(i * 2u) + 1u];
             hit.albedo = mat.xyz;
             hit.metallic = mat.w;
@@ -232,7 +232,7 @@ kernel void main0(const device SceneBuffer& scene_data [[buffer(0)]], const devi
         float2 jitter = float2(hash12(param), hash12(param_1)) - float2(0.5);
         float2 uv = ((((float2(float(x), float(y)) + float2(0.5)) + jitter) / float2(float(width), float(height))) * 2.0) - float2(1.0);
         uv.y = -uv.y;
-        float3 dir = fast::normalize((forward + (right * ((uv.x * tan_half_fov) * aspect))) + (up * (uv.y * tan_half_fov)));
+        float3 dir = normalize((forward + (right * ((uv.x * tan_half_fov) * aspect))) + (up * (uv.y * tan_half_fov)));
         float3 param_2 = origin;
         float3 param_3 = dir;
         bool param_4 = true;

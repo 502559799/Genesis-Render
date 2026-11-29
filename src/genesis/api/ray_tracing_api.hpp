@@ -29,6 +29,7 @@
 
 namespace Genesis
 {
+    namespace Render { class RenderSystem; }
     namespace API
     {
         struct RTSphere
@@ -74,7 +75,7 @@ namespace Genesis
             RayTracingAPI() = default;
             ~RayTracingAPI();
 
-            bool initialize(ComputeAPI *compute, RHI::RHIDevice *device);
+            bool initialize(ComputeAPI *compute, RHI::RHIDevice *device, Render::RenderSystem *render = nullptr);
             void shutdown();
             bool available() const { return device_ != nullptr; }
 
@@ -99,6 +100,7 @@ namespace Genesis
 
             ComputeAPI *compute_ = nullptr;
             RHI::RHIDevice *device_ = nullptr;
+            Render::RenderSystem *render_ = nullptr;
             RHI::RHITexture *output_texture_ = nullptr;
             RHI::RHISampler *sampler_ = nullptr;
             std::unique_ptr<ComputeAPI::Kernel> kernel_;

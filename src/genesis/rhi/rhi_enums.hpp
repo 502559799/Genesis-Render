@@ -19,6 +19,7 @@ namespace Genesis
             OpenGL = 0,
             Vulkan = 1,
             Metal = 2,
+            WebGPU = 3,
         };
 
         const char *backendTypeName(BackendType type);
@@ -184,6 +185,7 @@ namespace Genesis
             GlslSource = 0,
             Spirv = 1,
             MslSource = 2,
+            WgslSource = 3,
         };
 
         //------------------------------------------------------------------

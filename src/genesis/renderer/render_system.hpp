@@ -23,6 +23,7 @@
 #define __GENESIS_RENDER_SYSTEM_HPP__
 
 #include "ecs/components.hpp"
+#include "framegraph/framegraph.h"
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
 #include "renderer/pipeline_cache.hpp"
@@ -73,6 +74,37 @@ namespace Genesis
 
             PipelineMode pipeline_mode = PipelineMode::Forward;
 
+            // ---- v6 FrameGraph driven dynamic pipeline ----------------
+            // When true, renderFrame builds, compiles (cull/pool/order) and
+            // executes an explicit FrameGraph instead of the legacy forward
+            // sequence.  The legacy path stays the default and is untouched.
+            bool framegraph = false;
+            bool fg_shadows = true;
+            bool fg_ssao = true;
+            bool fg_bloom = true;
+            bool fg_show_graph_viz = false; // UI-only toggle
+
+            // Dynamic directional shadows (also usable on the legacy path via
+            // the "shadows_enabled" master switch).
+            bool shadows_enabled = false;
+            uint32_t shadow_map_size = 1024;
+            float shadow_bias = 0.0007f;
+            float shadow_normal_bias = 0.02f;
+            float shadow_strength = 0.85f;
+            float shadow_pcf_radius = 1.6f;
+
+            // SSAO
+            float ssao_radius = 0.35f;
+            float ssao_bias = 0.025f;
+            float ssao_intensity = 1.6f;
+            float ssao_power = 2.2f;
+
+            // Bloom
+            float bloom_threshold = 1.0f;
+            float bloom_knee = 0.5f;
+            float bloom_intensity = 0.55f;
+            float bloom_blur_radius = 1.5f;
+
             uint32_t hdr_width = 1280;
             uint32_t hdr_height = 720;
         };
@@ -109,6 +141,8 @@ namespace Genesis
             bool initialize(uint32_t width, uint32_t height, const std::string &ttf_path = "");
             void shutdown();
             void resize(uint32_t width, uint32_t height);
+            uint32_t width() const { return settings_.hdr_width; }
+            uint32_t height() const { return settings_.hdr_height; }
 
             const char *name() const override { return "RenderSystem"; }
             int32_t order() const override { return 200; }
@@ -133,6 +167,10 @@ namespace Genesis
             PipelineCache &pipelines() { return pipelines_; }
             Text::Font *font() { return font_.ready() ? &font_ : nullptr; }
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
+            // Compiled FrameGraph of the last FG-mode frame (may be null).
+            FrameGraph::FrameGraph *frameGraph() const { return fg_.get(); }
+            // Dynamic shadow map colour-depth texture (null until enabled).
+            RHI::RHITexture *shadowMapTexture() const;
             bool iblReady() const { return ibl_ready_; }
             ECS::World *currentWorld() const { return world_; }
 
@@ -247,6 +285,7 @@ namespace Genesis
             RHI::RHIResourceLayout *post_layout_ = nullptr;   // set 0: PostParams (dyn) + source
             RHI::RHIResourceLayout *ibl_layout_ = nullptr;    // set 0: IBLParams (dyn) + sources
             RHI::RHIResourceLayout *line_layout_ = nullptr;   // push constants only
+            RHI::RHIResourceLayout *shadow_layout_ = nullptr; // 2 mat4 push constants, no sets
             RHI::RHIResourceLayout *batch_layout_ = nullptr;  // set 0: BatchParams (dyn) + texture
             RHI::RHIResourceLayout *ui_layout_ = nullptr;     // push constants + texture
 
@@ -271,6 +310,7 @@ namespace Genesis
             RHI::RHITexture *brdf_lut_ = nullptr;
             RHI::RHISampler *ibl_sampler_ = nullptr;
             RHI::RHISampler *linear_clamp_ = nullptr;
+            RHI::RHISampler *nearest_clamp_ = nullptr;
             uint32_t prefilter_mip_levels_ = 1;
             std::string env_source_path_;
             std::unordered_map<uint64_t, RHI::RHIFramebuffer *> face_framebuffers_;
@@ -282,6 +322,40 @@ namespace Genesis
             RHI::RHIRenderPass *swapchain_load_pass_ = nullptr;
             RHI::PixelFormat swapchain_load_format_ = RHI::PixelFormat::Undefined;
             std::vector<RenderTexturePtr> scratch_targets_; // blit ping-pong targets
+
+            // ---- FrameGraph extended-effect chain (v6) ------------------
+            // Persistent square directional shadow map (RGBA16F depth + depth).
+            RenderTexturePtr shadow_rt_;
+            uint32_t shadow_rt_size_ = 0;
+            Math::Mat4 shadow_matrix_;
+            bool shadow_matrix_valid_ = false;
+            // Half-resolution SSAO / bloom targets (created on demand).
+            RenderTexturePtr fg_ssao_raw_;
+            RenderTexturePtr fg_temp_a_;
+            RenderTexturePtr fg_ao_final_;
+            RenderTexturePtr fg_bright_;
+            RenderTexturePtr fg_bloom_final_;
+            uint32_t fg_chain_w_ = 0, fg_chain_h_ = 0;
+            RHI::RHIResourceLayout *fg_single_layout_ = nullptr;    // FgParams + 1 filterable texture
+            RHI::RHIResourceLayout *fg_depth_layout_ = nullptr;     // FgParams + 1 depth texture
+            RHI::RHIResourceLayout *fg_composite_layout_ = nullptr; // FgParams + hdr/ao/bloom
+            struct FgSetEntry
+            {
+                RHI::RHIDescriptorSet *set = nullptr;
+                RHI::RHITexture *textures[3] = {nullptr, nullptr, nullptr};
+            };
+            std::unordered_map<uint64_t, FgSetEntry> fg_sets_;
+            std::unique_ptr<FrameGraph::FrameGraph> fg_;
+
+            void ensureShadowMap();
+            void ensureEffectChain(uint32_t full_w, uint32_t full_h);
+            void destroyEffectChain();
+            // Descriptor set for a single-source FG effect (dynamic FgParams
+            // at binding 0 + combined sampler at binding 1).
+            RHI::RHIDescriptorSet *fgSingleSet(RHI::RHIResourceLayout *layout, RHI::RHITexture *texture);
+            // Three-source composite set (bindings 1 hdr, 2 ao, 3 bloom).
+            RHI::RHIDescriptorSet *fgCompositeSet(RHI::RHITexture *hdr, RHI::RHITexture *ao,
+                                                  RHI::RHITexture *bloom);
 
             // Fullscreen quad
             RHI::RHIBuffer *quad_vb_ = nullptr;

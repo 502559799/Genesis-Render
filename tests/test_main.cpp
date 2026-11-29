@@ -274,6 +274,7 @@ int main(int argc, char **argv)
             std::string be = argv[i];
             if (be == "vulkan" || be == "vk") forced_backend = RHI::BackendType::Vulkan;
             else if (be == "metal") forced_backend = RHI::BackendType::Metal;
+            else if (be == "webgpu" || be == "wgpu") forced_backend = RHI::BackendType::WebGPU;
             else forced_backend = RHI::BackendType::OpenGL;
             force_backend = true;
             all_backends = false;
@@ -293,8 +294,11 @@ int main(int argc, char **argv)
 
     std::printf("Genesis Render test suite (%s)\n", GENESIS_ENGINE_VERSION);
     std::printf("  shaders baked : %zu\n", Shaders::shaderCount());
-    std::printf("  backends built: OpenGL=%d Vulkan=%d Metal=%d\n", (int)RHI::backendAvailable(RHI::BackendType::OpenGL),
-                (int)RHI::backendAvailable(RHI::BackendType::Vulkan), (int)RHI::backendAvailable(RHI::BackendType::Metal));
+    std::printf("  backends built: OpenGL=%d Vulkan=%d Metal=%d WebGPU=%d\n",
+                (int)RHI::backendAvailable(RHI::BackendType::OpenGL),
+                (int)RHI::backendAvailable(RHI::BackendType::Vulkan),
+                (int)RHI::backendAvailable(RHI::BackendType::Metal),
+                (int)RHI::backendAvailable(RHI::BackendType::WebGPU));
     std::printf("----------------------------------------------------------\n");
 
     std::vector<RHI::BackendType> backends;
@@ -303,8 +307,15 @@ int main(int argc, char **argv)
         if (force_backend) backends.push_back(forced_backend);
         else if (all_backends)
         {
-            for (RHI::BackendType b : {RHI::BackendType::OpenGL, RHI::BackendType::Vulkan, RHI::BackendType::Metal})
+            // Include every compiled backend by default (set GENESIS_INCLUDE_WEBGPU=0 to opt out).
+            const char *wgpu_env = std::getenv("GENESIS_INCLUDE_WEBGPU");
+            const bool include_webgpu = !wgpu_env || (wgpu_env[0] != '0');
+            for (RHI::BackendType b : {RHI::BackendType::OpenGL, RHI::BackendType::Vulkan, RHI::BackendType::Metal,
+                                       RHI::BackendType::WebGPU})
+            {
+                if (b == RHI::BackendType::WebGPU && !include_webgpu) continue;
                 if (RHI::backendAvailable(b)) backends.push_back(b);
+            }
         }
         else
         {

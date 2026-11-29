@@ -1,7 +1,9 @@
 # Genesis Render
 
-跨平台（macOS / Linux）实时渲染引擎：**OpenGL / Vulkan / Metal 三后端**严格对齐（三端逐像素一致），
-ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、HDR 色调映射与后处理、ImGui UI，
+跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal 三后端**严格对齐（GL/VK 软件渲染
+自动化逐像素一致），并提供实验性 **WebGPU（wgpu-native）第四后端**；
+ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、动态阴影 / SSAO / Bloom、FrameGraph 动态管线、
+Tracy v0.14 性能分析、HDR 色调映射与后处理、ImGui UI，
 以及本版本新增的：
 
 - **完整 RTTI 脚本系统**：Lua 通过通用反射绑定访问 **25 个**引擎类型（实体、全部组件、材质、渲染纹理、网格、CommandBuffer、渲染器、设置、输入、物理系统、动画组件），**可以完全用脚本搭建真实场景与渲染管线**；
@@ -29,6 +31,42 @@ ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、HDR 色调映射与后处理、ImGui
   - **Encoder & Decoder**：直接链接 libavcodec/libavformat，H.264 编解码与
     音视频播放全部进程内完成（无外挂 ffmpeg 进程）；自动探测 NVENC / VA-API /
     VideoToolbox，Raw/PNG 为全平台回退，独立 Media player / Codec lab。
+- **v6 新增能力（渲染架构 / 画质 / 性能分析 / 第四后端）**
+  - **FrameGraph 动态渲染管线**（参考 Filament）：`src/genesis/framegraph`
+    提供资源句柄、pass 读写声明、编译期**无用 pass 裁剪**、拓扑排序、资源生命周期
+    分析与**瞬时纹理池化（别名复用）**、显式 barrier 与 RP/FB 缓存；每帧按设置动态
+    重建。内置 `shadow → scene → SSAO(+blur) → Bloom(bright+H/V blur) → composite
+    → overlay` 图，新增 **FrameGraph + PBR models** 场景与 FrameGraph lab
+    （pass/资源表、每 pass CPU 耗时、GraphViz DOT）。详见 [`docs/FRAMEGRAPH.md`](docs/FRAMEGRAPH.md)。
+  - **PBR 扩展**：动态方向光**阴影贴图**（1024/2048、PCF、normal/depth bias）、
+    深度重建式 **SSAO**（半球核 + 可分离高斯模糊）、HDR 软阈值 **Bloom**（亮部 +
+    多级模糊 + 合成）、ACES/Reinhard/线性 tonemap 与 gamma/饱和度/暗角色彩管理；
+    材质模型在 Lit(Cook-Torrance GGX) 之外新增 **Subsurface**（wrap 漫反射 +
+    透射散射）、**Cloth**（Charlie sheen 绒面）与 **Unlit**，可在材质编辑器、
+    Lua/JS RTTI 与场景 JSON（`"shading":"subsurface|cloth"` + `subsurface/sheen_*`）中使用。
+  - **Tracy v0.14.1 Profiler**：vendored 客户端升级到 0.14.1，
+    `-DGENESIS_ENABLE_TRACY=ON` / `./build.sh --tracy` 开启；`GS_ZONE_*` 对
+    Engine 各阶段、ECS 全部子系统（动态名）、RenderSystem、FrameExecutor、
+    **每个 FrameGraph pass** 全链路打点，含 FrameMark、plot 与消息；
+    Profiler/Tracy 面板提供耗时总览、单帧/30/120 帧 PNG 截帧序列与连接指引。
+    后端无关宏在 **GL/Vulkan/Metal/WebGPU** 与 macOS/Linux 均可编译。
+    详见 [`docs/PROFILING.md`](docs/PROFILING.md)。
+  - **WebGPU 第四后端：wgpu-native 桌面 + Dawn 原生 + Emscripten 浏览器**。同一套
+    `src/genesis/rhi/webgpu` 源码用 `GS_WGPU_NATIVE / GS_WGPU_DAWN / __EMSCRIPTEN__`
+    宏隔离厂商差异，覆盖缓冲/纹理/采样器/动态 UBO/渲染通道/compute/回读等 RHI 能力：
+    - **桌面 wgpu-native**：`--backend webgpu`，SPIR-V 二进制拆分直通（combined-sampler
+      与 clip-Y 改写），`scripts/fetch_webgpu.sh` 一键下载预编译库；lavapipe 全套件 96/0。
+    - **Emscripten 浏览器 Demo**：`scripts/build_web.sh` 一键 stage 资产（~9MB MEMFS）+
+      emcmake/emcc（emdawnwebgpu port、Asyncify、SDL2/zlib ports、`web/shell.html`），
+      产物 `build-web/bin/genesis_demo.{html,js,wasm,data}`，`python3 -m http.server` 后用
+      Chrome/Edge 打开；WGSL 由 naga 在主机构建期从同一 SPIR-V 生成。已用无头 Chromium +
+      SwiftShader/WebGPU CDP 实测出帧（`window.__genesis.frames` 增长、无致命错误）。
+    - **Dawn 原生**：`-DGENESIS_WEBGPU_DAWN=ON` + `cmake/FindDawn.cmake`，
+      `scripts/fetch_dawn.sh` 拉取/构建 Dawn；Dawn 与浏览器走 WGSL + group3 动态 UBO
+      承载 push constant（无厂商 Immediates 依赖）。
+    - 配套 `assets/scenes/webgpu_showcase.scene.json` 与
+      `assets/models/webgpu_validation.glb` 验证资产。绑定映射、构建 flags、CDP 验收与
+      已知限制（无头合成层水平镜像、原生窗口 present 循环等）见 [`docs/WEBGPU.md`](docs/WEBGPU.md) §6/§7。
 
 ## 效果展示
 
@@ -99,12 +137,22 @@ sudo apt-get install -y build-essential cmake libsdl2-dev zlib1g-dev
 sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb   # 可选 Vulkan
 
 ./build.sh                     # Release，当前平台可用的全部后端 → build/bin/
-./build.sh --test              # 构建 + 全部测试（三后端 + 跨后端像素比对）
+./build.sh --test              # 构建 + 全部测试（GL/VK + 跨后端像素比对）
 ./build.sh --test --validation # 同上，打开 Vulkan layer / GL 错误检查 / Metal 校验
 ./build.sh --demo metal        # 构建并运行 demo（gl | vulkan | metal）
 ./build.sh --no-js             # 不链接 V8（仅 Lua）
-./build.sh --shaders           # 重新生成 17 个 shader 的三端产物（compute 需要 GL 4.3+）
+./build.sh --tracy             # 启用 Tracy v0.14.1 客户端（见 docs/PROFILING.md）
+
+# 可选：WebGPU（wgpu-native 第四后端）
+scripts/fetch_webgpu.sh        # 下载到 ../deps/wgpu-native（Linux/macOS x64/arm64）
+./build.sh --webgpu            # 或 cmake -DGENESIS_BACKEND_WEBGPU=ON ...
+./build/bin/genesis_demo --backend webgpu --scene webgpu
+
+./build.sh --shaders           # 重新生成全部 shader 的 GLSL/SPIR-V/MSL 产物（需 glslangValidator + spirv-cross）
 ```
+
+> 重新生成着色器工具：`sudo apt-get install -y glslang-tools spirv-cross`（或 `scripts/fetch_shader_tools.sh`）。
+> 无显示器的容器可使用 `xvfb-run` 与 lavapipe（`scripts/fetch_lavapipe.sh`，或发行版 `mesa-vulkan-drivers` 自带 `/usr/share/vulkan/icd.d/lvp_icd.*.json`）。
 
 ## Demo
 
@@ -120,10 +168,10 @@ sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb   # 可选 Vulkan
 
 | 参数 | 说明 |
 |---|---|
-| `--backend gl\|vulkan\|metal` | 渲染后端（默认 gl；metal 仅 macOS） |
-| `--scene result\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|raytracing\|media\|empty` | 初始场景（默认 result；运行时可在菜单 Scene 切换） |
+| `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；metal 仅 macOS；webgpu 为 wgpu-native 实验后端，需 `./build.sh --webgpu`） |
+| `--scene result\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|raytracing\|media\|empty` | 初始场景（默认 result；`framegraph` 为动态管线+四材质模型，`webgpu` 为后端一致性验证场景；菜单 Scene 可切换） |
 | `--model FILE.glb\|FILE.gltf` | result 场景的初始模型；支持含空格的路径 |
-| `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|raytracing\|media\|codec\|apis` | 启动时打开的功能面板 |
+| `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|raytracing\|media\|codec\|apis\|framegraph\|profiler` | 启动时打开的功能面板 |
 | `--package FILE.gpkg` | 指定 `--scene package` / `game` 使用的资源包 |
 | `--script FILE.lua\|FILE.js` | 额外挂载一个脚本实体（按扩展名选择 Lua / JS） |
 | `--screenshot out.png` / `--frames N` | 渲染若干帧后截图退出（含 UI） |
@@ -215,7 +263,10 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/BUILD.md`](docs/BUILD.md) | 构建、依赖、着色器生成、校验环境 |
 | [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) | 本机编译运行与测试报告 |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | 每项能力的验证方法与效果图 |
-| [`docs/PBR.md`](docs/PBR.md) | PBR / IBL 数学 |
+| [`docs/PBR.md`](docs/PBR.md) | PBR / IBL 数学（Cook-Torrance、材质模型、阴影/SSAO/Bloom 扩展） |
+| [`docs/FRAMEGRAPH.md`](docs/FRAMEGRAPH.md) | **v6** FrameGraph 动态渲染管线：编译/裁剪/资源池、引擎接入、demo 与测试 |
+| [`docs/PROFILING.md`](docs/PROFILING.md) | **v6** Tracy v0.14+ 集成、全链路 Zone、headless capture、截帧序列、macOS/多后端说明 |
+| [`docs/WEBGPU.md`](docs/WEBGPU.md) | **v6** WebGPU(wgpu-native) 后端：构建、SPIR-V 直通、绑定约定、验证资产与状态 |
 | [`docs/ASSET_PACKAGES.md`](docs/ASSET_PACKAGES.md) | `.gpkg` 格式、离线制作、scene/材质/三端 shader/脚本/配置、运行时挂载 |
 | [`docs/JS_SCRIPTING.md`](docs/JS_SCRIPTING.md) | V8 集成、与 Lua 的能力对齐、API、示例、限制 |
 | [`docs/PHYSICS.md`](docs/PHYSICS.md) | 刚体/碰撞体/接触求解/铰链/触发器、Physics lab、测试 |

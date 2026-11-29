@@ -58,6 +58,7 @@ namespace Genesis
             uint32_t height() const { return height_; }
             uint32_t drawableWidth() const { return drawable_width_; }
             uint32_t drawableHeight() const { return drawable_height_; }
+            void refreshDrawableSize();
             float aspect() const { return drawable_height_ ? (float)drawable_width_ / (float)drawable_height_ : 1.0f; }
 
             bool shouldClose() const { return should_close_; }
@@ -67,6 +68,8 @@ namespace Genesis
 
             void setTitle(const std::string &title);
             bool isHidden() const { return hidden_; }
+            bool isMinimized() const { return minimized_; }
+            RHI::BackendType backend() const { return backend_; }
 
             static bool sdlInitialized();
 
@@ -74,6 +77,7 @@ namespace Genesis
             void queryDrawableSize(int *w, int *h) const;
 
             SDL_Window *window_ = nullptr;
+            RHI::BackendType backend_ = RHI::BackendType::OpenGL;
             uint32_t width_ = 1;
             uint32_t height_ = 1;
             uint32_t drawable_width_ = 1;
@@ -81,6 +85,7 @@ namespace Genesis
             bool should_close_ = false;
             bool resized_ = false;
             bool hidden_ = false;
+            bool minimized_ = false;
         };
 
         //==================================================================

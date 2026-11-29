@@ -188,6 +188,7 @@ namespace Genesis
             // VAO cache -----------------------------------------------------
             GLuint findOrCreateVAO(GLBuffer *vb, uint64_t vb_offset, GLBuffer *ib,
                                    const VertexLayout &layout);
+            void invalidateBuffer(GLuint id);
 
             const DepthStencilState &depthStencil() const { return desc_.depth_stencil; }
             const BlendState &blend() const { return desc_.blend; }

@@ -16,6 +16,9 @@
 #if GENESIS_RHI_METAL
 #include "rhi/metal/metal_backend.hpp"
 #endif
+#if GENESIS_RHI_WEBGPU
+#include "rhi/webgpu/webgpu_backend.hpp"
+#endif
 
 namespace Genesis
 {
@@ -27,6 +30,11 @@ namespace Genesis
             if (desc.backend == BackendType::Metal)
             {
                 RHIDevice *device = createMetalDevice();
+                if (!device)
+                {
+                    GEN_LOG_ERROR("[RHI] Metal backend allocation failed");
+                    return nullptr;
+                }
                 if (!device->initialize(desc))
                 {
                     GEN_LOG_ERROR("[RHI] Metal backend initialisation failed");
@@ -44,6 +52,25 @@ namespace Genesis
                 if (!device->initialize(desc))
                 {
                     GEN_LOG_ERROR("[RHI] Vulkan backend initialisation failed");
+                    device->shutdown();
+                    delete device;
+                    return nullptr;
+                }
+                return device;
+            }
+#endif
+#if GENESIS_RHI_WEBGPU
+            if (desc.backend == BackendType::WebGPU)
+            {
+                RHIDevice *device = createWebGPUDevice();
+                if (!device)
+                {
+                    GEN_LOG_ERROR("[RHI] WebGPU backend allocation failed");
+                    return nullptr;
+                }
+                if (!device->initialize(desc))
+                {
+                    GEN_LOG_ERROR("[RHI] WebGPU backend initialisation failed");
                     device->shutdown();
                     delete device;
                     return nullptr;
@@ -80,6 +107,9 @@ namespace Genesis
 #endif
 #if GENESIS_RHI_OPENGL
             if (type == BackendType::OpenGL) return true;
+#endif
+#if GENESIS_RHI_WEBGPU
+            if (type == BackendType::WebGPU) return true;
 #endif
             (void)type;
             return false;

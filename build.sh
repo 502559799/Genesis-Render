@@ -37,6 +37,9 @@ BACKEND_GL=ON
 BACKEND_VK=ON
 BACKEND_MTL=ON
 ENABLE_JS=ON
+ENABLE_TRA=OFF
+ENABLE_WEBGPU=ON
+WGPU_ROOT=""
 REBUILD_SHADERS=OFF
 RUN_TESTS=OFF
 RUN_DEMO=OFF
@@ -53,6 +56,10 @@ while [[ $# -gt 0 ]]; do
         --no-vulkan)  BACKEND_VK=OFF; shift ;;
         --no-metal)   BACKEND_MTL=OFF; shift ;;
         --no-js)      ENABLE_JS=OFF; shift ;;
+        --tracy)      ENABLE_TRA=ON; shift ;;
+        --webgpu)     ENABLE_WEBGPU=ON; shift
+                      if [[ $# -gt 0 && "$1" != --* ]]; then WGPU_ROOT="$1"; shift; fi ;;
+        --no-webgpu)  ENABLE_WEBGPU=OFF; shift ;;
         --shaders)    REBUILD_SHADERS=ON; shift ;;
         --test)       RUN_TESTS=ON; shift ;;
         --validation) VALIDATION=ON; shift ;;
@@ -94,12 +101,22 @@ CMAKE_ARGS=(
     -DGENESIS_BACKEND_METAL="$BACKEND_MTL"
     -DGENESIS_REBUILD_SHADERS=OFF
     -DGENESIS_ENABLE_JS="$ENABLE_JS"
+    -DGENESIS_ENABLE_TRACY="$ENABLE_TRA"
+    -DGENESIS_BACKEND_WEBGPU="$ENABLE_WEBGPU"
 )
+if [[ -n "$WGPU_ROOT" ]]; then
+    CMAKE_ARGS+=(-DGENESIS_WGPU_ROOT="$WGPU_ROOT")
+fi
 DEPS_ROOT="$(cd "$(dirname "$0")/.." && pwd)/deps/prefix"
 if [[ -d "$DEPS_ROOT" ]]; then
     CMAKE_ARGS+=(-DCMAKE_PREFIX_PATH="$DEPS_ROOT" -DGENESIS_V8_ROOT="$DEPS_ROOT")
 fi
-if command -v ninja >/dev/null 2>&1 && [[ -z "${GENESIS_NO_NINJA:-}" ]]; then
+# wgpu-native fetched by scripts/fetch_webgpu.sh lives in ../deps/wgpu-native.
+WGPU_DEPS="$(cd "$(dirname "$0")/.." && pwd)/deps/wgpu-native"
+if [[ "$ENABLE_WEBGPU" == "ON" && -z "$WGPU_ROOT" && -f "$WGPU_DEPS/include/webgpu/webgpu.h" ]]; then
+    CMAKE_ARGS+=(-DGENESIS_WGPU_ROOT="$WGPU_DEPS")
+fi
+if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]] && command -v ninja >/dev/null 2>&1 && [[ -z "${GENESIS_NO_NINJA:-}" ]]; then
     CMAKE_ARGS+=(-G Ninja)
 fi
 cmake "${CMAKE_ARGS[@]}"

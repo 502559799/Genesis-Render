@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <filesystem>
 
 namespace Demo
 {
@@ -41,6 +42,8 @@ namespace Demo
         case SceneKind::RayTracing: return "raytracing";
         case SceneKind::Media: return "media";
         case SceneKind::ResultGlb: return "result";
+        case SceneKind::FrameGraph: return "framegraph";
+        case SceneKind::WebGPUShowcase: return "webgpu";
         case SceneKind::Empty: return "empty";
         default: return "?";
         }
@@ -66,6 +69,16 @@ namespace Demo
         if (name == "glb" || name == "pbr" || name == "result_glb" || name == "result.glb" || name == "car")
         {
             out = SceneKind::ResultGlb;
+            return true;
+        }
+        if (name == "fg" || name == "graph" || name == "frame_graph" || name == "frame-graph" || name == "pbrlab")
+        {
+            out = SceneKind::FrameGraph;
+            return true;
+        }
+        if (name == "wgpu" || name == "webgpu_showcase" || name == "webgpu-showcase" || name == "backend")
+        {
+            out = SceneKind::WebGPUShowcase;
             return true;
         }
         return false;
@@ -143,6 +156,8 @@ namespace Demo
         else if (options.lab == "raytracing" || options.lab == "rt") show_raytracing_ = true;
         else if (options.lab == "codec") show_codec_ = true;
         else if (options.lab == "apis") show_apis_ = true;
+        else if (options.lab == "framegraph" || options.lab == "fg") show_framegraph_ = true;
+        else if (options.lab == "profiler" || options.lab == "tracy") show_profiler_ = true;
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;
 
         if (options.scene == SceneKind::Physics) { show_physics_ = true; show_material_ = false; }
@@ -198,6 +213,10 @@ namespace Demo
         Render::RenderSettings &s = rs.settings();
         s.pipeline_mode = Render::PipelineMode::Forward;
         s.post_effect = Render::PostEffect::None;
+        // Every scene starts on the legacy forward executor; the FrameGraph
+        // scene opts back into the dynamic graph and its effect chain.
+        s.framegraph = false;
+        s.shadows_enabled = false;
         camera_ = sun_ = warm_ = cool_ = selected_ = monitor_screen_ = ECS::nullEntity();
         material_index_ = -1;
         custom_pipeline_ = options.lab == "custom";
@@ -244,6 +263,8 @@ namespace Demo
         case SceneKind::RayTracing: buildRayTracingScene(); break;
         case SceneKind::Media: buildMediaScene(); break;
         case SceneKind::ResultGlb: buildResultGlbScene(); break;
+        case SceneKind::FrameGraph: buildFrameGraphScene(); break;
+        case SceneKind::WebGPUShowcase: buildWebGPUShowcaseScene(); break;
         case SceneKind::Package:
             if (!engine.activePackage() && !options.package.empty())
             {
@@ -1031,9 +1052,138 @@ namespace Demo
         show_model_ = true;
         show_engine_ = false;
         refreshModelList();
-        pending_model_ = !model_viewer_.path().empty() ? model_viewer_.path() :
-                         (!options.model.empty() ? options.model : asset("models/result.glb"));
+        if (!model_viewer_.path().empty())
+            pending_model_ = model_viewer_.path();
+        else if (!options.model.empty())
+            pending_model_ = options.model;
+        else
+            pending_model_ = ModelViewer::pickDefaultModel(asset("models"), 0);
+        if (pending_model_.empty())
+            model_status_ = "No .glb/.gltf model found in " + asset("models");
         applyPendingModel();
+    }
+
+    //======================================================================
+    // FrameGraph dynamic-pipeline + physical material-model showcase
+    //======================================================================
+    void DemoApp::buildFrameGraphScene()
+    {
+        ECS::World &world = engine.world();
+        Render::RenderSystem &rs = engine.render();
+        Render::RenderScene &scene = rs.scene();
+
+        buildMinimalRig();
+        if (auto *ctrl = world.getComponent<ECS::CameraControllerComponent>(camera_))
+        {
+            ctrl->orbit_target = Math::Vec3(0.0f, 0.9f, 0.0f);
+            ctrl->orbit_distance = 8.2f;
+            ctrl->orbit_yaw_degrees = 18.0f;
+            ctrl->orbit_pitch_degrees = 16.0f;
+        }
+
+        // Ground receives the directional shadow and shows SSAO contact.
+        {
+            Render::MaterialPtr ground = scene.createMaterial("FG Ground");
+            ground->base_color = Math::Color(0.62f, 0.63f, 0.66f, 1.0f);
+            ground->roughness = 0.92f;
+            ground->metallic = 0.0f;
+            ground->setTexture(Render::TextureSlot::BaseColor, asset("textures/checker_albedo.png"));
+            ground->uv_scale = Math::Vec2(6.0f, 6.0f);
+            spawnMesh("FG Ground", Reflect::createMeshAsset("plane", 30.0f), ground, Math::Vec3(0.0f, 0.0f, 0.0f));
+        }
+
+        // A couple of boxes give the shadow map crisp casters.
+        {
+            Render::MaterialPtr box_mat = scene.createMaterial("FG Box Material");
+            box_mat->base_color = Math::Color(0.72f, 0.55f, 0.38f, 1.0f);
+            box_mat->roughness = 0.6f;
+            spawnMesh("FG Crate L", Reflect::createMeshAsset("box", 1.0f), box_mat,
+                      Math::Vec3(-3.4f, 0.5f, -1.6f), 1.0f);
+            spawnMesh("FG Crate R", Reflect::createMeshAsset("box", 1.0f), box_mat,
+                      Math::Vec3(3.5f, 0.75f, -2.2f), 1.5f);
+        }
+
+        // Four physical material models (Filament-style definitions).
+        auto sphere_mesh = Reflect::createMeshAsset("sphere", 0.85f, 48);
+        struct ModelDef
+        {
+            const char *name;
+            Render::MaterialShading shading;
+            Math::Color color;
+            float metallic, roughness;
+            float sss, sheen, sheen_rough;
+        };
+        const ModelDef defs[] = {
+            {"Lit / Gold", Render::MaterialShading::CookTorrance, Math::Color(1.0f, 0.76f, 0.33f, 1), 1.0f, 0.24f, 0, 0, 0.6f},
+            {"Subsurface / Wax", Render::MaterialShading::Subsurface, Math::Color(0.85f, 0.55f, 0.42f, 1), 0.0f, 0.55f, 0.85f, 0, 0.6f},
+            {"Cloth / Velvet", Render::MaterialShading::Cloth, Math::Color(0.45f, 0.08f, 0.16f, 1), 0.0f, 0.82f, 0, 0.9f, 0.75f},
+            {"Unlit / Emissive", Render::MaterialShading::Unlit, Math::Color(0.1f, 0.12f, 0.16f, 1), 0.0f, 0.5f, 0, 0, 0.6f},
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            Render::MaterialPtr m = scene.createMaterial(std::string("FG ") + defs[i].name);
+            m->shading = defs[i].shading;
+            m->base_color = defs[i].color;
+            m->metallic = defs[i].metallic;
+            m->roughness = defs[i].roughness;
+            m->subsurface = defs[i].sss;
+            m->subsurface_color = Math::Color(1.0f, 0.45f, 0.32f, 1.0f);
+            m->sheen = defs[i].sheen;
+            m->sheen_roughness = defs[i].sheen_rough;
+            m->sheen_color = Math::Color(1.0f, 0.85f, 0.8f, 1.0f);
+            if (i == 3)
+            {
+                m->emissive = Math::Color(0.25f, 0.75f, 1.0f);
+                m->emissive_strength = 2.2f;
+            }
+            const float x = -3.0f + i * 2.0f;
+            ECS::Entity e = spawnMesh(std::string("FG Sphere ") + defs[i].name, sphere_mesh, m,
+                                      Math::Vec3(x, 0.85f, 1.2f));
+            addLabel(e, defs[i].name, 0.62f, Math::Color(1, 1, 1, 1));
+        }
+
+        // Enable the dynamic FrameGraph pipeline and its effect modules.
+        Render::RenderSettings &s = rs.settings();
+        s.framegraph = true;
+        s.fg_shadows = true;
+        s.fg_ssao = true;
+        s.fg_bloom = true;
+        s.shadows_enabled = true;
+        s.use_ibl = true;
+        s.show_skybox = true;
+        s.tonemap_mode = Render::TonemapMode::Aces;
+        s.exposure = 1.05f;
+        show_framegraph_ = true;
+    }
+
+    //======================================================================
+    // WebGPU backend-parity validation scene (asset-driven)
+    //======================================================================
+    void DemoApp::buildWebGPUShowcaseScene()
+    {
+        ECS::World &world = engine.world();
+        const std::string scene_json = asset("scenes/webgpu_showcase.scene.json");
+        Scene::LoadResult loaded;
+        if (ResourceIO::fileExists(scene_json))
+            loaded = Scene::loadFromFile(engine, scene_json, options.asset_dir);
+        if (!loaded.ok)
+        {
+            GEN_LOG_WARN("[Demo] webgpu showcase scene failed to load; using minimal rig");
+            buildMinimalRig();
+        }
+        camera_ = world.findEntity("MainCamera");
+        sun_ = world.findEntity("Sun");
+        warm_ = world.findEntity("PointLightWarm");
+        cool_ = world.findEntity("PointLightCool");
+
+        // The asset validates the common forward PBR path on every backend;
+        // users can additionally enable the FrameGraph modules in the lab.
+        Render::RenderSettings &s = engine.render().settings();
+        s.framegraph = false;
+        s.use_ibl = true;
+        s.show_skybox = true;
+        s.tonemap_mode = Render::TonemapMode::Aces;
+        show_framegraph_ = true;
     }
 
     void DemoApp::updateMedia(float dt)
@@ -1173,6 +1323,22 @@ namespace Demo
                 else codec_status_ = "PNG encode failed: " + error;
             }
             else codec_status_ = "frame capture failed";
+        }
+
+        // Profiler panel: save a short sequence of rendered frames (PNG),
+        // one per displayed frame.  Works headless through renderAndCapture.
+        if (capture_frames_left_ > 0)
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(capture_dir_, ec);
+            char name[512];
+            std::snprintf(name, sizeof(name), "%s/frame_%05u.png", capture_dir_.c_str(),
+                          engine.frameCount());
+            if (engine.saveScreenshot(name))
+                engine.ui().pushLog(std::string("[Profiler] saved ") + name);
+            --capture_frames_left_;
+            if (capture_frames_left_ == 0)
+                engine.ui().pushLog("[Profiler] frame sequence complete in " + capture_dir_);
         }
     }
 

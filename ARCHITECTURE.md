@@ -8,7 +8,9 @@ conventions, material / CommandBuffer / RTTI / text design, fixes) is
 
 | Layer | Contents |
 |---|---|
-| RHI | One abstract device / command buffer interface with three native backends: OpenGL 4.1 core, Vulkan 1.1 (MoltenVK on macOS), Metal (Objective-C++, ARC). |
+| RHI | One abstract device / command buffer interface with four native backends: OpenGL 4.1 core, Vulkan 1.1 (MoltenVK on macOS), Metal (Objective-C++, ARC), and experimental WebGPU (wgpu-native v29, SPIR-V passthrough). |
+| FrameGraph (v6) | Backend-neutral Filament-style dynamic render graph (`src/genesis/framegraph`): resource handles, pass read/write declarations, per-frame compile (cull, order, lifetime aliasing/pooling), barriers and RP/FB cache; engine graph adds shadow/SSAO/Bloom/composite passes. See `docs/FRAMEGRAPH.md`. |
+| Profiling (v6) | Tracy 0.14.1 client behind `debug/profiler.hpp` (`GENESIS_ENABLE_TRACY`); zones across Engine/ECS/Render/FrameGraph, frame marks, plots and PNG capture. See `docs/PROFILING.md`. |
 | Shaders | Single-source GLSL compiled offline into GLSL 410, SPIR-V and MSL 2.1 (`scripts/build_shaders.py`, glslang + SPIRV-Cross). |
 | Renderer | `RenderSystem` (ECS sync, IBL baking), `FrameExecutor` (forward or custom pipeline, command buffer interpreter, 2D/3D batching), `FrameAllocator` (per-frame dynamic UBO and vertex rings), `PipelineCache`, `RenderTexture`, `Material` library. |
 | CommandBuffer | Recorded command lists (render targets, cameras, meshes with any material and matrix, scene, skybox, blits with 12 effects, 2D / 3D primitives, SDF text). They can be injected at six camera events, executed once, used as per-frame immediates, or build the whole frame (`PipelineMode::Custom`). |
@@ -40,6 +42,15 @@ command buffer events, then the UI) and `device.endFrame`.
 A frame can therefore mix C++ systems, Lua, V8, physics and recorded command
 buffers; scripted logic runs before the solver, and the solver writes transforms
 before the renderer syncs them.
+
+With `RenderSettings::framegraph` (or `GENESIS_FRAMEGRAPH=1`) the frame is
+additionally expressed as a compiled `FrameGraph`: `shadow_map -> opaque_scene
+-> SSAO(+blur) -> Bloom(bright + H/V blur) -> tonemap composite -> overlay`,
+with passes dynamically removed when their module is disabled.  PBR includes a
+directional shadow map (PCF), depth-reconstructed SSAO, HDR soft-knee Bloom and
+four material models (Lit Cook-Torrance, Subsurface wrap/transmission, Cloth
+Charlie-sheen, Unlit).  The default forward executor and its pixel-parity
+behaviour are unchanged.
 
 ## Verification
 

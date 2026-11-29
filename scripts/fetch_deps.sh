@@ -41,12 +41,12 @@ need() {
 download() {
     local url="$1" out="$2"
     shift 2
-    if [[ -s "$out" ]] && "$@" >/dev/null 2>&1; then
+    if [[ -s "$out" ]] && "$@" "$out" >/dev/null 2>&1; then
         return 0
     fi
     for _ in 1 2 3 4 5 6; do
         curl -L --retry 2 -C - -o "$out" "$url" -sS || true
-        if "$@" >/dev/null 2>&1; then
+        if "$@" "$out" >/dev/null 2>&1; then
             echo "  ok $(basename "$out") ($(stat -c %s "$out") bytes)"
             return 0
         fi

@@ -4,7 +4,13 @@
 #include "platform_layer/window_system.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#if !defined(__EMSCRIPTEN__)
 #include <SDL2/SDL_vulkan.h>
+#include <SDL2/SDL_metal.h>
+#else
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#endif
 
 namespace Genesis
 {
@@ -33,20 +39,43 @@ namespace Genesis
             }
             ++s_sdl_refcount;
 
+            backend_ = desc.backend;
+            minimized_ = false;
+
             Uint32 flags = 0;
-            if (desc.backend == RHI::BackendType::Vulkan) flags |= SDL_WINDOW_VULKAN;
-            else if (desc.backend == RHI::BackendType::Metal)
-            {
-#ifdef SDL_WINDOW_METAL
-                flags |= SDL_WINDOW_METAL; // macOS: CAMetalLayer hosting
+#if defined(__EMSCRIPTEN__)
+            // The emdawnwebgpu port owns the <canvas> device/surface; asking SDL
+            // for an OpenGL/Vulkan context would make it create a WebGL context
+            // we never use.  Only the WebGPU backend is shipped for the web.
+            if (desc.backend != RHI::BackendType::WebGPU)
+                flags |= SDL_WINDOW_OPENGL;
 #else
-                flags |= 0x00000020;       // SDL_WINDOW_METAL (SDL 2.0.12+)
-#endif
+            if (desc.backend == RHI::BackendType::Vulkan)
+            {
+                flags |= SDL_WINDOW_VULKAN;
             }
-            else flags |= SDL_WINDOW_OPENGL;
+            else if (desc.backend == RHI::BackendType::Metal
+#if defined(__APPLE__)
+                     || desc.backend == RHI::BackendType::WebGPU
+#endif
+                    )
+            {
+                flags |= SDL_WINDOW_METAL; // macOS: CAMetalLayer hosting
+            }
+            else if (desc.backend == RHI::BackendType::OpenGL)
+            {
+                flags |= SDL_WINDOW_OPENGL;
+            }
+#endif
             if (desc.resizable) flags |= SDL_WINDOW_RESIZABLE;
             if (desc.hidden) flags |= SDL_WINDOW_HIDDEN;
+#if defined(__EMSCRIPTEN__)
+            // On web the RHI fixes the canvas drawing-buffer size; SDL high-DPI
+            // handling would otherwise multiply it by devicePixelRatio.
+            (void)desc.high_dpi;
+#else
             if (desc.high_dpi) flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
             if (desc.fullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
             window_ = SDL_CreateWindow(desc.title.c_str(), desc.x, desc.y, (int)desc.width, (int)desc.height, flags);
@@ -86,21 +115,33 @@ namespace Genesis
 
         void WindowSystem::queryDrawableSize(int *w, int *h) const
         {
-            // SDL_GetWindowSizeInPixels only exists from SDL 2.24; the Vulkan /
-            // GL specific helpers are available in every supported version.
-            Uint32 flags = window_ ? SDL_GetWindowFlags(window_) : 0;
-#ifdef SDL_WINDOW_METAL
-            const Uint32 metal_flag = SDL_WINDOW_METAL;
+#if defined(__EMSCRIPTEN__)
+            // No Vulkan/GL drawable helpers in the web SDL port.  The canvas
+            // element's drawing-buffer dimensions mirror the SDL window size
+            // (ALLOW_HIGHDPI is intentionally not requested).
+            *w = 0;
+            *h = 0;
+            if (window_) SDL_GetWindowSize(window_, w, h);
+            if (*w <= 0 || *h <= 0)
+            {
+                int cw = 0, ch = 0;
+                emscripten_get_canvas_element_size("#canvas", &cw, &ch);
+                *w = cw;
+                *h = ch;
+            }
 #else
-            const Uint32 metal_flag = 0x00000020;
-#endif
+            *w = 0;
+            *h = 0;
+            if (!window_) return;
+            Uint32 flags = SDL_GetWindowFlags(window_);
             if (flags & SDL_WINDOW_VULKAN)
                 SDL_Vulkan_GetDrawableSize(window_, w, h);
-            else if (flags & metal_flag)
-                SDL_Vulkan_GetDrawableSize(window_, w, h); // Cocoa view backing size works for Metal
-            else
+            else if (flags & SDL_WINDOW_METAL)
+                SDL_Metal_GetDrawableSize(window_, w, h);
+            else if (flags & SDL_WINDOW_OPENGL)
                 SDL_GL_GetDrawableSize(window_, w, h);
             if (*w <= 0 || *h <= 0) SDL_GetWindowSize(window_, w, h);
+#endif
         }
 
         bool WindowSystem::pollEvents(const std::function<void(const SDL_Event &)> &event_filter)
@@ -119,8 +160,8 @@ namespace Genesis
                     {
                     case SDL_WINDOWEVENT_SIZE_CHANGED:
                     case SDL_WINDOWEVENT_RESIZED:
-                        width_ = (uint32_t)event.window.data1;
-                        height_ = (uint32_t)event.window.data2;
+                        width_ = (uint32_t)std::max(0, (int)event.window.data1);
+                        height_ = (uint32_t)std::max(0, (int)event.window.data2);
                         {
                             int dw = 0, dh = 0;
                             queryDrawableSize(&dw, &dh);
@@ -132,11 +173,45 @@ namespace Genesis
                         }
                         resized_ = true;
                         break;
+                    case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+                    case SDL_WINDOWEVENT_EXPOSED:
+                    case SDL_WINDOWEVENT_MAXIMIZED:
+                        if (window_)
+                        {
+                            int ww = 0, wh = 0, dw = 0, dh = 0;
+                            SDL_GetWindowSize(window_, &ww, &wh);
+                            queryDrawableSize(&dw, &dh);
+                            if (ww > 0 && wh > 0) { width_ = (uint32_t)ww; height_ = (uint32_t)wh; }
+                            if (dw > 0 && dh > 0 &&
+                                ((uint32_t)dw != drawable_width_ || (uint32_t)dh != drawable_height_))
+                            {
+                                drawable_width_ = (uint32_t)dw;
+                                drawable_height_ = (uint32_t)dh;
+                                resized_ = true;
+                            }
+                        }
+                        break;
                     case SDL_WINDOWEVENT_CLOSE:
                         should_close_ = true;
                         break;
                     case SDL_WINDOWEVENT_MINIMIZED:
+                        minimized_ = true;
+                        break;
                     case SDL_WINDOWEVENT_RESTORED:
+                        minimized_ = false;
+                        if (window_)
+                        {
+                            int ww = 0, wh = 0, dw = 0, dh = 0;
+                            SDL_GetWindowSize(window_, &ww, &wh);
+                            queryDrawableSize(&dw, &dh);
+                            if (ww > 0 && wh > 0) { width_ = (uint32_t)ww; height_ = (uint32_t)wh; }
+                            if (dw > 0 && dh > 0)
+                            {
+                                drawable_width_ = (uint32_t)dw;
+                                drawable_height_ = (uint32_t)dh;
+                                resized_ = true;
+                            }
+                        }
                         break;
                     default: break;
                     }
@@ -159,11 +234,28 @@ namespace Genesis
 
         void WindowSystem::swapBuffers()
         {
-            // Only meaningful for the OpenGL backend; Vulkan presents through
-            // the RHI.  SDL_GL_SwapWindow on a non-GL window is a no-op error,
-            // so guard it.
-            if (window_ && !(SDL_GetWindowFlags(window_) & SDL_WINDOW_VULKAN))
+#if defined(__EMSCRIPTEN__)
+            // WebGPU presents through wgpuSurfacePresent(); there is no GL
+            // context to swap.
+            return;
+#else
+            // Only meaningful for the OpenGL backend; Vulkan, Metal and WebGPU
+            // present through the RHI.
+            if (window_ && backend_ == RHI::BackendType::OpenGL)
                 SDL_GL_SwapWindow(window_);
+#endif
+        }
+
+        void WindowSystem::refreshDrawableSize()
+        {
+            if (!window_) return;
+            int dw = 0, dh = 0;
+            queryDrawableSize(&dw, &dh);
+            if (dw > 0 && dh > 0)
+            {
+                drawable_width_ = (uint32_t)dw;
+                drawable_height_ = (uint32_t)dh;
+            }
         }
 
         void WindowSystem::setTitle(const std::string &title)

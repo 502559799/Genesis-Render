@@ -30,6 +30,7 @@ GS_OUT(0, vec4, out_color);
 GS_TEXCUBE(0, 3, u_irradiance_map);
 GS_TEXCUBE(0, 4, u_prefilter_map);
 GS_TEX2D(0, 5, u_brdf_lut);
+GS_TEX2D(0, 7, u_shadow_map);
 GS_TEX2D(1, 1, u_base_color);
 GS_TEX2D(1, 2, u_metallic_roughness);
 GS_TEX2D(1, 3, u_normal);
@@ -43,6 +44,60 @@ vec3 gsProceduralSky(vec3 dir)
     // Cheap sun disc so that reflections have a highlight even without IBL.
     float sun = pow(gsSaturate(dot(normalize(dir), normalize(vec3(0.4, 0.6, 0.3)))), 256.0);
     return sky * u_env_params.x + vec3(sun * 8.0);
+}
+
+//----------------------------------------------------------------------
+// Dynamic directional shadows.  The shadow map stores the light-space
+// gl_FragCoord.z in its red channel (RGBA16F colour target), so no depth
+// texture sampler type / compare-op differences are required across the
+// four backends.  Returns 1.0 when shadows are disabled or out of frustum.
+//----------------------------------------------------------------------
+float gsShadowFactor(vec3 world_pos, vec3 N)
+{
+    if (u_shadow_params.x < 0.5)
+        return 1.0;
+
+    float normal_bias = u_shadow_params.w;
+    vec3 biased_pos = world_pos + N * normal_bias;
+    vec4 lp = u_shadow_matrix * vec4(biased_pos, 1.0);
+    if (abs(lp.w) < 1e-6)
+        return 1.0;
+    vec3 proj = lp.xyz / lp.w;
+
+    // u_backend_params.y = 1 when depth clip range is [0,1] (VK/Metal/WebGPU),
+    // 0 for OpenGL's [-1,1] which must be remapped to the [0,1] depth buffer.
+    float current_depth = (u_backend_params.y > 0.5) ? proj.z : proj.z * 0.5 + 0.5;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 ||
+        current_depth <= 0.0 || current_depth >= 1.0)
+        return 1.0;
+
+    float bias = u_shadow_params.z;
+    float texel = u_shadow_params.y;
+    float radius = max(u_shadow_options.x, 0.0);
+    float lit_sum = 0.0;
+    const int GS_SHADOW_TAPS = 9;
+    // 3x3 PCF with a configurable pixel radius.
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            vec2 offset = vec2(float(x), float(y)) * texel * radius;
+            // Explicit LOD (textureSampleLevel in WGSL): this sample sits after
+            // per-fragment bounds/epsilon early-outs (non-uniform control flow),
+            // where implicit-derivative textureSample is rejected by Dawn/Tint.
+            // The shadow colour target has no mip chain; LOD 0 is intended.
+            float map_depth = textureLod(u_shadow_map, uv + offset, 0.0).r;
+            lit_sum += (current_depth - bias <= map_depth) ? 1.0 : 0.0;
+        }
+    }
+    float shadow = lit_sum / 9.0;
+    // Fade out at the far edge of the frustum to avoid a hard cut.
+    float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
+    float fade = 1.0 - smoothstep(0.85, 1.0, edge);
+    float strength = clamp(u_shadow_options.y, 0.0, 1.0);
+    return mix(1.0, mix(1.0, shadow, strength), fade);
 }
 
 void main()
@@ -137,6 +192,7 @@ void main()
         int type = int(light.type_params.x + 0.5);
         vec3 L;
         vec3 radiance = light.color_intensity.rgb * light.color_intensity.a;
+        float shadow_factor = 1.0;
 
         if (type == GS_LIGHT_DIRECTIONAL)
         {
@@ -146,6 +202,7 @@ void main()
             if (dot(light_dir, light_dir) < 1e-8)
                 light_dir = vec3(0.0, -1.0, 0.0);
             L = -normalize(light_dir);
+            shadow_factor = gsShadowFactor(v_world_position, N);
         }
         else
         {
@@ -161,7 +218,8 @@ void main()
             radiance *= attenuation;
         }
 
-        color += gsEvaluateDirectLight(surface, L, radiance);
+        radiance *= shadow_factor;
+        color += gsEvaluateDirectLight(surface, L, radiance, u_material_extra, u_material_color2);
     }
 
     //------------------------------------------------------------------

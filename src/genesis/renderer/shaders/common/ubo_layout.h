@@ -46,6 +46,12 @@ GS_UBO(0, 1, Lights)
     GpuLight u_lights[GS_MAX_LIGHTS];
     vec4 u_light_count_params;  // x = number of active lights, yzw = unused
     vec4 u_ambient_color;       // rgb = linear ambient, w = ambient intensity
+    // Dynamic directional shadow (single sun cascade).  The matrix maps
+    // world position to light clip space with the backend depth convention.
+    mat4 u_shadow_matrix;
+    vec4 u_shadow_params;       // x = enabled (0/1), y = 1/shadow-map-size,
+                                // z = depth bias, w = normal bias
+    vec4 u_shadow_options;      // x = PCF radius (texels), y = strength, zw = reserved
 };
 
 //----------------------------------------------------------------------
@@ -70,8 +76,10 @@ GS_UBO(1, 0, Material)
     vec4 u_material_params1;    // x = alpha cutoff, y = alpha mode, z = double sided,
                                 // w = shading model (0 Cook-Torrance, 1 Blinn-Phong, 2 unlit)
     vec4 u_texture_mask;        // x = base colour, y = metallic-roughness, z = normal, w = occlusion (0/1)
-    vec4 u_material_extra;      // x = emissive texture (0/1), yzw = unused
+    vec4 u_material_extra;      // x = emissive texture (0/1), y = subsurface strength,
+                                // z = sheen/cloth strength, w = sheen roughness
     vec4 u_uv_transform;        // xy = uv scale, zw = uv offset
+    vec4 u_material_color2;     // rgb = subsurface / sheen tint (linear), a = transmission/thickness
 };
 
 //----------------------------------------------------------------------

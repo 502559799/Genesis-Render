@@ -125,7 +125,11 @@ namespace Genesis
     template <typename T>
     inline T *RelativePointer<T>::get() const
     {
-        auto *address = reinterpret_cast<char *>(&offset_) + offset_; // 相对于自身地址的偏移
+        // const method stores a relative offset but returns a mutable pointer by
+        // design (relative-pointer blob); const_cast keeps clang's stricter
+        // reinterpret_cast checking happy with identical codegen on all compilers.
+        auto *address =
+            const_cast<char *>(reinterpret_cast<const char *>(&offset_)) + offset_; // 相对于自身地址的偏移
         return offset_ != 0 ? reinterpret_cast<T *>(address) : nullptr;
     }
 

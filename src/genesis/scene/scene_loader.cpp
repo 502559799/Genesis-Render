@@ -93,6 +93,11 @@ namespace Genesis
                 if (v == "cook_torrance" || v == "cooktorrance" || v == "pbr") return Render::MaterialShading::CookTorrance;
                 if (v == "blinn_phong" || v == "blinnphong" || v == "blinn") return Render::MaterialShading::BlinnPhong;
                 if (v == "unlit") return Render::MaterialShading::Unlit;
+                if (v == "subsurface" || v == "sss" || v == "skin" || v == "wax")
+                    return Render::MaterialShading::Subsurface;
+                if (v == "cloth" || v == "fabric" || v == "velvet" || v == "sheen")
+                    return Render::MaterialShading::Cloth;
+                if (v == "lit") return Render::MaterialShading::CookTorrance;
                 return Render::MaterialShading::Default;
             }
 
@@ -495,6 +500,12 @@ namespace Genesis
                     material->normal_scale = f(j, "normal_scale", 1.0f);
                     material->occlusion_strength = f(j, "occlusion_strength", 1.0f);
                     material->alpha_cutoff = f(j, "alpha_cutoff", 0.5f);
+                    material->subsurface = f(j, "subsurface", 0.0f);
+                    material->subsurface_color = color(j, "subsurface_color", Math::Color(1.0f, 0.45f, 0.32f, 1.0f));
+                    material->sheen = f(j, "sheen", 0.0f);
+                    material->sheen_roughness = f(j, "sheen_roughness", 0.6f);
+                    material->sheen_color = color(j, "sheen_color", Math::Color(0.9f, 0.88f, 0.85f, 1.0f));
+                    material->thickness = f(j, "thickness", 1.0f);
                     material->uv_scale = vec2(j, "uv_scale", Math::Vec2(1.0f, 1.0f));
                     material->uv_offset = vec2(j, "uv_offset", Math::Vec2(0.0f, 0.0f));
                     material->shading = shadingFrom(s(j, "shading", "default"));

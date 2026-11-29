@@ -28,25 +28,25 @@ float3 gsCubeFaceDirection(thread const int& face, thread const float2& uv)
     t.y = -t.y;
     if (face == 0)
     {
-        return fast::normalize(float3(1.0, t.y, -t.x));
+        return normalize(float3(1.0, t.y, -t.x));
     }
     if (face == 1)
     {
-        return fast::normalize(float3(-1.0, t.y, t.x));
+        return normalize(float3(-1.0, t.y, t.x));
     }
     if (face == 2)
     {
-        return fast::normalize(float3(t.x, 1.0, t.y));
+        return normalize(float3(t.x, 1.0, t.y));
     }
     if (face == 3)
     {
-        return fast::normalize(float3(t.x, -1.0, -t.y));
+        return normalize(float3(t.x, -1.0, -t.y));
     }
     if (face == 4)
     {
-        return fast::normalize(float3(t.x, t.y, 1.0));
+        return normalize(float3(t.x, t.y, 1.0));
     }
-    return fast::normalize(float3(-t.x, t.y, -1.0));
+    return normalize(float3(-t.x, t.y, -1.0));
 }
 
 fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _109 [[buffer(0)]], texturecube<float> u_src_cube [[texture(2)]], sampler u_src_cubeSmplr [[sampler(2)]])
@@ -55,9 +55,9 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _109 [[bu
     int face = int(_109.u_ibl_a.x + 0.5);
     int param = face;
     float2 param_1 = in.v_uv;
-    float3 N = fast::normalize(gsCubeFaceDirection(param, param_1));
+    float3 N = normalize(gsCubeFaceDirection(param, param_1));
     float3 up = select(float3(1.0, 0.0, 0.0), float3(0.0, 0.0, 1.0), bool3(abs(N.z) < 0.999000012874603271484375));
-    float3 right = fast::normalize(cross(up, N));
+    float3 right = normalize(cross(up, N));
     float3 tangent_up = cross(N, right);
     float3 irradiance = float3(0.0);
     float sample_count = 0.0;

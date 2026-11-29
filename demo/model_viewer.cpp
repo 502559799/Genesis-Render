@@ -15,6 +15,60 @@ namespace Demo
         return ext == "glb" || ext == "gltf";
     }
 
+    std::string ModelViewer::pickDefaultModel(const std::string &models_dir, int variant)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir(models_dir);
+
+        std::vector<std::string> ordered;
+        std::vector<std::string> ordered_names;
+        auto add_if_present = [&](const std::string &file)
+        {
+            fs::path full = dir / file;
+            if (!fs::is_regular_file(full, ec)) return;
+            std::string norm = fs::weakly_canonical(full, ec).string();
+            if (norm.empty()) norm = full.string();
+            if (std::find(ordered.begin(), ordered.end(), norm) == ordered.end())
+            {
+                ordered.push_back(norm);
+                ordered_names.push_back(fs::path(norm).filename().string());
+            }
+        };
+
+        // Historical default names first (developer workstations), then small
+        // curated assets that stay fast in software/CI renderers.
+        static const char *kPreferred[] = {
+            "result.glb", "result (1).glb",
+            "DamagedHelmet.glb", "Duck.glb",
+            "genesis_sphere.glb", "gtr.glb",
+        };
+        for (const char *f : kPreferred) add_if_present(f);
+
+        // Then every other accepted model, filename sorted for determinism.
+        if (fs::is_directory(dir, ec))
+        {
+            std::vector<fs::path> rest;
+            for (const auto &entry : fs::directory_iterator(dir, ec))
+            {
+                if (ec) break;
+                if (!entry.is_regular_file(ec) || !accepts(entry.path().string())) continue;
+                const std::string name = entry.path().filename().string();
+                if (std::find(ordered_names.begin(), ordered_names.end(), name) != ordered_names.end()) continue;
+                rest.push_back(entry.path());
+            }
+            std::sort(rest.begin(), rest.end(), [](const fs::path &a, const fs::path &b)
+                      { return a.filename().string() < b.filename().string(); });
+            for (const auto &p : rest) add_if_present(p.filename().string());
+        }
+
+        if (ordered.empty()) return {};
+        const size_t v = static_cast<size_t>(std::max(variant, 0));
+        // Wrap around: variant 0/1 select two distinct models when available.
+        const size_t index = (ordered.size() == 1) ? 0 : (v % ordered.size());
+        return ordered[index];
+    }
+
     ECS::TransformComponent ModelViewer::fittedTransform(const Math::AABB &bounds)
     {
         ECS::TransformComponent t;

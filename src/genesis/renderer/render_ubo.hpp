@@ -78,8 +78,11 @@ namespace Genesis
             GpuLight lights[kMaxLights];
             GpuVec4 light_count_params; // x = count
             GpuVec4 ambient_color;      // rgb, w = intensity
+            GpuMat4 shadow_matrix;      // world -> light clip
+            GpuVec4 shadow_params;     // enabled, texel size, depth bias, normal bias
+            GpuVec4 shadow_options;    // pcf radius, strength, reserved, reserved
         };
-        static_assert(sizeof(LightsUBO) == 544, "LightsUBO must match the GLSL layout");
+        static_assert(sizeof(LightsUBO) == 640, "LightsUBO must match the GLSL layout");
 
         //==================================================================
         // set 0 / binding 2 (dynamic, one slice per frame)
@@ -103,10 +106,11 @@ namespace Genesis
             GpuVec4 params0;           // metallic, roughness, normal scale, occlusion strength
             GpuVec4 params1;           // alpha cutoff, alpha mode, double sided, shading model
             GpuVec4 texture_mask;      // base colour, metallic-roughness, normal, occlusion (0/1)
-            GpuVec4 extra;             // emissive texture (0/1), unused x3
+            GpuVec4 extra;             // emissive tex, sss strength, sheen strength, sheen roughness
             GpuVec4 uv_transform;      // uv scale xy, uv offset zw
+            GpuVec4 color2;            // rgb subsurface/sheen tint, a thickness/transmission
         };
-        static_assert(sizeof(MaterialUBO) == 112, "MaterialUBO must match the GLSL layout");
+        static_assert(sizeof(MaterialUBO) == 128, "MaterialUBO must match the GLSL layout");
 
         //==================================================================
         // set 2 / binding 0 (dynamic offset per draw)
@@ -141,6 +145,26 @@ namespace Genesis
             GpuVec4 tint; // colour parameter of the effect
         };
         static_assert(sizeof(PostParamsUBO) == 80, "PostParamsUBO must match the GLSL layout");
+
+        //==================================================================
+        // FrameGraph screen-space effects (SSAO / blur / bloom / composite)
+        //
+        // One shared std140 block (set 0 / binding 0 of each effect layout).
+        // Every effect shader may consume the subset it needs; the block size
+        // is fixed so descriptor ranges and the uniform ring stay simple.
+        //==================================================================
+        struct FgParamsUBO
+        {
+            GpuMat4 inv_projection; // view-space position reconstruction
+            GpuMat4 projection;
+            GpuVec4 p0; // xy = source texel (1/w,1/h), z = near, w = far
+            GpuVec4 p1; // x = radius, y = bias, z = intensity/threshold, w = power/ratio
+            GpuVec4 p2; // x = direction x (blur), y = direction y, z = exposure, w = gamma
+            GpuVec4 p3; // x = tonemap mode, y = flip uv.y, z = bloom strength, w = flags
+            GpuVec4 p4; // reserved / colour tint
+            GpuVec4 p5; // reserved
+        };
+        static_assert(sizeof(FgParamsUBO) == 224, "FgParamsUBO must match the GLSL FgParams block");
 
         //==================================================================
         // Batched 2D / 3D primitives and SDF text (ui/batch.*, set 0 / binding 0)

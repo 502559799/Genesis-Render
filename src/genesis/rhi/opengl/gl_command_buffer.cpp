@@ -300,7 +300,7 @@ namespace Genesis
                         GLuint unit = glTextureUnit(binding->set, binding->binding);
                         glActiveTexture(GL_TEXTURE0 + unit);
                         glBindTexture(entry.texture->target(), entry.texture->id());
-                        if (entry.sampler) glBindSampler(unit, entry.sampler->id());
+                        glBindSampler(unit, entry.sampler ? entry.sampler->id() : 0);
                     }
                 }
             }

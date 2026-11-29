@@ -3,6 +3,7 @@
  */
 #include "demo_app.hpp"
 
+#include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "animation/animation_system.hpp"
 #include "api/compute_api.hpp"
@@ -123,6 +124,8 @@ namespace Demo
         if (show_raytracing_) drawRayTracingPanel();
         if (show_codec_) drawCodecPanel();
         if (show_apis_) drawApisPanel();
+        if (show_framegraph_) drawFrameGraphPanel();
+        if (show_profiler_) drawProfilerPanel();
         if (show_media_) drawMediaPanel();
         if (show_console_) drawConsolePanel();
         if (show_log_) drawLogPanel();
@@ -138,9 +141,11 @@ namespace Demo
                                     "Physics playground", "Cascade mini-game (package)", "Gaussian splat viewer",
                                     "Package scene (.gpkg)", "Animation lab (2D sprite + 3D compute)",
                                     "Ray tracing (compute)", "Media player (libavcodec)",
-                                    "GLB PBR viewer", "Empty"};
+                                    "GLB PBR viewer", "FrameGraph + PBR models",
+                                    "WebGPU validation scene", "Empty"};
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
-                if (ImGui::MenuItem(labels[i], nullptr, scene_ == (SceneKind)i)) pending_scene_ = (SceneKind)i;
+                if (i < sizeof(labels) / sizeof(labels[0]) &&
+                    ImGui::MenuItem(labels[i], nullptr, scene_ == (SceneKind)i)) pending_scene_ = (SceneKind)i;
             ImGui::Separator();
             if (ImGui::MenuItem("Reload current scene")) pending_scene_ = scene_;
             ImGui::EndMenu();
@@ -162,6 +167,8 @@ namespace Demo
             ImGui::MenuItem("Ray tracing lab", nullptr, &show_raytracing_);
             ImGui::MenuItem("Encoder / Decoder lab", nullptr, &show_codec_);
             ImGui::MenuItem("Engine APIs (4)", nullptr, &show_apis_);
+            ImGui::MenuItem("FrameGraph / PBR lab", nullptr, &show_framegraph_);
+            ImGui::MenuItem("Profiler / Tracy", nullptr, &show_profiler_);
             ImGui::MenuItem("Media player", nullptr, &show_media_);
             ImGui::MenuItem("Lua / JS console", nullptr, &show_console_);
             ImGui::MenuItem("Log", nullptr, &show_log_);
@@ -170,9 +177,11 @@ namespace Demo
         }
         ImGui::Separator();
         const Render::RenderStats &st = engine.render().stats();
-        ImGui::Text("%s | %.0f fps | %.2f ms | %u draws | %s pipeline", RHI::backendTypeName(engine.device()->backend()),
-                    engine.fps(), engine.frameTimeMs(), st.draw_calls,
-                    engine.render().settings().pipeline_mode == Render::PipelineMode::Custom ? "custom" : "forward");
+        const char *pipeline_name =
+            engine.render().settings().framegraph ? "framegraph"
+            : (engine.render().settings().pipeline_mode == Render::PipelineMode::Custom ? "custom" : "forward");
+        ImGui::Text("%s | %.0f fps | %.2f ms | %u draws | %s", RHI::backendTypeName(engine.device()->backend()),
+                    engine.fps(), engine.frameTimeMs(), st.draw_calls, pipeline_name);
         ImGui::EndMainMenuBar();
     }
 
@@ -208,7 +217,8 @@ namespace Demo
         const char *scenes[] = {"Showcase (C++)", "Built by Lua (RTTI)", "CommandBuffer demo (Lua)", "Physics playground",
                                 "Cascade mini-game (package)", "Gaussian splat viewer", "Package scene (.gpkg)",
                                 "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)",
-                                "Media player (libavcodec)", "Result GLB PBR (result.glb)", "Empty"};
+                                "Media player (libavcodec)", "Result GLB PBR (result.glb)",
+                                "FrameGraph + PBR models", "WebGPU validation", "Empty"};
         int sc = (int)scene_;
         if (ImGui::Combo("scene", &sc, scenes, (int)SceneKind::Count)) pending_scene_ = (SceneKind)sc;
         if (ImGui::Button("Screenshot"))
@@ -990,6 +1000,207 @@ namespace Demo
     }
 
     //======================================================================
+    // FrameGraph / PBR lab
+    //======================================================================
+    void DemoApp::drawFrameGraphPanel()
+    {
+        leftColumn();
+        ImGui::SetNextWindowSize(ImVec2(420, 560), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("FrameGraph / PBR lab", &show_framegraph_)) { ImGui::End(); return; }
+
+        Render::RenderSystem &rs = engine.render();
+        Render::RenderSettings &s = rs.settings();
+
+        ImGui::TextDisabled("Filament-style dynamic render graph");
+        if (ImGui::Button("Load FrameGraph demo scene")) pending_scene_ = SceneKind::FrameGraph;
+        ImGui::SameLine();
+        ImGui::Checkbox("Enable graph executor", &s.framegraph);
+        ImGui::TextWrapped("The graph is rebuilt and compiled every frame from the toggles below; "
+                           "unused passes are culled and transient targets are pooled by lifetime.");
+
+        sectionTitle("Modules (dynamic passes)");
+        ImGui::BeginDisabled(!s.framegraph);
+        ImGui::Checkbox("Dynamic shadows", &s.fg_shadows);
+        ImGui::SameLine();
+        ImGui::Checkbox("Shadow map", &s.shadows_enabled);
+        ImGui::Checkbox("SSAO", &s.fg_ssao);
+        ImGui::Checkbox("Bloom", &s.fg_bloom);
+        ImGui::EndDisabled();
+
+        sectionTitle("Shadows");
+        ImGui::BeginDisabled(!s.shadows_enabled);
+        int shadow_res = (int)s.shadow_map_size;
+        if (ImGui::SliderInt("map size", &shadow_res, 256, 2048))
+            s.shadow_map_size = (uint32_t)((shadow_res + 127) & ~127);
+        ImGui::SliderFloat("bias", &s.shadow_bias, 0.0f, 0.004f, "%.5f");
+        ImGui::SliderFloat("normal bias", &s.shadow_normal_bias, 0.0f, 0.1f, "%.4f");
+        ImGui::SliderFloat("PCF radius", &s.shadow_pcf_radius, 0.0f, 4.0f, "%.2f");
+        ImGui::SliderFloat("strength##shadow", &s.shadow_strength, 0.0f, 1.0f, "%.2f");
+        ImGui::EndDisabled();
+
+        sectionTitle("SSAO");
+        ImGui::BeginDisabled(!s.fg_ssao);
+        ImGui::SliderFloat("radius", &s.ssao_radius, 0.05f, 1.5f, "%.3f");
+        ImGui::SliderFloat("bias##ao", &s.ssao_bias, 0.0f, 0.1f, "%.4f");
+        ImGui::SliderFloat("intensity##ao", &s.ssao_intensity, 0.0f, 4.0f, "%.2f");
+        ImGui::SliderFloat("power", &s.ssao_power, 0.5f, 5.0f, "%.2f");
+        ImGui::EndDisabled();
+
+        sectionTitle("Bloom / tonemap");
+        ImGui::BeginDisabled(!s.fg_bloom);
+        ImGui::SliderFloat("threshold", &s.bloom_threshold, 0.0f, 4.0f, "%.2f");
+        ImGui::SliderFloat("knee", &s.bloom_knee, 0.05f, 2.0f, "%.2f");
+        ImGui::SliderFloat("intensity##bloom", &s.bloom_intensity, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("blur radius", &s.bloom_blur_radius, 0.5f, 4.0f, "%.2f");
+        ImGui::EndDisabled();
+        const char *tonemaps[] = {"None (clamp)", "Reinhard", "ACES"};
+        int tm = (int)s.tonemap_mode;
+        if (ImGui::Combo("tonemap", &tm, tonemaps, 3)) s.tonemap_mode = (Render::TonemapMode)tm;
+        ImGui::SliderFloat("exposure", &s.exposure, 0.05f, 8.0f, "%.2f");
+
+        sectionTitle("Material models");
+        ImGui::TextWrapped("The demo scene provides Lit (Cook-Torrance GGX), Subsurface "
+                           "(wrap diffuse + back-scatter), Cloth (Charlie sheen) and Unlit spheres. "
+                           "Select one and edit every parameter in the Material editor.");
+        if (ImGui::Button("Open material editor")) show_material_ = true;
+
+        // ---- live graph introspection ------------------------------------
+        FrameGraph::FrameGraph *g = rs.frameGraph();
+        sectionTitle("Compiled graph");
+        if (!g)
+        {
+            ImGui::TextDisabled("Enable the graph executor and render one frame to inspect it.");
+        }
+        else
+        {
+            ImGui::Text("live passes: %u   pooled allocations: %u   record: %.3f ms",
+                        g->compiledPassCount(), g->pooledAllocationCount(), g->lastExecuteCpuMs());
+            if (ImGui::BeginTable("fg_passes", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                                    ImGuiTableFlags_ScrollY, ImVec2(0, 150)))
+            {
+                ImGui::TableSetupColumn("#");
+                ImGui::TableSetupColumn("Pass");
+                ImGui::TableSetupColumn("State");
+                ImGui::TableSetupColumn("Kind");
+                ImGui::TableSetupColumn("CPU ms");
+                ImGui::TableHeadersRow();
+                for (const auto &p : g->passInfos())
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::Text("%d", p.execution_order);
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(p.name.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(p.culled ? ImVec4(0.6f,0.6f,0.6f,1) : ImVec4(0.5f,0.9f,0.5f,1),
+                                       "%s", p.culled ? "culled" : "live");
+                    ImGui::TableNextColumn(); ImGui::Text("%s", p.raster ? "raster" : "callback");
+                    ImGui::TableNextColumn(); ImGui::Text("%.3f", p.record_cpu_ms);
+                }
+                ImGui::EndTable();
+            }
+
+            if (ImGui::CollapsingHeader("Resources / lifetime"))
+            {
+                if (ImGui::BeginTable("fg_res", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                                     ImGuiTableFlags_ScrollY, ImVec2(0, 140)))
+                {
+                    ImGui::TableSetupColumn("Resource");
+                    ImGui::TableSetupColumn("Size");
+                    ImGui::TableSetupColumn("Class");
+                    ImGui::TableSetupColumn("Pool");
+                    ImGui::TableSetupColumn("Life");
+                    ImGui::TableHeadersRow();
+                    for (const auto &r : g->resourceInfos())
+                    {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn(); ImGui::TextUnformatted(r.name.c_str());
+                        ImGui::TableNextColumn(); ImGui::Text("%ux%u", r.width, r.height);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%s", r.external ? "external" : (r.transient_pooled ? "transient" : "unused"));
+                        ImGui::TableNextColumn();
+                        if (!r.external && r.transient_pooled) ImGui::Text("%u", r.pool_slot);
+                        else ImGui::TextDisabled("-");
+                        ImGui::TableNextColumn();
+                        if (r.first_pass >= 0) ImGui::Text("%d..%d", r.first_pass, r.last_pass);
+                        else ImGui::TextDisabled("-");
+                    }
+                    ImGui::EndTable();
+                }
+            }
+
+            if (ImGui::CollapsingHeader("GraphViz DOT"))
+            {
+                std::string dot = g->toDot();
+                if (ImGui::Button("Copy DOT to clipboard")) ImGui::SetClipboardText(dot.c_str());
+                ImGui::InputTextMultiline("##dot", dot.data(), dot.size() + 1, ImVec2(-FLT_MIN, 180),
+                                          ImGuiInputTextFlags_ReadOnly);
+            }
+        }
+        ImGui::End();
+    }
+
+    //======================================================================
+    // Profiler / Tracy panel
+    //======================================================================
+    void DemoApp::drawProfilerPanel()
+    {
+        leftColumn();
+        ImGui::SetNextWindowSize(ImVec2(400, 540), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Profiler / Tracy", &show_profiler_)) { ImGui::End(); return; }
+
+#ifdef GENESIS_ENABLE_TRACY
+        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "Tracy client v0.14+ compiled in (on-demand)");
+        ImGui::TextWrapped("Connect the Tracy profiler GUI (matching 0.14.x) to this process on the "
+                           "default port.  CPU zones cover Engine, every ECS system, RenderSystem, "
+                           "FrameExecutor, every FrameGraph pass and resource compile/execute.");
+#else
+        ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.35f, 1), "Tracy client disabled in this build");
+        ImGui::TextWrapped("Reconfigure with -DGENESIS_ENABLE_TRACY=ON (CMake) or ./build.sh --tracy, "
+                           "then rebuild.  All GS_ZONE_* instrumentation is already in place and compiles "
+                           "to zero-cost no-ops otherwise.");
+#endif
+        ImGui::Separator();
+        sectionTitle("Frame timing");
+        const Render::RenderStats &st = engine.render().stats();
+        ImGui::Text("frame %.3f ms (%.1f fps)", engine.frameTimeMs(), engine.fps());
+        ImGui::Text("scene CPU %.3f ms | present CPU %.3f ms", st.scene_ms, st.present_ms);
+        ImGui::Text("draws %u | triangles %u | passes %u | cmds %u", st.draw_calls, st.triangles, st.passes,
+                    st.commands);
+        if (auto *g = engine.render().frameGraph())
+        {
+            ImGui::Text("framegraph: %u live passes, record %.3f ms, %u pooled targets",
+                        g->compiledPassCount(), g->lastExecuteCpuMs(), g->pooledAllocationCount());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open the FrameGraph / PBR lab for per-pass timings.");
+        }
+
+        sectionTitle("Rendered frame capture (PNG)");
+        static char dir_buf[256] = "profiler_capture";
+        if (capture_dir_.empty()) capture_dir_ = "profiler_capture";
+        std::snprintf(dir_buf, sizeof(dir_buf), "%s", capture_dir_.c_str());
+        if (ImGui::InputText("output dir", dir_buf, sizeof(dir_buf))) capture_dir_ = dir_buf;
+        if (ImGui::Button("Save one screenshot"))
+        {
+            std::string path = std::string("screenshot_") + RHI::backendTypeName(engine.device()->backend()) + ".png";
+            engine.ui().pushLog(engine.saveScreenshot(path) ? "saved " + path : "screenshot FAILED");
+            GS_MESSAGE_S("manual screenshot saved");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Capture 30 frames")) capture_frames_left_ = 30;
+        ImGui::SameLine();
+        if (ImGui::Button("Capture 120 frames")) capture_frames_left_ = 120;
+        if (capture_frames_left_ > 0)
+            ImGui::TextColored(ImVec4(0.5f, 0.9f, 1.0f, 1), "recording %d more frame(s) -> %s/",
+                               capture_frames_left_, capture_dir_.c_str());
+        ImGui::TextDisabled("Headless/CI: genesis_demo --record frames/ writes fixed-step PNGs; "
+                            "build with Tracy and attach the GUI to profile the same run.");
+
+        sectionTitle("Backend");
+        ImGui::Text("%s on %s", RHI::backendTypeName(engine.device()->backend()),
+                    engine.device()->info().device_name.c_str());
+        if (ImGui::Button("Open FrameGraph / PBR lab")) show_framegraph_ = true;
+        ImGui::End();
+    }
+
+    //======================================================================
     void DemoApp::drawMediaPanel()
     {
         leftColumn();
@@ -1136,6 +1347,7 @@ namespace Demo
         show_engine_ = show_render_ = show_inspector_ = show_material_ = show_cb_ = show_text_ = show_console_ = show_log_ =
             show_help_ = show_physics_ = show_gaussian_ = show_package_ = show_game_ = true;
         show_animation_ = show_raytracing_ = show_codec_ = show_apis_ = show_media_ = true;
+        show_framegraph_ = show_profiler_ = true;
         for (uint32_t k = 0; k < (uint32_t)SceneKind::Count; ++k)
         {
             GEN_LOG_INFO("[selftest] scene %s", sceneName((SceneKind)k));

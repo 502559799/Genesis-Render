@@ -49,6 +49,8 @@ namespace Genesis
             case MaterialShading::CookTorrance: return "cook_torrance";
             case MaterialShading::BlinnPhong: return "blinn_phong";
             case MaterialShading::Unlit: return "unlit";
+            case MaterialShading::Subsurface: return "subsurface";
+            case MaterialShading::Cloth: return "cloth";
             }
             return "default";
         }
@@ -167,14 +169,21 @@ namespace Genesis
             float model = (float)renderer_default;
             if (shading == MaterialShading::CookTorrance) model = (float)ShadingMode::CookTorrance;
             else if (shading == MaterialShading::BlinnPhong) model = (float)ShadingMode::BlinnPhong;
-            else if (shading == MaterialShading::Unlit) model = (float)ShadingMode::Unlit;
+            else if (shading == MaterialShading::Unlit) model = 2.0f; // GS_SHADING_UNLIT
+            else if (shading == MaterialShading::Subsurface) model = 3.0f;
+            else if (shading == MaterialShading::Cloth) model = 4.0f;
             u.params1 = GpuVec4(alpha_cutoff, alpha_mode, double_sided ? 1.0f : 0.0f, model);
             u.texture_mask = GpuVec4(hasTexture(TextureSlot::BaseColor) ? 1.0f : 0.0f,
                                      hasTexture(TextureSlot::MetallicRoughness) ? 1.0f : 0.0f,
                                      hasTexture(TextureSlot::Normal) ? 1.0f : 0.0f,
                                      hasTexture(TextureSlot::Occlusion) ? 1.0f : 0.0f);
-            u.extra = GpuVec4(hasTexture(TextureSlot::Emissive) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+            u.extra = GpuVec4(hasTexture(TextureSlot::Emissive) ? 1.0f : 0.0f,
+                              subsurface, sheen, sheen_roughness);
             u.uv_transform = GpuVec4(uv_scale.x, uv_scale.y, uv_offset.x, uv_offset.y);
+            // Subsurface tint drives the SSS back-scatter colour; cloth sheen
+            // tint reuses the same vec4 when the cloth model is selected.
+            const Math::Color &tint = (shading == MaterialShading::Cloth) ? sheen_color : subsurface_color;
+            u.color2 = GpuVec4(tint.r, tint.g, tint.b, thickness);
             return u;
         }
 
@@ -187,6 +196,12 @@ namespace Genesis
             roughness = o.roughness;
             normal_scale = o.normal_scale;
             occlusion_strength = o.occlusion_strength;
+            subsurface = o.subsurface;
+            subsurface_color = o.subsurface_color;
+            sheen = o.sheen;
+            sheen_roughness = o.sheen_roughness;
+            sheen_color = o.sheen_color;
+            thickness = o.thickness;
             alpha_cutoff = o.alpha_cutoff;
             uv_scale = o.uv_scale;
             uv_offset = o.uv_offset;

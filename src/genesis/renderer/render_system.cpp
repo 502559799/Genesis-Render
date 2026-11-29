@@ -23,6 +23,7 @@
 #include "foundation_layer/genesis_log.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 
@@ -60,7 +61,8 @@ namespace Genesis
             std::vector<RHI::ResourceBinding> sceneBindings()
             {
                 return {ubo(0, 0, "PerFrame"), ubo(0, 1, "Lights"), ubo(0, 2, "Environment"),
-                        tex(0, 3, "u_irradiance_map"), tex(0, 4, "u_prefilter_map"), tex(0, 5, "u_brdf_lut")};
+                        tex(0, 3, "u_irradiance_map"), tex(0, 4, "u_prefilter_map"), tex(0, 5, "u_brdf_lut"),
+                        tex(0, 7, "u_shadow_map")};
             }
         } // namespace
 
@@ -84,6 +86,17 @@ namespace Genesis
             camera_.depth_zero_to_one = device_->info().clip_depth_zero_to_one;
             settings_.hdr_width = width;
             settings_.hdr_height = height;
+
+            // Headless / CI switch for the FrameGraph executor (the demo UI
+            // and scripts toggle RenderSettings::framegraph at runtime).
+            if (const char *fg = std::getenv("GENESIS_FRAMEGRAPH"))
+                settings_.framegraph = (fg[0] != '0' && fg[0] != '\0');
+            if (const char *sh = std::getenv("GENESIS_SHADOWS"))
+                settings_.shadows_enabled = (sh[0] != '0' && sh[0] != '\0');
+            if (const char *v = std::getenv("GENESIS_FG_SSAO"))
+                settings_.fg_ssao = (v[0] != '0');
+            if (const char *v = std::getenv("GENESIS_FG_BLOOM"))
+                settings_.fg_bloom = (v[0] != '0');
 
             if (!frames_.initialize(device_, kUniformRingPerFrame, kVertexRingPerFrame)) return false;
             pipelines_.initialize(device_);
@@ -120,7 +133,10 @@ namespace Genesis
                 sd.max_lod = 0.0f;
                 sd.name = "linear-clamp";
                 linear_clamp_ = device_->createSampler(sd);
-                if (!quad_vb_ || !white_ || !ibl_sampler_ || !linear_clamp_) return false;
+                sd.min_filter = sd.mag_filter = RHI::FilterMode::Nearest;
+                sd.name = "nearest-clamp";
+                nearest_clamp_ = device_->createSampler(sd);
+                if (!quad_vb_ || !white_ || !ibl_sampler_ || !linear_clamp_ || !nearest_clamp_) return false;
             }
 
             scene_ = std::make_unique<RenderScene>(device_, mesh_layout_, &frames_);
@@ -185,11 +201,15 @@ namespace Genesis
             for (auto &kv : texture_sets_)
                 if (kv.second.set) device_->destroyDescriptorSet(kv.second.set);
             texture_sets_.clear();
+            for (auto &kv : fg_sets_)
+                if (kv.second.set) device_->destroyDescriptorSet(kv.second.set);
+            fg_sets_.clear();
             for (RHI::RHIDescriptorSet **s : {&scene_set_, &per_draw_set_, &skybox_set_, &ibl_set_equirect_, &ibl_set_cube_})
             {
                 if (*s) device_->destroyDescriptorSet(*s);
                 *s = nullptr;
             }
+            fg_.reset();
 
             frames_.flushReleases();
             pipelines_.shutdown();
@@ -197,9 +217,14 @@ namespace Genesis
             if (white_) { device_->destroyTexture(white_); white_ = nullptr; }
             if (ibl_sampler_) { device_->destroySampler(ibl_sampler_); ibl_sampler_ = nullptr; }
             if (linear_clamp_) { device_->destroySampler(linear_clamp_); linear_clamp_ = nullptr; }
+            if (nearest_clamp_) { device_->destroySampler(nearest_clamp_); nearest_clamp_ = nullptr; }
 
+            shadow_rt_.reset();
+            fg_ssao_raw_.reset(); fg_temp_a_.reset(); fg_ao_final_.reset();
+            fg_bright_.reset(); fg_bloom_final_.reset();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
-                                               &batch_layout_, &ui_layout_})
+                                               &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
+                                               &fg_depth_layout_, &fg_composite_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
                 *l = nullptr;
@@ -244,6 +269,12 @@ namespace Genesis
             line.push_constant_size = 80; // mat4 + vec4
             line_layout_ = device_->createResourceLayout(line);
 
+            RHI::ResourceLayoutDesc shadow;
+            shadow.name = "shadow-depth";
+            shadow.push_constant_size = 128; // light VP + model
+            shadow.push_constant_stages = (uint32_t)RHI::ShaderStageFlagBits::Vertex;
+            shadow_layout_ = device_->createResourceLayout(shadow);
+
             RHI::ResourceLayoutDesc batch;
             batch.name = "batch";
             batch.bindings = {ubo(0, 0, "BatchParams"), tex(0, 1, "u_batch_texture")};
@@ -255,7 +286,29 @@ namespace Genesis
             ui.push_constant_size = 16;
             ui_layout_ = device_->createResourceLayout(ui);
 
-            if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ || !batch_layout_ || !ui_layout_)
+            // FrameGraph screen-space effects: one shared dynamic parameter
+            // block (FgParams, 224B) at binding 0 and 1..3 source textures.
+            RHI::ResourceLayoutDesc fg1;
+            fg1.name = "fg.single";
+            fg1.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_fg_texture")};
+            fg_single_layout_ = device_->createResourceLayout(fg1);
+
+            RHI::ResourceLayoutDesc fgd;
+            fgd.name = "fg.depth";
+            fgd.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_fg_texture")};
+            fg_depth_layout_ = device_->createResourceLayout(fgd);
+
+            RHI::ResourceLayoutDesc fgc;
+            fgc.name = "fg.composite";
+            // Names must match the shader uniforms for the OpenGL backend
+            // (it binds samplers by name to the deterministic texture unit).
+            fgc.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_hdr_color"), tex(0, 2, "u_ao_texture"),
+                            tex(0, 3, "u_bloom_texture")};
+            fg_composite_layout_ = device_->createResourceLayout(fgc);
+
+            if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
+                !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
+                !fg_depth_layout_ || !fg_composite_layout_)
             {
                 GEN_LOG_ERROR("[Render] failed to create the resource layouts");
                 return false;
@@ -275,20 +328,27 @@ namespace Genesis
             };
             const GpuTexture &cube = tc.blackCube();
             const GpuTexture &black = tc.black();
-            RHI::DescriptorImageInfo images[3] = {
+            // Binding 7: the dynamic shadow colour-depth map.  Before a shadow
+            // pass exists the engine's 1x1 white texture acts as "depth=1",
+            // which yields no shadowing (the shader also gates on params.x).
+            RHI::RHITexture *shadow_tex = shadowMapTexture();
+            RHI::DescriptorImageInfo images[4] = {
                 {ibl_ready_ ? irradiance_cubemap_ : cube.texture, ibl_ready_ ? ibl_sampler_ : cube.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
                 {ibl_ready_ ? prefiltered_cubemap_ : cube.texture, ibl_ready_ ? ibl_sampler_ : cube.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
                 {ibl_ready_ ? brdf_lut_ : black.texture, ibl_ready_ ? linear_clamp_ : black.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {shadow_tex ? shadow_tex : white_, linear_clamp_,
+                 RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
             };
-            RHI::WriteDescriptorSet writes[6];
+            RHI::WriteDescriptorSet writes[7];
             for (uint32_t i = 0; i < 3; ++i)
                 writes[i] = RHI::WriteDescriptorSet{i, 0, 1, RHI::ResourceType::UniformBufferDynamic, &buffers[i], nullptr};
-            for (uint32_t i = 0; i < 3; ++i)
-                writes[3 + i] = RHI::WriteDescriptorSet{3 + i, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
-            scene_set_->write(writes, 6);
+            for (uint32_t i = 0; i < 4; ++i)
+                writes[3 + i] = RHI::WriteDescriptorSet{(uint32_t)(i == 3 ? 7 : 3 + i), 0, 1,
+                                                        RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
+            scene_set_->write(writes, 7);
         }
 
         void RenderSystem::writeSkyboxDescriptorSet()
@@ -341,6 +401,7 @@ namespace Genesis
 
         void RenderSystem::forgetTexture(RHI::RHITexture *texture)
         {
+            if (!texture) return;
             for (auto it = texture_sets_.begin(); it != texture_sets_.end();)
             {
                 if (it->second.texture == texture)
@@ -350,6 +411,143 @@ namespace Genesis
                 }
                 else ++it;
             }
+            for (auto it = fg_sets_.begin(); it != fg_sets_.end();)
+            {
+                if (it->second.textures[0] == texture ||
+                    it->second.textures[1] == texture ||
+                    it->second.textures[2] == texture)
+                {
+                    frames_.release(it->second.set);
+                    it = fg_sets_.erase(it);
+                }
+                else ++it;
+            }
+            if (fg_) fg_->invalidateTexture(texture);
+        }
+
+        //==================================================================
+        // FrameGraph effect resources (shadow map + half-res chain)
+        //==================================================================
+        RHI::RHITexture *RenderSystem::shadowMapTexture() const
+        {
+            return shadow_rt_ ? shadow_rt_->color() : nullptr;
+        }
+
+        void RenderSystem::ensureShadowMap()
+        {
+            const uint32_t size = std::max(256u, settings_.shadow_map_size);
+            if (shadow_rt_ && shadow_rt_size_ == size && shadow_rt_->valid()) return;
+            // Descriptor set b7 references the colour texture; recreate only
+            // while the device is idle so the immutable scene set can be
+            // rewritten safely (this happens on enable / resolution change).
+            device_->waitIdle();
+            if (!shadow_rt_)
+                shadow_rt_ = createRenderTexture("fg.shadow_map", size, size, true, true);
+            else
+                shadow_rt_->resize(size, size);
+            shadow_rt_size_ = size;
+            writeSceneDescriptorSet();
+        }
+
+        void RenderSystem::destroyEffectChain()
+        {
+            for (auto &kv : fg_sets_)
+                if (kv.second.set) frames_.release(kv.second.set);
+            fg_sets_.clear();
+            fg_ssao_raw_.reset();
+            fg_temp_a_.reset();
+            fg_ao_final_.reset();
+            fg_bright_.reset();
+            fg_bloom_final_.reset();
+            fg_chain_w_ = fg_chain_h_ = 0;
+        }
+
+        void RenderSystem::ensureEffectChain(uint32_t full_w, uint32_t full_h)
+        {
+            const uint32_t hw = std::max(1u, full_w / 2);
+            const uint32_t hh = std::max(1u, full_h / 2);
+            if (hw == fg_chain_w_ && hh == fg_chain_h_ && fg_ao_final_ && fg_bloom_final_) return;
+
+            // Targets are recreated on resize; drop descriptor sets that bound
+            // the previous texture views (deferred release for in-flight frames).
+            device_->waitIdle();
+            for (auto &kv : fg_sets_)
+                if (kv.second.set) frames_.release(kv.second.set);
+            fg_sets_.clear();
+
+            auto make = [&](RenderTexturePtr &rt, const char *name)
+            {
+                if (!rt) rt = createRenderTexture(name, hw, hh, true, false);
+                else rt->resize(hw, hh);
+            };
+            make(fg_ssao_raw_, "fg.ssao_raw");
+            make(fg_temp_a_, "fg.temp_a");
+            make(fg_ao_final_, "fg.ao_final");
+            make(fg_bright_, "fg.bright");
+            make(fg_bloom_final_, "fg.bloom_final");
+            fg_chain_w_ = hw;
+            fg_chain_h_ = hh;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::fgSingleSet(RHI::RHIResourceLayout *layout,
+                                                         RHI::RHITexture *texture)
+        {
+            if (!layout || !texture) return nullptr;
+            const bool is_depth = RHI::pixelFormatIsDepth(texture->format());
+            RHI::RHISampler *sampler = (is_depth && nearest_clamp_) ? nearest_clamp_ : linear_clamp_;
+            uint64_t key = 1469598103934665603ull;
+            for (uint64_t v : {(uint64_t)(uintptr_t)layout, (uint64_t)(uintptr_t)texture, (uint64_t)(uintptr_t)sampler})
+            {
+                key ^= v;
+                key *= 1099511628211ull;
+            }
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+
+            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(layout, 0);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, sizeof(FgParamsUBO)};
+            RHI::DescriptorImageInfo img{texture, sampler,
+                                         RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+            RHI::WriteDescriptorSet writes[2];
+            writes[0] = RHI::WriteDescriptorSet{0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &ubo_info, nullptr};
+            writes[1] = RHI::WriteDescriptorSet{1, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &img};
+            set->write(writes, 2);
+            fg_sets_[key] = FgSetEntry{set, {texture, nullptr, nullptr}};
+            return set;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::fgCompositeSet(RHI::RHITexture *hdr, RHI::RHITexture *ao,
+                                                            RHI::RHITexture *bloom)
+        {
+            if (!fg_composite_layout_ || !hdr) return nullptr;
+            RHI::RHITexture *t1 = ao ? ao : white_;
+            RHI::RHITexture *t2 = bloom ? bloom : white_;
+            uint64_t key = 1469598103934665603ull;
+            for (uintptr_t p : {(uintptr_t)hdr, (uintptr_t)t1, (uintptr_t)t2})
+            {
+                key ^= (uint64_t)p;
+                key *= 1099511628211ull;
+            }
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+
+            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(fg_composite_layout_, 0);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, sizeof(FgParamsUBO)};
+            RHI::DescriptorImageInfo imgs[3] = {
+                {hdr, linear_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {t1, linear_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {t2, linear_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+            };
+            RHI::WriteDescriptorSet writes[4];
+            writes[0] = RHI::WriteDescriptorSet{0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &ubo_info, nullptr};
+            for (uint32_t i = 0; i < 3; ++i)
+                writes[i + 1] = RHI::WriteDescriptorSet{i + 1, 0, 1, RHI::ResourceType::CombinedImageSampler,
+                                                        nullptr, &imgs[i]};
+            set->write(writes, 4);
+            fg_sets_[key] = FgSetEntry{set, {hdr, t1, t2}};
+            return set;
         }
 
         //==================================================================
@@ -370,7 +568,11 @@ namespace Genesis
             }
             if (!rt->valid()) return nullptr;
             rt->setReleaseHook([](RenderTexture *self, void *user)
-                               { static_cast<RenderSystem *>(user)->forgetTexture(self->color()); },
+                               {
+                                   RenderSystem *rs = static_cast<RenderSystem *>(user);
+                                   rs->forgetTexture(self->color());
+                                   rs->forgetTexture(self->depth());
+                               },
                                this);
             render_textures_.erase(std::remove_if(render_textures_.begin(), render_textures_.end(),
                                                   [](const std::weak_ptr<RenderTexture> &w) { return w.expired(); }),
@@ -411,6 +613,10 @@ namespace Genesis
             device_->waitIdle();
             if (hdr_target_) hdr_target_->resize(width, height);
             if (capture_target_) capture_target_->resize(width, height);
+            scratch_targets_.clear();
+            fg_chain_w_ = fg_chain_h_ = 0;
+            if (fg_) fg_->flushRetired();
+            frames_.flushReleases();
             settings_.hdr_width = width;
             settings_.hdr_height = height;
         }

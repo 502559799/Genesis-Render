@@ -31,6 +31,7 @@
 #include <SDL2/SDL_metal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <string>
@@ -506,6 +507,50 @@ namespace Genesis
             uint32_t frame_slot = 0;
             uint64_t frame_number = 0;
             bool in_frame = false;
+            std::atomic<bool> device_lost{false};
+
+            bool deviceLost() const override { return device_lost.load(std::memory_order_acquire); }
+
+            void markDeviceLost(const char *reason)
+            {
+                if (!device_lost.exchange(true, std::memory_order_acq_rel))
+                    GEN_LOG_ERROR("[Metal] device lost: %s", reason ? reason : "unknown error");
+            }
+
+            id<MTLCommandBuffer> newCommandBuffer(const char *operation)
+            {
+                if (!device || !queue)
+                {
+                    markDeviceLost(!device ? "Metal device is null" : "Metal command queue is null");
+                    return nil;
+                }
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                if (!cb)
+                {
+                    GEN_LOG_ERROR("[Metal] failed to create command buffer for %s", operation ? operation : "unknown operation");
+                    markDeviceLost("command buffer allocation failed");
+                }
+                return cb;
+            }
+
+            bool validSwapchain() const
+            {
+                return layer && swapchain_pass && swapchain_fb && swapchain_fb->is_swapchain &&
+                       swapchain_fb->pass == swapchain_pass && swapchain_fb->attachments.size() == 1;
+            }
+
+            void rollbackFrameAcquire()
+            {
+                // Called only after frame_semaphore was successfully waited.
+                drawable = nil;
+                in_frame = false;
+                if (frame_cmd)
+                {
+                    frame_cmd->endEncoders();
+                    frame_cmd->cb = nil;
+                }
+                if (frame_semaphore) dispatch_semaphore_signal(frame_semaphore);
+            }
 
             std::vector<MTLBufferRHI *> buffers;
             std::vector<MTLTextureRHI *> textures;
@@ -517,9 +562,29 @@ namespace Genesis
             std::vector<MTLFramebufferRHI *> framebuffers;
             std::vector<MTLDescriptorSetRHI *> sets;
             std::vector<MTLCommandBufferRHI *> command_buffers;
-            // Compiled MSL functions, keyed by source pointer (sources are
-            // static strings from the generated shader registry).
-            std::unordered_map<const void *, id<MTLFunction>> function_cache;
+            // Compiled MSL functions, keyed by (source hash + entry point) so
+            // multi-entry libraries and runtime shader reloads never collide.
+            struct FunctionKey
+            {
+                uint64_t code_hash = 0;
+                size_t code_size = 0;
+                std::string entry;
+                bool operator==(const FunctionKey &o) const
+                {
+                    return code_hash == o.code_hash && code_size == o.code_size && entry == o.entry;
+                }
+            };
+            struct FunctionKeyHash
+            {
+                size_t operator()(const FunctionKey &k) const noexcept
+                {
+                    size_t h = (size_t)k.code_hash;
+                    h ^= k.code_size + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                    h ^= std::hash<std::string>{}(k.entry) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                    return h;
+                }
+            };
+            std::unordered_map<FunctionKey, id<MTLFunction>, FunctionKeyHash> function_cache;
 
             ~MTLDeviceRHI() override { shutdown(); }
 
@@ -529,14 +594,26 @@ namespace Genesis
             bool initialize(const DeviceDesc &d) override
             {
                 desc_ = d;
+                device_lost.store(false, std::memory_order_release);
                 device = MTLCreateSystemDefaultDevice();
                 if (!device)
                 {
                     GEN_LOG_ERROR("[Metal] no Metal device available");
+                    device_lost.store(true, std::memory_order_release);
                     return false;
                 }
                 queue = [device newCommandQueue];
+                if (!queue)
+                {
+                    markDeviceLost("command queue creation failed");
+                    return false;
+                }
                 frame_semaphore = dispatch_semaphore_create(kMetalFramesInFlight);
+                if (!frame_semaphore)
+                {
+                    markDeviceLost("frame semaphore creation failed");
+                    return false;
+                }
 #if TARGET_OS_OSX
                 depth24_supported = device.depth24Stencil8PixelFormatSupported;
 #endif
@@ -619,6 +696,12 @@ namespace Genesis
             //--------------------------------------------------------------
             bool createSwapchain(void *native_window, uint32_t width, uint32_t height) override
             {
+                if (!native_window || !device || !queue)
+                {
+                    GEN_LOG_ERROR("[Metal] cannot create swapchain without a window, device and command queue");
+                    if (!device || !queue) markDeviceLost("swapchain requested with a null device or queue");
+                    return false;
+                }
                 window = static_cast<SDL_Window *>(native_window);
                 if (!metal_view)
                 {
@@ -630,12 +713,26 @@ namespace Genesis
                     }
                     layer = (__bridge CAMetalLayer *)SDL_Metal_GetLayer(metal_view);
                 }
-                if (!layer) return false;
+                if (!layer)
+                {
+                    GEN_LOG_ERROR("[Metal] SDL returned a null CAMetalLayer: %s", SDL_GetError());
+                    return false;
+                }
                 layer.device = device;
                 layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
                 layer.framebufferOnly = YES;
                 layer.maximumDrawableCount = 3;
                 layer.displaySyncEnabled = desc_.vsync ? YES : NO;
+                if (!desc_.headless && window)
+                {
+                    int dw = 0, dh = 0;
+                    SDL_Metal_GetDrawableSize(window, &dw, &dh);
+                    if (dw > 0 && dh > 0)
+                    {
+                        width = (uint32_t)dw;
+                        height = (uint32_t)dh;
+                    }
+                }
                 resizeSwapchain(width, height);
 
                 RenderPassDesc rpd;
@@ -646,6 +743,11 @@ namespace Genesis
                 rpd.attachments[0].store_op = StoreOp::Store;
                 rpd.attachments[0].final_layout = TextureLayout::PresentSrc;
                 swapchain_pass = static_cast<MTLRenderPassRHI *>(createRenderPass(rpd));
+                if (!swapchain_pass)
+                {
+                    GEN_LOG_ERROR("[Metal] failed to create swapchain render pass");
+                    return false;
+                }
                 if (!swapchain_fb) swapchain_fb = new MTLFramebufferRHI();
                 swapchain_fb->pass = swapchain_pass;
                 swapchain_fb->is_swapchain = true;
@@ -653,6 +755,11 @@ namespace Genesis
                 swapchain_fb->attachments.assign(1, MTLFramebufferRHI::Attachment{});
                 swapchain_fb->w = swapchain_w;
                 swapchain_fb->h = swapchain_h;
+                if (!validSwapchain())
+                {
+                    GEN_LOG_ERROR("[Metal] swapchain layer/pass/framebuffer validation failed");
+                    return false;
+                }
                 return true;
             }
 
@@ -672,9 +779,19 @@ namespace Genesis
 
             void resizeSwapchain(uint32_t width, uint32_t height) override
             {
-                swapchain_w = std::max(1u, width);
-                swapchain_h = std::max(1u, height);
-                if (layer) layer.drawableSize = CGSizeMake(swapchain_w, swapchain_h);
+                if (width == 0 || height == 0) return;
+                swapchain_w = width;
+                swapchain_h = height;
+                if (layer)
+                {
+                    if (desc_.native_window)
+                    {
+                        int ww = 0, wh = 0;
+                        SDL_GetWindowSize(static_cast<SDL_Window *>(desc_.native_window), &ww, &wh);
+                        if (ww > 0) layer.contentsScale = std::max(1.0, (double)swapchain_w / (double)ww);
+                    }
+                    layer.drawableSize = CGSizeMake(swapchain_w, swapchain_h);
+                }
                 if (swapchain_fb)
                 {
                     swapchain_fb->w = swapchain_w;
@@ -691,14 +808,49 @@ namespace Genesis
             //--------------------------------------------------------------
             bool beginFrame() override
             {
-                if (!device) return false;
-                dispatch_semaphore_wait(frame_semaphore, DISPATCH_TIME_FOREVER);
-                ++frame_number;
-                frame_slot = (uint32_t)(frame_number % kMetalFramesInFlight);
-                @autoreleasepool
+                if (!device || !queue || !frame_semaphore)
                 {
-                    drawable = layer ? [layer nextDrawable] : nil;
+                    markDeviceLost(!device ? "beginFrame with a null device" :
+                                   (!queue ? "beginFrame with a null command queue" : "beginFrame without a frame semaphore"));
+                    return false;
                 }
+                if (deviceLost())
+                {
+                    GEN_LOG_ERROR("[Metal] beginFrame rejected because the device is lost");
+                    return false;
+                }
+                if (in_frame)
+                {
+                    // The active frame still owns one semaphore signal. Do not
+                    // wait or roll it back a second time.
+                    GEN_LOG_ERROR("[Metal] beginFrame called while another frame is active");
+                    return false;
+                }
+                const bool needs_drawable = !desc_.headless;
+                if (needs_drawable && !validSwapchain())
+                {
+                    GEN_LOG_ERROR("[Metal] visible frame requires a valid swapchain layer, render pass and framebuffer");
+                    return false;
+                }
+
+                dispatch_semaphore_wait(frame_semaphore, DISPATCH_TIME_FOREVER);
+                drawable = nil;
+                if (needs_drawable)
+                {
+                    @autoreleasepool
+                    {
+                        drawable = [layer nextDrawable];
+                    }
+                    if (!drawable || !drawable.texture)
+                    {
+                        GEN_LOG_ERROR("[Metal] drawable acquisition failed; frame skipped");
+                        rollbackFrameAcquire();
+                        return false;
+                    }
+                }
+
+                // No frame command buffer is allocated until drawable
+                // acquisition has succeeded (headless frames need no drawable).
                 if (!frame_cmd)
                 {
                     frame_cmd = new MTLCommandBufferRHI();
@@ -706,25 +858,62 @@ namespace Genesis
                     frame_cmd->frame_buffer = true;
                 }
                 frame_cmd->begin(CommandBufferUsage::RenderFrame);
+                if (!frame_cmd->cb)
+                {
+                    rollbackFrameAcquire();
+                    return false;
+                }
+
+                ++frame_number;
+                frame_slot = (uint32_t)(frame_number % kMetalFramesInFlight);
                 in_frame = true;
                 return true;
             }
 
-            RHICommandBuffer *currentCommandBuffer() override { return in_frame ? frame_cmd : nullptr; }
-            RHIRenderPass *swapchainRenderPass() override { return drawable ? swapchain_pass : nullptr; }
-            RHIFramebuffer *currentSwapchainFramebuffer() override { return drawable ? swapchain_fb : nullptr; }
+            RHICommandBuffer *currentCommandBuffer() override
+            {
+                return in_frame && frame_cmd && frame_cmd->cb ? frame_cmd : nullptr;
+            }
+            RHIRenderPass *swapchainRenderPass() override { return drawable && validSwapchain() ? swapchain_pass : nullptr; }
+            RHIFramebuffer *currentSwapchainFramebuffer() override { return drawable && validSwapchain() ? swapchain_fb : nullptr; }
 
             void endFrame() override
             {
                 if (!in_frame) return;
                 in_frame = false;
-                frame_cmd->endEncoders();
-                dispatch_semaphore_t sema = frame_semaphore;
-                [frame_cmd->cb addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(sema); }];
-                if (drawable) [frame_cmd->cb presentDrawable:drawable];
-                [frame_cmd->cb commit];
-                frame_cmd->cb = nil;
+                id<CAMetalDrawable> present_drawable = drawable;
                 drawable = nil;
+                if (!frame_cmd || !frame_cmd->cb || !frame_semaphore)
+                {
+                    GEN_LOG_ERROR("[Metal] endFrame has no valid command buffer; rolling back frame");
+                    markDeviceLost("endFrame with a null command buffer or semaphore");
+                    if (frame_cmd)
+                    {
+                        frame_cmd->endEncoders();
+                        frame_cmd->cb = nil;
+                    }
+                    if (frame_semaphore) dispatch_semaphore_signal(frame_semaphore);
+                    return;
+                }
+
+                frame_cmd->endEncoders();
+                id<MTLCommandBuffer> cb = frame_cmd->cb;
+                frame_cmd->cb = nil;
+                dispatch_semaphore_t sema = frame_semaphore;
+                [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                    if (completed.status == MTLCommandBufferStatusError || completed.error)
+                    {
+                        NSError *error = completed.error;
+                        GEN_LOG_ERROR("[Metal] frame command buffer failed: %s",
+                                      error ? error.localizedDescription.UTF8String : "unknown error");
+                        markDeviceLost("frame command buffer completion error");
+                    }
+                    // Exactly one release for this successful beginFrame, on
+                    // both successful and error completion.
+                    dispatch_semaphore_signal(sema);
+                }];
+                if (present_drawable) [cb presentDrawable:present_drawable];
+                [cb commit];
             }
 
             uint32_t currentFrameIndex() const override { return frame_slot; }
@@ -732,12 +921,20 @@ namespace Genesis
 
             void waitIdle() override
             {
-                if (!queue) return;
+                if (!device && !queue) return;
                 // The queue executes in submission order: an empty buffer that
                 // completes means everything before it has completed.
-                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                id<MTLCommandBuffer> cb = newCommandBuffer("waitIdle");
+                if (!cb) return;
                 [cb commit];
                 [cb waitUntilCompleted];
+                if (cb.status == MTLCommandBufferStatusError || cb.error)
+                {
+                    NSError *error = cb.error;
+                    GEN_LOG_ERROR("[Metal] waitIdle command buffer failed: %s",
+                                  error ? error.localizedDescription.UTF8String : "unknown error");
+                    markDeviceLost("waitIdle command buffer completion error");
+                }
             }
 
             //--------------------------------------------------------------
@@ -833,11 +1030,21 @@ namespace Genesis
                     GEN_LOG_ERROR("[Metal] shader '%s' is not MSL source", sd.name.c_str());
                     return nil;
                 }
-                auto it = function_cache.find(sd.code);
+                const std::string entry = sd.entry.empty() ? "main0" : sd.entry;
+                uint64_t h = 1469598103934665603ull;
+                const uint8_t *bytes = static_cast<const uint8_t *>(sd.code);
+                for (size_t i = 0; i < sd.code_size; ++i)
+                {
+                    h ^= bytes[i];
+                    h *= 1099511628211ull;
+                }
+                FunctionKey key{h, (size_t)sd.code_size, entry};
+                auto it = function_cache.find(key);
                 if (it != function_cache.end()) return it->second;
                 std::string src((const char *)sd.code, (size_t)sd.code_size);
                 NSError *error = nil;
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+                opts.languageVersion = MTLLanguageVersion2_1;
                 id<MTLLibrary> lib = [device newLibraryWithSource:nsString(src) options:opts error:&error];
                 if (!lib)
                 {
@@ -845,13 +1052,13 @@ namespace Genesis
                                   error ? error.localizedDescription.UTF8String : "unknown error");
                     return nil;
                 }
-                id<MTLFunction> fn = [lib newFunctionWithName:nsString(sd.entry.empty() ? "main0" : sd.entry)];
+                id<MTLFunction> fn = [lib newFunctionWithName:nsString(entry)];
                 if (!fn)
                 {
-                    GEN_LOG_ERROR("[Metal] entry point '%s' missing in '%s'", sd.entry.c_str(), sd.name.c_str());
+                    GEN_LOG_ERROR("[Metal] entry point '%s' missing in '%s'", entry.c_str(), sd.name.c_str());
                     return nil;
                 }
-                function_cache[sd.code] = fn;
+                function_cache[key] = fn;
                 return fn;
             }
 
@@ -1128,6 +1335,11 @@ namespace Genesis
                 const size_t layer_dst = (size_t)width * height * dst_bpp;
                 id<MTLBuffer> staging = [device newBufferWithLength:std::max<size_t>(layer_dst * layer_count, 16)
                                                             options:MTLResourceStorageModeShared];
+                if (!staging)
+                {
+                    GEN_LOG_ERROR("[Metal] writeTexture staging buffer allocation failed");
+                    return;
+                }
                 const uint8_t *src = static_cast<const uint8_t *>(data);
                 uint8_t *dst = (uint8_t *)staging.contents;
                 for (uint32_t l = 0; l < layer_count; ++l)
@@ -1151,8 +1363,14 @@ namespace Genesis
                         }
                     }
                 }
-                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                id<MTLCommandBuffer> cb = newCommandBuffer("writeTexture");
+                if (!cb) return;
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                if (!blit)
+                {
+                    GEN_LOG_ERROR("[Metal] writeTexture failed to create a blit encoder");
+                    return;
+                }
                 for (uint32_t l = 0; l < layer_count; ++l)
                 {
                     [blit copyFromBuffer:staging
@@ -1168,18 +1386,38 @@ namespace Genesis
                 [blit endEncoding];
                 [cb commit];
                 [cb waitUntilCompleted];
+                if (cb.status == MTLCommandBufferStatusError || cb.error)
+                {
+                    GEN_LOG_ERROR("[Metal] writeTexture command buffer failed: %s",
+                                  cb.error ? cb.error.localizedDescription.UTF8String : "unknown error");
+                    markDeviceLost("writeTexture command buffer completion error");
+                    return;
+                }
                 t->setCurrentLayout(TextureLayout::ShaderReadOnlyOptimal);
             }
 
             void submitImmediate(void (*record_fn)(RHICommandBuffer *, void *), void *user_data) override
             {
+                if (!record_fn)
+                {
+                    GEN_LOG_ERROR("[Metal] submitImmediate called without a record function");
+                    return;
+                }
                 MTLCommandBufferRHI cmd;
                 cmd.device = this;
                 cmd.begin(CommandBufferUsage::OneTimeSubmit);
+                if (!cmd.cb) return;
                 record_fn(&cmd, user_data);
                 cmd.end();
                 [cmd.cb commit];
                 [cmd.cb waitUntilCompleted];
+                if (cmd.cb.status == MTLCommandBufferStatusError || cmd.cb.error)
+                {
+                    NSError *error = cmd.cb.error;
+                    GEN_LOG_ERROR("[Metal] immediate command buffer failed: %s",
+                                  error ? error.localizedDescription.UTF8String : "unknown error");
+                    markDeviceLost("immediate command buffer completion error");
+                }
                 cmd.cb = nil;
             }
 
@@ -1190,9 +1428,12 @@ namespace Genesis
                 cmd->endEncoders();
                 [cmd->cb commit];
                 [cmd->cb waitUntilCompleted];
-                if (cmd->cb.status == MTLCommandBufferStatusError)
+                if (cmd->cb.status == MTLCommandBufferStatusError || cmd->cb.error)
+                {
                     GEN_LOG_ERROR("[Metal] command buffer failed: %s",
                                   cmd->cb.error ? cmd->cb.error.localizedDescription.UTF8String : "unknown");
+                    markDeviceLost("submitAndWait command buffer completion error");
+                }
                 cmd->cb = nil;
             }
         };
@@ -1203,7 +1444,13 @@ namespace Genesis
         void MTLCommandBufferRHI::begin(CommandBufferUsage)
         {
             endEncoders();
-            cb = [device->queue commandBuffer];
+            cb = nil;
+            if (!device)
+            {
+                GEN_LOG_ERROR("[Metal] cannot begin a command buffer without a device");
+                return;
+            }
+            cb = device->newCommandBuffer("RHICommandBuffer::begin");
             pipeline = nullptr;
             index_buffer = nullptr;
             framebuffer = nullptr;
@@ -1220,10 +1467,44 @@ namespace Genesis
         {
             MTLRenderPassRHI *p = static_cast<MTLRenderPassRHI *>(rp);
             MTLFramebufferRHI *fb = static_cast<MTLFramebufferRHI *>(rfb);
-            if (!p || !fb || !cb) return;
+            if (!p || !fb || !cb)
+            {
+                GEN_LOG_ERROR("[Metal] beginRenderPass requires a render pass, framebuffer and command buffer");
+                return;
+            }
+            auto passesCompatible = [](const MTLRenderPassRHI *a, const MTLRenderPassRHI *b) -> bool
+            {
+                if (a == b) return true;
+                if (!a || !b) return false;
+                if (a->desc_.attachment_count != b->desc_.attachment_count) return false;
+                for (uint32_t i = 0; i < a->desc_.attachment_count; ++i)
+                {
+                    if (a->desc_.attachments[i].format != b->desc_.attachments[i].format ||
+                        a->desc_.attachments[i].is_depth_stencil != b->desc_.attachments[i].is_depth_stencil)
+                        return false;
+                }
+                return true;
+            };
+            if (!passesCompatible(fb->pass, p))
+            {
+                GEN_LOG_ERROR("[Metal] framebuffer/render pass mismatch in beginRenderPass");
+                return;
+            }
+            if (fb->is_swapchain &&
+                (device->desc_.headless || !device->drawable || !device->validSwapchain() ||
+                 !passesCompatible(device->swapchain_pass, p) || device->swapchain_fb != fb))
+            {
+                GEN_LOG_ERROR("[Metal] swapchain render pass requires a visible drawable and matching layer/pass/framebuffer");
+                return;
+            }
             endEncoders();
 
             MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            if (!rpd)
+            {
+                GEN_LOG_ERROR("[Metal] failed to allocate render pass descriptor");
+                return;
+            }
             const RenderPassDesc &d = p->desc_;
             uint32_t color_index = 0;
             for (uint32_t i = 0; i < d.attachment_count; ++i)
@@ -1558,8 +1839,19 @@ namespace Genesis
                 return false;
             }
             id<MTLBuffer> staging = [device->device newBufferWithLength:(NSUInteger)w * h * mtl_bpp options:MTLResourceStorageModeShared];
-            id<MTLCommandBuffer> once = [device->queue commandBuffer];
+            if (!staging)
+            {
+                GEN_LOG_ERROR("[Metal] readImagePixels staging buffer allocation failed");
+                return false;
+            }
+            id<MTLCommandBuffer> once = device->newCommandBuffer("readImagePixels");
+            if (!once) return false;
             id<MTLBlitCommandEncoder> b = [once blitCommandEncoder];
+            if (!b)
+            {
+                GEN_LOG_ERROR("[Metal] readImagePixels failed to create a blit encoder");
+                return false;
+            }
             [b copyFromTexture:t->texture
                              sourceSlice:layer
                              sourceLevel:mip
@@ -1572,6 +1864,13 @@ namespace Genesis
             [b endEncoding];
             [once commit];
             [once waitUntilCompleted];
+            if (once.status == MTLCommandBufferStatusError || once.error)
+            {
+                GEN_LOG_ERROR("[Metal] readImagePixels command buffer failed: %s",
+                              once.error ? once.error.localizedDescription.UTF8String : "unknown error");
+                device->markDeviceLost("readImagePixels command buffer completion error");
+                return false;
+            }
             if (bpp == mtl_bpp)
             {
                 std::memcpy(dst, staging.contents, (size_t)w * h * bpp);

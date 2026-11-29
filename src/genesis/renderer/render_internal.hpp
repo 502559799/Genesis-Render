@@ -69,6 +69,21 @@ namespace Genesis
                     out.code_size = binary->msl_size;
                     out.entry = "main0";
                 }
+                else if (backend == RHI::BackendType::WebGPU)
+                {
+                    // Dawn / Emscripten consume WGSL.  The wgpu-native desktop
+                    // backend still resolves the baked SPIR-V binary by name
+                    // (combined-sampler rewrite + Y flip) and ignores this pointer.
+                    if (!binary->wgsl || binary->wgsl_size == 0)
+                    {
+                        GEN_LOG_ERROR("[Render] shader '%s' has no WGSL variant (re-run build_shaders.py with naga)",
+                                      shader_name);
+                        return false;
+                    }
+                    out.code_type = RHI::ShaderCodeType::WgslSource;
+                    out.code = binary->wgsl;
+                    out.code_size = binary->wgsl_size;
+                }
                 else
                 {
                     out.code_type = RHI::ShaderCodeType::GlslSource;

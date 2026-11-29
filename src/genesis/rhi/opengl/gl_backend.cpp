@@ -312,6 +312,23 @@ namespace Genesis
             return vao;
         }
 
+        void GLPipeline::invalidateBuffer(GLuint id)
+        {
+            if (id == 0) return;
+            for (auto it = vao_cache_.begin(); it != vao_cache_.end();)
+            {
+                if (it->first.first == id || it->first.second == id)
+                {
+                    if (it->second.vao) glDeleteVertexArrays(1, &it->second.vao);
+                    it = vao_cache_.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+
         //==================================================================
         // GLRenderPass / GLFramebuffer
         //==================================================================
@@ -979,7 +996,18 @@ namespace Genesis
             delete p;
         }
 
-        void GLDevice::destroyBuffer(RHIBuffer *p) { if (p) eraseAndDelete(buffers_, static_cast<GLBuffer *>(p)); }
+        void GLDevice::destroyBuffer(RHIBuffer *p)
+        {
+            if (!p) return;
+            GLBuffer *b = static_cast<GLBuffer *>(p);
+            const GLuint id = b->id();
+            if (id != 0)
+            {
+                for (GLPipeline *pl : pipelines_)
+                    if (pl) pl->invalidateBuffer(id);
+            }
+            eraseAndDelete(buffers_, b);
+        }
         void GLDevice::destroyTexture(RHITexture *p) { if (p) eraseAndDelete(textures_, static_cast<GLTexture *>(p)); }
         void GLDevice::destroySampler(RHISampler *p) { if (p) eraseAndDelete(samplers_, static_cast<GLSampler *>(p)); }
         void GLDevice::destroyShader(RHIShader *p) { if (p) eraseAndDelete(shaders_, static_cast<GLShader *>(p)); }

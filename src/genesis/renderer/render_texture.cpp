@@ -115,7 +115,10 @@ namespace Genesis
                 dd.width = width;
                 dd.height = height;
                 dd.mip_levels = 1;
-                dd.usage = (uint32_t)RHI::TextureUsageFlagBits::DepthStencil;
+                // Sampled so depth-based effects (SSAO / depth-aware blur) and
+                // the engine's own depth pre-passes can bind it as a texture.
+                dd.usage = (uint32_t)RHI::TextureUsageFlagBits::DepthStencil |
+                           (uint32_t)RHI::TextureUsageFlagBits::Sampled;
                 dd.name = name_ + ".depth";
                 ref_.depth = device_->createTexture(dd);
                 if (!ref_.depth)

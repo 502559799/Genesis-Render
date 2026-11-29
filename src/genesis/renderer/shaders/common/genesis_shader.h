@@ -59,12 +59,23 @@
 #define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block
 #define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name
 #define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name
-#elif defined(GENESIS_VK)
+#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)
+// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path
+// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so
+// the engine's set/binding table (and the combined-sampler split shift) carries
+// through unchanged; only push constants differ: portable WebGPU has no
+// push-constant / `var<immediate>` address space, so the block is emitted as a
+// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a
+// dynamic-offset ring buffer (see webgpu_device.*).
 #define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block
 #define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name
 #define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name
 #define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name
+#if defined(GENESIS_WGSL)
+#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block
+#else
 #define GS_PUSH(gs_block) layout(push_constant) uniform gs_block
+#endif
 #define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block
 #define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block
 #define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block

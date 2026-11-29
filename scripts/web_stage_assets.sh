@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# ============================================================================
+# Genesis Render - stage a minimal asset tree for the Emscripten/WebGPU demo.
+#
+# The full assets/models directory is ~200 MB (large GLB scans).  The browser
+# demo only needs the WebGPU validation model, shared textures (IBL HDR,
+# PBR maps), the SDF font, scene JSONs and Lua scripts.  This copies a
+# whitelist preserving the assets/ layout so the in-browser MEMFS root
+# (GENESIS_ASSET_DIR=/assets) matches desktop.
+#
+# Usage: scripts/web_stage_assets.sh [dest_dir]   (default: build-web/web-stage)
+# ============================================================================
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEST="$(cd "$ROOT" && realpath -m "${1:-build-web/web-stage}")"
+mkdir -p "$DEST/assets"
+
+copy() { # path-relative-to-assets
+  local rel="$1"
+  if [[ -e "$ROOT/assets/$rel" ]]; then
+    mkdir -p "$DEST/assets/$(dirname "$rel")"
+    cp -a "$ROOT/assets/$rel" "$DEST/assets/$rel"
+  else
+    echo "  ! missing asset: $rel" >&2
+  fi
+}
+
+echo "==> staging web assets into $DEST"
+
+# Fonts (SDF text).
+copy fonts/DejaVuSans.ttf
+
+# All shared PBR/IBL textures (the HDR dominates but is required for IBL).
+mkdir -p "$DEST/assets/textures"
+cp -a "$ROOT/assets/textures/." "$DEST/assets/textures/"
+
+# Scene definitions.
+mkdir -p "$DEST/assets/scenes"
+cp -a "$ROOT/assets/scenes/." "$DEST/assets/scenes/"
+
+# Lua scripts (the JS/V8 backend is unavailable on web; Lua is built in).
+if [[ -d "$ROOT/assets/scripts" ]]; then
+  mkdir -p "$DEST/assets/scripts"
+  cp -a "$ROOT/assets/scripts/." "$DEST/assets/scripts/"
+fi
+
+# Models actually referenced by the web showcase scenes.
+copy models/webgpu_validation.glb
+copy models/Duck.glb 2>/dev/null || true
+# Loaded eagerly by the material-editor preview (DemoApp::initialize).
+copy models/DamagedHelmet.glb 2>/dev/null || true
+
+# A couple of tiny procedural fallback GLBs used by generic spawners/tests.
+for m in genesis_sphere.glb genesis_cube_textured.gltf genesis_cube_textured.bin; do
+  copy "models/$m"
+done
+
+echo "==> staged size:"
+du -sh "$DEST/assets"
+echo "    $DEST/assets -> preload with: --preload-file $DEST/assets@/assets"

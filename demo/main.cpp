@@ -39,6 +39,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 using namespace Genesis;
 using Demo::DemoOptions;
 
@@ -47,9 +51,9 @@ namespace
     void printUsage()
     {
         std::printf(
-            "usage: genesis_demo [--backend gl|vulkan|metal] [--scene NAME] [--package FILE.gpkg]\n"
+            "usage: genesis_demo [--backend gl|vulkan|metal|webgpu] [--scene NAME] [--package FILE.gpkg]\n"
             "                    [--script file.lua|file.js] [--model FILE.glb|FILE.gltf]\n"
-            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|raytracing|media|codec|apis]\n"
+            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|raytracing|media|codec|apis|framegraph|profiler]\n"
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
             "                    [--asset-dir DIR] [--selftest] [--tour] [--record DIR [--record-fps F]]\n"
@@ -65,6 +69,8 @@ namespace
             "           raytracing     GPU compute ray tracer page\n"
             "           media          libavcodec video + SDL audio playback\n"
             "           result         GLB PBR viewer + four reference spheres (default)\n"
+            "           framegraph     dynamic FrameGraph pipeline: shadows/SSAO/Bloom + Lit/SSS/Cloth/Unlit\n"
+            "           webgpu         backend-parity validation scene (GLB + all material models)\n"
             "           empty          camera, sun and sky only\n"
             "  --showcase DIR  headless: render labelled PNGs that each isolate one capability\n");
     }
@@ -82,6 +88,7 @@ namespace
                 std::string v = next("gl");
                 if (v == "vulkan" || v == "vk") o.backend = RHI::BackendType::Vulkan;
                 else if (v == "metal" || v == "mtl") o.backend = RHI::BackendType::Metal;
+                else if (v == "webgpu" || v == "wgpu" || v == "web") o.backend = RHI::BackendType::WebGPU;
                 else o.backend = RHI::BackendType::OpenGL;
             }
             else if (a == "--headless") o.headless = true;
@@ -403,6 +410,140 @@ namespace
         return failures == 0 ? 0 : 1;
     }
 
+#if defined(__EMSCRIPTEN__)
+    //======================================================================
+    // Browser main loop.
+    //
+    // emscripten_set_main_loop_arg(..., simulate_infinite_loop=1) unwinds the
+    // native call stack out of main(), so the DemoApp / timer must live on the
+    // heap (not in main()'s frame, whose C++ locals are destroyed during that
+    // unwind).  The browser drives frames from requestAnimationFrame, and the
+    // WebGPU async callbacks are pumped with emscripten_sleep (Asyncify) inside
+    // the RHI rather than a blocking busy loop.
+    //======================================================================
+    struct WebDemoContext
+    {
+        Demo::DemoApp *app = nullptr;
+        Platform::Timer timer;
+    };
+
+    // Build JS source as ordinary C++ strings (avoids EM_ASM preprocessor
+    // argument splitting on the commas inside JS object literals) and execute.
+    inline std::string webJsQuote(const std::string &s)
+    {
+        std::string out = "\"";
+        for (char c : s)
+        {
+            switch (c)
+            {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': break;
+            default: out += c; break;
+            }
+        }
+        out += "\"";
+        return out;
+    }
+
+    inline void webEval(const std::string &js) { emscripten_run_script(js.c_str()); }
+
+    void webDemoFrame(void *user)
+    {
+        WebDemoContext *ctx = static_cast<WebDemoContext *>(user);
+        if (!ctx || !ctx->app)
+        {
+            emscripten_cancel_main_loop();
+            return;
+        }
+        // Mirror the native while-loop body exactly: engine frame first, then
+        // demo logic / shortcut handling with the frame delta.
+        const bool alive = ctx->app->engine.tick();
+        if (!alive)
+        {
+            webEval("(function(){window.__genesis=window.__genesis||{};"
+                    "window.__genesis.alive=false;window.__genesis.stopped=true;})();");
+            emscripten_cancel_main_loop();
+            return;
+        }
+        const float dt = static_cast<float>(ctx->timer.tick());
+        ctx->app->handleShortcuts();
+        ctx->app->tick(dt);
+
+        // Lightweight DOM/JS health hook for headless CDP verification (canvas
+        // compositing can be unavailable in new-headless SwiftShader, so tests
+        // poll this counter rather than relying on a composited screenshot).
+        const unsigned long long n = ctx->app->engine.frameCount();
+        char js[768];
+        std::snprintf(
+            js, sizeof(js),
+            "(function(){window.__genesis=window.__genesis||{ready:true};"
+            "window.__genesis.alive=true;window.__genesis.frames=%llu;"
+            "window.__genesis.dt=%.4f;"
+            "if(%llu>1){var l=document.getElementById('loading');"
+            "if(l&&!l.classList.contains('hidden')){"
+            "var t=document.getElementById('title');if(t)t.textContent='Running';"
+            "l.classList.add('hidden');}}})();",
+            n, static_cast<double>(dt), n);
+        webEval(js);
+    }
+
+    int runEmscriptenDemo(DemoOptions options)
+    {
+        // Browsers block audio until a user gesture and the demo does not need
+        // sound for GPU validation; use the dummy SDL audio driver.
+        setenv("SDL_AUDIODRIVER", "dummy", 1);
+
+        // The web build only contains the WebGPU backend and presents to the
+        // real #canvas surface (not a headless capture target).
+        options.backend = RHI::BackendType::WebGPU;
+        options.headless = false;
+        options.enable_ui = true;
+        options.enable_script = true; // Lua is vendored; V8/JS is compiled out
+        options.asset_dir = "/assets"; // MEMFS mount produced by --preload-file
+        options.screenshot.clear();
+        options.showcase_dir.clear();
+        options.record_dir.clear();
+        options.frames = 0;
+        // Replace the desktop default scene with the asset-light WebGPU parity
+        // scene; keep any other scene explicitly selected via Module.arguments.
+        if (options.scene == Demo::SceneKind::ResultGlb)
+            options.scene = Demo::SceneKind::WebGPUShowcase;
+
+        // Intentionally never deleted: its lifetime is the page's, and it must
+        // survive the simulate-infinite-loop stack unwind out of main().
+        Demo::DemoApp *app = new Demo::DemoApp();
+        app->options = options;
+        if (!app->initialize())
+        {
+            GEN_LOG_ERROR("[web] demo initialisation failed");
+            emscripten_run_script(
+                "var s=document.getElementById('status');"
+                "if(s){s.textContent='Engine initialisation failed - see console.';}");
+            return 1;
+        }
+
+        WebDemoContext *ctx = new WebDemoContext();
+        ctx->app = app;
+
+        std::string device_name;
+        if (auto *dev = app->engine.device())
+            device_name = dev->info().device_name;
+        const std::string dev_js = webJsQuote(device_name);
+        webEval(
+            "(function(){var d=" + dev_js + ";"
+            "window.__genesis={ready:true,alive:true,frames:0,backend:'webgpu',device:d};"
+            "console.log('[genesis] WebGPU device:',d);"
+            "var st=document.getElementById('status');"
+            "if(st)st.textContent='Requesting first frame…';})();");
+
+        // fps<=0 -> browser requestAnimationFrame; simulate_infinite_loop=1.
+        emscripten_set_main_loop_arg(webDemoFrame, ctx, 0, 1);
+        return 0; // unreachable: main() is unwound by the emscripten runtime
+    }
+#endif // __EMSCRIPTEN__
+
 } // namespace
 
 //======================================================================
@@ -414,6 +555,14 @@ int main(int argc, char **argv)
     bool exit_now = false;
     DemoOptions options = parseArgs(argc, argv, exit_now);
     if (exit_now) return 0;
+
+#if defined(__EMSCRIPTEN__)
+    // The web build only ships the WebGPU backend and presents to #canvas;
+    // force it before the backendAvailable() gate (the desktop default is GL).
+    options.backend = RHI::BackendType::WebGPU;
+    options.headless = false;
+#endif
+
     GEN_LOG_INFO("=== Genesis Render demo (%s backend) ===", RHI::backendTypeName(options.backend));
 
     if (!RHI::backendAvailable(options.backend))
@@ -421,6 +570,12 @@ int main(int argc, char **argv)
         GEN_LOG_ERROR("the %s backend is not compiled in for this platform", RHI::backendTypeName(options.backend));
         return 2;
     }
+
+#if defined(__EMSCRIPTEN__)
+    // Browser: heap-owned app + requestAnimationFrame main loop; never enters
+    // the blocking native while / showcase / record paths below.
+    return runEmscriptenDemo(options);
+#endif
 
     if (!options.showcase_dir.empty()) return runShowcase(options);
 

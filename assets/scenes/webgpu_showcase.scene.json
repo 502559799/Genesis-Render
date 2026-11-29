@@ -1,0 +1,142 @@
+{
+  "name": "WebGPU Backend Validation Showcase",
+  "render": {
+    "tonemap": "aces",
+    "exposure": 1.1,
+    "gamma": 2.2,
+    "saturation": 1.03,
+    "vignette": 0.08,
+    "ambient": [0.03, 0.035, 0.045, 1.0],
+    "ambient_intensity": 1.0,
+    "env_intensity": 1.2,
+    "env_rotation": 25.0,
+    "skybox": true,
+    "ibl": true,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "pipeline": "forward"
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 1.2,
+    "skybox": true,
+    "ibl": true,
+    "rotation": 25.0
+  },
+  "materials": [
+    {
+      "name": "WGPU Lit Gold",
+      "shading": "cook_torrance",
+      "base_color": [1.0, 0.76, 0.33, 1.0],
+      "metallic": 1.0,
+      "roughness": 0.24
+    },
+    {
+      "name": "WGPU Subsurface Wax",
+      "shading": "subsurface",
+      "base_color": [0.86, 0.55, 0.42, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.55,
+      "subsurface": 0.85,
+      "subsurface_color": [1.0, 0.45, 0.32, 1.0],
+      "thickness": 1.2
+    },
+    {
+      "name": "WGPU Cloth Velvet",
+      "shading": "cloth",
+      "base_color": [0.45, 0.08, 0.16, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.82,
+      "sheen": 0.9,
+      "sheen_roughness": 0.75,
+      "sheen_color": [1.0, 0.85, 0.8, 1.0]
+    },
+    {
+      "name": "WGPU Unlit Cyan",
+      "shading": "unlit",
+      "base_color": [0.1, 0.75, 1.0, 1.0],
+      "emissive": [0.1, 0.75, 1.0, 1.0],
+      "emissive_strength": 2.2,
+      "metallic": 0.0,
+      "roughness": 0.5
+    },
+    {
+      "name": "WGPU Ground",
+      "shading": "cook_torrance",
+      "base_color": [0.62, 0.63, 0.66, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.92,
+      "textures": {
+        "base_color": "textures/checker_albedo.png"
+      },
+      "uv_scale": [8.0, 8.0]
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": { "position": [0.0, 2.2, 8.2] },
+      "components": {
+        "camera": { "fov": 48.0, "near": 0.05, "far": 300.0 },
+        "controller": { "mode": "orbit", "target": [0.0, 0.9, 0.0], "distance": 8.6, "yaw": 18.0, "pitch": 16.0 }
+      }
+    },
+    {
+      "name": "Sun",
+      "transform": { "euler": [-45.0, 35.0, 0.0] },
+      "components": {
+        "light": { "type": "directional", "intensity": 4.2, "color": [1.0, 0.96, 0.9, 1.0] }
+      }
+    },
+    {
+      "name": "PointLightWarm",
+      "transform": { "position": [3.4, 1.8, 2.6] },
+      "components": {
+        "light": { "type": "point", "intensity": 14.0, "range": 16.0, "color": [1.0, 0.58, 0.28, 1.0] }
+      }
+    },
+    {
+      "name": "PointLightCool",
+      "transform": { "position": [-3.4, 1.7, 2.4] },
+      "components": {
+        "light": { "type": "point", "intensity": 12.0, "range": 16.0, "color": [0.35, 0.68, 1.0, 1.0] }
+      }
+    },
+    {
+      "name": "Ground",
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "mesh": { "kind": "plane", "size": 30.0, "detail": 1 },
+      "material": "WGPU Ground"
+    },
+    {
+      "name": "WGPU Validation Model (Duck GLB)",
+      "transform": { "position": [0.0, 0.9, -1.6], "scale": [1.6, 1.6, 1.6] },
+      "mesh": { "model": "models/webgpu_validation.glb" }
+    },
+    {
+      "name": "Sphere Lit",
+      "transform": { "position": [-3.0, 0.85, 1.4] },
+      "mesh": { "kind": "sphere", "size": 0.85, "detail": 48 },
+      "material": "WGPU Lit Gold"
+    },
+    {
+      "name": "Sphere Subsurface",
+      "transform": { "position": [-1.0, 0.85, 1.7] },
+      "mesh": { "kind": "sphere", "size": 0.85, "detail": 48 },
+      "material": "WGPU Subsurface Wax"
+    },
+    {
+      "name": "Sphere Cloth",
+      "transform": { "position": [1.0, 0.85, 1.7] },
+      "mesh": { "kind": "sphere", "size": 0.85, "detail": 48 },
+      "material": "WGPU Cloth Velvet"
+    },
+    {
+      "name": "Sphere Unlit",
+      "transform": { "position": [3.0, 0.85, 1.4] },
+      "mesh": { "kind": "sphere", "size": 0.85, "detail": 48 },
+      "material": "WGPU Unlit Cyan"
+    }
+  ]
+}

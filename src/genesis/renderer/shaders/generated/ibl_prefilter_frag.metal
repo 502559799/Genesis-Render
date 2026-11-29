@@ -28,25 +28,25 @@ float3 gsCubeFaceDirection(thread const int& face, thread const float2& uv)
     t.y = -t.y;
     if (face == 0)
     {
-        return fast::normalize(float3(1.0, t.y, -t.x));
+        return normalize(float3(1.0, t.y, -t.x));
     }
     if (face == 1)
     {
-        return fast::normalize(float3(-1.0, t.y, t.x));
+        return normalize(float3(-1.0, t.y, t.x));
     }
     if (face == 2)
     {
-        return fast::normalize(float3(t.x, 1.0, t.y));
+        return normalize(float3(t.x, 1.0, t.y));
     }
     if (face == 3)
     {
-        return fast::normalize(float3(t.x, -1.0, -t.y));
+        return normalize(float3(t.x, -1.0, -t.y));
     }
     if (face == 4)
     {
-        return fast::normalize(float3(t.x, t.y, 1.0));
+        return normalize(float3(t.x, t.y, 1.0));
     }
-    return fast::normalize(float3(-t.x, t.y, -1.0));
+    return normalize(float3(-t.x, t.y, -1.0));
 }
 
 static inline __attribute__((always_inline))
@@ -77,9 +77,9 @@ float3 importanceSampleGGX(thread const float2& xi, thread const float3& N, thre
     float sin_theta = sqrt(1.0 - (cos_theta * cos_theta));
     float3 H = float3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
     float3 up = select(float3(1.0, 0.0, 0.0), float3(0.0, 0.0, 1.0), bool3(abs(N.z) < 0.999000012874603271484375));
-    float3 tangent = fast::normalize(cross(up, N));
+    float3 tangent = normalize(cross(up, N));
     float3 bitangent = cross(N, tangent);
-    return fast::normalize(((tangent * H.x) + (bitangent * H.y)) + (N * H.z));
+    return normalize(((tangent * H.x) + (bitangent * H.y)) + (N * H.z));
 }
 
 static inline __attribute__((always_inline))
@@ -99,7 +99,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _299 [[bu
     uint sample_count = uint(fast::max(_299.u_ibl_a.w, 16.0));
     int param = face;
     float2 param_1 = in.v_uv;
-    float3 N = fast::normalize(gsCubeFaceDirection(param, param_1));
+    float3 N = normalize(gsCubeFaceDirection(param, param_1));
     float3 R = N;
     float3 V = R;
     float total_weight = 0.0;
@@ -115,7 +115,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _299 [[bu
         float3 param_5 = N;
         float param_6 = roughness;
         float3 H = importanceSampleGGX(param_4, param_5, param_6);
-        float3 L = fast::normalize((H * (2.0 * dot(V, H))) - V);
+        float3 L = normalize((H * (2.0 * dot(V, H))) - V);
         float NoL = fast::max(dot(N, L), 0.0);
         if (NoL > 0.0)
         {

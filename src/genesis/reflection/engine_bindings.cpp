@@ -632,9 +632,15 @@ namespace Genesis
                     .property("occlusion_strength", [](Mat &m) { return m.occlusion_strength; },
                               [](Mat &m, float v) { m.occlusion_strength = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("alpha_cutoff", [](Mat &m) { return m.alpha_cutoff; }, [](Mat &m, float v) { m.alpha_cutoff = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("subsurface", [](Mat &m) { return m.subsurface; }, [](Mat &m, float v) { m.subsurface = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("subsurface_color", [](Mat &m) { return m.subsurface_color; }, [](Mat &m, Math::Color c) { m.subsurface_color = c; m.touch(); })
+                    .property("sheen", [](Mat &m) { return m.sheen; }, [](Mat &m, float v) { m.sheen = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("sheen_roughness", [](Mat &m) { return m.sheen_roughness; }, [](Mat &m, float v) { m.sheen_roughness = v; m.touch(); }).range(0.04f, 1.0f)
+                    .property("sheen_color", [](Mat &m) { return m.sheen_color; }, [](Mat &m, Math::Color c) { m.sheen_color = c; m.touch(); })
+                    .property("thickness", [](Mat &m) { return m.thickness; }, [](Mat &m, float v) { m.thickness = v; m.touch(); }).range(0.05f, 4.0f)
                     .property("uv_scale", [](Mat &m) { return m.uv_scale; }, [](Mat &m, Math::Vec2 v) { m.uv_scale = v; m.touch(); })
                     .property("uv_offset", [](Mat &m) { return m.uv_offset; }, [](Mat &m, Math::Vec2 v) { m.uv_offset = v; m.touch(); })
-                    .enumProperty("shading", names({"default", "cook_torrance", "blinn_phong", "unlit"}), [](Mat &m) { return (int)m.shading; },
+                    .enumProperty("shading", names({"default", "cook_torrance", "blinn_phong", "unlit", "subsurface", "cloth"}), [](Mat &m) { return (int)m.shading; },
                                   [](Mat &m, int v) { m.shading = (Render::MaterialShading)v; m.touch(); })
                     .enumProperty("blend", names({"opaque", "masked", "transparent", "additive"}), [](Mat &m) { return (int)m.blend; },
                                   [](Mat &m, int v) { m.blend = (Render::MaterialBlend)v; m.touch(); })
@@ -836,10 +842,12 @@ namespace Genesis
                                     const std::string s = shading.asString();
                                     if (s == "unlit") m->shading = Render::MaterialShading::Unlit;
                                     else if (s == "blinn_phong") m->shading = Render::MaterialShading::BlinnPhong;
-                                    else if (s == "cook_torrance") m->shading = Render::MaterialShading::CookTorrance;
+                                    else if (s == "subsurface" || s == "sss") m->shading = Render::MaterialShading::Subsurface;
+                                    else if (s == "cloth" || s == "sheen") m->shading = Render::MaterialShading::Cloth;
+                                    else if (s == "cook_torrance" || s == "lit" || s == "pbr") m->shading = Render::MaterialShading::CookTorrance;
                                 }
                                 return m;
-                            }, "(name, [shading: default | cook_torrance | blinn_phong | unlit])")
+                            }, "(name, [shading: default | lit/cook_torrance | blinn_phong | unlit | subsurface | cloth])")
                     .method("findMaterial", [](RS &r, std::string name) { return r.scene().findMaterial(name); })
                     .method("material", [](RS &r, int64_t index) { return r.scene().materialPtr((int32_t)index); })
                     .method("materials", [](RS &r)

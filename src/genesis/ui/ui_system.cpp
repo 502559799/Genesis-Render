@@ -111,6 +111,20 @@ namespace Genesis
             time_ += delta_time;
             ImGui_ImplSDL2_NewFrame();
             ImGuiIO &io = ImGui::GetIO();
+            if (window_ && render_)
+            {
+                int ww = 0, wh = 0;
+                SDL_GetWindowSize(window_, &ww, &wh);
+                if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)
+                    ww = wh = 0;
+                const uint32_t fb_w = render_->width();
+                const uint32_t fb_h = render_->height();
+                if (ww > 0 && wh > 0 && fb_w > 0 && fb_h > 0)
+                {
+                    io.DisplaySize = ImVec2((float)ww, (float)wh);
+                    io.DisplayFramebufferScale = ImVec2((float)fb_w / (float)ww, (float)fb_h / (float)wh);
+                }
+            }
             io.DeltaTime = delta_time > 0.0f ? delta_time : 1.0f / 60.0f;
             ImGui::NewFrame();
             if (input)

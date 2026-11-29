@@ -49,9 +49,9 @@ float3 importanceSampleGGX(thread const float2& xi, thread const float3& N, thre
     float sin_theta = sqrt(1.0 - (cos_theta * cos_theta));
     float3 H = float3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
     float3 up = select(float3(1.0, 0.0, 0.0), float3(0.0, 0.0, 1.0), bool3(abs(N.z) < 0.999000012874603271484375));
-    float3 tangent = fast::normalize(cross(up, N));
+    float3 tangent = normalize(cross(up, N));
     float3 bitangent = cross(N, tangent);
-    return fast::normalize(((tangent * H.x) + (bitangent * H.y)) + (N * H.z));
+    return normalize(((tangent * H.x) + (bitangent * H.y)) + (N * H.z));
 }
 
 static inline __attribute__((always_inline))
@@ -88,7 +88,7 @@ float2 integrateBRDF(thread const float& NoV, thread const float& roughness, con
         float3 param_3 = N;
         float param_4 = roughness;
         float3 H = importanceSampleGGX(param_2, param_3, param_4);
-        float3 L = fast::normalize((H * (2.0 * dot(V, H))) - V);
+        float3 L = normalize((H * (2.0 * dot(V, H))) - V);
         float NoL = fast::max(L.z, 0.0);
         float NoH = fast::max(H.z, 0.0);
         float VoH = fast::max(dot(V, H), 0.0);

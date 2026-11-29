@@ -39,6 +39,9 @@ struct Lights
     GpuLight u_lights[8];
     float4 u_light_count_params;
     float4 u_ambient_color;
+    float4x4 u_shadow_matrix;
+    float4 u_shadow_params;
+    float4 u_shadow_options;
 };
 
 struct Material
@@ -50,6 +53,7 @@ struct Material
     float4 u_texture_mask;
     float4 u_material_extra;
     float4 u_uv_transform;
+    float4 u_material_color2;
 };
 
 struct PerDraw
@@ -73,8 +77,8 @@ struct main0_in
 static inline __attribute__((always_inline))
 float2 gsDirectionToEquirectUV(thread const float3& dir)
 {
-    float3 d = fast::normalize(dir);
-    float u = (precise::atan2(d.z, d.x) / 6.283185482025146484375) + 0.5;
+    float3 d = normalize(dir);
+    float u = (atan2(d.z, d.x) / 6.283185482025146484375) + 0.5;
     float v = acos(fast::clamp(d.y, -1.0, 1.0)) / 3.1415927410125732421875;
     return float2(u, v);
 }
@@ -90,7 +94,7 @@ fragment main0_out main0(main0_in in [[stage_in]], constant PerFrame& _75 [[buff
     main0_out out = {};
     float3 ndc = float3((in.v_uv.x * 2.0) - 1.0, (in.v_uv.y * 2.0) - 1.0, 1.0);
     float4 world = _75.u_inv_view_projection * float4(ndc, 1.0);
-    float3 dir = fast::normalize((world.xyz / float3(fast::max(abs(world.w), 9.9999999747524270787835121154785e-07))) - _75.u_camera_position.xyz);
+    float3 dir = normalize((world.xyz / float3(fast::max(abs(world.w), 9.9999999747524270787835121154785e-07))) - _75.u_camera_position.xyz);
     float2 rot = _109.u_env_params.yz;
     float3 rotated = float3((rot.x * dir.x) + (rot.y * dir.z), dir.y, ((-rot.y) * dir.x) + (rot.x * dir.z));
     int mode = int(_109.u_ibl_params.z + 0.5);

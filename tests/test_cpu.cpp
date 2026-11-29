@@ -860,12 +860,13 @@ TEST(script, api_surface_is_complete)
 TEST(render_ubo, struct_sizes_match_glsl)
 {
     CHECK_EQ(sizeof(Render::PerFrameUBO), (size_t)384);
-    CHECK_EQ(sizeof(Render::LightsUBO), (size_t)544);
+    CHECK_EQ(sizeof(Render::LightsUBO), (size_t)640); // +shadow matrix +2 vec4
     CHECK_EQ(sizeof(Render::EnvironmentUBO), (size_t)64);
-    CHECK_EQ(sizeof(Render::MaterialUBO), (size_t)112);
+    CHECK_EQ(sizeof(Render::MaterialUBO), (size_t)128); // +material_color2
     CHECK_EQ(sizeof(Render::PerDrawUBO), (size_t)144);
     CHECK_EQ(sizeof(Render::IblParamsUBO), (size_t)32);
     CHECK_EQ(sizeof(Render::PostParamsUBO), (size_t)80);
+    CHECK_EQ(sizeof(Render::FgParamsUBO), (size_t)224);
     CHECK_EQ(sizeof(Render::BatchParamsUBO), (size_t)80);
     CHECK_EQ(sizeof(Render::GpuLight), (size_t)64);
     CHECK_EQ(Render::kMaxLights, 8u);

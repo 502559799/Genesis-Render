@@ -14,6 +14,7 @@ namespace Genesis
             case BackendType::OpenGL: return "OpenGL";
             case BackendType::Vulkan: return "Vulkan";
             case BackendType::Metal: return "Metal";
+            case BackendType::WebGPU: return "WebGPU";
             }
             return "Unknown";
         }

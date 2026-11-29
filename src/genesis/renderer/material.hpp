@@ -52,9 +52,11 @@ namespace Genesis
         enum class MaterialShading : uint32_t
         {
             Default = 0, // follow RenderSettings::shading_mode
-            CookTorrance = 1,
+            CookTorrance = 1, // Lit (metallic-roughness Cook-Torrance)
             BlinnPhong = 2,
             Unlit = 3,
+            Subsurface = 4,   // skin/wax: wrap diffuse + back-scatter
+            Cloth = 5,        // fabric: Charlie sheen + soft diffuse
         };
 
         enum class MaterialBlend : uint32_t
@@ -102,6 +104,16 @@ namespace Genesis
             float roughness = 0.5f;
             float normal_scale = 1.0f;
             float occlusion_strength = 1.0f;
+            // Physical extension lobes (Filament-style material models).
+            // Subsurface: wrap/back-scatter strength 0..1 + tint/thickness.
+            float subsurface = 0.0f;
+            Math::Color subsurface_color = Math::Color(1.0f, 0.45f, 0.35f, 1.0f);
+            // Cloth: Charlie sheen strength 0..1, lobe roughness and tint.
+            float sheen = 0.0f;
+            float sheen_roughness = 0.6f;
+            Math::Color sheen_color = Math::Color(0.9f, 0.88f, 0.85f, 1.0f);
+            // Clear-coat / transmission reserved for the Lit extension.
+            float thickness = 1.0f;
             float alpha_cutoff = 0.5f;
             Math::Vec2 uv_scale = Math::Vec2(1.0f, 1.0f);
             Math::Vec2 uv_offset = Math::Vec2(0.0f, 0.0f);

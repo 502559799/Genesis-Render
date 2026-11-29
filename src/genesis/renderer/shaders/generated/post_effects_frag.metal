@@ -5,13 +5,6 @@
 
 using namespace metal;
 
-// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
-template<typename Tx, typename Ty>
-inline Tx mod(Tx x, Ty y)
-{
-    return x - y * floor(x / y);
-}
-
 struct PostParams
 {
     float4 u_post_a;
@@ -30,6 +23,13 @@ struct main0_in
 {
     float2 v_uv [[user(locn0)]];
 };
+
+// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
+template<typename Tx, typename Ty>
+inline Tx mod(Tx x, Ty y)
+{
+    return x - y * floor(x / y);
+}
 
 static inline __attribute__((always_inline))
 float3 gsSaturate(thread const float3& v)
@@ -86,7 +86,7 @@ float gsLuminance(thread const float3& c)
 }
 
 static inline __attribute__((always_inline))
-float3 fetchColor(thread const float2& uv, constant PostParams& v_81, texture2d<float> u_scene_color, sampler u_scene_colorSmplr)
+float3 fetchColor(thread const float2& uv, constant PostParams& v_81, thread texture2d<float> u_scene_color, thread const sampler u_scene_colorSmplr)
 {
     float3 param = u_scene_color.sample(u_scene_colorSmplr, uv).xyz;
     float3 _143 = toDisplayLinear(param, v_81);

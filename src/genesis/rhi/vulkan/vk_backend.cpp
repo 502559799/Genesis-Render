@@ -661,7 +661,6 @@ namespace Genesis
         bool VkDeviceRHI::createSyncObjects()
         {
             image_available_.resize(VK_MAX_FRAMES_IN_FLIGHT);
-            render_finished_.resize(VK_MAX_FRAMES_IN_FLIGHT);
             in_flight_fences_.resize(VK_MAX_FRAMES_IN_FLIGHT);
 
             VkSemaphoreCreateInfo sci{};
@@ -673,7 +672,6 @@ namespace Genesis
             for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i)
             {
                 if (vkCreateSemaphore(device_, &sci, nullptr, &image_available_[i]) != VK_SUCCESS) return false;
-                if (vkCreateSemaphore(device_, &sci, nullptr, &render_finished_[i]) != VK_SUCCESS) return false;
                 if (vkCreateFence(device_, &fci, nullptr, &in_flight_fences_[i]) != VK_SUCCESS) return false;
             }
             return true;
@@ -758,6 +756,11 @@ namespace Genesis
                 extent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, width));
                 extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, height));
             }
+            if (extent.width == 0 || extent.height == 0)
+            {
+                swapchain_minimized_ = true;
+                return false;
+            }
             swapchain_extent_ = extent;
 
             uint32_t image_count = caps.minImageCount + 1;
@@ -841,12 +844,31 @@ namespace Genesis
                 fb->attachment_textures.assign(1, nullptr);
                 swapchain_framebuffers_[i] = fb;
             }
+
+            for (VkSemaphore s : render_finished_)
+                if (s) vkDestroySemaphore(device_, s, nullptr);
+            render_finished_.assign(image_count, VK_NULL_HANDLE);
+            VkSemaphoreCreateInfo sci{};
+            sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            for (uint32_t i = 0; i < image_count; ++i)
+            {
+                if (vkCreateSemaphore(device_, &sci, nullptr, &render_finished_[i]) != VK_SUCCESS)
+                    return false;
+            }
+
+            swapchain_valid_ = true;
+            swapchain_minimized_ = false;
             return true;
         }
 
         void VkDeviceRHI::createSwapchainRenderPass()
         {
-            if (swapchain_render_pass_) return;
+            if (swapchain_render_pass_ &&
+                swapchain_render_pass_->desc_.attachment_count == 1 &&
+                swapchain_render_pass_->desc_.attachments[0].format == swapchain_format_rhi_)
+            {
+                return;
+            }
             RenderPassDesc rpd;
             rpd.name = "swapchain";
             rpd.attachment_count = 1;
@@ -861,6 +883,9 @@ namespace Genesis
 
         void VkDeviceRHI::destroySwapchainObjects()
         {
+            for (VkSemaphore s : render_finished_)
+                if (s) vkDestroySemaphore(device_, s, nullptr);
+            render_finished_.clear();
             for (auto *fb : swapchain_framebuffers_)
             {
                 if (!fb) continue;
@@ -893,16 +918,31 @@ namespace Genesis
 
         void VkDeviceRHI::resizeSwapchain(uint32_t width, uint32_t height)
         {
-            if (!swapchain_valid_ || width == 0 || height == 0) return;
-            waitIdle();
-            VkRenderPassRHI *keep_pass = swapchain_render_pass_;
-            swapchain_render_pass_ = nullptr;
-            destroySwapchainObjects();
-            if (keep_pass)
+            if (!device_ || !surface_ || desc_.headless) return;
+            if (width == 0 || height == 0)
             {
-                destroyRenderPass(keep_pass);
+                swapchain_minimized_ = true;
+                return;
             }
-            createSwapchainObjects(width, height);
+            VkSurfaceCapabilitiesKHR caps{};
+            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps) == VK_SUCCESS)
+            {
+                if ((caps.currentExtent.width == 0 || caps.currentExtent.height == 0) &&
+                    caps.currentExtent.width != 0xFFFFFFFFu)
+                {
+                    swapchain_minimized_ = true;
+                    return;
+                }
+            }
+            waitIdle();
+            // Keep swapchain_render_pass_ alive across resizes whenever the
+            // surface format stays unchanged so cached pipelines and load passes
+            // remain valid without dangling VkRenderPass handles.
+            destroySwapchainObjects();
+            if (!createSwapchainObjects(width, height))
+            {
+                GEN_LOG_WARN("[VK] swapchain resize to %ux%u deferred/failed", width, height);
+            }
         }
 
         //==================================================================
@@ -910,16 +950,11 @@ namespace Genesis
         //==================================================================
         bool VkDeviceRHI::beginFrame()
         {
-            if (!swapchain_valid_ && !desc_.headless) return false;
-            ++frame_number_;
-
-            VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
-            if (res != VK_SUCCESS) return false;
-
             if (desc_.headless)
             {
-                // Offscreen frames: nothing is presented, so no swapchain
-                // image is acquired (it would be presented un-rendered).
+                VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
+                if (res != VK_SUCCESS) return false;
+                ++frame_number_;
                 vkResetFences(device_, 1, &in_flight_fences_[current_frame_]);
                 VkCommandBufferRHI *cb = frame_command_buffers_[current_frame_];
                 vkResetCommandBuffer(cb->cmd, 0);
@@ -927,18 +962,39 @@ namespace Genesis
                 return true;
             }
 
+            if (!surface_) return false;
+            if (swapchain_minimized_ || !swapchain_valid_)
+            {
+                int w = 0, h = 0;
+                if (window_) SDL_Vulkan_GetDrawableSize(reinterpret_cast<SDL_Window *>(window_), &w, &h);
+                if (w <= 0 || h <= 0) return false;
+                resizeSwapchain((uint32_t)w, (uint32_t)h);
+                if (!swapchain_valid_ || swapchain_minimized_) return false;
+            }
+
+            VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
+            if (res != VK_SUCCESS) return false;
+
             res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_[current_frame_],
                                         VK_NULL_HANDLE, &image_index_);
-            if (res == VK_ERROR_OUT_OF_DATE_KHR || framebuffer_resized_)
+            if (res == VK_ERROR_OUT_OF_DATE_KHR)
             {
                 framebuffer_resized_ = false;
                 int w = 0, h = 0;
                 if (window_) SDL_Vulkan_GetDrawableSize(reinterpret_cast<SDL_Window *>(window_), &w, &h);
-                resizeSwapchain((uint32_t)std::max(1, w), (uint32_t)std::max(1, h));
-                return beginFrame();
+                if (w <= 0 || h <= 0)
+                {
+                    swapchain_minimized_ = true;
+                    return false;
+                }
+                resizeSwapchain((uint32_t)w, (uint32_t)h);
+                if (!swapchain_valid_ || swapchain_minimized_) return false;
+                res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_[current_frame_],
+                                            VK_NULL_HANDLE, &image_index_);
             }
             if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) return false;
 
+            ++frame_number_;
             vkResetFences(device_, 1, &in_flight_fences_[current_frame_]);
 
             VkCommandBufferRHI *cb = frame_command_buffers_[current_frame_];
@@ -968,7 +1024,7 @@ namespace Genesis
             VkCommandBuffer raw = cb->cmd;
             VkSemaphore wait_semaphores[] = {image_available_[current_frame_]};
             VkPipelineStageFlags wait_stages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-            VkSemaphore signal_semaphores[] = {render_finished_[current_frame_]};
+            VkSemaphore signal_semaphores[] = {render_finished_[image_index_]};
 
             VkSubmitInfo si{};
             si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1000,7 +1056,8 @@ namespace Genesis
                 framebuffer_resized_ = false;
                 int w = 0, h = 0;
                 if (window_) SDL_Vulkan_GetDrawableSize(reinterpret_cast<SDL_Window *>(window_), &w, &h);
-                resizeSwapchain((uint32_t)std::max(1, w), (uint32_t)std::max(1, h));
+                if (w > 0 && h > 0) resizeSwapchain((uint32_t)w, (uint32_t)h);
+                else swapchain_minimized_ = true;
             }
 
             current_frame_ = (current_frame_ + 1) % VK_MAX_FRAMES_IN_FLIGHT;
@@ -1048,12 +1105,12 @@ namespace Genesis
             while (!textures_.empty()) destroyTexture(textures_.back());
             while (!buffers_.empty()) destroyBuffer(buffers_.back());
 
-            for (uint32_t i = 0; i < image_available_.size(); ++i)
-            {
-                vkDestroySemaphore(device_, image_available_[i], nullptr);
-                vkDestroySemaphore(device_, render_finished_[i], nullptr);
-                vkDestroyFence(device_, in_flight_fences_[i], nullptr);
-            }
+            for (VkSemaphore s : image_available_)
+                if (s) vkDestroySemaphore(device_, s, nullptr);
+            for (VkSemaphore s : render_finished_)
+                if (s) vkDestroySemaphore(device_, s, nullptr);
+            for (VkFence f : in_flight_fences_)
+                if (f) vkDestroyFence(device_, f, nullptr);
             image_available_.clear();
             render_finished_.clear();
             in_flight_fences_.clear();
@@ -1220,6 +1277,13 @@ namespace Genesis
                 vmaDestroyImage(vmaAlloc(vma_allocator_), tex->image, vmaAllocOf(tex->allocation));
                 delete tex;
                 return nullptr;
+            }
+            if ((vci.subresourceRange.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ==
+                (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+            {
+                VkImageViewCreateInfo svci = vci;
+                svci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                vkCreateImageView(device_, &svci, nullptr, &tex->sample_view);
             }
 
             tex->layout_ = TextureLayout::Undefined;
@@ -1873,6 +1937,7 @@ namespace Genesis
         {
             VkTextureRHI *t = static_cast<VkTextureRHI *>(p);
             if (!t || !vkErase(textures_, t)) return;
+            if (t->sample_view) vkDestroyImageView(device_, t->sample_view, nullptr);
             if (t->view) vkDestroyImageView(device_, t->view, nullptr);
             vmaDestroyImage(vmaAlloc(vma_allocator_), t->image, vmaAllocOf(t->allocation));
             delete t;
@@ -2242,7 +2307,7 @@ namespace Genesis
                         VkSamplerRHI *s = static_cast<VkSamplerRHI *>(w.image_info[e].sampler);
                         if (!t) continue;
                         VkDescriptorImageInfo ii{};
-                        ii.imageView = t->view;
+                        ii.imageView = t->sample_view ? t->sample_view : t->view;
                         ii.imageLayout = vkTextureLayout(w.image_info[e].layout);
                         ii.sampler = s ? s->sampler : VK_NULL_HANDLE;
                         image_infos.push_back(ii);

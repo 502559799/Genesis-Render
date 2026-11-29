@@ -7,6 +7,7 @@
 #include "api/encoder_decoder_api.hpp"
 #include "api/ray_tracing_api.hpp"
 #include "api/rendering_api.hpp"
+#include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "resource/asset_package.hpp"
 #include "resource/resource_types.hpp"
@@ -78,6 +79,18 @@ namespace Genesis
             GEN_LOG_ERROR("[Engine] failed to create the %s backend", RHI::backendTypeName(config_.backend));
             return false;
         }
+        if (!config_.headless)
+        {
+            // SDL queries the true Retina backing resolution only after the
+            // GL context / Metal view / Vulkan surface has been attached.
+            window_.refreshDrawableSize();
+            if (window_.drawableWidth() > 0 && window_.drawableHeight() > 0 &&
+                (device_->swapchainWidth() != window_.drawableWidth() ||
+                 device_->swapchainHeight() != window_.drawableHeight()))
+            {
+                device_->resizeSwapchain(window_.drawableWidth(), window_.drawableHeight());
+            }
+        }
 
         // ---- world + systems -------------------------------------------
         // The scheduler owns every system; `order()` decides the tick sequence
@@ -105,7 +118,7 @@ namespace Genesis
         compute_ = std::make_unique<API::ComputeAPI>();
         compute_->initialize(device_);
         ray_tracing_ = std::make_unique<API::RayTracingAPI>();
-        ray_tracing_->initialize(compute_.get(), device_);
+        ray_tracing_->initialize(compute_.get(), device_, render_);
         encoder_decoder_ = std::make_unique<API::EncoderDecoderAPI>();
         encoder_decoder_->initialize();
 
@@ -211,6 +224,7 @@ namespace Genesis
 
     bool Engine::tick()
     {
+        GS_ZONE_N("Engine::tick");
         if (!initialized_) return false;
 
         double dt_seconds = timer_.tick();
@@ -227,18 +241,28 @@ namespace Genesis
         }
 
         // ---- input ------------------------------------------------------
-        input_.beginFrame();
-        window_.pollEvents([this](const SDL_Event &event)
-                           {
-            if (config_.enable_ui) ui_.processEvent(event);
-            input_.processEvent(event); });
+        {
+            GS_ZONE_N("Input/pollEvents");
+            input_.beginFrame();
+            window_.pollEvents([this](const SDL_Event &event)
+                               {
+                if (config_.enable_ui) ui_.processEvent(event);
+                input_.processEvent(event); });
+        }
 
-        if (window_.shouldClose() || quit_requested_) return false;
-        if (input_.escapePressed() && !input_.ui_wants_keyboard) return false;
+        if (window_.shouldClose() || quit_requested_) { GS_FRAME_MARK; return false; }
+        if (input_.escapePressed() && !input_.ui_wants_keyboard) { GS_FRAME_MARK; return false; }
 
         // ---- resize -----------------------------------------------------
+        if (!config_.headless && window_.isMinimized())
+        {
+            SDL_Delay(8);
+            GS_FRAME_MARK;
+            return true;
+        }
         if (window_.wasResized())
         {
+            GS_ZONE_N("Swapchain/resize");
             uint32_t w = window_.drawableWidth();
             uint32_t h = window_.drawableHeight();
             if (w > 0 && h > 0)
@@ -252,22 +276,54 @@ namespace Genesis
         // ---- UI frame (must be finished before the render pass records it)
         if (config_.enable_ui)
         {
+            GS_ZONE_N("UI/build (ImGui)");
             ui_.beginFrame(&input_, delta_time);
-            if (ui_draw_callback_) ui_draw_callback_(*this);
+            if (ui_draw_callback_)
+            {
+                GS_ZONE_N("UI/draw callback (panels)");
+                ui_draw_callback_(*this);
+            }
             ui_.endFrame();
         }
 
         // ---- simulation + render ---------------------------------------
-        if (!device_->beginFrame())
         {
-            GEN_LOG_WARN("[Engine] device->beginFrame() failed; skipping this frame");
-            return true;
+            GS_ZONE_N("RHI/beginFrame");
+            if (!device_->beginFrame())
+            {
+                if (device_->deviceLost())
+                {
+                    GEN_LOG_ERROR("[Engine] RHI device lost; stopping main loop");
+                    GS_FRAME_MARK;
+                    return false;
+                }
+                GEN_LOG_WARN("[Engine] device->beginFrame() failed; skipping this frame");
+                GS_FRAME_MARK;
+                return true;
+            }
         }
-        world_->update(delta_time);
-        render_->renderFrame(*world_, delta_time, !config_.headless);
-        device_->endFrame();
+        if (!config_.headless && device_->swapchainWidth() > 0 && device_->swapchainHeight() > 0 &&
+            (device_->swapchainWidth() != render_->width() || device_->swapchainHeight() != render_->height()))
+        {
+            render_->resize(device_->swapchainWidth(), device_->swapchainHeight());
+        }
+        {
+            GS_ZONE_N("ECS/world.update");
+            world_->update(delta_time);
+        }
+        {
+            GS_ZONE_N("Render/renderFrame");
+            render_->renderFrame(*world_, delta_time, !config_.headless);
+        }
+        {
+            GS_ZONE_N("RHI/endFrame+present");
+            device_->endFrame();
+        }
 
         ++frame_count_;
+        GS_PLOT_F("Engine/frame ms", frame_ms_);
+        GS_PLOT("Engine/fps", (double)fps_);
+        GS_FRAME_MARK;
         if (config_.max_frames > 0 && frame_count_ >= config_.max_frames) return false;
         return true;
     }

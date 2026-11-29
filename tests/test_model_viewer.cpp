@@ -147,11 +147,21 @@ TEST_GPU(model_viewer, replace_preserves_references_failure_and_cached_transform
     std::vector<ECS::Entity> refs;
     for (auto name : names) { refs.push_back(engine.world().findEntity(name)); CHECK(refs.back().valid()); }
     const size_t base_entities = engine.world().entityCount();
+    // The historical result.glb / result (1).glb are developer-local assets;
+    // fall back to the bundled models so the test runs from a clean checkout.
+    const std::string models_dir = assetPath("models");
+    const std::string model_a = Demo::ModelViewer::pickDefaultModel(models_dir, 0);
+    std::string model_b = Demo::ModelViewer::pickDefaultModel(models_dir, 1);
+    CHECK(!model_a.empty());
+    if (model_a.empty()) return;
+    if (model_b.empty()) model_b = model_a;
     Demo::ModelViewer viewer;
     std::string error;
-    CHECK(viewer.load(engine, assetPath("models/result.glb"), error));
+    CHECK(viewer.load(engine, model_a, error));
     CHECK(engine.world().entityCount() == base_entities + 1);
     auto original = viewer.target();
+    // A failed first import leaves no target; do not dereference it below.
+    if (!original.valid()) return;
     CHECK(!viewer.load(engine, "/no/such/model.glb", error));
     CHECK(viewer.target() == original && engine.world().isAlive(original));
     CHECK(!error.empty());
@@ -163,7 +173,7 @@ TEST_GPU(model_viewer, replace_preserves_references_failure_and_cached_transform
     transform->setPosition(Math::Vec3(0.5f, 0.8f, 0.1f));
     transform->setEulerDegrees(15, 125, 20);
     transform->setScale(Math::Vec3(2.0f));
-    CHECK(viewer.load(engine, assetPath("models/result (1).glb"), error));
+    CHECK(viewer.load(engine, model_b, error));
     CHECK(!engine.world().isAlive(original));
     CHECK(engine.world().entityCount() == base_entities + 1);
     Image warmup;
@@ -173,7 +183,7 @@ TEST_GPU(model_viewer, replace_preserves_references_failure_and_cached_transform
     const auto textures = engine.render().scene().textures().count();
     for (int i = 0; i < 6; ++i)
     {
-        CHECK(viewer.load(engine, assetPath(i % 2 ? "models/result (1).glb" : "models/result.glb"), error));
+        CHECK(viewer.load(engine, i % 2 ? model_b : model_a, error));
         Image image;
         CHECK(te.capture(image));
         CHECK(image.countAbove(0.1f) > 100);
@@ -181,7 +191,7 @@ TEST_GPU(model_viewer, replace_preserves_references_failure_and_cached_transform
     CHECK(engine.render().scene().meshCount() == meshes);
     CHECK(engine.render().scene().materialCount() == materials);
     CHECK(engine.render().scene().textures().count() == textures);
-    CHECK(viewer.load(engine, assetPath("models/result.glb"), error));
+    CHECK(viewer.load(engine, model_a, error));
     transform = engine.world().getComponent<ECS::TransformComponent>(viewer.target());
     CHECK_NEAR(transform->position.x, 0.5, 1e-6);
     CHECK_NEAR(transform->scale.x, 2.0, 1e-6);
