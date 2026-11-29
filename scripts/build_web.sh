@@ -26,12 +26,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT}/build-web}"
 STAGE_DIR="${WEB_STAGE_DIR:-${BUILD_DIR}/web-stage}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 
 # ---- 1. emsdk --------------------------------------------------------------
 if ! command -v emcc >/dev/null 2>&1; then
     for candidate in \
         "${EMSDK:-}" \
+        "${ROOT}/../deps/emsdk" \
+        "${ROOT}/../../deps/emsdk" \
+        "${HOME}/Downloads/deps/emsdk" \
         "${ROOT}/../toolchain/emsdk" \
         "${ROOT}/../../toolchain/emsdk" \
         "${HOME}/emsdk" \
@@ -74,7 +77,7 @@ cmake --build "$BUILD_DIR" -j"$JOBS"
 
 echo
 echo "[build_web] done. Artifacts:"
-find "$BUILD_DIR" -maxdepth 3 -name 'genesis_demo.*' -printf '  %p (%s bytes)\n' 2>/dev/null || true
+ls -lh "${BUILD_DIR}"/bin/genesis_demo.* 2>/dev/null || true
 echo
 echo "Serve with (localhost is a WebGPU secure context; single-threaded build"
 echo "needs no COOP/COEP headers):"

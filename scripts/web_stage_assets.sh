@@ -12,7 +12,8 @@
 # ============================================================================
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$(cd "$ROOT" && realpath -m "${1:-build-web/web-stage}")"
+DEST_REL="${1:-build-web/web-stage}"
+DEST="$(cd "$ROOT" && python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$DEST_REL")"
 mkdir -p "$DEST/assets"
 
 copy() { # path-relative-to-assets
