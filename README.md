@@ -132,6 +132,26 @@ GL / Vulkan 的同组截图见 [`docs/images/features/`](docs/images/features)�
 | ![apis](docs/images/v5/gl_apis.png) | |
 | Rendering / Compute / RayTracing / EncoderDecoder | |
 
+## v6 新增功能（FrameGraph / PBR 扩展 / Tracy Profiler / WebGPU 第四后端）
+
+| FrameGraph & PBR lab (Metal) | Subsurface / Cloth PBR & Material editor (Vulkan) |
+|---|---|
+| ![framegraph](docs/images/v6/metal_framegraph.png) | ![subsurface_cloth](docs/images/v6/vulkan_subsurface_cloth.png) |
+| Filament 风格动态渲染图（`shadow → scene → SSAO → Bloom → composite`）、无用 Pass 裁剪与瞬态池化 | 次表面透射（Subsurface/Wax）、绒面光泽（Cloth/Velvet）材质球阵与实时材质预览编辑器 |
+| **Profiler / Tracy v0.14.1 lab (Metal)** | **WebGPU 第四后端验证场景 (wgpu-native / Metal)** |
+| ![profiler](docs/images/v6/metal_profiler.png) | ![webgpu](docs/images/v6/webgpu_showcase.png) |
+| 全链路 CPU/Pass 耗时监控、Tracy v0.14.1 客户端接入与单帧/序列帧录制 | `wgpu-native` v29 原生窗口呈现（同步支持 Emscripten HTML5 浏览器端 WebGPU） |
+
+## v7 新增功能（关键帧 / 动画树与状态机 / glTF 骨骼蒙皮与 Ragdoll / 3D 粒子系统）
+
+| Animation3D / Skeleton / Ragdoll editor (Metal) | 3D Particle editor & 6 Presets (Metal) |
+|---|---|
+| ![metal_anim3d](docs/images/v7/metal_animation3d.png) | ![metal_particles](docs/images/v7/metal_particles.png) |
+| 共享模型多实例独立 CPU 蒙皮、状态机/`BlendSpace1D`/`Add2`、可视化关键帧时间轴与物理 Ragdoll | 确定性 3D 粒子池、6 套一键预设、三维旋度湍流场、`sweepSphere` 碰撞反弹与透明深度遮挡合批 |
+| **Skeletal Skinning & Dynamic Shadows (Vulkan)** | **Deterministic 3D Particles (WebGPU)** |
+| ![vulkan_anim3d](docs/images/v7/vulkan_animation3d.png) | ![webgpu_particles](docs/images/v7/webgpu_particles.png) |
+| Vulkan 后端独立实例蒙皮流（主场景与动态阴影共享单次瞬态缓冲上传） | WebGPU 后端运行同一套 3D 粒子碰撞、局部坐标跟随与透明网格统一深度排序 |
+
 ## 快速开始
 
 ```bash
@@ -157,10 +177,14 @@ sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers xvfb   # 可选 Vulkan
 ./build.sh --no-js             # 不链接 V8（仅 Lua）
 ./build.sh --tracy             # 启用 Tracy v0.14.1 客户端（见 docs/PROFILING.md）
 
-# 可选：WebGPU（wgpu-native 第四后端）
-scripts/fetch_webgpu.sh        # 下载到 ../deps/wgpu-native（Linux/macOS x64/arm64）
-./build.sh --webgpu            # 或 cmake -DGENESIS_BACKEND_WEBGPU=ON ...
+# WebGPU 第四后端（支持桌面原生 Metal/Vulkan 与纯 H5 浏览器双模式）
+scripts/fetch_webgpu.sh        # 如未预置 wgpu-native，可一键下载预编译库
+./build.sh                     # 自动探测 wgpu-native 并默认启用 --backend webgpu
 ./build/bin/genesis_demo --backend webgpu --scene webgpu
+
+# 纯 H5 浏览器端 WebGPU（Emscripten + emdawnwebgpu + WASM）
+./scripts/build_web.sh         # 输出至 build-web/bin/genesis_demo.{html,js,wasm,data}
+cd build-web/bin && python3 -m http.server 8080   # 浏览器打开 http://localhost:8080/genesis_demo.html
 
 ./build.sh --shaders           # 重新生成全部 shader 的 GLSL/SPIR-V/MSL 产物（需 glslangValidator + spirv-cross）
 scripts/verify_all.sh           # Linux：CPU/GL/Vulkan/WebGPU 全套件、selftest 与截图
@@ -186,7 +210,7 @@ scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原�
 
 | 参数 | 说明 |
 |---|---|
-| `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；metal 仅 macOS；webgpu 为 wgpu-native 实验后端，需 `./build.sh --webgpu`） |
+| `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；macOS 默认同时启用 OpenGL / Vulkan / Metal / WebGPU 四后端） |
 | `--scene result\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`animation3d` 为关键帧/骨架/状态机/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
 | `--model FILE.glb\|FILE.gltf` | result 场景的初始模型；支持含空格的路径 |
 | `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|animation3d\|particles\|raytracing\|media\|codec\|apis\|framegraph\|profiler` | 启动时打开的功能面板 |
