@@ -266,8 +266,20 @@ namespace Genesis
             int32_t skin_index = -1;
         };
         std::vector<PlacedMesh> flattenNodes() const;
+        // Cached O(1) accessor used by per-frame draw gathering so static node
+        // hierarchies are not re-traversed and heap-allocated on every entity.
+        const std::vector<PlacedMesh> &flattenedNodes() const;
+        void invalidateNodeCache() const
+        {
+            cached_placed_valid_ = false;
+            cached_placed_meshes_.clear();
+        }
 
         void computeBounds();
+
+    private:
+        mutable std::vector<PlacedMesh> cached_placed_meshes_;
+        mutable bool cached_placed_valid_ = false;
     };
 
     //======================================================================
@@ -282,6 +294,8 @@ namespace Genesis
         // Loads any supported model format.  Returns nullptr on failure and logs
         // the reason.
         std::shared_ptr<ModelData> loadModel(const std::string &path);
+        void clearModelCache();
+        size_t modelCacheSize();
 
         std::shared_ptr<ModelData> loadGltfModel(const std::string &path);
         std::shared_ptr<ModelData> loadFbxModel(const std::string &path);

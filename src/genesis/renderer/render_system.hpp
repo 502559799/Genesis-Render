@@ -42,6 +42,18 @@ namespace Genesis
 {
     namespace Render
     {
+#ifndef GENESIS_BATCH_VERTEX_DEFINED
+#define GENESIS_BATCH_VERTEX_DEFINED
+        struct BatchVertex
+        {
+            float position[3];
+            float uv[2];
+            float color[4];
+            float params[4];
+            float outline[4];
+        };
+        static_assert(sizeof(BatchVertex) == 68, "BatchVertex: 12 + 8 + 16 + 16 + 16");
+#endif
         //==================================================================
         struct RenderSettings
         {
@@ -386,6 +398,39 @@ namespace Genesis
                 float color[4];
             };
             std::vector<DebugVertex> debug_vertices_;
+
+            // Reusable CPU scratch buffers across FrameExecutor invocations
+            // (eliminates per-frame dynamic vector allocations).
+            struct ExecutorScratch
+            {
+                struct Segment
+                {
+                    RHI::RHITexture *texture = nullptr;
+                    RHI::RHISampler *sampler = nullptr;
+                    bool is3d = false;
+                    bool depth_test = false;
+                    BlendPreset blend = BlendPreset::Alpha;
+                    uint32_t matrix_offset = 0;
+                    uint32_t first_index = 0;
+                    uint32_t index_count = 0;
+                };
+                struct TransparentEntry
+                {
+                    float depth = 0.0f;
+                    const RenderItem *item = nullptr;
+                    const ECS::Particle *particle = nullptr;
+                    RHI::RHITexture *particle_tex = nullptr;
+                    RHI::RHISampler *particle_sampler = nullptr;
+                    BlendPreset particle_blend = BlendPreset::Alpha;
+                    uint64_t stable_id = 0;
+                };
+                std::vector<RenderItem> view_opaque;
+                std::vector<RenderItem> view_transparent;
+                std::vector<BatchVertex> vertices;
+                std::vector<uint32_t> indices;
+                std::vector<Segment> segments;
+                std::vector<TransparentEntry> transparent_entries;
+            } exec_scratch_;
         };
 
     } // namespace Render

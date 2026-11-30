@@ -151,6 +151,7 @@ namespace Genesis
 
                 Math::Vec3 force = Math::Vec3(0.0f);
                 Math::Vec3 torque = Math::Vec3(0.0f);
+                Math::AABB sweep_aabb;
 
                 bool isDynamic() const { return type == ECS::BodyType::Dynamic; }
                 bool isStatic() const { return type == ECS::BodyType::Static; }
@@ -214,6 +215,7 @@ namespace Genesis
 
             static bool aabbOverlap(const Body &a, const Body &b);
             static Math::AABB worldAABB(const Body &body);
+            static Math::AABB conservativeSweepAABB(const Body &body);
             static void boxAxes(const Body &body, Math::Vec3 axes[3]);
             static Math::Vec3 support(const Body &body, const Math::Vec3 &dir);
             static void closestSegmentPoints(const Math::Vec3 &p1, const Math::Vec3 &q1, const Math::Vec3 &p2,
@@ -230,6 +232,7 @@ namespace Genesis
             bool paused_ = false;
             float accumulator_ = 0.0f;
             std::vector<Body> bodies_;
+            std::vector<int32_t> entity_to_body_;
             std::vector<Hinge> joints_;
             std::vector<BallJoint> ball_joints_;
             std::vector<Manifold> manifolds_;

@@ -389,9 +389,15 @@ namespace Genesis
 
             std::vector<std::unique_ptr<Resource>> resources_;
             std::vector<std::unique_ptr<Pass>> passes_;
+            // Free-lists recycling Resource/Pass/PassBuilder heap objects across
+            // per-frame reset() calls so steady-state graph recording avoids
+            // heap churn while preserving internal vector capacities.
+            std::vector<std::unique_ptr<Resource>> free_resources_;
+            std::vector<std::unique_ptr<Pass>> free_passes_;
             // Stable builder handles returned by addPass() (reference stays
             // valid until reset(); unique_ptr avoids vector-reallocation dangle).
             std::vector<std::unique_ptr<PassBuilder>> builder_keepers_;
+            std::vector<std::unique_ptr<PassBuilder>> free_builders_;
             std::vector<PassId> order_; // live pass ids in execution order
             std::vector<PoolSlot> slots_;
             // Framebuffers are cached for the graph lifetime and released in

@@ -11,8 +11,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 #include <sys/stat.h>
 
 #include <zlib.h>
@@ -287,6 +290,77 @@ namespace Genesis
             return !modelFileKind(path).empty();
         }
 
+        namespace
+        {
+            struct CachedModelEntry
+            {
+                uint64_t file_size = 0;
+                int64_t mtime_ticks = 0;
+                uint64_t content_fingerprint = 0;
+                std::shared_ptr<ModelData> model;
+            };
+
+            std::mutex &modelCacheMutex()
+            {
+                static std::mutex mtx;
+                return mtx;
+            }
+
+            std::unordered_map<std::string, CachedModelEntry> &modelCacheMap()
+            {
+                static std::unordered_map<std::string, CachedModelEntry> cache;
+                return cache;
+            }
+
+            bool computeFileFingerprint(const std::string &path, uint64_t &size_out,
+                                        int64_t &mtime_out, uint64_t &hash_out)
+            {
+                std::error_code ec;
+                const std::filesystem::path fsp(path);
+                if (!std::filesystem::exists(fsp, ec) || !std::filesystem::is_regular_file(fsp, ec))
+                    return false;
+                size_out = (uint64_t)std::filesystem::file_size(fsp, ec);
+                if (ec) return false;
+                const auto wt = std::filesystem::last_write_time(fsp, ec);
+                mtime_out = ec ? 0 : (int64_t)wt.time_since_epoch().count();
+
+                FILE *fp = std::fopen(path.c_str(), "rb");
+                if (!fp) return false;
+                uint64_t h = 1469598103934665603ull;
+                auto mixBytes = [&](const uint8_t *buf, size_t n)
+                {
+                    for (size_t i = 0; i < n; ++i) { h ^= buf[i]; h *= 1099511628211ull; }
+                };
+                uint8_t chunk[4096];
+                const size_t n_head = std::fread(chunk, 1, sizeof(chunk), fp);
+                mixBytes(chunk, n_head);
+                if (size_out > sizeof(chunk))
+                {
+                    const long tail_off = (long)std::max<uint64_t>(sizeof(chunk), size_out - sizeof(chunk));
+                    if (std::fseek(fp, tail_off, SEEK_SET) == 0)
+                    {
+                        const size_t n_tail = std::fread(chunk, 1, sizeof(chunk), fp);
+                        mixBytes(chunk, n_tail);
+                    }
+                }
+                std::fclose(fp);
+                hash_out = h ^ (size_out * 0x9e3779b97f4a7c15ull);
+                return true;
+            }
+        } // namespace
+
+        void clearModelCache()
+        {
+            std::lock_guard<std::mutex> lock(modelCacheMutex());
+            modelCacheMap().clear();
+        }
+
+        size_t modelCacheSize()
+        {
+            std::lock_guard<std::mutex> lock(modelCacheMutex());
+            return modelCacheMap().size();
+        }
+
         std::shared_ptr<ModelData> loadModel(const std::string &path)
         {
             std::string kind = modelFileKind(path);
@@ -295,6 +369,28 @@ namespace Genesis
                 GEN_LOG_ERROR("[IO] unsupported model format: %s", path.c_str());
                 return nullptr;
             }
+
+            uint64_t fsize = 0, fhash = 0;
+            int64_t fmtime = 0;
+            const bool can_cache = (kind == "glb" || kind == "fbx" || kind == "obj") &&
+                                   computeFileFingerprint(path, fsize, fmtime, fhash);
+            // Note: multi-file .gltf may reference external .bin/textures whose
+            // contents change independently in tests; self-contained .glb/.fbx/.obj
+            // safely hit the content-fingerprinted cache.
+            if (can_cache)
+            {
+                std::lock_guard<std::mutex> lock(modelCacheMutex());
+                auto &cache = modelCacheMap();
+                auto it = cache.find(path);
+                if (it != cache.end() && it->second.model &&
+                    it->second.file_size == fsize &&
+                    it->second.mtime_ticks == fmtime &&
+                    it->second.content_fingerprint == fhash)
+                {
+                    return it->second.model;
+                }
+            }
+
             GEN_LOG_INFO("[IO] loading %s model: %s", kind.c_str(), path.c_str());
             std::shared_ptr<ModelData> model;
             if (kind == "gltf" || kind == "glb") model = loadGltfModel(path);
@@ -308,6 +404,13 @@ namespace Genesis
                              model->name.c_str(), model->meshes.size(), model->materials.size(), model->images.size(),
                              model->bounds.minPoint.x, model->bounds.minPoint.y, model->bounds.minPoint.z,
                              model->bounds.maxPoint.x, model->bounds.maxPoint.y, model->bounds.maxPoint.z);
+                if (can_cache)
+                {
+                    std::lock_guard<std::mutex> lock(modelCacheMutex());
+                    auto &cache = modelCacheMap();
+                    if (cache.size() >= 64) cache.clear();
+                    cache[path] = CachedModelEntry{fsize, fmtime, fhash, model};
+                }
             }
             return model;
         }

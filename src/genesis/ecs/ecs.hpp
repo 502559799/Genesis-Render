@@ -118,6 +118,7 @@ namespace Genesis
                 dense_.push_back(value);
                 entities_.push_back(id);
                 sparse_[id] = (uint32_t)(dense_.size() - 1);
+                ++revision_;
                 return &dense_.back();
             }
 
@@ -135,6 +136,7 @@ namespace Genesis
                 dense_.pop_back();
                 entities_.pop_back();
                 sparse_[id] = kInvalidDenseIndex;
+                ++revision_;
             }
 
             void clear() override
@@ -143,7 +145,10 @@ namespace Genesis
                     if (e < (EntityId)sparse_.size()) sparse_[e] = kInvalidDenseIndex;
                 dense_.clear();
                 entities_.clear();
+                ++revision_;
             }
+
+            uint64_t revision() const { return revision_; }
 
             // Iteration accessors
             T *data() { return dense_.empty() ? nullptr : dense_.data(); }
@@ -156,6 +161,7 @@ namespace Genesis
             std::vector<T> dense_;
             std::vector<EntityId> entities_;
             std::vector<uint32_t> sparse_;
+            uint64_t revision_ = 1;
         };
 
         //------------------------------------------------------------------
@@ -264,6 +270,7 @@ namespace Genesis
                 rec.children.clear();
                 rec.flags = 0;
                 ++alive_count_;
+                ++hierarchy_revision_;
                 return Entity{id, rec.generation};
             }
 
@@ -295,6 +302,7 @@ namespace Genesis
                 ++rec.generation;
                 free_ids_.push_back(e.id);
                 --alive_count_;
+                ++hierarchy_revision_;
             }
 
             bool isAlive(Entity e) const
@@ -361,7 +369,10 @@ namespace Genesis
                 }
                 records_[child.id].parent = parent.valid() ? parent.id : kInvalidEntityId;
                 if (parent.valid()) records_[parent.id].children.push_back(child.id);
+                ++hierarchy_revision_;
             }
+
+            uint64_t hierarchyRevision() const { return hierarchy_revision_; }
 
             Entity parentOf(Entity e) const
             {
@@ -517,13 +528,15 @@ namespace Genesis
             void view(Fn &&fn)
             {
                 ComponentPool<A> *pa = pool<A>();
-                if (!pa) return;
+                ComponentPool<B> *pb = pool<B>();
+                ComponentPool<C> *pc = pool<C>();
+                if (!pa || !pb || !pc) return;
                 const auto &ids = pa->entities();
                 for (size_t i = 0; i < ids.size(); ++i)
                 {
-                    B *b = getPoolIfExists<B>()->get(ids[i]);
+                    B *b = pb->get(ids[i]);
                     if (!b) continue;
-                    C *c = getPoolIfExists<C>()->get(ids[i]);
+                    C *c = pc->get(ids[i]);
                     if (!c) continue;
                     Entity e{ids[i], ids[i] < (EntityId)records_.size() ? records_[ids[i]].generation : 0};
                     fn(e, pa->components()[i], *b, *c);
@@ -543,6 +556,7 @@ namespace Genesis
                 records_.clear();
                 free_ids_.clear();
                 alive_count_ = 0;
+                ++hierarchy_revision_;
             }
 
             size_t poolCount() const { return pools_.size(); }
@@ -572,6 +586,7 @@ namespace Genesis
             std::vector<EntityRecord> records_;
             std::vector<EntityId> free_ids_;
             size_t alive_count_ = 0;
+            uint64_t hierarchy_revision_ = 1;
             std::unordered_map<std::type_index, std::unique_ptr<IComponentPool>> pools_;
             std::vector<std::type_index> pool_order_;
             SystemScheduler scheduler_;

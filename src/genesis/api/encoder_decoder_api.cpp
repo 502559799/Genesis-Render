@@ -442,7 +442,7 @@ namespace Genesis
             if (error) *error = "Genesis was built without FFmpeg";
             return false;
 #else
-            const std::string encoder_name = chooseH264Encoder(options);
+            std::string encoder_name = chooseH264Encoder(options);
             if (encoder_name.empty())
             {
                 if (error) *error = "no H.264 encoder available";
@@ -488,7 +488,7 @@ namespace Genesis
             // AVCodec::pix_fmts, which was removed in FFmpeg 7.
             context->pix_fmt = (encoder_name == "h264_videotoolbox") ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
 
-            const bool vaapi = encoder_name == "h264_vaapi";
+            bool vaapi = encoder_name == "h264_vaapi";
             AVBufferRef *hw_device = nullptr;
             AVBufferRef *hw_frames = nullptr;
             if (vaapi)
@@ -535,9 +535,43 @@ namespace Genesis
             else if (encoder_name == "h264_videotoolbox")
             {
                 context->bit_rate = 3 * 1000 * 1000;
+                av_opt_set_int(context->priv_data, "allow_sw", 1, 0);
             }
 
             ret = avcodec_open2(context, codec, nullptr);
+            if (ret < 0 && encoder_name != "libx264")
+            {
+                // Graceful fallback to software libx264 when a hardware encoder
+                // session cannot be opened (e.g. headless/sandboxed sessions).
+                if (const AVCodec *sw_codec = avcodec_find_encoder_by_name("libx264"))
+                {
+                    if (context->hw_frames_ctx) av_buffer_unref(&context->hw_frames_ctx);
+                    if (hw_frames) av_buffer_unref(&hw_frames);
+                    if (hw_device) av_buffer_unref(&hw_device);
+                    avcodec_free_context(&context);
+                    context = avcodec_alloc_context3(sw_codec);
+                    if (context)
+                    {
+                        codec = sw_codec;
+                        encoder_name = "libx264";
+                        vaapi = false;
+                        context->codec_type = AVMEDIA_TYPE_VIDEO;
+                        context->codec_id = codec->id;
+                        context->width = width;
+                        context->height = height;
+                        context->time_base = AVRational{1, fps};
+                        context->framerate = AVRational{fps, 1};
+                        context->gop_size = std::max(1, fps);
+                        context->max_b_frames = 0;
+                        context->pix_fmt = AV_PIX_FMT_YUV420P;
+                        if (format->oformat->flags & AVFMT_GLOBALHEADER)
+                            context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                        av_opt_set(context->priv_data, "preset", "veryfast", 0);
+                        av_opt_set_int(context->priv_data, "crf", options.quality, 0);
+                        ret = avcodec_open2(context, codec, nullptr);
+                    }
+                }
+            }
             if (ret < 0)
             {
                 if (error) *error = "cannot open encoder " + encoder_name + ": " + avErrorString(ret);

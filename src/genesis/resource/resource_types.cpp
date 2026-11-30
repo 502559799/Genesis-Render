@@ -193,11 +193,22 @@ namespace Genesis
         return out;
     }
 
+    const std::vector<ModelData::PlacedMesh> &ModelData::flattenedNodes() const
+    {
+        if (!cached_placed_valid_)
+        {
+            cached_placed_meshes_ = flattenNodes();
+            cached_placed_valid_ = true;
+        }
+        return cached_placed_meshes_;
+    }
+
     void ModelData::computeBounds()
     {
+        invalidateNodeCache();
         bounds = Math::AABB();
         for (const auto &m : meshes) bounds.expand(m.bounds);
-        auto placed = flattenNodes();
+        const auto &placed = flattenedNodes();
         if (!placed.empty())
         {
             bounds = Math::AABB();

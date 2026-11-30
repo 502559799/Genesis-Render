@@ -93,6 +93,13 @@ namespace Genesis
         //==================================================================
         int PhysicsSystem::findBody(ECS::Entity entity) const
         {
+            if (!entity.valid()) return -1;
+            if (entity.id < (ECS::EntityId)entity_to_body_.size())
+            {
+                const int32_t idx = entity_to_body_[entity.id];
+                if (idx >= 0 && (size_t)idx < bodies_.size() && bodies_[(size_t)idx].entity == entity)
+                    return (int)idx;
+            }
             for (size_t i = 0; i < bodies_.size(); ++i)
                 if (bodies_[i].entity == entity) return (int)i;
             return -1;
@@ -101,6 +108,7 @@ namespace Genesis
         void PhysicsSystem::rebuildBodies(ECS::World &world)
         {
             bodies_.clear();
+            entity_to_body_.clear();
             world.each<ECS::RigidBodyComponent>([&](ECS::Entity entity, ECS::RigidBodyComponent &rb)
             {
                 ECS::TransformComponent *t = world.getComponent<ECS::TransformComponent>(entity);
@@ -175,6 +183,10 @@ namespace Genesis
                 }
                 body.force = Math::Vec3(0.0f);
                 body.torque = Math::Vec3(0.0f);
+                body.sweep_aabb = conservativeSweepAABB(body);
+                if (entity.id >= (ECS::EntityId)entity_to_body_.size())
+                    entity_to_body_.resize((size_t)entity.id + 1, -1);
+                entity_to_body_[entity.id] = (int32_t)bodies_.size();
                 bodies_.push_back(body);
             });
             trigger_count_ = 0;
@@ -239,6 +251,56 @@ namespace Genesis
         //==================================================================
         // Geometry helpers
         //==================================================================
+        Math::AABB PhysicsSystem::conservativeSweepAABB(const Body &body)
+        {
+            Math::AABB box;
+            box.valid = true;
+            switch (body.shape)
+            {
+            case ECS::ColliderShape::Plane:
+                box.minPoint = Math::Vec3(-1e30f);
+                box.maxPoint = Math::Vec3(1e30f);
+                return box;
+            case ECS::ColliderShape::Sphere:
+            {
+                const Math::Vec3 c = body.position + body.rotation.rotate(body.center);
+                box.minPoint = c - Math::Vec3(body.radius);
+                box.maxPoint = c + Math::Vec3(body.radius);
+                return box;
+            }
+            case ECS::ColliderShape::Capsule:
+            {
+                Math::Vec3 a, b;
+                capsuleSegment(body, a, b);
+                const Math::Vec3 center = (a + b) * 0.5f;
+                // Match sweepSphere's local capsule frame conservatively:
+                const Math::Vec3 local_half = Math::abs(body.rotation.inverse().rotate(b - a)) * 0.5f +
+                                              Math::Vec3(body.radius);
+                Math::Vec3 axes[3];
+                boxAxes(body, axes);
+                const Math::Vec3 world_half = Math::abs(axes[0]) * local_half.x +
+                                              Math::abs(axes[1]) * local_half.y +
+                                              Math::abs(axes[2]) * local_half.z;
+                box.minPoint = center - world_half;
+                box.maxPoint = center + world_half;
+                return box;
+            }
+            case ECS::ColliderShape::Box:
+            default:
+            {
+                Math::Vec3 axes[3];
+                boxAxes(body, axes);
+                const Math::Vec3 world_half = Math::abs(axes[0]) * body.half_extents.x +
+                                              Math::abs(axes[1]) * body.half_extents.y +
+                                              Math::abs(axes[2]) * body.half_extents.z;
+                const Math::Vec3 c = body.position + body.rotation.rotate(body.center);
+                box.minPoint = c - world_half;
+                box.maxPoint = c + world_half;
+                return box;
+            }
+            }
+        }
+
         Math::AABB PhysicsSystem::worldAABB(const Body &body)
         {
             Math::AABB box;
@@ -730,6 +792,7 @@ namespace Genesis
             }
             body.force = Math::Vec3(0.0f);
             body.torque = Math::Vec3(0.0f);
+            body.sweep_aabb = conservativeSweepAABB(body);
         }
 
         void PhysicsSystem::updateSleep(Body &body, float dt)
@@ -848,6 +911,8 @@ namespace Genesis
                 const float correction = std::max(m.penetration - kPositionSlop, 0.0f) * kPositionPercent / inv_sum;
                 a.position -= m.normal * (correction * a.inv_mass);
                 b.position += m.normal * (correction * b.inv_mass);
+                if (a.inv_mass > 0.0f) a.sweep_aabb = conservativeSweepAABB(a);
+                if (b.inv_mass > 0.0f) b.sweep_aabb = conservativeSweepAABB(b);
             }
         }
 
@@ -958,6 +1023,8 @@ namespace Genesis
                     const Math::Vec3 correction = error * (0.32f / inv_sum);
                     a.position += correction * a.inv_mass;
                     b.position -= correction * b.inv_mass;
+                    if (a.inv_mass > 0.0f) a.sweep_aabb = conservativeSweepAABB(a);
+                    if (b.inv_mass > 0.0f) b.sweep_aabb = conservativeSweepAABB(b);
 
                     const Math::Vec3 va = a.linear_velocity + cross(a.angular_velocity, ra);
                     const Math::Vec3 vb = b.linear_velocity + cross(b.angular_velocity, rb);
@@ -1241,9 +1308,21 @@ namespace Genesis
                 out.distance = t;
             };
 
+            const Math::Vec3 swept_min = Math::min(from, to) - Math::Vec3(r + 1e-4f);
+            const Math::Vec3 swept_max = Math::max(from, to) + Math::Vec3(r + 1e-4f);
+
             for (const Body &body : bodies_)
             {
                 if (body.is_trigger || !body.has_collider) continue;
+                if (body.shape != ECS::ColliderShape::Plane)
+                {
+                    if (swept_max.x < body.sweep_aabb.minPoint.x || swept_min.x > body.sweep_aabb.maxPoint.x ||
+                        swept_max.y < body.sweep_aabb.minPoint.y || swept_min.y > body.sweep_aabb.maxPoint.y ||
+                        swept_max.z < body.sweep_aabb.minPoint.z || swept_min.z > body.sweep_aabb.maxPoint.z)
+                    {
+                        continue;
+                    }
+                }
                 if (body.shape == ECS::ColliderShape::Plane)
                 {
                     Math::Vec3 normal = Math::normalize(body.rotation.rotate(Math::Vec3(0, 1, 0)));

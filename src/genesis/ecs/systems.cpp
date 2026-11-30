@@ -34,33 +34,38 @@ namespace Genesis
                 return;
             }
 
-            // Collect (depth, entity) pairs so parents are always processed
-            // before their children.
-            struct Entry
+            if (cached_world_ != &world ||
+                cached_hierarchy_rev_ != world.hierarchyRevision() ||
+                cached_pool_rev_ != pool->revision())
             {
-                uint32_t depth;
-                Entity entity;
-            };
-            std::vector<Entry> entries;
-            entries.reserve(pool->count());
-            for (EntityId id : pool->entities())
-            {
-                Entity e{id, 0};
-                entries.push_back(Entry{world.depth(e), e});
+                cached_order_.clear();
+                cached_order_.reserve(pool->count());
+                for (EntityId id : pool->entities())
+                {
+                    Entity e = world.entityFromId(id);
+                    if (!e.valid()) continue;
+                    Entity parent = world.parentOf(e);
+                    cached_order_.push_back(CachedItem{
+                        world.depth(e),
+                        id,
+                        parent.valid() ? parent.id : kInvalidEntityId});
+                }
+                std::stable_sort(cached_order_.begin(), cached_order_.end(),
+                                 [](const CachedItem &a, const CachedItem &b) { return a.depth < b.depth; });
+                cached_world_ = &world;
+                cached_hierarchy_rev_ = world.hierarchyRevision();
+                cached_pool_rev_ = pool->revision();
             }
-            std::stable_sort(entries.begin(), entries.end(),
-                             [](const Entry &a, const Entry &b) { return a.depth < b.depth; });
 
-            for (const Entry &entry : entries)
+            for (const CachedItem &entry : cached_order_)
             {
-                TransformComponent *t = pool->get(entry.entity.id);
+                TransformComponent *t = pool->get(entry.id);
                 if (!t) continue;
                 t->refreshLocalMatrix();
 
-                Entity parent = world.parentOf(entry.entity);
-                if (parent.valid())
+                if (entry.parent_id != kInvalidEntityId)
                 {
-                    TransformComponent *pt = world.getComponent<TransformComponent>(parent);
+                    TransformComponent *pt = pool->get(entry.parent_id);
                     if (pt)
                     {
                         t->world_matrix = pt->world_matrix * t->local_matrix;
@@ -71,7 +76,7 @@ namespace Genesis
                 t->world_matrix = t->local_matrix;
                 t->world_dirty = false;
             }
-            last_count_ = entries.size();
+            last_count_ = cached_order_.size();
         }
 
         //==================================================================

@@ -35,7 +35,17 @@ namespace Genesis
             size_t lastUpdatedCount() const { return last_count_; }
 
         private:
+            struct CachedItem
+            {
+                uint32_t depth = 0;
+                EntityId id = kInvalidEntityId;
+                EntityId parent_id = kInvalidEntityId;
+            };
             size_t last_count_ = 0;
+            const World *cached_world_ = nullptr;
+            uint64_t cached_hierarchy_rev_ = 0;
+            uint64_t cached_pool_rev_ = 0;
+            std::vector<CachedItem> cached_order_;
         };
 
         //==================================================================

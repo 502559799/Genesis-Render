@@ -16,6 +16,8 @@ namespace Genesis
 {
     namespace Render
     {
+#ifndef GENESIS_BATCH_VERTEX_DEFINED
+#define GENESIS_BATCH_VERTEX_DEFINED
         // One vertex of the batched 2D / 3D primitive and SDF text renderer
         // (shaders/ui/batch.vert).
         struct BatchVertex
@@ -27,6 +29,7 @@ namespace Genesis
             float outline[4]; // SDF outline colour
         };
         static_assert(sizeof(BatchVertex) == 68, "BatchVertex: 12 + 8 + 16 + 16 + 16");
+#endif
 
         namespace detail
         {

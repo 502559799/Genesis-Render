@@ -72,10 +72,19 @@ namespace Genesis
         class FrameExecutor
         {
         public:
+            using Segment = RenderSystem::ExecutorScratch::Segment;
+            using TransparentEntry = RenderSystem::ExecutorScratch::TransparentEntry;
+
             FrameExecutor(RenderSystem &rs, RHI::RHICommandBuffer *cmd, ECS::World *world, float dt, const TargetRef &present,
                           uint64_t serial)
                 : rs_(rs), cmd_(cmd), world_(world), dt_(dt), present_(present), serial_(serial)
             {
+                view_opaque_.clear();
+                view_transparent_.clear();
+                vertices_.clear();
+                indices_.clear();
+                segments_.clear();
+                transparent_entries_.clear();
             }
 
             //--------------------------------------------------------------
@@ -116,6 +125,45 @@ namespace Genesis
                 ensurePass();
             }
 
+            void resetBoundState()
+            {
+                bound_pipeline_ = nullptr;
+                bound_vb_ = nullptr;
+                bound_vb_offset_ = ~0ull;
+                bound_ib_ = nullptr;
+                bound_ib_offset_ = ~0ull;
+            }
+
+            void bindPipelineCached(RHI::RHIPipeline *p)
+            {
+                if (bound_pipeline_ != p)
+                {
+                    cmd_->bindPipeline(p);
+                    bound_pipeline_ = p;
+                }
+            }
+
+            void bindVertexBufferCached(RHI::RHIBuffer *vb, uint64_t offset)
+            {
+                if (bound_vb_ != vb || bound_vb_offset_ != offset)
+                {
+                    cmd_->bindVertexBuffer(vb, offset);
+                    bound_vb_ = vb;
+                    bound_vb_offset_ = offset;
+                }
+            }
+
+            void bindIndexBufferCached(RHI::RHIBuffer *ib, RHI::IndexType type, uint64_t offset)
+            {
+                if (bound_ib_ != ib || bound_ib_type_ != type || bound_ib_offset_ != offset)
+                {
+                    cmd_->bindIndexBuffer(ib, type, offset);
+                    bound_ib_ = ib;
+                    bound_ib_type_ = type;
+                    bound_ib_offset_ = offset;
+                }
+            }
+
             void ensurePass()
             {
                 if (pass_open_ || !has_target_) return;
@@ -132,7 +180,7 @@ namespace Genesis
                 pending_clear_ = false;
                 if (target_ == present_) present_rendered_ = true;
                 ++rs_.stats_.passes;
-                bound_pipeline_ = nullptr;
+                resetBoundState();
                 applyViewport();
             }
 
@@ -142,7 +190,7 @@ namespace Genesis
                 flushBatch();
                 cmd_->endRenderPass();
                 pass_open_ = false;
-                bound_pipeline_ = nullptr;
+                resetBoundState();
             }
 
             // Screen space viewport rectangle (top-left origin).
@@ -374,8 +422,17 @@ namespace Genesis
                     if (bit == rs_.bindings_.end() || bit->second.entity.generation != e.generation) return;
                     appendEntityItems(e, mc, bit->second, cam, cull ? &frustum : nullptr, opaque, transparent, culled);
                 });
-                std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b) { return a.depth < b.depth; });
-                std::sort(transparent.begin(), transparent.end(), [](const RenderItem &a, const RenderItem &b) { return a.depth > b.depth; });
+                std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b)
+                {
+                    if (a.depth != b.depth) return a.depth < b.depth;
+                    if (a.material != b.material) return a.material < b.material;
+                    return a.mesh < b.mesh;
+                });
+                std::sort(transparent.begin(), transparent.end(), [](const RenderItem &a, const RenderItem &b)
+                {
+                    if (a.depth != b.depth) return a.depth > b.depth;
+                    return a.pick_id < b.pick_id;
+                });
                 if (count_stats)
                 {
                     rs_.stats_.culled_items = culled;
@@ -390,7 +447,7 @@ namespace Genesis
             {
                 ECS::TransformComponent *t = world_->getComponent<ECS::TransformComponent>(e);
                 const Math::Mat4 model = t ? t->world_matrix : Math::Mat4::identity();
-                std::vector<ModelData::PlacedMesh> placed = mc.model->flattenNodes();
+                const std::vector<ModelData::PlacedMesh> &placed = mc.model->flattenedNodes();
                 for (const ModelData::PlacedMesh &pm : placed)
                 {
                     if (!mc.mesh_indices.empty() &&
@@ -529,11 +586,7 @@ namespace Genesis
                 const uint32_t draw_offset = rs_.frames_.pushUniform(pd);
                 const uint32_t mat_offset = materialOffset(*material);
 
-                if (pipeline != bound_pipeline_)
-                {
-                    cmd_->bindPipeline(pipeline);
-                    bound_pipeline_ = pipeline;
-                }
+                bindPipelineCached(pipeline);
                 RHI::RHIBuffer *vertex_buffer = vertex_override;
                 uint64_t vertex_bind_offset = vertex_offset;
                 if (cpu_vertices && cpu_vertex_count)
@@ -546,8 +599,8 @@ namespace Genesis
                 if (!vertex_buffer)
                     vertex_buffer = (mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer)
                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                cmd_->bindVertexBuffer(vertex_buffer, vertex_bind_offset);
-                cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
+                bindVertexBufferCached(vertex_buffer, vertex_bind_offset);
+                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
                 RHI::RHIDescriptorSet *sets[3] = {rs_.scene_set_, material->descriptor_set, rs_.per_draw_set_};
                 const uint32_t offsets[5] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
                 cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 5);
@@ -564,33 +617,40 @@ namespace Genesis
                                  item.cpu_vertices, item.cpu_vertex_count);
             }
 
-            void drawParticle(const ECS::Particle &particle, const ECS::ParticleEmitterComponent &emitter)
+            void resolveEmitterState(const ECS::ParticleEmitterComponent &emitter,
+                                     RHI::RHITexture *&tex_out,
+                                     RHI::RHISampler *&sampler_out,
+                                     BlendPreset &blend_out)
             {
-                Render::GpuTexture texture;
-                RHI::RHITexture *tex = nullptr;
-                RHI::RHISampler *sampler = rs_.linear_clamp_;
+                tex_out = nullptr;
+                sampler_out = rs_.linear_clamp_;
                 if (!emitter.texture.empty())
                 {
                     if (emitter.texture == "builtin:soft" || emitter.texture == "builtin:soft_circle")
                     {
-                        tex = rs_.soft_particle_;
+                        tex_out = rs_.soft_particle_;
                     }
                     else
                     {
-                        texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
+                        Render::GpuTexture texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
                         if (texture.valid() && texture.key == emitter.texture)
                         {
-                            tex = texture.texture;
-                            sampler = texture.sampler;
+                            tex_out = texture.texture;
+                            sampler_out = texture.sampler;
                         }
                         else if (rs_.soft_particle_)
                         {
-                            tex = rs_.soft_particle_;
+                            tex_out = rs_.soft_particle_;
                         }
                     }
                 }
-                const BlendPreset blend = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
+                blend_out = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
                     ? BlendPreset::Additive : BlendPreset::Alpha;
+            }
+
+            void drawParticleResolved(const ECS::Particle &particle, RHI::RHITexture *tex,
+                                      RHI::RHISampler *sampler, BlendPreset blend)
+            {
                 const size_t old_segments = segments_.size();
                 beginSegment(tex, sampler, true, blend);
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
@@ -607,49 +667,60 @@ namespace Genesis
 
             void drawTransparentScene(const std::vector<RenderItem> &items)
             {
-                struct Entry
+                transparent_entries_.clear();
+                if (transparent_entries_.capacity() < items.size())
+                    transparent_entries_.reserve(items.size());
+                for (const RenderItem &item : items)
                 {
-                    float depth = 0.0f;
-                    const RenderItem *item = nullptr;
-                    const ECS::Particle *particle = nullptr;
-                    const ECS::ParticleEmitterComponent *emitter = nullptr;
-                    uint64_t stable_id = 0;
-                };
-                std::vector<Entry> entries;
-                entries.reserve(items.size());
-                for (const RenderItem &item : items) entries.push_back({item.depth, &item, nullptr, nullptr, item.pick_id});
+                    TransparentEntry e;
+                    e.depth = item.depth;
+                    e.item = &item;
+                    e.stable_id = item.pick_id;
+                    transparent_entries_.push_back(e);
+                }
                 if (world_)
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
                     world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &emitter)
                     {
-                        if (!emitter.enabled) return;
-                        for (uint32_t i = 0; i < emitter.alive_count && i < emitter.particles.size(); ++i)
+                        if (!emitter.enabled || emitter.alive_count == 0) return;
+                        RHI::RHITexture *resolved_tex = nullptr;
+                        RHI::RHISampler *resolved_sampler = rs_.linear_clamp_;
+                        BlendPreset resolved_blend = BlendPreset::Alpha;
+                        resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
+
+                        const size_t limit = std::min<size_t>(emitter.alive_count, emitter.particles.size());
+                        for (size_t i = 0; i < limit; ++i)
                         {
                             const ECS::Particle &p = emitter.particles[i];
                             if (!p.alive || p.color.a <= 0.001f || p.size <= 0.0f) continue;
                             if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * 0.75f)) continue;
-                            Entry entry;
+                            TransparentEntry entry;
                             entry.depth = Math::length(view_.position - p.position);
                             entry.particle = &p;
-                            entry.emitter = &emitter;
+                            entry.particle_tex = resolved_tex;
+                            entry.particle_sampler = resolved_sampler;
+                            entry.particle_blend = resolved_blend;
                             entry.stable_id = p.id;
-                            entries.push_back(entry);
+                            transparent_entries_.push_back(entry);
                         }
                     });
                 }
-                std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b)
+                std::stable_sort(transparent_entries_.begin(), transparent_entries_.end(),
+                                 [](const TransparentEntry &a, const TransparentEntry &b)
                 {
                     if (a.depth != b.depth) return a.depth > b.depth;
                     return a.stable_id < b.stable_id;
                 });
-                for (const Entry &entry : entries)
+                for (const TransparentEntry &entry : transparent_entries_)
                 {
                     if (entry.item)
                         drawMeshItem(entry.item->mesh, entry.item->material, entry.item->model, entry.item->normal_matrix,
                                      entry.item->pick_id, entry.item->vertex_buffer_override, entry.item->vertex_buffer_offset,
                                      entry.item->cpu_vertices, entry.item->cpu_vertex_count);
-                    else if (entry.particle && entry.emitter) drawParticle(*entry.particle, *entry.emitter);
+                    else if (entry.particle)
+                        drawParticleResolved(*entry.particle, entry.particle_tex,
+                                             entry.particle_sampler, entry.particle_blend);
                 }
                 flushBatch();
             }
@@ -672,6 +743,12 @@ namespace Genesis
 
             void drawScene()
             {
+                if (following_main_ && main_items_)
+                {
+                    drawItems(rs_.opaque_items_);
+                    drawTransparentScene(rs_.transparent_items_);
+                    return;
+                }
                 ensureItems();
                 drawItems(view_opaque_);
                 drawTransparentScene(view_transparent_);
@@ -707,9 +784,8 @@ namespace Genesis
                 key.depth_format = target_.depth_format;
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "skybox");
                 if (!p) return;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 RHI::RHIDescriptorSet *sets[2] = {rs_.scene_set_, rs_.skybox_set_};
                 const uint32_t offsets[3] = {view_offset_, lights_offset_, env_offset_};
                 cmd_->bindDescriptorSets(p, sets, 2, offsets, 3);
@@ -745,9 +821,8 @@ namespace Genesis
                 } push;
                 std::memcpy(push.mvp, view_.view_projection.m, sizeof(push.mvp));
                 push.color[0] = push.color[1] = push.color[2] = push.color[3] = 1.0f;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(vb.buffer, vb.offset);
+                bindPipelineCached(p);
+                bindVertexBufferCached(vb.buffer, vb.offset);
                 cmd_->bindDescriptorSets(p, nullptr, 0, nullptr, 0);
                 cmd_->setPushConstants(&push, sizeof(push));
                 cmd_->draw((uint32_t)rs_.debug_vertices_.size(), 0, 1, 0);
@@ -796,9 +871,8 @@ namespace Genesis
                 const uint32_t offset = rs_.frames_.pushUniform(u);
                 RHI::RHIDescriptorSet *set = rs_.textureSet(rs_.post_layout_, source, rs_.linear_clamp_, true);
                 if (!set) return;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
@@ -837,18 +911,6 @@ namespace Genesis
             //--------------------------------------------------------------
             // Batched primitives
             //--------------------------------------------------------------
-            struct Segment
-            {
-                RHI::RHITexture *texture = nullptr;
-                RHI::RHISampler *sampler = nullptr;
-                bool is3d = false;
-                bool depth_test = false;
-                BlendPreset blend = BlendPreset::Alpha;
-                uint32_t matrix_offset = 0;
-                uint32_t first_index = 0;
-                uint32_t index_count = 0;
-            };
-
             void beginSegment(RHI::RHITexture *tex, RHI::RHISampler *samp, bool is3d,
                               BlendPreset blend = BlendPreset::Alpha)
             {
@@ -1053,10 +1115,9 @@ namespace Genesis
                             RHI::RHIPipeline *p = rs_.pipelines_.get(key, "batch");
                             RHI::RHIDescriptorSet *set = rs_.textureSet(rs_.batch_layout_, s.texture, s.sampler, true);
                             if (!p || !set) continue;
-                            cmd_->bindPipeline(p);
-                            bound_pipeline_ = p;
-                            cmd_->bindVertexBuffer(vb.buffer, vb.offset);
-                            cmd_->bindIndexBuffer(ib.buffer, RHI::IndexType::UInt32, ib.offset);
+                            bindPipelineCached(p);
+                            bindVertexBufferCached(vb.buffer, vb.offset);
+                            bindIndexBufferCached(ib.buffer, RHI::IndexType::UInt32, ib.offset);
                             cmd_->bindDescriptorSets(p, &set, 1, &s.matrix_offset, 1);
                             cmd_->drawIndexed(s.index_count, s.first_index, 0, 1, 0);
                             ++rs_.stats_.draw_calls;
@@ -1278,7 +1339,7 @@ namespace Genesis
                 if (run_ui && rs_.post_present_callback_)
                 {
                     rs_.post_present_callback_(cmd_, present_, rs_.post_present_user_);
-                    bound_pipeline_ = nullptr;
+                    resetBoundState();
                 }
                 endPass();
             }
@@ -1341,6 +1402,11 @@ namespace Genesis
             bool custom_viewport_ = false;
             float vp_[4] = {0, 0, 1, 1};
             RHI::RHIPipeline *bound_pipeline_ = nullptr;
+            RHI::RHIBuffer *bound_vb_ = nullptr;
+            uint64_t bound_vb_offset_ = ~0ull;
+            RHI::RHIBuffer *bound_ib_ = nullptr;
+            RHI::IndexType bound_ib_type_ = RHI::IndexType::UInt32;
+            uint64_t bound_ib_offset_ = ~0ull;
 
             CameraState main_view_;
             CameraState view_;
@@ -1349,14 +1415,16 @@ namespace Genesis
             float main_aspect_override_ = 0.0f;
             bool main_items_ = false;
             bool items_valid_ = false;
-            std::vector<RenderItem> view_opaque_, view_transparent_;
+            std::vector<RenderItem> &view_opaque_ = rs_.exec_scratch_.view_opaque;
+            std::vector<RenderItem> &view_transparent_ = rs_.exec_scratch_.view_transparent;
             uint32_t lights_offset_ = 0;
             uint32_t env_offset_ = 0;
             bool depth3d_ = true;
 
-            std::vector<BatchVertex> vertices_;
-            std::vector<uint32_t> indices_;
-            std::vector<Segment> segments_;
+            std::vector<BatchVertex> &vertices_ = rs_.exec_scratch_.vertices;
+            std::vector<uint32_t> &indices_ = rs_.exec_scratch_.indices;
+            std::vector<Segment> &segments_ = rs_.exec_scratch_.segments;
+            std::vector<TransparentEntry> &transparent_entries_ = rs_.exec_scratch_.transparent_entries;
             uint64_t last_view_serial_ = ~0ull;
             uint64_t last_2d_serial_ = ~0ull;
             bool flushing_ = false;
@@ -1421,9 +1489,8 @@ namespace Genesis
                 key.depth_format = RHI::PixelFormat::Undefined;
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "fg.effect");
                 if (!p) { endPass(); return; }
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
@@ -1481,8 +1548,7 @@ namespace Genesis
                         RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
                         if (p)
                         {
-                            cmd_->bindPipeline(p);
-                            bound_pipeline_ = p;
+                            bindPipelineCached(p);
                             struct ShadowPC { float vp[16]; float model[16]; } pc{};
                             std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
                             for (const RenderItem &it : rs_.opaque_items_)
@@ -1503,8 +1569,8 @@ namespace Genesis
                                 if (!vb)
                                     vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
                                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                                cmd_->bindVertexBuffer(vb, vb_offset);
-                                cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
+                                bindVertexBufferCached(vb, vb_offset);
+                                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
                                 cmd_->setPushConstants(&pc, sizeof(pc));
                                 cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
                                 ++rs_.stats_.draw_calls;
@@ -1667,9 +1733,8 @@ namespace Genesis
                                       (int)present_.color_format, (int)present_.depth_format, (int)present_.valid());
                     if (p && set)
                     {
-                        cmd_->bindPipeline(p);
-                        bound_pipeline_ = p;
-                        cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                        bindPipelineCached(p);
+                        bindVertexBufferCached(rs_.quad_vb_, 0);
                         cmd_->bindDescriptorSets(p, &set, 1, &off, 1);
                         cmd_->draw(6, 0, 1, 0);
                         ++rs_.stats_.draw_calls;

@@ -5,16 +5,40 @@
 #include "renderer/render_internal.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#include <cstring>
+
 namespace Genesis
 {
     namespace Render
     {
+        namespace
+        {
+            bool strEq(const char *a, const char *b)
+            {
+                if (a == b) return true;
+                if (!a || !b) return false;
+                return std::strcmp(a, b) == 0;
+            }
+
+            uint64_t hashStr(const char *s, uint64_t h)
+            {
+                if (!s) return h ^ 0xffull;
+                for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+                {
+                    h ^= (uint64_t)(*p);
+                    h *= 1099511628211ull;
+                }
+                return h;
+            }
+        } // namespace
+
         uint64_t PipelineKey::hash() const
         {
             uint64_t h = 1469598103934665603ull;
             auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
-            mix((uint64_t)(uintptr_t)vertex_shader);
-            mix((uint64_t)(uintptr_t)fragment_shader);
+            h = hashStr(vertex_shader, h);
+            mix(0x9e3779b97f4a7c15ull);
+            h = hashStr(fragment_shader, h);
             mix((uint64_t)(uintptr_t)layout);
             mix((uint64_t)vertex_layout);
             mix((uint64_t)topology);
@@ -27,6 +51,23 @@ namespace Genesis
             mix((uint64_t)color_format);
             mix((uint64_t)depth_format);
             return h;
+        }
+
+        bool PipelineKey::operator==(const PipelineKey &o) const
+        {
+            return layout == o.layout &&
+                   vertex_layout == o.vertex_layout &&
+                   topology == o.topology &&
+                   cull == o.cull &&
+                   polygon == o.polygon &&
+                   depth_test == o.depth_test &&
+                   depth_write == o.depth_write &&
+                   depth_compare == o.depth_compare &&
+                   blend == o.blend &&
+                   color_format == o.color_format &&
+                   depth_format == o.depth_format &&
+                   strEq(vertex_shader, o.vertex_shader) &&
+                   strEq(fragment_shader, o.fragment_shader);
         }
 
         RHI::VertexLayout PipelineCache::vertexLayout(VertexLayoutKind kind)
@@ -45,8 +86,7 @@ namespace Genesis
 
         RHI::RHIPipeline *PipelineCache::get(const PipelineKey &key, const char *debug_name)
         {
-            const uint64_t h = key.hash();
-            auto it = pipelines_.find(h);
+            auto it = pipelines_.find(key);
             if (it != pipelines_.end()) return it->second;
 
             RHI::PipelineDesc d;
@@ -55,7 +95,7 @@ namespace Genesis
             if (!detail::fillShaderStage(key.vertex_shader, device_->backend(), RHI::ShaderStageFlagBits::Vertex, vs) ||
                 !detail::fillShaderStage(key.fragment_shader, device_->backend(), RHI::ShaderStageFlagBits::Fragment, fs))
             {
-                pipelines_[h] = nullptr;
+                pipelines_[key] = nullptr;
                 return nullptr;
             }
             d.shaders = {vs, fs};
@@ -104,7 +144,7 @@ namespace Genesis
 
             RHI::RHIPipeline *p = device_->createPipeline(d);
             if (!p) GEN_LOG_ERROR("[Pipeline] failed to create '%s'", d.name.c_str());
-            pipelines_[h] = p;
+            pipelines_[key] = p;
             return p;
         }
 

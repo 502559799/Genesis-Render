@@ -38,8 +38,15 @@ namespace Genesis
             std::vector<Math::Mat4> global_poses;
             std::vector<Math::Mat4> rest_global_poses;
             std::vector<SkinnedMeshData> skinned_meshes;
+            // Cached topology & dirty-tracking scratch buffers (populated lazily
+            // by SkeletonSystem to eliminate per-frame allocations/re-skinning).
+            std::vector<int32_t> resolved_parents;
+            std::vector<int32_t> eval_order;
+            std::vector<Math::Transform> cached_local_poses;
+            std::vector<Math::Mat4> palette_scratch;
             uint64_t pose_revision = 0;
             bool initialized = false;
+            bool skin_dirty = true;
             bool show_bones = false;
             bool show_bounds = false;
 
