@@ -17,6 +17,7 @@
 #ifndef __GENESIS_DEMO_APP_HPP__
 #define __GENESIS_DEMO_APP_HPP__
 
+#include "ai/ai_scene_generator.hpp"
 #include "api/encoder_decoder_api.hpp"
 #include "api/ray_tracing_api.hpp"
 #include "media/media_player.hpp"
@@ -25,6 +26,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "renderer/command_buffer.hpp"
 #include "renderer/gaussian_splat.hpp"
+#include "renderer/pipeline_graph.hpp"
 #include "renderer/render_texture.hpp"
 #include "script/js_system.hpp"
 
@@ -58,6 +60,8 @@ namespace Demo
         Empty,
         Animation3D,       // keyframes, tree/state machine, skinning and ragdoll
         Particles,         // deterministic world-space 3D particle playground
+        AiSceneStudio,     // AI Native chat-to-scene studio powered by TTADK LLMBox 6.1 sol
+        GraphStudio,       // Visual drag-and-drop node graph pipeline editor
         Count
     };
     const char *sceneName(SceneKind k);
@@ -80,7 +84,9 @@ namespace Demo
         std::string script; // extra script file attached as a script entity (.lua / .js)
         std::string package; // .gpkg loaded by --scene package / game
         std::string model;   // initial GLB/glTF for the PBR viewer
-        std::string lab;    // pre-enabled lab: material | commandbuffer | custom | text | physics | gaussian | package
+        std::string lab;    // pre-enabled lab: material | commandbuffer | custom | text | physics | gaussian | package | ai | graph
+        std::string ai_prompt;    // optional startup prompt for AiSceneStudio
+        std::string graph_preset; // optional startup preset or .graph.json path for GraphStudio
         bool selftest = false;
         bool tour = false;        // scripted feature walkthrough (camera, material edits, pipelines, scenes)
         std::string record_dir;   // save every frame as DIR/frame_NNNN.png (fixed time step)
@@ -93,6 +99,8 @@ namespace Demo
     public:
         Engine engine;
         DemoOptions options;
+
+        ~DemoApp() { ai_generator_.waitIdle(); }
 
         bool initialize();
         void tick(float dt); // after Engine::tick: logic + command buffer recording
@@ -124,6 +132,14 @@ namespace Demo
         void buildResultGlbScene();
         void buildFrameGraphScene();
         void buildWebGPUShowcaseScene();
+        void buildAiStudioScene();
+        void buildGraphStudioScene();
+        void updateAiStudio(float dt);
+        void updateGraphStudio(float dt);
+        bool submitAiScenePrompt(const std::string &prompt, bool force_sync = false);
+        bool loadGeneratedSceneAsset(const std::string &path, const std::string *json_override = nullptr);
+        void refreshAiSavedScenes();
+        void applyGraphPreset(int preset_index);
         void refreshModelList();
         void applyPendingModel();
         bool loadPackage(const std::string &path, std::string *error = nullptr);
@@ -172,6 +188,8 @@ namespace Demo
         void drawCodecPanel();
         void drawApisPanel();
         void drawFrameGraphPanel();
+        void drawAiStudioPanel();
+        void drawGraphStudioPanel();
         void drawProfilerPanel();
         void drawMediaPanel();
         void drawConsolePanel();
@@ -217,6 +235,8 @@ namespace Demo
         bool show_codec_ = false;
         bool show_apis_ = false;
         bool show_framegraph_ = false;
+        bool show_ai_studio_ = false;
+        bool show_graph_studio_ = false;
         bool show_profiler_ = false;
         bool show_media_ = false;
         int capture_frames_left_ = 0;
@@ -372,6 +392,49 @@ namespace Demo
         int console_language_ = 0;
         char console_[2048] = "";
         std::vector<std::string> console_history_;
+
+        // AI Native Scene Studio (TTADK LLMBox 6.1 sol)
+        struct AiChatEntry
+        {
+            std::string role;
+            std::string text;
+            std::string asset_path;
+            std::string badge;
+            double latency_ms = 0.0;
+        };
+        AI::AiSceneGenerator ai_generator_;
+        std::vector<AiChatEntry> ai_chat_history_;
+        bool ai_scroll_to_bottom_ = false;
+        char ai_prompt_buf_[2048] =
+            "赛博朋克霓虹超跑展厅，中央停放 Bugatti 跑车，两侧悬浮发光能量环与黄金铬金材质球，空中飘散火花与魔法粒子";
+        char ai_base_url_buf_[256] = "";
+        char ai_model_buf_[128] = "llmbox/gpt-6.1-sol";
+        int ai_mode_index_ = 0; // 0 Auto (LLMBox 6.1-sol + fallback), 1 LLMBox Strict, 2 Local Semantic Synthesizer
+        bool ai_refine_current_ = false;
+        bool ai_show_json_preview_ = false;
+        bool ai_initialized_config_ = false;
+        std::vector<std::string> ai_discovered_models_;
+        std::vector<std::string> ai_saved_scenes_;
+        std::string ai_active_scene_path_;
+        std::string ai_active_scene_json_;
+        std::string ai_status_;
+        char ai_export_path_[512] = "";
+
+        // Visual Drag-and-Drop Pipeline Graph Studio
+        int graph_preset_index_ = 1; // default: SplitNeonVsPbr
+        uint32_t graph_selected_node_ = 0;
+        float graph_pan_x_ = 26.0f;
+        float graph_pan_y_ = 34.0f;
+        bool graph_dragging_link_ = false;
+        uint32_t graph_drag_node_ = 0;
+        uint32_t graph_drag_pin_ = 0;
+        bool graph_drag_is_output_ = true;
+        bool graph_show_thumbnails_ = true;
+        bool graph_animate_scene_ = true;
+        char graph_io_path_[512] = "";
+        std::string graph_editor_status_;
+        ECS::Entity graph_hero_ = ECS::nullEntity();
+        ECS::Entity graph_ring_ = ECS::nullEntity();
     };
 
 } // namespace Demo

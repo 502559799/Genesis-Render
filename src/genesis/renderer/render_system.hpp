@@ -27,6 +27,7 @@
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
 #include "renderer/pipeline_cache.hpp"
+#include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
 #include "renderer/render_texture.hpp"
 #include "renderer/render_ubo.hpp"
@@ -95,6 +96,11 @@ namespace Genesis
             bool fg_ssao = true;
             bool fg_bloom = true;
             bool fg_show_graph_viz = false; // UI-only toggle
+
+            // ---- v8 Data-driven Visual Pipeline Graph -----------------
+            // When true, renderFrame compiles and executes `RenderSystem::pipelineGraph()`
+            // (editable node DAG with parallel branches, FX filters, blend/wipe & solo).
+            bool use_pipeline_graph = false;
 
             // Dynamic directional shadows (also usable on the legacy path via
             // the "shadows_enabled" master switch).
@@ -183,6 +189,12 @@ namespace Genesis
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
             // Compiled FrameGraph of the last FG-mode frame (may be null).
             FrameGraph::FrameGraph *frameGraph() const { return fg_.get(); }
+            // Editable Visual Pipeline Graph (node/pin/link DAG).
+            PipelineGraph &pipelineGraph() { return pipeline_graph_; }
+            const PipelineGraph &pipelineGraph() const { return pipeline_graph_; }
+            // Returns the GPU texture produced by `node_id` (slot 0) on the last
+            // visual-graph frame, or nullptr if not available (for node thumbnails).
+            RHI::RHITexture *pipelineNodeTexture(uint32_t node_id) const;
             // Dynamic shadow map colour-depth texture (null until enabled).
             RHI::RHITexture *shadowMapTexture() const;
             bool iblReady() const { return ibl_ready_; }
@@ -361,7 +373,11 @@ namespace Genesis
             };
             std::unordered_map<uint64_t, FgSetEntry> fg_sets_;
             std::unique_ptr<FrameGraph::FrameGraph> fg_;
+            PipelineGraph pipeline_graph_;
+            std::vector<RenderTexturePtr> graph_rt_pool_;
+            std::unordered_map<uint32_t, RHI::RHITexture *> graph_node_textures_;
 
+            RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h);
             void ensureShadowMap();
             void ensureEffectChain(uint32_t full_w, uint32_t full_h);
             void destroyEffectChain();

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sys/stat.h>
 
 namespace Genesis
 {
@@ -57,6 +58,31 @@ namespace Genesis
             }
 
             // Font atlas -> RGBA8 texture.
+            // Keep ImGui's built-in 13px ProggyClean as primary font so all existing
+            // ASCII layout metrics remain pixel-identical, and merge CJK glyphs when
+            // a system Chinese font is available so Chinese chat prompts render cleanly.
+            io.Fonts->AddFontDefault();
+            {
+                const char *cjk_candidates[] = {
+                    "/System/Library/Fonts/STHeiti Medium.ttc",
+                    "/System/Library/Fonts/STHeiti Light.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                };
+                for (const char *fp : cjk_candidates)
+                {
+                    struct stat st {};
+                    if (::stat(fp, &st) == 0 && st.st_size > 0)
+                    {
+                        ImFontConfig fcfg;
+                        fcfg.MergeMode = true;
+                        fcfg.OversampleH = 1;
+                        fcfg.OversampleV = 1;
+                        fcfg.PixelSnapH = true;
+                        io.Fonts->AddFontFromFileTTF(fp, 14.0f, &fcfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                        break;
+                    }
+                }
+            }
             unsigned char *pixels = nullptr;
             int w = 0, h = 0;
             io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);

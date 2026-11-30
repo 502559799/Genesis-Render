@@ -1,6 +1,6 @@
 # Genesis Render
 
-> 最新 v2（v7 融合版）交付快速入口见 [`DELIVERY.md`](DELIVERY.md)，macOS Apple M4 Max 四后端实机验证报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
+> 最新 v8（架构性能优化 + AI Native 场景工作台 + 可视化 Graph 流水线编辑器）完整方案见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)，实机验收报告见 [`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)；v2（v7 融合版）交付入口见 [`DELIVERY.md`](DELIVERY.md)，基础四后端报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
 
 跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal / WebGPU（wgpu-native & Dawn/Emscripten）四大后端**严格对齐（全套 268 项单测与跨后端两两逐像素比对 `mean diff 0.000/255 -> MATCH`）；
 ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、动态阴影 / SSAO / Bloom、FrameGraph 动态管线、
@@ -81,6 +81,12 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     - **Vulkan 窗口 Resize 与同步修复**：支持动态缩放、最小化（`0x0`）安全挂起与恢复、按 Swapchain Image 索引分配 `render_finished` 信号量、`D32S8` 纯深度采样视图、Shadow Pass 仅位置顶点布局（0 条 `VK_LAYER_KHRONOS_validation` 警告/错误）以及帧外 `currentCommandBuffer()` 保护；
     - **FrameGraph / RenderTexture / WebGPU 缩放与呈现修复**：缩放销毁旧纹理时同步清理描述符集与 Framebuffer 缓存防止悬空指针，支持 macOS 原生 `CAMetalLayer` WebGPU 窗口呈现与缩放重配，消除 WGSL 双重 Y 翻转。
   - 详见 [`docs/ANIMATION.md`](docs/ANIMATION.md)、[`docs/PARTICLES.md`](docs/PARTICLES.md)、[`docs/METAL_VALIDATION.md`](docs/METAL_VALIDATION.md)。
+
+- **v8 新增能力（核心架构提速 / AI Native 场景工作台 / 可视化 Graph 流水线编辑器）**
+  - **全链路热路径性能优化（P1–P8）**：`ModelData::flattenedNodes()` 惰性缓存、带内容指纹的线程安全模型缓存、骨骼拓扑预计算与静止脏跳过、`ECS::TransformSystem` 层级版本号缓存、`PhysicsSystem` $O(1)$ 刚体索引与保守扫掠 AABB 粗筛、`PipelineKey` 着色器内容哈希、`FrameGraph` 节点对象池与 `FrameExecutor` 跨帧草稿缓冲及管线/VB/IB 绑定去重；优化前后 4 后端黄金图逐像素 `0.00000 / 255` 零误差。
+  - **AI Native 对话式场景生成工作台（`--scene ai_studio`）**：自动对接本机 TTADK `llmbox/gpt-6.1-sol`（支持 Codex `/responses` SSE 流式与 `/v1/chat/completions` 双协议），在内置中英双语 Chat UI 中输入场景描述即可异步生成完整 **Schema v2 `.scene.json` 场景资产**并立即加载渲染；支持多轮增量微调与 ECS 世界反向导出。
+  - **可视化拖拽式 Graph 流水线编辑器（`--scene graph_studio`）**：12 类渲染/后处理节点与 6 类类型化端口，支持从组件库 **Drag & Drop 拖入画布**、贝塞尔端口连线、自动防环与死节点裁剪、节点内实时 GPU 渲染缩略图、`[S]` 单节点 Solo 全屏调试、4 套管线预设与 `.graph.json` 持久化，四大后端严格对齐。
+  - 详见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)、[`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)。
 
 ## 效果展示
 

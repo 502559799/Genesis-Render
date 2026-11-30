@@ -73,6 +73,10 @@ namespace Genesis
         struct MeshAsset
         {
             std::string name;
+            std::string source_kind;
+            std::string source_path;
+            float procedural_size = 1.0f;
+            int procedural_detail = 32;
             std::shared_ptr<ModelData> model;
             std::vector<uint32_t> gpu_meshes;
         };

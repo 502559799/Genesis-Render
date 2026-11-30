@@ -1,0 +1,751 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 150.0,
+          "fov": 48.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 15.2,
+          "mode": "orbit",
+          "pitch": 17.0,
+          "target": [
+            0.0,
+            1.7,
+            0.0
+          ],
+          "yaw": 31.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          7.5,
+          6.0,
+          12.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.48,
+            0.72,
+            0.78,
+            1.0
+          ],
+          "intensity": 1.7,
+          "type": "directional"
+        }
+      },
+      "name": "MoonKey",
+      "transform": {
+        "euler": [
+          -48.0,
+          -25.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.48,
+            0.12,
+            1.0
+          ],
+          "intensity": 32.0,
+          "type": "point"
+        }
+      },
+      "name": "BonfireLight",
+      "transform": {
+        "position": [
+          0.0,
+          1.4,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.08,
+            1.0,
+            0.48,
+            1.0
+          ],
+          "intensity": 24.0,
+          "type": "point"
+        }
+      },
+      "name": "EmeraldRim",
+      "transform": {
+        "position": [
+          0.0,
+          4.0,
+          -3.8
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "DarkStone",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 24.0
+      },
+      "name": "TempleFloor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "CharredWood",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CharredLogA",
+      "transform": {
+        "euler": [
+          0.0,
+          25.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.19,
+          0.0
+        ],
+        "scale": [
+          1.8,
+          0.28,
+          0.3
+        ]
+      }
+    },
+    {
+      "material": "CharredWood",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CharredLogB",
+      "transform": {
+        "euler": [
+          0.0,
+          -45.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.36,
+          0.0
+        ],
+        "scale": [
+          1.7,
+          0.28,
+          0.3
+        ]
+      }
+    },
+    {
+      "material": "CharredWood",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CharredLogC",
+      "transform": {
+        "euler": [
+          0.0,
+          95.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.52,
+          0.0
+        ],
+        "scale": [
+          1.55,
+          0.25,
+          0.28
+        ]
+      }
+    },
+    {
+      "material": "SacredFlame",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "SacredFireCore",
+      "transform": {
+        "position": [
+          0.0,
+          0.78,
+          0.0
+        ],
+        "scale": [
+          0.5,
+          0.95,
+          0.5
+        ]
+      }
+    },
+    {
+      "material": "KnightSteel",
+      "mesh": {
+        "auto_normalize_size": 3.0,
+        "ground_align": true,
+        "model": "models/genesis_humanoid.glb"
+      },
+      "name": "GuardianKnight",
+      "transform": {
+        "euler": [
+          0.0,
+          -28.0,
+          0.0
+        ],
+        "position": [
+          2.05,
+          0.0,
+          0.65
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 1.6,
+        "ground_align": true,
+        "model": "models/DamagedHelmet.glb"
+      },
+      "name": "GuardianHelmet",
+      "transform": {
+        "euler": [
+          0.0,
+          -28.0,
+          0.0
+        ],
+        "position": [
+          2.05,
+          2.48,
+          0.65
+        ],
+        "scale": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      }
+    },
+    {
+      "material": "KnightSteel",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "GuardianSword",
+      "transform": {
+        "euler": [
+          0.0,
+          0.0,
+          -8.0
+        ],
+        "position": [
+          2.75,
+          0.93,
+          0.85
+        ],
+        "scale": [
+          0.13,
+          1.8,
+          0.065
+        ]
+      }
+    },
+    {
+      "material": "Emerald",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "EmeraldStoneNorth",
+      "transform": {
+        "position": [
+          0.0,
+          0.85,
+          -3.15
+        ],
+        "scale": [
+          1.7,
+          1.7,
+          1.7
+        ]
+      }
+    },
+    {
+      "material": "Emerald",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "EmeraldStoneWest",
+      "transform": {
+        "position": [
+          -3.2,
+          0.75,
+          0.0
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ]
+      }
+    },
+    {
+      "material": "Emerald",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "EmeraldStoneEast",
+      "transform": {
+        "position": [
+          3.3,
+          0.65,
+          -1.65
+        ],
+        "scale": [
+          1.3,
+          1.3,
+          1.3
+        ]
+      }
+    },
+    {
+      "material": "Emerald",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "EmeraldStoneSouth",
+      "transform": {
+        "position": [
+          -0.9,
+          0.55,
+          3.1
+        ],
+        "scale": [
+          1.1,
+          1.1,
+          1.1
+        ]
+      }
+    },
+    {
+      "material": "AncientStone",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PillarNorthWest",
+      "transform": {
+        "position": [
+          -4.3,
+          2.6,
+          -4.3
+        ],
+        "scale": [
+          0.85,
+          5.2,
+          0.85
+        ]
+      }
+    },
+    {
+      "material": "AncientStone",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PillarNorthEast",
+      "transform": {
+        "position": [
+          4.3,
+          2.6,
+          -4.3
+        ],
+        "scale": [
+          0.85,
+          5.2,
+          0.85
+        ]
+      }
+    },
+    {
+      "material": "AncientStone",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PillarWest",
+      "transform": {
+        "position": [
+          -4.8,
+          2.1,
+          2.5
+        ],
+        "scale": [
+          0.85,
+          4.2,
+          0.85
+        ]
+      }
+    },
+    {
+      "material": "AncientStone",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PillarEast",
+      "transform": {
+        "position": [
+          4.8,
+          2.1,
+          2.5
+        ],
+        "scale": [
+          0.85,
+          4.2,
+          0.85
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.045,
+          "capacity": 1200,
+          "emission_rate": 120.0,
+          "end_color": [
+            1.0,
+            0.38,
+            0.04,
+            0.0
+          ],
+          "preset": "Sparks",
+          "start_color": [
+            1.0,
+            0.78,
+            0.22,
+            1.0
+          ]
+        }
+      },
+      "name": "GoldenFireSparks",
+      "transform": {
+        "position": [
+          0.0,
+          0.7,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.08,
+          "capacity": 600,
+          "emission_rate": 35.0,
+          "end_color": [
+            0.02,
+            0.5,
+            0.3,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.05,
+            0.85,
+            0.4,
+            0.55
+          ]
+        }
+      },
+      "name": "EmeraldSpiritMist",
+      "transform": {
+        "position": [
+          0.0,
+          0.25,
+          -2.6
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "color": [
+            1.0,
+            0.72,
+            0.3,
+            1.0
+          ],
+          "size": 0.3,
+          "text": "EMERALD SANCTUARY // ETERNAL VIGIL"
+        }
+      },
+      "material": "RuneGold",
+      "name": "TempleInscription",
+      "transform": {
+        "position": [
+          -2.2,
+          3.8,
+          -4.2
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.22,
+          "capacity": 1000,
+          "emission_rate": 150.0,
+          "end_color": [
+            1.0,
+            0.12,
+            0.015,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.68,
+            0.15,
+            0.95
+          ]
+        }
+      },
+      "name": "BonfireFlames",
+      "transform": {
+        "position": [
+          0.0,
+          0.5,
+          0.0
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.65,
+    "rotation": 35.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.045,
+        0.055,
+        0.055,
+        1.0
+      ],
+      "metallic": 0.1,
+      "name": "DarkStone",
+      "roughness": 0.86,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.12,
+        0.17,
+        0.15,
+        1.0
+      ],
+      "metallic": 0.12,
+      "name": "AncientStone",
+      "roughness": 0.78,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.025,
+        0.65,
+        0.31,
+        0.48
+      ],
+      "emissive": [
+        0.015,
+        0.6,
+        0.23,
+        1.0
+      ],
+      "emissive_strength": 0.8,
+      "metallic": 0.12,
+      "name": "Emerald",
+      "roughness": 0.12,
+      "shading": "subsurface",
+      "subsurface": 0.65
+    },
+    {
+      "base_color": [
+        0.055,
+        0.025,
+        0.012,
+        1.0
+      ],
+      "emissive": [
+        0.7,
+        0.08,
+        0.005,
+        1.0
+      ],
+      "emissive_strength": 0.35,
+      "metallic": 0.0,
+      "name": "CharredWood",
+      "roughness": 0.95,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.55,
+        0.065,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.36,
+        0.025,
+        1.0
+      ],
+      "emissive_strength": 4.0,
+      "name": "SacredFlame",
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.18,
+        0.23,
+        0.24,
+        1.0
+      ],
+      "metallic": 0.88,
+      "name": "KnightSteel",
+      "roughness": 0.3,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.62,
+        0.38,
+        0.09,
+        1.0
+      ],
+      "metallic": 0.85,
+      "name": "OldGold",
+      "roughness": 0.32,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.9,
+        0.65,
+        0.22,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.5,
+        0.08,
+        1.0
+      ],
+      "emissive_strength": 1.2,
+      "name": "RuneGold",
+      "shading": "unlit"
+    }
+  ],
+  "name": "翡翠圣焰古神殿",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.015,
+      0.045,
+      0.035,
+      1.0
+    ],
+    "ambient_intensity": 0.6,
+    "bloom": true,
+    "bloom_intensity": 0.65,
+    "env_intensity": 0.65,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.025,
+      0.03,
+      0.035,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.08,
+    "shadows": true,
+    "sky_tint": [
+      0.025,
+      0.075,
+      0.065,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.22
+  },
+  "summary": "守护骑士矗立于篝火圣坛之侧，四周环绕次表面散射翡翠神石、古老石柱与金色火焰火星。"
+}

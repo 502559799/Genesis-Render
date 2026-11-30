@@ -170,6 +170,7 @@ namespace Genesis
             MaterialPtr createMaterial(const std::string &name);
             MaterialPtr cloneMaterial(const Material &source, const std::string &new_name);
             Material *material(int32_t index) { return (index >= 0 && (size_t)index < materials_.size()) ? materials_[index].get() : nullptr; }
+            const Material *material(int32_t index) const { return (index >= 0 && (size_t)index < materials_.size()) ? materials_[index].get() : nullptr; }
             MaterialPtr materialPtr(int32_t index) { return (index >= 0 && (size_t)index < materials_.size()) ? materials_[index] : nullptr; }
             MaterialPtr findMaterial(const std::string &name) const;
             size_t materialCount() const { return materials_.size(); }

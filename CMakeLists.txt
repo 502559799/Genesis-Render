@@ -148,6 +148,7 @@ else()
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(CURL QUIET)
 
 # SDL2: try the CMake package first, then pkg-config, then a manual search.
 find_package(SDL2 QUIET)
@@ -506,6 +507,20 @@ target_link_libraries(GenesisEngine PUBLIC
 )
 if(NOT EMSCRIPTEN)
     target_link_libraries(GenesisEngine PUBLIC Threads::Threads ZLIB::ZLIB)
+    if(CURL_FOUND)
+        if(TARGET CURL::libcurl)
+            target_link_libraries(GenesisEngine PUBLIC CURL::libcurl)
+        else()
+            target_include_directories(GenesisEngine PUBLIC ${CURL_INCLUDE_DIRS})
+            target_link_libraries(GenesisEngine PUBLIC ${CURL_LIBRARIES})
+        endif()
+        target_compile_definitions(GenesisEngine PUBLIC GENESIS_ENABLE_CURL=1)
+        message(STATUS "libcurl found: AI LLMBox HTTP client enabled")
+    else()
+        target_compile_definitions(GenesisEngine PUBLIC GENESIS_ENABLE_CURL=0)
+    endif()
+else()
+    target_compile_definitions(GenesisEngine PUBLIC GENESIS_ENABLE_CURL=0)
 endif()
 
 if(GENESIS_BACKEND_VULKAN)

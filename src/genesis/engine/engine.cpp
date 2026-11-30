@@ -457,6 +457,8 @@ namespace Genesis
 
         ECS::MeshComponent mesh;
         mesh.model = model;
+        mesh.source_kind = model->source_path.empty() ? "" : "model";
+        mesh.source_path = model->source_path;
         mesh.visible = true;
         mesh.pick_id = entity.id + 1;
         world_->addComponent<ECS::MeshComponent>(entity, mesh);

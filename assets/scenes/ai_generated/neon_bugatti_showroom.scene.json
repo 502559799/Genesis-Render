@@ -1,0 +1,623 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 100.0,
+          "fov": 46.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 10.22,
+          "mode": "orbit",
+          "pitch": 11.86,
+          "target": [
+            0.0,
+            1.1,
+            0.0
+          ],
+          "yaw": 36.87
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          6.0,
+          3.2,
+          8.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "ObsidianMirror",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 24.0
+      },
+      "name": "MirrorFloor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 3.0,
+        "ground_align": true,
+        "model": "models/bugadi.glb"
+      },
+      "name": "CentralBugatti",
+      "transform": {
+        "euler": [
+          0.0,
+          -15.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "DarkArchitecture",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RearWall",
+      "transform": {
+        "position": [
+          0.0,
+          2.8,
+          -5.0
+        ],
+        "scale": [
+          12.0,
+          5.6,
+          0.25
+        ]
+      }
+    },
+    {
+      "material": "DarkArchitecture",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LeftWall",
+      "transform": {
+        "position": [
+          -6.0,
+          2.8,
+          -0.5
+        ],
+        "scale": [
+          0.25,
+          5.6,
+          9.0
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CyanPillarFrontLeft",
+      "transform": {
+        "position": [
+          -3.2,
+          1.8,
+          2.4
+        ],
+        "scale": [
+          0.12,
+          3.6,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CyanPillarMiddleLeft",
+      "transform": {
+        "position": [
+          -3.2,
+          2.1,
+          -0.4
+        ],
+        "scale": [
+          0.12,
+          4.2,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "MagentaPillarRearLeft",
+      "transform": {
+        "position": [
+          -3.2,
+          1.8,
+          -3.2
+        ],
+        "scale": [
+          0.12,
+          3.6,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "MagentaPillarFrontRight",
+      "transform": {
+        "position": [
+          3.2,
+          1.8,
+          2.4
+        ],
+        "scale": [
+          0.12,
+          3.6,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "MagentaPillarMiddleRight",
+      "transform": {
+        "position": [
+          3.2,
+          2.1,
+          -0.4
+        ],
+        "scale": [
+          0.12,
+          4.2,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CyanPillarRearRight",
+      "transform": {
+        "position": [
+          3.2,
+          1.8,
+          -3.2
+        ],
+        "scale": [
+          0.12,
+          3.6,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LeftFloorLightRail",
+      "transform": {
+        "position": [
+          -2.5,
+          0.015,
+          -0.2
+        ],
+        "scale": [
+          0.035,
+          0.025,
+          7.0
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RightFloorLightRail",
+      "transform": {
+        "position": [
+          2.5,
+          0.015,
+          -0.2
+        ],
+        "scale": [
+          0.035,
+          0.025,
+          7.0
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RearNeonHeader",
+      "transform": {
+        "position": [
+          0.0,
+          4.4,
+          -4.82
+        ],
+        "scale": [
+          8.0,
+          0.045,
+          0.045
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.8,
+            0.9,
+            1.0,
+            1.0
+          ],
+          "intensity": 2.0,
+          "type": "directional"
+        }
+      },
+      "name": "SoftKey",
+      "transform": {
+        "euler": [
+          -65.0,
+          -25.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.0,
+            0.75,
+            1.0,
+            1.0
+          ],
+          "intensity": 65.0,
+          "type": "point"
+        }
+      },
+      "name": "CyanFill",
+      "transform": {
+        "position": [
+          -3.0,
+          2.4,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.02,
+            0.48,
+            1.0
+          ],
+          "intensity": 85.0,
+          "type": "point"
+        }
+      },
+      "name": "MagentaRim",
+      "transform": {
+        "position": [
+          2.7,
+          2.8,
+          -2.4
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.75,
+            0.85,
+            1.0,
+            1.0
+          ],
+          "intensity": 40.0,
+          "type": "point"
+        }
+      },
+      "name": "FrontSoftFill",
+      "transform": {
+        "position": [
+          0.5,
+          4.0,
+          3.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 400,
+          "emission_rate": 28.0,
+          "end_color": [
+            0.05,
+            0.4,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.0,
+            0.85,
+            1.0,
+            0.8
+          ]
+        }
+      },
+      "name": "FloatingCyanParticles",
+      "transform": {
+        "position": [
+          -2.4,
+          0.35,
+          -1.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 400,
+          "emission_rate": 28.0,
+          "end_color": [
+            0.6,
+            0.03,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            1.0,
+            0.03,
+            0.6,
+            0.8
+          ]
+        }
+      },
+      "name": "FloatingMagentaParticles",
+      "transform": {
+        "position": [
+          2.4,
+          0.35,
+          -1.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "size": 0.42,
+          "text": "BUGATTI / NEON DRIVE"
+        }
+      },
+      "material": "LabelGlow",
+      "name": "BugattiShowroomLabel",
+      "transform": {
+        "position": [
+          0.0,
+          3.5,
+          -4.75
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "size": 0.18,
+          "text": "HYPERCAR COLLECTION  //  2077"
+        }
+      },
+      "material": "LabelGlow",
+      "name": "ShowroomSubtitle",
+      "transform": {
+        "position": [
+          0.0,
+          2.9,
+          -4.74
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.8,
+    "rotation": 30.0,
+    "skybox": false
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.012,
+        0.016,
+        0.026,
+        1.0
+      ],
+      "metallic": 0.95,
+      "name": "ObsidianMirror",
+      "roughness": 0.045,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.025,
+        0.03,
+        0.05,
+        1.0
+      ],
+      "metallic": 0.65,
+      "name": "DarkArchitecture",
+      "roughness": 0.28,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.015,
+        0.75,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.8,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.25,
+      "name": "CyanNeon",
+      "roughness": 0.15,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.9,
+        0.015,
+        0.5,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.01,
+        0.5,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.25,
+      "name": "MagentaNeon",
+      "roughness": 0.15,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.65,
+        0.95,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.15,
+        0.7,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 2.0,
+      "name": "LabelGlow",
+      "shading": "unlit"
+    }
+  ],
+  "name": "霓虹脉冲 · 布加迪展厅",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.015,
+      0.02,
+      0.04,
+      1.0
+    ],
+    "ambient_intensity": 0.55,
+    "bloom": true,
+    "bloom_intensity": 0.65,
+    "env_intensity": 0.8,
+    "exposure": 1.05,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.008,
+      0.01,
+      0.02,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.12,
+    "shadows": true,
+    "sky_tint": [
+      0.025,
+      0.04,
+      0.09,
+      1.0
+    ],
+    "skybox": false,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.2
+  },
+  "summary": "深色镜面展厅中央停放布加迪超跑，青色与洋红色霓虹灯柱环绕，漂浮光粒营造赛博朋克氛围。"
+}

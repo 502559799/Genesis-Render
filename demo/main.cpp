@@ -74,7 +74,11 @@ namespace
             "           result         GLB PBR viewer + four reference spheres (default)\n"
             "           framegraph     dynamic FrameGraph pipeline: shadows/SSAO/Bloom + Lit/SSS/Cloth/Unlit\n"
             "           webgpu         backend-parity validation scene (GLB + all material models)\n"
+            "           ai_studio      AI Native chat-to-scene studio (TTADK LLMBox 6.1 sol + .scene.json)\n"
+            "           graph_studio   Visual drag-and-drop node graph pipeline editor\n"
             "           empty          camera, sun and sky only\n"
+            "  --ai-prompt TEXT        generate & load a scene from TEXT when starting ai_studio\n"
+            "  --graph-preset NAME     pbr | split | dreamy | cyber | path/to/file.graph.json\n"
             "  --showcase DIR  headless: render labelled PNGs that each isolate one capability\n");
     }
 
@@ -114,6 +118,8 @@ namespace
             else if (a == "--package") o.package = next("");
             else if (a == "--model") o.model = next("");
             else if (a == "--lab") o.lab = next("");
+            else if (a == "--ai-prompt") o.ai_prompt = next("");
+            else if (a == "--graph-preset") o.graph_preset = next("");
             else if (a == "--selftest") o.selftest = true;
             else if (a == "--tour") o.tour = true;
             else if (a == "--record") o.record_dir = next("");
