@@ -1,0 +1,8 @@
+{
+  "format": "genesis.builtin_game",
+  "version": 1,
+  "game": "gomoku",
+  "config": {
+    "ai_delay_seconds": 0.05
+  }
+}

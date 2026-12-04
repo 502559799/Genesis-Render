@@ -388,7 +388,7 @@ namespace Genesis
             glDispatchCompute(group_x, group_y, group_z);
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
                             GL_BUFFER_UPDATE_BARRIER_BIT | GL_TRANSFER_SRC_BARRIER_BIT |
-                            GL_TRANSFER_DST_BARRIER_BIT);
+                            GL_TRANSFER_DST_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
             if (validating()) checkError("dispatch");
 #endif
         }
@@ -401,7 +401,7 @@ namespace Genesis
 #if !defined(__APPLE__)
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
                             GL_BUFFER_UPDATE_BARRIER_BIT | GL_TRANSFER_SRC_BARRIER_BIT |
-                            GL_TRANSFER_DST_BARRIER_BIT);
+                            GL_TRANSFER_DST_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
 #endif
             if (validating()) checkError("bufferBarrier");
         }
@@ -422,19 +422,11 @@ namespace Genesis
             GLTexture *d = static_cast<GLTexture *>(dst);
             if (!s || !d) return;
 
-            void *mapped = s->map(s->size() > 0 ? 0 : 0, s->size());
-            if (!mapped)
-            {
-                glBindBuffer(s->target(), s->id());
-                mapped = glMapBufferRange(s->target(), 0, (GLsizeiptr)s->size(), GL_MAP_READ_BIT);
-            }
-            if (!mapped)
-            {
-                GEN_LOG_ERROR("[GL] copyBufferToImage: cannot map source buffer");
-                return;
-            }
-            const uint8_t *base = reinterpret_cast<const uint8_t *>(mapped) + region.buffer_offset;
+            // A pixel unpack buffer keeps the copy entirely on the GPU.  The
+            // previous implementation mapped the storage buffer and passed its
+            // CPU address to glTexSubImage2D, forcing a synchronous readback.
             GLFormatMapping fmt = glPixelFormatMapping(d->format());
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, s->id());
             glBindTexture(d->target(), d->id());
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
             uint32_t row_bytes = region.width * pixelFormatBytesPerPixel(d->format());
@@ -443,7 +435,9 @@ namespace Genesis
 
             for (uint32_t layer = 0; layer < region.layer_count; ++layer)
             {
-                const uint8_t *src_pixels = base + (size_t)layer * row_bytes * region.height;
+                const uintptr_t offset = (uintptr_t)region.buffer_offset +
+                                         (uintptr_t)layer * row_bytes * region.height;
+                const void *src_pixels = reinterpret_cast<const void *>(offset);
                 if (d->target() == GL_TEXTURE_CUBE_MAP)
                 {
                     GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X + ((region.base_layer + layer) % 6);
@@ -458,7 +452,8 @@ namespace Genesis
             }
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             glBindTexture(d->target(), 0);
-            s->unmap();
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            if (validating()) checkError("copyBufferToImage");
         }
 
         void GLCommandBuffer::copyImageToBuffer(RHITexture *src, RHIBuffer *dst, const BufferImageCopy &region)

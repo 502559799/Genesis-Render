@@ -361,3 +361,7 @@ docs/images/                        showcase 图、features/ 与 v4/ 功能截�
 ## 许可证
 
 第三方依赖遵循各自许可证（imgui、Lua 5.4、cgltf、stb、VMA：MIT；SDL2、zlib：zlib）。引擎代码沿用仓库原有许可。
+
+## 混合渲染与游戏资产
+
+`hybrid_rt` 展示共享网格和 GBuffer 的阴影、GI、RTAO 与反射。Flappy Bird 和人机五子棋可从 `assets/packages` 中的游戏包动态启动。[架构](docs/HYBRID_RHI_ARCHITECTURE.md) · [macOS 五路径验收](docs/HYBRID_ACCEPTANCE.md) · [游戏包格式](docs/GAME_PACKAGES.md)

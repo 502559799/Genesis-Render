@@ -1,0 +1,19 @@
+/* Genesis Render - edge-aware hybrid RT denoise and final packing */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+GS_UBO(0, 0, HybridDenoiseParams)
+{
+    uvec4 sizes;
+    vec4 settings; // radius, position weight, normal power, unused
+} params;
+GS_SSBO_RO(0, 1, HybridDenoiseInput) { vec4 data[]; } input_image;
+GS_SSBO_WO(0, 2, HybridDenoiseOutput) { uint data[]; } output_image;
+GS_TEX2D(0, 11, u_denoise_position);
+GS_TEX2D(0, 12, u_denoise_normal);
+
+#define INPUT(uv, i) input_image.data[i]
+#define WRITE_PACKED(i,c) output_image.data[i] = (c)
+#define PIXEL_X gl_GlobalInvocationID.x
+#define PIXEL_Y gl_GlobalInvocationID.y
+#include "denoise_body.glsl"

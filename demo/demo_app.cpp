@@ -2,6 +2,7 @@
  * Genesis Render - demo application: scenes and per-frame logic.
  */
 #include "demo_app.hpp"
+#include "builtin_game_runtime.hpp"
 
 #include "foundation_layer/genesis_log.hpp"
 #include "renderer/render_system.hpp"
@@ -40,6 +41,7 @@ namespace Demo
         case SceneKind::Package: return "package";
         case SceneKind::Animation: return "animation";
         case SceneKind::RayTracing: return "raytracing";
+        case SceneKind::HybridRT: return "hybrid_rt";
         case SceneKind::Media: return "media";
         case SceneKind::ResultGlb: return "result";
         case SceneKind::FrameGraph: return "framegraph";
@@ -47,6 +49,8 @@ namespace Demo
         case SceneKind::Empty: return "empty";
         case SceneKind::Animation3D: return "animation3d";
         case SceneKind::Particles: return "particles";
+        case SceneKind::FlappyBird: return "flappy_bird";
+        case SceneKind::Gomoku: return "gomoku";
         default: return "?";
         }
     }
@@ -68,7 +72,10 @@ namespace Demo
         if (name == "anim" || name == "sprite") { out = SceneKind::Animation; return true; }
         if (name == "anim3d" || name == "anim_showcase" || name == "skeletal" || name == "skeleton" || name == "ragdoll") { out = SceneKind::Animation3D; return true; }
         if (name == "particle" || name == "particle_showcase" || name == "fx" || name == "vfx") { out = SceneKind::Particles; return true; }
+        if (name == "flappy" || name == "flappybird" || name == "flappy-bird") { out = SceneKind::FlappyBird; return true; }
+        if (name == "five" || name == "five_in_a_row" || name == "gomoku_ai") { out = SceneKind::Gomoku; return true; }
         if (name == "rt" || name == "raytrace") { out = SceneKind::RayTracing; return true; }
+        if (name == "hybrid" || name == "hybrid-rt" || name == "gbuffer_rt") { out = SceneKind::HybridRT; return true; }
         if (name == "video" || name == "player") { out = SceneKind::Media; return true; }
         if (name == "glb" || name == "pbr" || name == "result_glb" || name == "result.glb" || name == "car")
         {
@@ -158,11 +165,11 @@ namespace Demo
         else if (options.lab == "physics") show_physics_ = true;
         else if (options.lab == "gaussian" || options.lab == "splat") show_gaussian_ = true;
         else if (options.lab == "package") show_package_ = true;
-        else if (options.lab == "game") show_game_ = true;
+        else if (options.lab == "game" || options.lab == "flappy") show_game_ = true;
         else if (options.lab == "animation" || options.lab == "anim") show_animation_ = true;
         else if (options.lab == "animation3d" || options.lab == "skeleton" || options.lab == "ragdoll") show_animation3d_ = true;
         else if (options.lab == "particles" || options.lab == "particle" || options.lab == "fx") show_particles_ = true;
-        else if (options.lab == "raytracing" || options.lab == "rt") show_raytracing_ = true;
+        else if (options.lab == "raytracing" || options.lab == "rt" || options.lab == "hybrid") show_raytracing_ = true;
         else if (options.lab == "codec") show_codec_ = true;
         else if (options.lab == "apis") show_apis_ = true;
         else if (options.lab == "framegraph" || options.lab == "fg") show_framegraph_ = true;
@@ -176,13 +183,32 @@ namespace Demo
         if (options.scene == SceneKind::Animation) { show_animation_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Animation3D) { show_animation3d_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Particles) { show_particles_ = true; show_material_ = false; }
-        if (options.scene == SceneKind::RayTracing) { show_raytracing_ = true; show_material_ = false; }
+        if (options.scene == SceneKind::FlappyBird || options.scene == SceneKind::Gomoku)
+        {
+            show_game_ = true;
+            show_material_ = false;
+        }
+        if (options.scene == SceneKind::RayTracing || options.scene == SceneKind::HybridRT)
+        {
+            show_raytracing_ = true;
+            show_material_ = false;
+        }
         if (options.scene == SceneKind::Media) { show_media_ = true; show_material_ = false; }
 
         loadScene(options.scene);
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
         engine.setUiDrawCallback([this](Engine &e) { drawUI(e); });
         return true;
+    }
+
+    void DemoApp::shutdown()
+    {
+        // External RHI resources must be released before Engine destroys the
+        // device. This ordering is also required by the explicit selftest path.
+        if (engine.device()) engine.device()->waitIdle();
+        hybrid_pipeline_.reset();
+        hybrid_showcase_ = {};
+        engine.shutdown();
     }
 
     //======================================================================
@@ -220,6 +246,7 @@ namespace Demo
 
         Render::RenderSystem &rs = engine.render();
         rs.clearCommandBuffers();
+        hybrid_pipeline_.reset();
         rs.clearDebugLines();
         Render::RenderSettings &s = rs.settings();
         s.pipeline_mode = Render::PipelineMode::Forward;
@@ -237,6 +264,8 @@ namespace Demo
         engine.physics().resetAccumulator();
         if (gaussian_cb_) gaussian_cb_->clear();
         if (rt_cb_) rt_cb_->clear();
+        if (flappy_cb_) flappy_cb_->clear();
+        if (gomoku_cb_) gomoku_cb_->clear();
         if (media_cb_) media_cb_->clear();
         if (media_player_) media_player_->close();
         if (engine.device() && media_texture_) engine.device()->destroyTexture(media_texture_);
@@ -272,10 +301,13 @@ namespace Demo
         case SceneKind::Physics: buildPhysicsScene(); break;
         case SceneKind::Gaussian: buildGaussianScene(); break;
         case SceneKind::Game: buildGameScene(); break;
+        case SceneKind::FlappyBird: buildFlappyBirdScene(); break;
+        case SceneKind::Gomoku: buildGomokuScene(); break;
         case SceneKind::Animation: buildAnimationScene(); break;
         case SceneKind::Animation3D: buildAnimation3DScene(); break;
         case SceneKind::Particles: buildParticleScene(); break;
         case SceneKind::RayTracing: buildRayTracingScene(); break;
+        case SceneKind::HybridRT: buildHybridRTScene(); break;
         case SceneKind::Media: buildMediaScene(); break;
         case SceneKind::ResultGlb: buildResultGlbScene(); break;
         case SceneKind::FrameGraph: buildFrameGraphScene(); break;
@@ -307,6 +339,8 @@ namespace Demo
         if (gaussian_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, gaussian_cb_);
         if (rt_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, rt_cb_);
         if (media_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, media_cb_);
+        if (flappy_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, flappy_cb_);
+        if (gomoku_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, gomoku_cb_);
         rs.addCustomCommandBuffer(custom_cb_);
     }
 
@@ -812,6 +846,47 @@ namespace Demo
             buildMinimalRig();
             return;
         }
+        GamePackage::Descriptor game_descriptor;
+        std::string game_error;
+        GamePackage::loadDescriptor(*package, game_descriptor, game_error);
+        if (!game_error.empty())
+        {
+            package_status_ = "built-in game package invalid: " + game_error;
+            GEN_LOG_ERROR("[Demo] %s", package_status_.c_str());
+            buildMinimalRig();
+            return;
+        }
+        if (game_descriptor.type != GamePackage::Type::Unknown)
+        {
+            bool configured = false;
+            if (game_descriptor.type == GamePackage::Type::FlappyBird)
+            {
+                buildFlappyBirdScene();
+                configured = configureFlappyFromPackage(flappy_, game_descriptor, game_error);
+                scene_ = SceneKind::FlappyBird;
+            }
+            else if (game_descriptor.type == GamePackage::Type::Gomoku)
+            {
+                buildGomokuScene();
+                configured = configureGomokuFromPackage(gomoku_, game_descriptor, game_error);
+                scene_ = SceneKind::Gomoku;
+            }
+            if (!configured)
+            {
+                package_status_ = "cannot configure built-in game: " + game_error;
+                GEN_LOG_ERROR("[Demo] %s", package_status_.c_str());
+                return;
+            }
+            package_scene_loaded_ = true;
+            show_game_ = true;
+            show_package_ = false;
+            package_status_ = "builtin game '" + game_descriptor.name + "' loaded from " +
+                              game_descriptor.entry + " (" + GamePackage::typeName(game_descriptor.type) + ")";
+            game_status_ = package_status_;
+            GEN_LOG_INFO("[Demo] dynamic game package loaded: game=%s entry=%s",
+                         GamePackage::typeName(game_descriptor.type), game_descriptor.entry.c_str());
+            return;
+        }
         std::string scene_rel;
         try
         {
@@ -877,6 +952,94 @@ namespace Demo
             if (engine.world().isAlive(e)) engine.world().destroyEntity(e);
         buildFromActivePackage();
         game_status_ = "cascade mini-game loaded from " + ResourceIO::pathFilename(path);
+    }
+
+    //======================================================================
+    // Flappy Bird: deterministic gameplay rendered by shared RHI commands
+    //======================================================================
+    void DemoApp::buildFlappyBirdScene()
+    {
+        buildMinimalRig();
+        Render::RenderSettings &settings = engine.render().settings();
+        settings.show_skybox = false;
+        settings.use_ibl = false;
+        settings.ambient_intensity = 0.0f;
+        settings.ambient_color = Math::Color(0.0f, 0.0f, 0.0f, 0.0f);
+        flappy_.setConfig(FlappyBirdGame::Config{});
+        if (!flappy_cb_) flappy_cb_ = std::make_shared<Render::CommandBuffer>("flappy_bird_overlay");
+        flappy_cb_->clear();
+        game_status_ = "Flappy Bird: deterministic 120 Hz simulation, no external assets";
+        GEN_LOG_INFO("[Demo] flappy_bird: keyboard/mouse gameplay, %s backend",
+                     RHI::backendTypeName(engine.device()->backend()));
+    }
+
+    void DemoApp::updateFlappyBird(float dt)
+    {
+        if (scene_ != SceneKind::FlappyBird || !flappy_cb_) return;
+        Platform::InputSystem &input = engine.input();
+        const bool gameplay_keyboard = !input.ui_wants_keyboard;
+        if (gameplay_keyboard && input.keyPressed(SDL_SCANCODE_R)) flappy_.restart();
+        if (gameplay_keyboard && input.keyPressed(SDL_SCANCODE_P)) flappy_.togglePause();
+        bool flap = gameplay_keyboard && (input.keyPressed(SDL_SCANCODE_SPACE) ||
+                                          input.keyPressed(SDL_SCANCODE_W) ||
+                                          input.keyPressed(SDL_SCANCODE_UP));
+        if (!input.ui_captured_mouse_this_frame && !input.ui_wants_mouse) flap = flap || input.mousePressed(0);
+        if (flap) flappy_.flap();
+        flappy_.update(dt);
+
+        flappy_cb_->clear();
+        const auto &target = engine.render().hdrTarget();
+        const uint32_t width = target ? target->width() : options.width;
+        const uint32_t height = target ? target->height() : options.height;
+        flappy_.render(*flappy_cb_, width, height, RHI::backendTypeName(engine.device()->backend()));
+    }
+
+    //======================================================================
+    // Human-vs-AI Gomoku, rendered through the same overlay RHI on all backends
+    //======================================================================
+    void DemoApp::buildGomokuScene()
+    {
+        buildMinimalRig();
+        Render::RenderSettings &settings = engine.render().settings();
+        settings.show_skybox = false;
+        settings.use_ibl = false;
+        settings.ambient_intensity = 0.0f;
+        settings.ambient_color = Math::Color(0.0f, 0.0f, 0.0f, 0.0f);
+        gomoku_.setConfig(GomokuGame::Config{});
+        if (!gomoku_cb_) gomoku_cb_ = std::make_shared<Render::CommandBuffer>("gomoku_overlay");
+        gomoku_cb_->clear();
+        game_status_ = "Gomoku: human (black) vs deterministic tactical AI (white)";
+        GEN_LOG_INFO("[Demo] gomoku: 15x15 human-vs-AI board, %s backend",
+                     RHI::backendTypeName(engine.device()->backend()));
+    }
+
+    void DemoApp::updateGomoku(float dt)
+    {
+        if (scene_ != SceneKind::Gomoku || !gomoku_cb_) return;
+        Platform::InputSystem &input = engine.input();
+        if (!input.ui_wants_keyboard)
+        {
+            if (input.keyPressed(SDL_SCANCODE_R)) gomoku_.restart();
+            if (input.keyPressed(SDL_SCANCODE_U)) gomoku_.undo();
+        }
+        const auto &target = engine.render().hdrTarget();
+        const uint32_t width = target ? target->width() : options.width;
+        const uint32_t height = target ? target->height() : options.height;
+        const float input_scale_x = (float)width / std::max(1u, engine.window().width());
+        const float input_scale_y = (float)height / std::max(1u, engine.window().height());
+        const Math::Vec2 mouse = input.mousePosition();
+        const float mouse_x = mouse.x * input_scale_x;
+        const float mouse_y = mouse.y * input_scale_y;
+        uint32_t row = 0, column = 0;
+        const bool on_board = gomoku_.screenToBoard(mouse_x, mouse_y, width, height, row, column);
+        if (on_board && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse) gomoku_.setHover((int)row, (int)column);
+        else gomoku_.setHover(-1, -1);
+        if (on_board && input.mousePressed(0) && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse)
+            gomoku_.placeHuman(row, column);
+        gomoku_.update(dt);
+
+        gomoku_cb_->clear();
+        gomoku_.render(*gomoku_cb_, width, height, RHI::backendTypeName(engine.device()->backend()));
     }
 
     //======================================================================
@@ -999,8 +1162,51 @@ namespace Demo
     }
 
     //======================================================================
-    // Media playback scene (libavcodec + SDL audio, no subprocess)
+    // Unified hybrid raster + ray tracing scene
     //======================================================================
+    void DemoApp::buildHybridRTScene()
+    {
+        buildMinimalRig();
+        if (auto *ctrl = engine.world().getComponent<ECS::CameraControllerComponent>(camera_))
+        {
+            ctrl->orbit_target = Math::Vec3(0.0f, 0.65f, -0.2f);
+            ctrl->orbit_distance = 7.8f;
+            ctrl->orbit_yaw_degrees = 34.0f;
+            ctrl->orbit_pitch_degrees = 20.0f;
+        }
+        Render::RenderSettings &settings = engine.render().settings();
+        settings.show_skybox = false;
+        settings.use_ibl = false;
+        settings.ambient_intensity = 0.0f;
+        settings.ambient_color = Math::Color(0.0f, 0.0f, 0.0f, 0.0f);
+        hybrid_settings_ = options.hybrid_settings;
+        hybrid_pending_width_ = hybrid_pending_height_ = 0;
+        hybrid_pipeline_ = std::make_unique<Render::HybridPipeline>();
+        rt_settings_.width = 480;
+        rt_settings_.height = 270;
+        if (hybrid_showcase_.mesh_index == UINT32_MAX)
+            hybrid_showcase_ = Render::uploadHybridShowcase(engine.render().scene());
+        if (!hybrid_pipeline_->initialize(engine.device(), rt_settings_.width, rt_settings_.height,
+                                          &engine.render().scene(), &hybrid_showcase_))
+        {
+            rt_status_ = hybrid_pipeline_->lastError();
+            GEN_LOG_ERROR("[Demo] hybrid pipeline initialization failed: %s", rt_status_.c_str());
+        }
+        else
+        {
+            rt_status_ = hybrid_pipeline_->backendName();
+        }
+        rt_auto_trace_ = true;
+        rt_trace_requested_ = true;
+        if (!rt_cb_) rt_cb_ = std::make_shared<Render::CommandBuffer>("hybrid_rt_overlay");
+        rt_cb_->clear();
+        GEN_LOG_INFO("[Demo] hybrid RT scene: %u triangles, %llu shared geometry bytes, %s",
+                     hybrid_pipeline_->stats().triangles,
+                     (unsigned long long)hybrid_pipeline_->stats().shared_geometry_bytes,
+                     hybrid_pipeline_->backendName().c_str());
+    }
+
+
     void DemoApp::buildMediaScene()
     {
         buildMinimalRig();
@@ -1295,6 +1501,8 @@ namespace Demo
         if (preview_rotate_) preview_yaw_ += 0.6f * dt;
         animate(dt);
         updateFeatureScenes(dt);
+        updateFlappyBird(dt);
+        updateGomoku(dt);
         if (scene_ == SceneKind::Gaussian && gaussian_auto_orbit_)
             engine.world().each<ECS::CameraControllerComponent>(
                 [dt](ECS::Entity, ECS::CameraControllerComponent &c) { c.orbit_yaw_degrees += dt * 9.0f; });
@@ -1385,6 +1593,11 @@ namespace Demo
     {
         if (!rt_cb_) return;
         rt_cb_->clear();
+        if (scene_ == SceneKind::HybridRT)
+        {
+            recordHybridRT();
+            return;
+        }
         if (scene_ != SceneKind::RayTracing) return;
         API::RayTracingAPI &rt = engine.rayTracing();
         if (!rt.available())
@@ -1413,7 +1626,7 @@ namespace Demo
         const float width = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->width() : 1280);
         const float height = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->height() : 720);
         rt_cb_->drawRect(0, 0, width, height, Math::Color(0.01f, 0.01f, 0.02f, 1.0f));
-        if (rt.outputTexture() && !rt.pixels().empty())
+        if (rt.outputTexture())
         {
             const float src_aspect = (float)rt.stats().width / (float)std::max(1u, rt.stats().height);
             float w = width * 0.82f;
@@ -1425,9 +1638,9 @@ namespace Demo
             }
             const float x = (width - w) * 0.5f;
             const float y = (height - h) * 0.5f;
-            // The image is uploaded top-down: flip V in the UV rect.
-            rt_cb_->drawSprite(rt.outputTexture(), rt.sampler(), x, y, w, h, Math::Vec2(0, 1),
-                               Math::Vec2(1, 0), Math::Color(1, 1, 1, 1));
+            // RayTracingAPI writes a top-down image; no additional V flip.
+            rt_cb_->drawSprite(rt.outputTexture(), rt.sampler(), x, y, w, h, Math::Vec2(0, 0),
+                               Math::Vec2(1, 1), Math::Color(1, 1, 1, 1));
         }
         const float s = height / 720.0f;
         rt_cb_->drawRect(16 * s, 16 * s, 620 * s, 62 * s, Math::Color(0, 0, 0, 0.62f));
@@ -1439,6 +1652,57 @@ namespace Demo
         rt_cb_->drawText("spheres " + std::to_string(rt_scene_.size()) +
                              "   shadows + one reflection bounce   (shader: rt/raytrace.comp)",
                          30 * s, 50 * s, 15 * s, Math::Color(0.75f, 0.8f, 0.9f), Text::TextAlign::Left, 0.1f);
+    }
+
+    void DemoApp::recordHybridRT()
+    {
+        if (!hybrid_pipeline_) return;
+        // UI only queues resize. Apply it after recordRayTracing cleared the
+        // previous command list so no pending draw retains the old texture.
+        if (hybrid_pending_width_ && hybrid_pending_height_)
+        {
+            if (!hybrid_pipeline_->resize(hybrid_pending_width_, hybrid_pending_height_))
+                rt_status_ = hybrid_pipeline_->lastError();
+            hybrid_pending_width_ = hybrid_pending_height_ = 0;
+            rt_trace_requested_ = true;
+        }
+        const Render::CameraState &camera = engine.render().camera();
+        if (hybrid_pipeline_->available() && (rt_auto_trace_ || rt_trace_requested_))
+        {
+            const bool ok = hybrid_pipeline_->render(camera.position, camera.position + camera.forward,
+                                                     camera.fov_degrees, hybrid_settings_);
+            rt_last_ms_ = hybrid_pipeline_->stats().render_ms;
+            rt_status_ = ok ? hybrid_pipeline_->backendName() : hybrid_pipeline_->lastError();
+            rt_trace_requested_ = false;
+        }
+        const float width = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->width() : 1280);
+        const float height = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->height() : 720);
+        rt_cb_->drawRect(0, 0, width, height, Math::Color(0.008f, 0.012f, 0.02f, 1.0f));
+        if (hybrid_pipeline_->outputTexture())
+        {
+            const auto &stats = hybrid_pipeline_->stats();
+            const float aspect = (float)stats.width / std::max(1u, stats.height);
+            float w = width * 0.90f;
+            float h = w / aspect;
+            if (h > height * 0.84f) { h = height * 0.84f; w = h * aspect; }
+            const float x = (width - w) * 0.5f;
+            const float y = (height - h) * 0.52f;
+            rt_cb_->drawSprite(hybrid_pipeline_->outputTexture(), hybrid_pipeline_->sampler(), x, y, w, h,
+                               Math::Vec2(0, 1), Math::Vec2(1, 0), Math::Color(1, 1, 1, 1));
+        }
+        const auto &stats = hybrid_pipeline_->stats();
+        const float s = height / 720.0f;
+        rt_cb_->drawRect(16 * s, 16 * s, 850 * s, 82 * s, Math::Color(0, 0, 0, 0.68f));
+        rt_cb_->drawText("Hybrid RHI  |  " + hybrid_pipeline_->backendName() + "  |  " +
+                             std::to_string(stats.width) + "x" + std::to_string(stats.height) + "  " +
+                             std::to_string(rt_last_ms_).substr(0, 6) + " ms",
+                         30 * s, 24 * s, 19 * s, Math::Color(0.65f, 0.95f, 1.0f), Text::TextAlign::Left, 0.15f);
+        rt_cb_->drawText("GBuffer -> shared BLAS/TLAS -> shadows + GI + RTAO + reflection -> denoise (zero CPU image copy)",
+                         30 * s, 49 * s, 15 * s, Math::Color(0.75f, 0.85f, 0.95f), Text::TextAlign::Left, 0.1f);
+        rt_cb_->drawText(std::to_string(stats.triangles) + " triangles  |  geometry " +
+                             std::to_string(stats.shared_geometry_bytes / 1024) + " KiB  |  AS metadata " +
+                             std::to_string(stats.acceleration_metadata_bytes / 1024) + " KiB  |  " + rt_status_,
+                         30 * s, 72 * s, 14 * s, Math::Color(0.65f, 0.75f, 0.85f), Text::TextAlign::Left, 0.1f);
     }
 
     void DemoApp::animate(float dt)

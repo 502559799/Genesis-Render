@@ -311,7 +311,7 @@ namespace Genesis
 
             int32_t data_offset = allocated_offset_ - serialized_offset_;
             // set higher bit for flag
-            uint32_t packed_data_offset = (uint32_t)data_offset | (1 << 32);
+            uint32_t packed_data_offset = (uint32_t)data_offset | (uint32_t{1} << 31);
             serialize<uint32_t>(&packed_data_offset);
 
             auto cache_serialized_offset = serialized_offset_;

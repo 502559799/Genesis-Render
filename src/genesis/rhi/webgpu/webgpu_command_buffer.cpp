@@ -52,6 +52,8 @@ namespace Genesis
             if (compute_pass) wgpuComputePassEncoderRelease(compute_pass);
             if (finished) wgpuCommandBufferRelease(finished);
             if (encoder) wgpuCommandEncoderRelease(encoder);
+            for (WebGPUBuffer *buffer : temporary_buffers) device->destroyBuffer(buffer);
+            temporary_buffers.clear();
         }
 
         void WebGPUCommandBuffer::begin(CommandBufferUsage usage)
@@ -62,6 +64,8 @@ namespace Genesis
             if (compute_pass) { wgpuComputePassEncoderRelease(compute_pass); compute_pass = nullptr; }
             if (finished) { wgpuCommandBufferRelease(finished); finished = nullptr; }
             if (encoder) { wgpuCommandEncoderRelease(encoder); encoder = nullptr; }
+            for (WebGPUBuffer *buffer : temporary_buffers) device->destroyBuffer(buffer);
+            temporary_buffers.clear();
 
             WGPUCommandEncoderDescriptor ed{};
             encoder = wgpuDeviceCreateCommandEncoder(device->wgDevice(), &ed);
@@ -401,6 +405,49 @@ namespace Genesis
             source.layout.offset = r.buffer_offset;
             source.layout.bytesPerRow = bpr;
             source.layout.rowsPerImage = r.buffer_image_height ? r.buffer_image_height : r.height;
+
+            // WebGPU requires a 256-byte row pitch while the common RHI accepts
+            // tightly packed GPU storage buffers. Repack on the GPU instead of
+            // mapping the source or exposing this backend detail to callers.
+            if (bpr != tight_row)
+            {
+                if ((r.buffer_offset & 3u) || (tight_row & 3u))
+                {
+                    GEN_LOG_ERROR("[WebGPU] copyBufferToImage repack requires 4-byte aligned rows/offset");
+                    return;
+                }
+                const uint32_t rows_per_image = r.buffer_image_height ? r.buffer_image_height : r.height;
+                const uint32_t image_count = std::max(1u, r.layer_count);
+                BufferDesc staging_desc;
+                staging_desc.size = (uint64_t)bpr * rows_per_image * image_count;
+                staging_desc.usage = (uint32_t)BufferUsageFlagBits::TransferSrc |
+                                     (uint32_t)BufferUsageFlagBits::TransferDst;
+                staging_desc.memory_usage = MemoryUsage::GpuOnly;
+                staging_desc.name = "webgpu.buffer_image_row_repack";
+                auto *staging = static_cast<WebGPUBuffer *>(device->createBuffer(staging_desc));
+                if (!staging)
+                {
+                    GEN_LOG_ERROR("[WebGPU] copyBufferToImage cannot allocate row-repack buffer");
+                    return;
+                }
+                for (uint32_t image = 0; image < image_count; ++image)
+                {
+                    for (uint32_t row = 0; row < r.height; ++row)
+                    {
+                        const uint64_t linear_row = (uint64_t)image * rows_per_image + row;
+                        const uint64_t src_offset = r.buffer_offset + linear_row * tight_row;
+                        const uint64_t dst_offset = linear_row * bpr;
+                        wgpuCommandEncoderCopyBufferToBuffer(encoder, s->buffer, src_offset,
+                                                             staging->buffer, dst_offset, tight_row);
+                    }
+                }
+                source.buffer = staging->buffer;
+                source.layout.offset = 0;
+                // Retain the RHI owning reference until this command buffer is
+                // destroyed; wgpu-native does not keep an unreferenced buffer
+                // alive merely because later encoding will use its id.
+                temporary_buffers.push_back(staging);
+            }
 
             WGPUTexelCopyTextureInfo dest{};
             dest.texture = t->texture;

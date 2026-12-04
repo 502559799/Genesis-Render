@@ -41,6 +41,8 @@ namespace Genesis
         class RHIDescriptorSet;
         class RHICommandBuffer;
         class RHIDevice;
+        class IRHIRayTracing;
+        class RHIAccelerationStructure;
 
         //------------------------------------------------------------------
         // Resources
@@ -150,6 +152,40 @@ namespace Genesis
         };
 
         //------------------------------------------------------------------
+        // Platform-independent graphics sub-interface.  RHIDevice retains its
+        // original facade for source compatibility and also implements this
+        // narrower interface for upper render pipelines.
+        //------------------------------------------------------------------
+        enum class CommandBufferUsage : uint32_t;
+
+        class IRHIGraphics
+        {
+        public:
+            virtual ~IRHIGraphics() {}
+            virtual RHIBuffer *createBuffer(const BufferDesc &desc) = 0;
+            virtual RHITexture *createTexture(const TextureDesc &desc) = 0;
+            virtual RHITexture *createTexelBufferView(RHIBuffer *, PixelFormat) { return nullptr; }
+            virtual RHISampler *createSampler(const SamplerDesc &desc) = 0;
+            virtual RHIShader *createShader(const ShaderStageDesc &desc) = 0;
+            virtual RHIResourceLayout *createResourceLayout(const ResourceLayoutDesc &desc) = 0;
+            virtual RHIPipeline *createPipeline(const PipelineDesc &desc) = 0;
+            virtual RHIRenderPass *createRenderPass(const RenderPassDesc &desc) = 0;
+            virtual RHIFramebuffer *createFramebuffer(const FramebufferDesc &desc) = 0;
+            virtual RHIDescriptorSet *createDescriptorSet(RHIResourceLayout *layout, uint32_t set_index = 0) = 0;
+            virtual RHICommandBuffer *createCommandBuffer(CommandBufferUsage usage) = 0;
+            virtual void destroyBuffer(RHIBuffer *) = 0;
+            virtual void destroyTexture(RHITexture *) = 0;
+            virtual void destroySampler(RHISampler *) = 0;
+            virtual void destroyShader(RHIShader *) = 0;
+            virtual void destroyResourceLayout(RHIResourceLayout *) = 0;
+            virtual void destroyPipeline(RHIPipeline *) = 0;
+            virtual void destroyRenderPass(RHIRenderPass *) = 0;
+            virtual void destroyFramebuffer(RHIFramebuffer *) = 0;
+            virtual void destroyDescriptorSet(RHIDescriptorSet *) = 0;
+            virtual void destroyCommandBuffer(RHICommandBuffer *) = 0;
+        };
+
+        //------------------------------------------------------------------
         // Command buffer
         //------------------------------------------------------------------
         enum class BufferAccess : uint32_t
@@ -161,6 +197,8 @@ namespace Genesis
             TransferWrite,
             HostRead,
             HostWrite,
+            AccelerationStructureRead,
+            AccelerationStructureWrite,
         };
 
         enum class CommandBufferUsage : uint32_t
@@ -233,10 +271,20 @@ namespace Genesis
         //------------------------------------------------------------------
         // Device
         //------------------------------------------------------------------
-        class RHIDevice
+        class RHIDevice : public IRHIGraphics
         {
         public:
             virtual ~RHIDevice() {}
+
+            IRHIGraphics *graphics() { return this; }
+            const IRHIGraphics *graphics() const { return this; }
+            // Null when the backend was not compiled with the ray tracing
+            // sub-interface.  OpenGL/Vulkan/Metal provide a hardware or clearly
+            // labelled software implementation.
+            virtual IRHIRayTracing *rayTracing() { return nullptr; }
+            // Explicit portable BVH/compute implementation. On Vulkan this can
+            // coexist with a native RT interface for hardware-specific passes.
+            virtual IRHIRayTracing *portableRayTracing() { return rayTracing(); }
 
             // Factory: creates the requested backend.  Returns nullptr on failure.
             static RHIDevice *create(const DeviceDesc &desc);

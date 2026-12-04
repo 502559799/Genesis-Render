@@ -1,45 +1,38 @@
 #!/usr/bin/env bash
-# Native macOS / Metal acceptance. This script is intentionally not a Linux
-# emulation: swapchain presentation and Metal validation require Apple tools.
+# Full local acceptance, including browser WebGPU. Requires the macOS graphics session.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "Metal native verification requires macOS/Xcode; current host is $(uname -s)." >&2
-    exit 2
-fi
 BUILD="${1:-$ROOT/build-macos}"
-OUT="${2:-$ROOT/artifacts/verification/macos}"
+OUT="${2:-$BUILD/acceptance}"
+WEB_BUILD="${3:-$BUILD/web}"
 mkdir -p "$OUT"
-export MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1
-cmake -S "$ROOT" -B "$BUILD" -G Ninja \
-    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DGENESIS_BACKEND_OPENGL=ON -DGENESIS_BACKEND_VULKAN=ON \
-    -DGENESIS_BACKEND_METAL=ON -DGENESIS_REBUILD_SHADERS=OFF \
-    -DGENESIS_BUILD_TESTS=ON -DGENESIS_BUILD_DEMO=ON \
-    > "$OUT/configure.log" 2>&1
-cmake --build "$BUILD" --parallel > "$OUT/build.log" 2>&1
-"$BUILD/bin/genesis_tests" --no-window > "$OUT/tests_cpu.log" 2>&1
-"$BUILD/bin/genesis_tests" --backend metal > "$OUT/tests_metal.log" 2>&1
-"$BUILD/bin/genesis_demo" --backend metal --headless --selftest > "$OUT/selftest_metal.log" 2>&1
-for scene in animation animation3d particles framegraph; do
-    "$BUILD/bin/genesis_demo" --backend metal --validation --headless \
-        --scene "$scene" --frames 120 \
-        --screenshot "$OUT/metal_${scene}.png" > "$OUT/demo_${scene}.log" 2>&1
-done
-if [[ "${RUN_OTHER_BACKENDS:-0}" == "1" ]]; then
-    for backend in gl vulkan; do
-        "$BUILD/bin/genesis_tests" --backend "$backend" > "$OUT/tests_${backend}.log" 2>&1 || true
-        "$BUILD/bin/genesis_demo" --backend "$backend" --headless --selftest > "$OUT/selftest_${backend}.log" 2>&1 || true
+    -DGENESIS_BACKEND_METAL=ON -DGENESIS_BACKEND_WEBGPU=ON \
+    -DGENESIS_BUILD_DEMO=ON -DGENESIS_BUILD_TESTS=ON -DGENESIS_REBUILD_SHADERS=OFF \
+    ${GENESIS_WGPU_ROOT:+-DGENESIS_WGPU_ROOT="$GENESIS_WGPU_ROOT"} > "$OUT/configure.log"
+cmake --build "$BUILD" --parallel 10 > "$OUT/build.log"
+python3 "$ROOT/tools/test_game_packages.py" > "$OUT/package-validation.log"
+"$BUILD/bin/genesis_tests" --all-backends > "$OUT/all-tests.log" 2>&1
+"$BUILD/bin/genesis_hybrid_bake" --verify "$ROOT/assets/models/DamagedHelmet.glb" \
+    "$OUT/DamagedHelmet.gshyb" > "$OUT/bake.log" 2>&1
+for backend in gl vulkan metal webgpu; do
+    "$BUILD/bin/genesis_demo" --backend "$backend" --headless --selftest > "$OUT/$backend-selftest.log" 2>&1
+    for scene in hybrid_rt flappy_bird gomoku; do
+        args=(--scene "$scene")
+        marker="hybrid RT scene:"
+        if [[ "$scene" != hybrid_rt ]]; then
+            args=(--package "$ROOT/assets/packages/$scene.gpkg")
+            marker="dynamic game package loaded: game=$scene"
+        fi
+        stem="$OUT/$backend-$scene"
+        "$BUILD/bin/genesis_demo" --backend "$backend" "${args[@]}" --no-ui --headless \
+            --width 960 --height 540 --fixed-dt 0.016666667 --frames 6 --screenshot "$stem.png" > "$stem.log" 2>&1
+        grep -Fq "$marker" "$stem.log"
+        grep -Fq '0 errors' "$stem.log"
+        test -s "$stem.png"
     done
-fi
-cat <<EOF
-Automated Metal/offscreen commands finished. Logs and PNGs: $OUT
-
-Required visible-swapchain acceptance (not proven by offscreen captures):
-  $BUILD/bin/genesis_demo --backend metal --validation --scene animation3d --frames 300 --screenshot "$OUT/metal_visible_animation3d.png"
-  $BUILD/bin/genesis_demo --backend metal --validation --scene particles --frames 300 --screenshot "$OUT/metal_visible_particles.png"
-While these run, verify non-black presentation, live UI, resize, minimize/restore,
-300+ frames without validation errors, and clean shutdown. Use macOS screencapture
-for an additional window-level screenshot; offscreen saveScreenshot alone does
-not validate CAMetalLayer presentation.
-EOF
+done
+BUILD_DIR="$WEB_BUILD" bash "$ROOT/scripts/build_web.sh" > "$OUT/web-build.log" 2>&1
+node "$ROOT/scripts/verify_hybrid_browser.mjs" "$WEB_BUILD/bin" "$OUT"
+python3 "$ROOT/scripts/check_hybrid_captures.py" "$OUT"

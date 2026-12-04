@@ -57,6 +57,7 @@ namespace
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
             "                    [--asset-dir DIR] [--selftest] [--tour] [--record DIR [--record-fps F]]\n"
+            "                    [--disable-hybrid-effect shadows|ao|reflections|gi|denoise] (repeatable)\n"
             "                    [--fixed-dt SECONDS]  deterministic simulation/capture time step\n"
             "\n"
             "  scenes   showcase       C++ scene: models, material library, labels, monitor\n"
@@ -70,6 +71,9 @@ namespace
             "           animation3d    keyframes, AnimationTree, skinning, root motion and ragdoll\n"
             "           particles      deterministic 3D particle emitters, collision and transparency\n"
             "           raytracing     GPU compute ray tracer page\n"
+            "           hybrid_rt      shared-mesh GBuffer + BVH shadows/RTAO/reflections + denoise\n"
+            "           flappy_bird    deterministic multi-backend CommandBuffer mini-game\n"
+            "           gomoku         15x15 human-vs-AI board game\n"
             "           media          libavcodec video + SDL audio playback\n"
             "           result         GLB PBR viewer + four reference spheres (default)\n"
             "           framegraph     dynamic FrameGraph pipeline: shadows/SSAO/Bloom + Lit/SSS/Cloth/Unlit\n"
@@ -83,6 +87,7 @@ namespace
         DemoOptions o;
         exit_now = false;
         parse_error = false;
+        bool scene_explicit = false;
         for (int i = 1; i < argc; ++i)
         {
             std::string a = argv[i];
@@ -119,11 +124,27 @@ namespace
             else if (a == "--record") o.record_dir = next("");
             else if (a == "--record-fps") o.record_fps = (float)std::atof(next("15").c_str());
             else if (a == "--fixed-dt") o.fixed_delta_time = (float)std::atof(next("0").c_str());
+            else if (a == "--disable-hybrid-effect")
+            {
+                const auto name = next("");
+                auto &settings = o.hybrid_settings;
+                if (name == "shadows") settings.shadows = false;
+                else if (name == "ao") settings.ambient_occlusion = false;
+                else if (name == "reflections") settings.reflections = false;
+                else if (name == "gi") settings.diffuse_gi = false;
+                else if (name == "denoise") settings.denoise = false;
+                else
+                {
+                    GEN_LOG_ERROR("unknown hybrid effect '%s'", name.c_str());
+                    parse_error = exit_now = true;
+                }
+            }
             else if (a == "--scene")
             {
+                scene_explicit = true;
                 std::string v = next("result");
                 if (!Demo::sceneFromName(v, o.scene))
-                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | media | result | empty)", v.c_str());
+                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | empty)", v.c_str());
             }
             else if (a == "--help" || a == "-h")
             {
@@ -132,6 +153,7 @@ namespace
             }
             else GEN_LOG_WARN("unknown argument '%s' (see --help)", a.c_str());
         }
+        if (!o.package.empty() && !scene_explicit) o.scene = Demo::SceneKind::Package;
         if (!o.screenshot.empty() && o.frames == 0) o.frames = 3;
         return o;
     }
@@ -479,7 +501,7 @@ namespace
         }
         const float dt = static_cast<float>(ctx->timer.tick());
         ctx->app->handleShortcuts();
-        ctx->app->tick(dt);
+        ctx->app->tick(ctx->app->options.fixed_delta_time > 0 ? ctx->app->options.fixed_delta_time : dt);
 
         // Lightweight DOM/JS health hook for headless CDP verification (canvas
         // compositing can be unavailable in new-headless SwiftShader, so tests
@@ -509,8 +531,6 @@ namespace
         // real #canvas surface (not a headless capture target).
         options.backend = RHI::BackendType::WebGPU;
         options.headless = false;
-        options.enable_ui = true;
-        options.enable_script = true; // Lua is vendored; V8/JS is compiled out
         options.asset_dir = "/assets"; // MEMFS mount produced by --preload-file
         options.screenshot.clear();
         options.showcase_dir.clear();
@@ -600,7 +620,7 @@ int main(int argc, char **argv)
     if (options.selftest)
     {
         int errors = app.selfTest();
-        app.engine.shutdown();
+        app.shutdown();
         return errors == 0 ? 0 : 4;
     }
 
@@ -646,7 +666,7 @@ int main(int argc, char **argv)
         }
     }
 
-    app.engine.shutdown();
+    app.shutdown();
     GEN_LOG_INFO("demo finished: %llu frames, %u warnings, %u errors", (unsigned long long)app.engine.frameCount(),
                  Logger::instance().warningCount(), Logger::instance().errorCount());
     return Logger::instance().errorCount() > 0 ? 3 : 0;

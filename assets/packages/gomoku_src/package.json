@@ -1,0 +1,9 @@
+{
+  "name": "Gomoku (packaged)",
+  "format": "genesis.builtin_game",
+  "version_format": 1,
+  "version": 1,
+  "game": "gomoku",
+  "entry": "config/game.json",
+  "capabilities": ["builtin_game", "command_buffer", "multi_backend", "human_vs_ai"]
+}

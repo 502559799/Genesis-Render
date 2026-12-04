@@ -4,6 +4,7 @@
  */
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
+#include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #include <algorithm>
@@ -320,6 +321,7 @@ namespace Genesis
 #endif
 
             initialized_ = true;
+            ray_tracing_ = createSoftwareRayTracing(this);
             return true;
         }
 
@@ -360,6 +362,8 @@ namespace Genesis
                 return;
             }
             waitQueueIdle();
+            delete ray_tracing_;
+            ray_tracing_ = nullptr;
 
             if (frame_command_buffer_)
             {
@@ -513,6 +517,26 @@ namespace Genesis
                 wgpuQueueSubmit(queue_, 1, &cb);
                 wgpuCommandBufferRelease(cb);
             }
+#if GS_WGPU_EMSCRIPTEN
+            // Asyncify may yield while recording the scene. Only acquire the
+            // canvas after submission, then queue its copy in the same JS turn.
+            if (cb && present_dirty_ && present_color_ && acquireSwapchainImage())
+            {
+                WGPUCommandEncoderDescriptor desc{};
+                WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, &desc);
+                WGPUTexelCopyTextureInfo source{}, dest{};
+                source.texture = present_color_;
+                dest.texture = sc_texture_;
+                source.aspect = dest.aspect = WGPUTextureAspect_All;
+                const WGPUExtent3D extent{sc_cfg_w_, sc_cfg_h_, 1};
+                wgpuCommandEncoderCopyTextureToTexture(encoder, &source, &dest, &extent);
+                WGPUCommandBuffer blit = wgpuCommandEncoderFinish(encoder, nullptr);
+                wgpuQueueSubmit(queue_, 1, &blit);
+                wgpuCommandBufferRelease(blit);
+                wgpuCommandEncoderRelease(encoder);
+            }
+            present_dirty_ = false;
+#endif
             // end() transferred encoder ownership into `finished`; drop the
             // stale handle so the next begin() starts from a clean state.
             frame_command_buffer_->finished = nullptr;
@@ -561,7 +585,15 @@ namespace Genesis
         RHIFramebuffer *WebGPUDevice::currentSwapchainFramebuffer()
         {
             if (!present_enabled_) return nullptr;
+#if GS_WGPU_EMSCRIPTEN
+            if (sc_need_reconfigure_ || !sc_configured_)
+            {
+                if (!configureSurface()) return nullptr;
+            }
+            present_dirty_ = true;
+#else
             if (!acquireSwapchainImage()) return nullptr;
+#endif
             return static_cast<RHIFramebuffer *>(sc_fb_);
         }
 
@@ -603,6 +635,9 @@ namespace Genesis
             cfg.device = device_;
             cfg.format = chosen;
             cfg.usage = WGPUTextureUsage_RenderAttachment;
+#if GS_WGPU_EMSCRIPTEN
+            cfg.usage |= WGPUTextureUsage_CopyDst;
+#endif
             cfg.width = std::max(1u, swapchain_w_);
             cfg.height = std::max(1u, swapchain_h_);
             if (view_fmt != chosen && view_fmt != WGPUTextureFormat_Undefined)
@@ -651,6 +686,26 @@ namespace Genesis
             sc_fb_->h = cfg.height;
             sc_fb_->pass_desc_ = rpd;
 
+#if GS_WGPU_EMSCRIPTEN
+            if (present_color_view_) wgpuTextureViewRelease(present_color_view_);
+            if (present_color_) wgpuTextureRelease(present_color_);
+            WGPUTextureDescriptor color{};
+            color.dimension = WGPUTextureDimension_2D;
+            color.size = {cfg.width, cfg.height, 1};
+            color.format = chosen;
+            color.mipLevelCount = color.sampleCount = 1;
+            color.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+            color.viewFormatCount = cfg.viewFormatCount;
+            color.viewFormats = cfg.viewFormats;
+            present_color_ = wgpuDeviceCreateTexture(device_, &color);
+            WGPUTextureViewDescriptor color_view{};
+            color_view.format = view_fmt;
+            color_view.dimension = WGPUTextureViewDimension_2D;
+            color_view.mipLevelCount = color_view.arrayLayerCount = 1;
+            color_view.aspect = WGPUTextureAspect_All;
+            present_color_view_ = wgpuTextureCreateView(present_color_, &color_view);
+            sc_fb_->views[0] = present_color_view_;
+#endif
             present_enabled_ = true;
             GEN_LOG_INFO("[WebGPU] surface configured %ux%u fmt=%d", cfg.width, cfg.height, (int)chosen);
             return true;
@@ -735,6 +790,7 @@ namespace Genesis
                 sc_texture_ = nullptr;
                 return false;
             }
+#if !GS_WGPU_EMSCRIPTEN
             if (sc_fb_)
             {
                 sc_fb_->w = std::max(1u, swapchain_w_);
@@ -742,6 +798,7 @@ namespace Genesis
                 if (sc_fb_->views.empty()) sc_fb_->views.assign(1, sc_view_);
                 else sc_fb_->views[0] = sc_view_;
             }
+#endif
             sc_acquired_ = true;
             return true;
         }
@@ -760,7 +817,6 @@ namespace Genesis
             sc_prev_texture_ = sc_texture_;
             sc_view_ = nullptr;
             sc_texture_ = nullptr;
-            if (sc_fb_ && !sc_fb_->views.empty()) sc_fb_->views[0] = nullptr;
             sc_acquired_ = false;
 #else
             // Dawn native: explicit present, then drop our references.  Queue
@@ -786,6 +842,12 @@ namespace Genesis
         {
             finishPresent();
             releasePreviousImage();
+#if GS_WGPU_EMSCRIPTEN
+            if (present_color_view_) wgpuTextureViewRelease(present_color_view_);
+            if (present_color_) wgpuTextureRelease(present_color_);
+            present_color_view_ = nullptr;
+            present_color_ = nullptr;
+#endif
             if (sc_fb_)
             {
                 // Per-frame view is released by finishPresent(); drop the shell.

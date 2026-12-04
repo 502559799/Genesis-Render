@@ -45,6 +45,7 @@ namespace Genesis
             case ResourceType::Sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
             case ResourceType::CombinedImageSampler: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             case ResourceType::StorageImage: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            case ResourceType::AccelerationStructure: return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             }
             return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         }

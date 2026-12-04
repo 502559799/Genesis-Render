@@ -289,6 +289,8 @@ namespace Genesis
                 case BufferAccess::TransferWrite: return VK_ACCESS_TRANSFER_WRITE_BIT;
                 case BufferAccess::HostRead: return VK_ACCESS_HOST_READ_BIT;
                 case BufferAccess::HostWrite: return VK_ACCESS_HOST_WRITE_BIT;
+                case BufferAccess::AccelerationStructureRead: return VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+                case BufferAccess::AccelerationStructureWrite: return VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
                 }
                 return 0;
             };
@@ -303,6 +305,8 @@ namespace Genesis
                 case BufferAccess::TransferWrite: return VK_PIPELINE_STAGE_TRANSFER_BIT;
                 case BufferAccess::HostRead:
                 case BufferAccess::HostWrite: return VK_PIPELINE_STAGE_HOST_BIT;
+                case BufferAccess::AccelerationStructureRead:
+                case BufferAccess::AccelerationStructureWrite: return VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
                 }
                 return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
             };
@@ -315,7 +319,14 @@ namespace Genesis
             barrier.buffer = b->buffer;
             barrier.offset = 0;
             barrier.size = VK_WHOLE_SIZE;
-            vkCmdPipelineBarrier(cmd, stageMask(before), stageMask(after), 0, 0, nullptr, 1, &barrier, 0, nullptr);
+            VkPipelineStageFlags source_stage = stageMask(before);
+            VkPipelineStageFlags destination_stage = stageMask(after);
+            if (device && device->nativeRayTracingEnabled())
+            {
+                source_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+                destination_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+            }
+            vkCmdPipelineBarrier(cmd, source_stage, destination_stage, 0, 0, nullptr, 1, &barrier, 0, nullptr);
         }
 
         void VkCommandBufferRHI::copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size)
@@ -401,6 +412,11 @@ namespace Genesis
                 t->setCurrentLayout(b.new_layout);
             }
             if (vk_barriers.empty()) return;
+            if (device && device->nativeRayTracingEnabled())
+            {
+                src_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+                dst_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+            }
             if (!src_stage) src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
             if (!dst_stage) dst_stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
             vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, (uint32_t)vk_barriers.size(), vk_barriers.data());

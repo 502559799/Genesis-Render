@@ -154,6 +154,11 @@ namespace Genesis
             Indirect = 1u << 4,
             TransferSrc = 1u << 5,
             TransferDst = 1u << 6,
+            // Native AS input is also valid for raster/storage use.  Backends
+            // without native RT ignore this bit; no geometry copy is implied.
+            AccelerationStructureInput = 1u << 7,
+            AccelerationStructureStorage = 1u << 8,
+            ShaderBindingTable = 1u << 9,
         };
         using BufferUsageFlags = uint32_t;
 
@@ -174,6 +179,14 @@ namespace Genesis
             Fragment = 1u << 1,
             Compute = 1u << 2,
             Geometry = 1u << 3,
+            RayGeneration = 1u << 4,
+            AnyHit = 1u << 5,
+            ClosestHit = 1u << 6,
+            Miss = 1u << 7,
+            Intersection = 1u << 8,
+            Callable = 1u << 9,
+            Task = 1u << 10,
+            Mesh = 1u << 11,
         };
         using ShaderStageFlags = uint32_t;
 
@@ -302,6 +315,7 @@ namespace Genesis
             Sampler,
             CombinedImageSampler,
             StorageImage,
+            AccelerationStructure,
         };
 
         bool resourceTypeIsBuffer(ResourceType type);

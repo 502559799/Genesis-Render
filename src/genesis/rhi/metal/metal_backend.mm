@@ -22,7 +22,9 @@
  * shared staging buffers and blit encoders, so cubemaps, mip chains and
  * render targets behave the same as on Vulkan.
  */
+#include "rhi/metal/metal_ray_query.hpp"
 #include "rhi/metal/metal_backend.hpp"
+#include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #import <Metal/Metal.h>
@@ -369,6 +371,7 @@ namespace Genesis
             struct Entry
             {
                 ResourceType type = ResourceType::UniformBuffer;
+                RHIAccelerationStructure *scene = nullptr;
                 MTLBufferRHI *buffer = nullptr;
                 uint64_t offset = 0;
                 MTLTextureRHI *texture = nullptr;
@@ -386,7 +389,12 @@ namespace Genesis
                     const WriteDescriptorSet &w = writes[i];
                     Entry e;
                     e.type = w.type;
-                    if (resourceTypeIsBuffer(w.type))
+                    if (w.type == ResourceType::AccelerationStructure)
+                    {
+                        if (!w.acceleration_structure_info) continue;
+                        e.scene = static_cast<RHIAccelerationStructure *>(w.acceleration_structure_info->acceleration_structure);
+                    }
+                    else if (resourceTypeIsBuffer(w.type))
                     {
                         if (!w.buffer_info) continue;
                         e.buffer = static_cast<MTLBufferRHI *>(w.buffer_info->buffer);
@@ -478,6 +486,7 @@ namespace Genesis
             id<MTLBlitCommandEncoder> blitEncoder()
             {
                 if (render) { [render endEncoding]; render = nil; }
+                if (compute) { [compute endEncoding]; compute = nil; compute_bound = false; }
                 if (!blit) blit = [cb blitCommandEncoder];
                 return blit;
             }
@@ -506,8 +515,12 @@ namespace Genesis
             MTLCommandBufferRHI *frame_cmd = nullptr;
             uint32_t frame_slot = 0;
             uint64_t frame_number = 0;
+            IRHIRayTracing *ray_tracing = nullptr;
+            IRHIRayTracing *native_queries = nullptr;
+            IRHIRayTracing *portableRayTracing() override { return ray_tracing; }
             bool in_frame = false;
             std::atomic<bool> device_lost{false};
+            IRHIRayTracing *rayTracing() override { return native_queries ? native_queries : ray_tracing; }
 
             bool deviceLost() const override { return device_lost.load(std::memory_order_acquire); }
 
@@ -642,6 +655,8 @@ namespace Genesis
                 }
                 GEN_LOG_INFO("[Metal] device: %s (depth %s)", info_.device_name.c_str(),
                              depth24_supported ? "D24S8" : "D32S8");
+                ray_tracing = createSoftwareRayTracing(this);
+                native_queries = createMetalRayQueries(device, queue);
                 return true;
             }
 
@@ -649,6 +664,10 @@ namespace Genesis
             {
                 if (!device) return;
                 waitIdle();
+                delete native_queries;
+                native_queries = nullptr;
+                delete ray_tracing;
+                ray_tracing = nullptr;
                 for (auto *p : command_buffers) delete p;
                 command_buffers.clear();
                 delete frame_cmd;
@@ -1045,6 +1064,8 @@ namespace Genesis
                 NSError *error = nil;
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
                 opts.languageVersion = MTLLanguageVersion2_1;
+                if (@available(macOS 12.0, *))
+                    if (sd.requires_inline_ray_query) opts.languageVersion = MTLLanguageVersion2_4;
                 id<MTLLibrary> lib = [device newLibraryWithSource:nsString(src) options:opts error:&error];
                 if (!lib)
                 {
@@ -1639,7 +1660,8 @@ namespace Genesis
                 {
                     const uint32_t slot = set->set_index * 8 + kv.first;
                     const MTLDescriptorSetRHI::Entry &e = kv.second;
-                    if (resourceTypeIsBuffer(e.type))
+                    if (e.scene) bindMetalScene(compute_enc, e.scene, slot);
+                    else if (resourceTypeIsBuffer(e.type))
                     {
                         uint64_t offset = e.offset;
                         if ((e.type == ResourceType::UniformBufferDynamic || e.type == ResourceType::StorageBufferDynamic) &&

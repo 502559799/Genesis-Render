@@ -7,6 +7,7 @@
 #ifndef __GENESIS_TEST_GPU_UTILS_HPP__
 #define __GENESIS_TEST_GPU_UTILS_HPP__
 
+#include "test_framework.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "resource/procedural_mesh.hpp"
@@ -127,7 +128,11 @@ namespace gpu_test
             cfg.asset_dir = GENESIS_ASSET_DIR;
             if (ResourceIO::fileExists(assetPath("fonts/DejaVuSans.ttf"))) cfg.sdf_font_path = assetPath("fonts/DejaVuSans.ttf");
             ok = engine.initialize(cfg);
-            if (!ok) GEN_LOG_ERROR("[test] engine init failed for backend %s", RHI::backendTypeName(g_backend));
+            if (!ok)
+            {
+                GEN_LOG_ERROR("[test] engine init failed for backend %s", RHI::backendTypeName(g_backend));
+                CHECK_MSG(false, "GPU engine initialization must succeed; an early return is not a skip");
+            }
             return ok;
         }
 

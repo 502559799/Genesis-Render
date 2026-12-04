@@ -41,6 +41,10 @@ namespace GenesisTest
         void setVerbose(bool v) { verbose_ = v; }
         const std::string &currentTest() const { return current_; }
         void setCurrentTest(const std::string &n) { current_ = n; }
+        void resetSkip() { skipped_ = false; skip_reason_.clear(); }
+        void skip(const std::string &reason) { skipped_ = true; skip_reason_ = reason; }
+        bool skipped() const { return skipped_; }
+        const std::string &skipReason() const { return skip_reason_; }
 
     private:
         std::vector<TestCase> tests_;
@@ -48,6 +52,8 @@ namespace GenesisTest
         int checks_ = 0;
         bool verbose_ = false;
         std::string current_;
+        bool skipped_ = false;
+        std::string skip_reason_;
     };
 
     struct AutoRegister
@@ -82,6 +88,13 @@ namespace GenesisTest
     static ::GenesisTest::AutoRegister genesis_reg_##group##_##name(#group, #name,                         \
                                                                     genesis_test_##group##_##name, true);  \
     static void genesis_test_##group##_##name()
+
+#define SKIP(reason)                                                                                       \
+    do                                                                                                      \
+    {                                                                                                       \
+        ::GenesisTest::Registry::instance().skip(reason);                                                   \
+        return;                                                                                             \
+    } while (0)
 
 #define CHECK(cond)                                                                                     \
     do                                                                                                  \

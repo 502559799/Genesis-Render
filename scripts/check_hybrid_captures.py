@@ -1,0 +1,37 @@
+"""Compare the shared playfield at 960x540, including the browser canvas."""
+from pathlib import Path
+import sys
+from PIL import Image, ImageChops, ImageStat
+
+root = Path(sys.argv[1])
+playfield = (80, 110, 880, 490)
+for scene in ("hybrid_rt", "flappy_bird", "gomoku"):
+    def load(name):
+        with Image.open(root / f"{name}-{scene}.png") as image:
+            if image.size != (960, 540):
+                raise ValueError(f"{name}/{scene}: expected 960x540, got {image.size}")
+            return image.convert("RGB").crop(playfield)
+    reference = load("metal")
+    for backend in ("gl", "vulkan", "metal", "webgpu", "browser"):
+        image = load(backend)
+        if max(ImageStat.Stat(image).stddev) < 12:
+            raise ValueError(f"{backend}/{scene}: blank or nearly uniform output")
+        diff = ImageStat.Stat(ImageChops.difference(reference, image))
+        error = sum(diff.mean) / 3
+        print(f"{backend:8} {scene:12}  mean RGB difference {error:.4f}/255")
+        if error > 3:
+            raise ValueError(f"{backend}/{scene}: playfield differs from Metal")
+    if scene != "hybrid_rt":
+        before = load("browser")
+        with Image.open(root / f"browser-{scene}-play.png") as shot:
+            after = shot.convert("RGB").crop(playfield)
+        if ImageChops.difference(before, after).getbbox() is None:
+            raise ValueError(f"browser/{scene}: no visible response to input")
+
+for effect in ("shadows", "ao", "reflections", "gi", "denoise"):
+    with Image.open(root / "browser-hybrid_rt.png") as ref, Image.open(root / f"browser-hybrid_rt-without-{effect}.png") as changed:
+        diff = ImageChops.difference(ref.convert("RGB").crop(playfield), changed.convert("RGB").crop(playfield))
+        mean = sum(ImageStat.Stat(diff).mean) / 3
+        print(f"browser  disable {effect:12} mean RGB change {mean:.4f}/255")
+        if mean < 0.01:
+            raise ValueError(f"browser/hybrid_rt: {effect} had no measurable effect")

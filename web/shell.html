@@ -25,11 +25,6 @@
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     #status { max-width: 640px; text-align: center; opacity: .8; white-space: pre-wrap; }
-    #hud {
-      position: fixed; left: 10px; bottom: 8px; z-index: 5;
-      color: rgba(220,230,245,.72); font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace;
-      text-shadow: 0 1px 2px #000; pointer-events: none; user-select: none;
-    }
   </style>
 </head>
 <body>
@@ -39,7 +34,6 @@
     <div id="title">Genesis Render · WebGPU</div>
     <div id="status">Downloading engine and assets…</div>
   </div>
-  <div id="hud">WebGPU build · drag to orbit · wheel to zoom · F1 UI · Scene menu to switch to “FrameGraph + PBR” / “WebGPU validation”</div>
 
   <script>
     // Explicit failure markers the headless CDP harness can poll.

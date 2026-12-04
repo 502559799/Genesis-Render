@@ -143,9 +143,11 @@ namespace Demo
             const char *labels[] = {"Showcase (C++)", "Built by Lua script (RTTI)", "CommandBuffer demo (Lua)",
                                     "Physics playground", "Cascade mini-game (package)", "Gaussian splat viewer",
                                     "Package scene (.gpkg)", "Animation lab (2D sprite + 3D compute)",
-                                    "Ray tracing (compute)", "Media player (libavcodec)",
+                                    "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)", "Media player (libavcodec)",
                                     "GLB PBR viewer", "FrameGraph + PBR models",
-                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles"};
+                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)"};
+            static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
+                          "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
                 if (i < sizeof(labels) / sizeof(labels[0]) &&
                     ImGui::MenuItem(labels[i], nullptr, scene_ == (SceneKind)i)) pending_scene_ = (SceneKind)i;
@@ -221,9 +223,11 @@ namespace Demo
         ImGui::Separator();
         const char *scenes[] = {"Showcase (C++)", "Built by Lua (RTTI)", "CommandBuffer demo (Lua)", "Physics playground",
                                 "Cascade mini-game (package)", "Gaussian splat viewer", "Package scene (.gpkg)",
-                                "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)",
+                                "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)",
                                 "Media player (libavcodec)", "Result GLB PBR (result.glb)",
-                                "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles"};
+                                "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)"};
+        static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
+                      "Engine scene labels must match SceneKind");
         int sc = (int)scene_;
         if (ImGui::Combo("scene", &sc, scenes, (int)SceneKind::Count)) pending_scene_ = (SceneKind)sc;
         if (ImGui::Button("Screenshot"))
@@ -735,6 +739,54 @@ namespace Demo
     void DemoApp::drawGamePanel()
     {
         leftColumn();
+        if (scene_ == SceneKind::Gomoku)
+        {
+            if (!ImGui::Begin("Gomoku - Human vs AI", &show_game_)) { ImGui::End(); return; }
+            ImGui::TextDisabled("15x15 rules / deterministic tactical AI / shared RHI");
+            ImGui::TextWrapped("%s", game_status_.c_str());
+            ImGui::Text("state: %s | moves: %u", gomoku_.stateName(), gomoku_.moveCount());
+            ImGui::Text("human %u : %u AI | draws %u", gomoku_.humanWins(), gomoku_.aiWins(), gomoku_.draws());
+            ImGui::Text("AI candidates: %u | evaluations: %u", gomoku_.evaluatedMoves(), gomoku_.evaluatedNodes());
+            ImGui::Text("backend: %s", RHI::backendTypeName(engine.device()->backend()));
+            ImGui::Separator();
+            if (ImGui::Button("Undo round")) gomoku_.undo();
+            ImGui::SameLine();
+            if (ImGui::Button("Restart")) gomoku_.restart();
+            if (gomoku_.state() == GomokuGame::State::AITurn)
+            {
+                ImGui::SameLine();
+                if (ImGui::Button("AI move now")) gomoku_.runAIImmediately();
+            }
+            ImGui::BulletText("Left click an intersection: place black stone");
+            ImGui::BulletText("AI plays white after a short thinking delay");
+            ImGui::BulletText("U: undo one human+AI round; R: restart");
+            ImGui::TextWrapped("The same board, stone, text and hover commands execute through OpenGL, "
+                               "Vulkan, Metal or WebGPU. No backend-specific game or AI code is used.");
+            ImGui::End();
+            return;
+        }
+        if (scene_ == SceneKind::FlappyBird)
+        {
+            if (!ImGui::Begin("Flappy Bird", &show_game_)) { ImGui::End(); return; }
+            ImGui::TextDisabled("deterministic 120 Hz gameplay / shared multi-backend RHI");
+            ImGui::TextWrapped("%s", game_status_.c_str());
+            ImGui::Text("state: %s | score: %u | best: %u", flappy_.stateName(), flappy_.score(), flappy_.bestScore());
+            ImGui::Text("pipes: %zu | flaps: %u | bird y: %.1f", flappy_.pipes().size(),
+                        flappy_.flapCount(), flappy_.birdY());
+            ImGui::Text("backend: %s", RHI::backendTypeName(engine.device()->backend()));
+            ImGui::Separator();
+            if (ImGui::Button("Flap")) flappy_.flap();
+            ImGui::SameLine();
+            if (ImGui::Button(flappy_.paused() ? "Resume" : "Pause")) flappy_.togglePause();
+            ImGui::SameLine();
+            if (ImGui::Button("Restart")) flappy_.restart();
+            ImGui::BulletText("SPACE / W / UP / left click: flap or retry");
+            ImGui::BulletText("P: pause/resume; R: restart while preserving best score");
+            ImGui::TextWrapped("Simulation and collision are backend-independent. The same CommandBuffer "
+                               "draws every pixel-art element through OpenGL, Vulkan, Metal or WebGPU.");
+            ImGui::End();
+            return;
+        }
         if (!ImGui::Begin("Cascade game", &show_game_)) { ImGui::End(); return; }
         ImGui::TextDisabled("physics mini-game - assets loaded from cascade.gpkg");
         ImGui::TextWrapped("%s", game_status_.c_str());
@@ -857,6 +909,58 @@ namespace Demo
     {
         leftColumn();
         if (!ImGui::Begin("Ray tracing lab", &show_raytracing_)) { ImGui::End(); return; }
+        if (scene_ == SceneKind::HybridRT)
+        {
+            ImGui::TextDisabled("unified RHI: raster GBuffer + shared geometry + ray queries + denoise");
+            if (!hybrid_pipeline_)
+            {
+                ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "hybrid pipeline unavailable");
+                ImGui::End();
+                return;
+            }
+            ImGui::Text("backend : %s", hybrid_pipeline_->backendName().c_str());
+            ImGui::Text("native hardware RT : %s", hybrid_pipeline_->stats().hardware_ray_tracing ? "active" : "not available (portable compute)");
+            bool changed = false;
+            changed |= ImGui::Checkbox("auto trace", &rt_auto_trace_);
+            ImGui::SameLine();
+            if (ImGui::Button("Trace now")) rt_trace_requested_ = true;
+            changed |= ImGui::Checkbox("RT shadows", &hybrid_settings_.shadows);
+            changed |= ImGui::Checkbox("Diffuse GI (one bounce)", &hybrid_settings_.diffuse_gi);
+            changed |= ImGui::Checkbox("RTAO", &hybrid_settings_.ambient_occlusion);
+            changed |= ImGui::Checkbox("RT reflections", &hybrid_settings_.reflections);
+            changed |= ImGui::Checkbox("edge-aware denoise", &hybrid_settings_.denoise);
+            changed |= ImGui::SliderFloat("AO radius", &hybrid_settings_.ao_radius, 0.1f, 2.0f);
+            changed |= ImGui::SliderFloat("reflection strength", &hybrid_settings_.reflection_strength, 0.0f, 1.0f);
+            int width = (int)hybrid_pipeline_->stats().width;
+            int height = (int)hybrid_pipeline_->stats().height;
+            ImGui::SetNextItemWidth(120);
+            bool resize = ImGui::DragInt("width", &width, 8.0f, 64, 1280);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120);
+            resize |= ImGui::DragInt("height", &height, 8.0f, 36, 720);
+            if (resize)
+            {
+                hybrid_pending_width_ = (uint32_t)std::max(16, width) & ~7u;
+                hybrid_pending_height_ = (uint32_t)std::max(16, height) & ~7u;
+                rt_trace_requested_ = true;
+            }
+            if (changed) rt_trace_requested_ = true;
+            const auto &stats = hybrid_pipeline_->stats();
+            ImGui::Text("last    : %.2f ms (%s)", rt_last_ms_, rt_status_.c_str());
+            ImGui::Text("passes  : %u draws, %u ray dispatch, %u denoise", stats.draw_calls,
+                        stats.ray_dispatches, stats.denoise_dispatches);
+            ImGui::Text("geometry: %u triangles, %llu KiB shared VB/IB", stats.triangles,
+                        (unsigned long long)(stats.shared_geometry_bytes / 1024));
+            ImGui::Text("AS metadata: %llu KiB | CPU readback: %llu bytes",
+                        (unsigned long long)(stats.acceleration_metadata_bytes / 1024),
+                        (unsigned long long)stats.cpu_readback_bytes);
+            if (ImGui::Button("Reset hybrid scene")) pending_scene_ = SceneKind::HybridRT;
+            ImGui::TextWrapped("The raster draw and BLAS reference the exact same RHI vertex/index buffers. "
+                               "GBuffer textures are sampled directly by the ray query pass; only an explicit "
+                               "screenshot requests a CPU readback.");
+            ImGui::End();
+            return;
+        }
         API::RayTracingAPI &rt = engine.rayTracing();
         ImGui::TextDisabled("portable GPU ray tracing via the Compute API (compute shader path)");
         ImGui::Text("backend : %s", rt.backendName().c_str());
@@ -1438,6 +1542,28 @@ namespace Demo
                     }
                 frames(3);
                 particleAction("restart_all"); frames(2);
+            }
+            if (scene_ == SceneKind::FlappyBird)
+            {
+                flappy_.restart();
+                flappy_.flap();
+                frames(4);
+                flappy_.togglePause();
+                frames(2);
+                flappy_.togglePause();
+                flappy_.flap();
+                frames(2);
+                flappy_.restart();
+            }
+            if (scene_ == SceneKind::Gomoku)
+            {
+                gomoku_.restart();
+                gomoku_.placeHuman(7, 7);
+                gomoku_.update(0.25f);
+                gomoku_.placeHuman(6, 7);
+                gomoku_.update(0.25f);
+                gomoku_.undo();
+                gomoku_.restart();
             }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");

@@ -3,6 +3,8 @@
  */
 #include "rhi/vulkan/vk_backend.hpp"
 #include "rhi/vulkan/vk_convert.hpp"
+#include "rhi/vulkan/vk_raytracing.hpp"
+#include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #include <SDL2/SDL.h>
@@ -15,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <unordered_set>
 
 namespace Genesis
 {
@@ -372,6 +375,23 @@ namespace Genesis
                 }
             }
             initialized_ = true;
+            software_ray_tracing_ = createSoftwareRayTracing(this);
+            ray_tracing_ = software_ray_tracing_;
+            if (native_rt_enabled_)
+            {
+                IRHIRayTracing *native_rt = createVulkanRayTracing(this);
+                if (native_rt && native_rt->capabilities().hardware_ray_tracing)
+                {
+                    ray_tracing_ = native_rt;
+                    GEN_LOG_INFO("[VK] native KHR ray tracing enabled");
+                }
+                else
+                {
+                    GEN_LOG_WARN("[VK] native RT initialization failed; using portable BVH: %s",
+                                 native_rt ? native_rt->lastError() : "allocation failed");
+                    delete native_rt;
+                }
+            }
             return true;
         }
 
@@ -589,23 +609,81 @@ namespace Genesis
             // Record the feature mask so callers can query capabilities.
             device_features_ = device_feats;
 
-            const char *device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+            std::vector<const char *> device_extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#if defined(__APPLE__)
+            device_extensions.push_back("VK_KHR_portability_subset");
+#endif
+            const size_t base_extension_count = device_extensions.size();
+            uint32_t extension_count = 0;
+            vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, nullptr);
+            std::vector<VkExtensionProperties> available_extensions(extension_count);
+            if (extension_count)
+                vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, available_extensions.data());
+            std::unordered_set<std::string> extension_names;
+            for (const auto &extension : available_extensions) extension_names.insert(extension.extensionName);
+            const char *rt_extensions[] = {
+                VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
+                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+                VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
+                VK_KHR_SPIRV_1_4_EXTENSION_NAME,
+                VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
+            };
+            bool rt_supported = true;
+            for (const char *name : rt_extensions)
+                if (!extension_names.count(name)) rt_supported = false;
+
+            VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt_features{};
+            rt_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features{};
+            as_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+            VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address_features{};
+            address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
+            VkPhysicalDeviceDescriptorIndexingFeatures indexing_features{};
+            indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+            rt_features.pNext = &as_features;
+            as_features.pNext = &address_features;
+            address_features.pNext = &indexing_features;
+            VkPhysicalDeviceRayQueryFeaturesKHR query_features{};
+            query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+            if (extension_names.count(VK_KHR_RAY_QUERY_EXTENSION_NAME)) indexing_features.pNext = &query_features;
+            if (rt_supported)
+            {
+                VkPhysicalDeviceFeatures2 available_features{};
+                available_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                available_features.pNext = &rt_features;
+                vkGetPhysicalDeviceFeatures2(physical_device_, &available_features);
+                rt_supported = address_features.bufferDeviceAddress && as_features.accelerationStructure &&
+                               rt_features.rayTracingPipeline;
+            }
+            native_inline_query_ = rt_supported && query_features.rayQuery;
+            if (native_inline_query_) device_extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            else indexing_features.pNext = nullptr;
+            native_rt_enabled_ = rt_supported;
+            if (native_rt_enabled_)
+                for (const char *name : rt_extensions) device_extensions.push_back(name);
 
             VkDeviceCreateInfo ci{};
             ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+            ci.pNext = native_rt_enabled_ ? &rt_features : nullptr;
             ci.queueCreateInfoCount = (uint32_t)queue_infos.size();
             ci.pQueueCreateInfos = queue_infos.data();
             ci.pEnabledFeatures = &features;
-            ci.enabledExtensionCount = 1;
-            ci.ppEnabledExtensionNames = device_extensions;
-#if defined(__APPLE__)
-            const char *portability_ext = "VK_KHR_portability_subset";
-            const char *all_exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, portability_ext};
-            ci.enabledExtensionCount = 2;
-            ci.ppEnabledExtensionNames = all_exts;
-#endif
+            ci.enabledExtensionCount = (uint32_t)device_extensions.size();
+            ci.ppEnabledExtensionNames = device_extensions.data();
 
             VkResult res = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
+            if (res != VK_SUCCESS && native_rt_enabled_)
+            {
+                GEN_LOG_WARN("[VK] RT logical-device creation failed (%d); retrying without optional RT extensions", (int)res);
+                native_inline_query_ = native_rt_enabled_ = false;
+                device_extensions.resize(base_extension_count);
+                ci.pNext = nullptr;
+                ci.enabledExtensionCount = (uint32_t)device_extensions.size();
+                ci.ppEnabledExtensionNames = device_extensions.data();
+                res = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
+            }
             if (res != VK_SUCCESS)
             {
                 GEN_LOG_ERROR("[VK] vkCreateDevice failed: %d", (int)res);
@@ -622,7 +700,7 @@ namespace Genesis
             ci.physicalDevice = physical_device_;
             ci.device = device_;
             ci.instance = instance_;
-            ci.flags = 0;
+            ci.flags = native_rt_enabled_ ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0;
             return vmaCreateAllocator(&ci, reinterpret_cast<VmaAllocator *>(&vma_allocator_)) == VK_SUCCESS;
         }
 
@@ -639,7 +717,7 @@ namespace Genesis
 
         bool VkDeviceRHI::createDescriptorPool()
         {
-            VkDescriptorPoolSize sizes[] = {
+            std::vector<VkDescriptorPoolSize> sizes = {
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096},
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096},
                 {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024},
@@ -649,12 +727,13 @@ namespace Genesis
                 {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
                 {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512},
             };
+            if (native_rt_enabled_) sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 256});
             VkDescriptorPoolCreateInfo ci{};
             ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
             ci.maxSets = 8192;
-            ci.poolSizeCount = (uint32_t)(sizeof(sizes) / sizeof(sizes[0]));
-            ci.pPoolSizes = sizes;
+            ci.poolSizeCount = (uint32_t)sizes.size();
+            ci.pPoolSizes = sizes.data();
             return vkCreateDescriptorPool(device_, &ci, nullptr, &descriptor_pool_) == VK_SUCCESS;
         }
 
@@ -1076,6 +1155,10 @@ namespace Genesis
         {
             if (!device_ && !instance_) return;
             if (device_) waitIdle();
+            if (ray_tracing_ != software_ray_tracing_) delete ray_tracing_;
+            delete software_ray_tracing_;
+            ray_tracing_ = nullptr;
+            software_ray_tracing_ = nullptr;
 
             for (auto *p : command_buffers_)
             {
@@ -1149,6 +1232,16 @@ namespace Genesis
             if (desc.usage & (uint32_t)BufferUsageFlagBits::Indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
             if (desc.usage & (uint32_t)BufferUsageFlagBits::TransferSrc) usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             if (desc.usage & (uint32_t)BufferUsageFlagBits::TransferDst) usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureInput))
+                usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureStorage))
+                usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::ShaderBindingTable))
+                usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::Indirect))
+                usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             if (usage == 0) usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
             // Always allow staging copies into any buffer we create.
             usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -2273,12 +2366,14 @@ namespace Genesis
             // invalidate the pointers stored in VkWriteDescriptorSet).
             std::vector<VkDescriptorBufferInfo> buffer_infos;
             std::vector<VkDescriptorImageInfo> image_infos;
+            std::vector<VkAccelerationStructureKHR> as_handles;
             struct PendingWrite
             {
                 uint32_t binding;
                 uint32_t array_element;
                 ResourceType type;
                 bool is_buffer;
+                bool is_acceleration_structure;
                 uint32_t info_index;
             };
             std::vector<PendingWrite> pending;
@@ -2286,7 +2381,20 @@ namespace Genesis
             for (uint32_t i = 0; i < count; ++i)
             {
                 const WriteDescriptorSet &w = writes[i];
-                if (resourceTypeIsBuffer(w.type))
+                if (w.type == ResourceType::AccelerationStructure)
+                {
+                    if (!w.acceleration_structure_info) continue;
+                    for (uint32_t e = 0; e < w.count; ++e)
+                    {
+                        auto *as = static_cast<RHIAccelerationStructure *>(
+                            w.acceleration_structure_info[e].acceleration_structure);
+                        if (!as || !as->nativeHandle()) continue;
+                        as_handles.push_back(reinterpret_cast<VkAccelerationStructureKHR>(as->nativeHandle()));
+                        pending.push_back(PendingWrite{w.binding, w.array_element + e, w.type, false, true,
+                                                       (uint32_t)as_handles.size() - 1});
+                    }
+                }
+                else if (resourceTypeIsBuffer(w.type))
                 {
                     if (!w.buffer_info) continue;
                     for (uint32_t e = 0; e < w.count; ++e)
@@ -2301,7 +2409,8 @@ namespace Genesis
                         // (RenderSystem always passes the exact block size).
                         bi.range = w.buffer_info[e].range ? (VkDeviceSize)w.buffer_info[e].range : VK_WHOLE_SIZE;
                         buffer_infos.push_back(bi);
-                        pending.push_back(PendingWrite{w.binding, w.array_element + e, w.type, true, (uint32_t)buffer_infos.size() - 1});
+                        pending.push_back(PendingWrite{w.binding, w.array_element + e, w.type, true, false,
+                                                       (uint32_t)buffer_infos.size() - 1});
                     }
                 }
                 else
@@ -2317,14 +2426,18 @@ namespace Genesis
                         ii.imageLayout = vkTextureLayout(w.image_info[e].layout);
                         ii.sampler = s ? s->sampler : VK_NULL_HANDLE;
                         image_infos.push_back(ii);
-                        pending.push_back(PendingWrite{w.binding, w.array_element + e, w.type, false, (uint32_t)image_infos.size() - 1});
+                        pending.push_back(PendingWrite{w.binding, w.array_element + e, w.type, false, false,
+                                                       (uint32_t)image_infos.size() - 1});
                     }
                 }
             }
 
             if (pending.empty()) return;
 
-            // Pass 2: build the VkWriteDescriptorSet array.
+            // Pass 2: build the VkWriteDescriptorSet array. AS extension writes
+            // own stable handle/info arrays because vkUpdateDescriptorSets reads
+            // them synchronously through pNext.
+            std::vector<VkWriteDescriptorSetAccelerationStructureKHR> as_infos(as_handles.size());
             std::vector<VkWriteDescriptorSet> vk_writes(pending.size());
             for (size_t i = 0; i < pending.size(); ++i)
             {
@@ -2338,8 +2451,17 @@ namespace Genesis
                 vw.descriptorCount = 1;
                 vw.descriptorType = vkDescriptorType(p.type);
                 vw.pBufferInfo = p.is_buffer ? &buffer_infos[p.info_index] : nullptr;
-                vw.pImageInfo = p.is_buffer ? nullptr : &image_infos[p.info_index];
+                vw.pImageInfo = (!p.is_buffer && !p.is_acceleration_structure) ? &image_infos[p.info_index] : nullptr;
                 vw.pTexelBufferView = nullptr;
+                if (p.is_acceleration_structure)
+                {
+                    auto &info = as_infos[p.info_index];
+                    info.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+                    info.pNext = nullptr;
+                    info.accelerationStructureCount = 1;
+                    info.pAccelerationStructures = &as_handles[p.info_index];
+                    vw.pNext = &info;
+                }
             }
             vkUpdateDescriptorSets(device->device(), (uint32_t)vk_writes.size(), vk_writes.data(), 0, nullptr);
         }

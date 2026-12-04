@@ -54,6 +54,7 @@ set(GENESIS_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets" CACHE PATH
     "Asset directory compiled into binaries (runtime --asset-dir overrides)")
 option(GENESIS_BUILD_DEMO "Build the demo application" ON)
 option(GENESIS_BUILD_TESTS "Build the test suite" ON)
+option(GENESIS_BUILD_TOOLS "Build offline hybrid BVH/asset tools" ON)
 option(GENESIS_ENABLE_JS "Embed V8 and build the JavaScript scripting system" ON)
 option(GENESIS_LEGACY_DEMO1 "Build the legacy macOS camera demo" OFF)
 option(GENESIS_VULKAN_VALIDATION "Enable Vulkan validation layers by default" OFF)
@@ -410,20 +411,41 @@ endif()
 # up by the *.cpp glob, so add it explicitly.
 if(GENESIS_BACKEND_METAL)
     list(APPEND GENESIS_ENGINE_ALL_SOURCES
-         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm)
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_ray_query.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm)
 endif()
 
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
+
+# The native Vulkan RT translation unit is only selected after VkDeviceRHI has
+# enabled the exact extension/feature/VMA contract. Other translation units use
+# the conservative default and the portable implementation.
+if(GENESIS_BACKEND_VULKAN)
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/vulkan/vk_raytracing.cpp
+        PROPERTIES COMPILE_DEFINITIONS GENESIS_VULKAN_RT_DEVICE_ENABLED=1)
+endif()
 
 # The Metal backend is Objective-C++ with ARC: every Metal object lives in a
 # strong id<> member of a C++ class defined inside metal_backend.mm, so the
 # rest of the engine never sees Objective-C.
 if(GENESIS_BACKEND_METAL)
     set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_ray_query.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm
         PROPERTIES COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
 endif()
 
+# GL 4.1 uses typed buffer views and fragment invocations of the common BVH kernels.
+set(hybrid_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/renderer/shaders/hybrid")
+foreach(part rayquery_fragment rayquery_body denoise_fragment denoise_body)
+    set(shader_file "${hybrid_shader_dir}/${part}.glsl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader_file}")
+    file(READ "${shader_file}" ${part})
+endforeach()
+configure_file("${hybrid_shader_dir}/hybrid_fragment_shaders.hpp.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/hybrid_fragment_shaders.hpp" @ONLY)
+target_include_directories(GenesisEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(GenesisEngine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis
@@ -589,6 +611,10 @@ if(GENESIS_BUILD_DEMO)
             # Emit genesis_demo.html (+ .js/.wasm and the preloaded .data).
             set_target_properties(GenesisDemo PROPERTIES SUFFIX ".html")
 
+            set_property(TARGET GenesisDemo APPEND PROPERTY LINK_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+                "${GENESIS_WEB_STAGE}/assets/packages/flappy_bird.gpkg"
+                "${GENESIS_WEB_STAGE}/assets/packages/gomoku.gpkg")
             set(_gen_web_link_opts
                 "-sALLOW_MEMORY_GROWTH=1"
                 "-sINITIAL_MEMORY=128MB"
@@ -622,23 +648,41 @@ if(GENESIS_BUILD_DEMO)
 endif()
 
 # ---------------------------------------------------------------------------
+# Offline hybrid BVH/asset baking tool
+# ---------------------------------------------------------------------------
+if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
+    add_executable(GenesisHybridBake ${CMAKE_CURRENT_SOURCE_DIR}/tools/hybrid_bake.cpp)
+    target_link_libraries(GenesisHybridBake PRIVATE GenesisEngine)
+    target_include_directories(GenesisHybridBake PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+    set_target_properties(GenesisHybridBake PROPERTIES OUTPUT_NAME "genesis_hybrid_bake")
+endif()
+
+# ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
 if(GENESIS_BUILD_TESTS)
     file(GLOB GENESIS_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
     if(GENESIS_TEST_SOURCES)
         add_executable(GenesisTests ${GENESIS_TEST_SOURCES})
-        target_sources(GenesisTests PRIVATE demo/model_viewer.cpp)
+        target_sources(GenesisTests PRIVATE demo/model_viewer.cpp demo/flappy_bird.cpp demo/gomoku.cpp demo/builtin_game_runtime.cpp)
         target_link_libraries(GenesisTests PRIVATE GenesisEngine)
         target_include_directories(GenesisTests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis
+            ${CMAKE_CURRENT_SOURCE_DIR}/demo)
         target_compile_definitions(GenesisTests PRIVATE
             GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}"
             GENESIS_VULKAN_VALIDATION_DEFAULT=$<BOOL:${GENESIS_VULKAN_VALIDATION}>)
         set_target_properties(GenesisTests PROPERTIES OUTPUT_NAME "genesis_tests")
         enable_testing()
-        add_test(NAME genesis_unit_tests COMMAND genesis_tests --no-window)
+        add_test(NAME genesis_unit_tests COMMAND $<TARGET_FILE:GenesisTests> --no-window)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME game_package_validation
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_game_packages.py)
+        endif()
     endif()
 endif()
 

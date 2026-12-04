@@ -45,6 +45,11 @@ if [[ -d "$ROOT/assets/scripts" ]]; then
   cp -a "$ROOT/assets/scripts/." "$DEST/assets/scripts/"
 fi
 
+mkdir -p "$DEST/assets/packages"
+for game in flappy_bird gomoku; do
+  cp "$ROOT/assets/packages/$game.gpkg" "$DEST/assets/packages/"
+done
+
 # Models actually referenced by the web showcase scenes.
 copy models/webgpu_validation.glb
 copy models/genesis_humanoid.glb

@@ -931,12 +931,4648 @@ static const char common_fullscreen_vert_wgsl[] =
     "    a_uv_1 = a_uv;\n"
     "    a_position_1 = a_position;\n"
     "    main_1();\n"
-    "    let _e10 = v_uv;\n"
-    "    let _e11 = unnamed.gl_Position;\n"
-    "    return VertexOutput(_e10, _e11);\n"
+    "    let _e7 = v_uv;\n"
+    "    let _e8 = unnamed.gl_Position;\n"
+    "    return VertexOutput(_e7, _e8);\n"
     "}\n"
     "";
-static const size_t common_fullscreen_vert_wgsl_size = 968;
+static const size_t common_fullscreen_vert_wgsl_size = 964;
+
+// ---- hybrid/denoise.comp (OpenGL 4.10 variant) ----
+static const char hybrid_denoise_comp_glsl[] =
+    "#version 430\n"
+    "#define GENESIS_GLSL 1\n"
+    "/* Genesis Render - edge-aware hybrid RT denoise and final packing */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 8\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "GS_UBO(0, 0, HybridDenoiseParams)\n"
+    "{\n"
+    "    uvec4 sizes;\n"
+    "    vec4 settings; // radius, position weight, normal power, unused\n"
+    "} params;\n"
+    "GS_SSBO_RO(0, 1, HybridDenoiseInput) { vec4 data[]; } input_image;\n"
+    "GS_SSBO_WO(0, 2, HybridDenoiseOutput) { uint data[]; } output_image;\n"
+    "GS_TEX2D(0, 11, u_denoise_position);\n"
+    "GS_TEX2D(0, 12, u_denoise_normal);\n"
+    "\n"
+    "#define INPUT(uv, i) input_image.data[i]\n"
+    "#define WRITE_PACKED(i,c) output_image.data[i] = (c)\n"
+    "#define PIXEL_X gl_GlobalInvocationID.x\n"
+    "#define PIXEL_Y gl_GlobalInvocationID.y\n"
+    "// ---- begin denoise_body.glsl ----\n"
+    "uint packRGBA(vec3 color)\n"
+    "{\n"
+    "    color = color / (vec3(1.0) + color);\n"
+    "    color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));\n"
+    "    uvec3 c = uvec3(clamp(color, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);\n"
+    "    return c.x | (c.y << 8u) | (c.z << 16u) | (255u << 24u);\n"
+    "}\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    uint x = PIXEL_X;\n"
+    "    uint y = PIXEL_Y;\n"
+    "    uint width = params.sizes.x;\n"
+    "    uint height = params.sizes.y;\n"
+    "    if (x >= width || y >= height) return;\n"
+    "    uint index = y * width + x;\n"
+    "    vec3 center_position = texelFetch(u_denoise_position, ivec2(x, y), 0).xyz;\n"
+    "    vec3 center_normal = texelFetch(u_denoise_normal, ivec2(x, y), 0).xyz;\n"
+    "    vec4 center = INPUT(ivec2(x, y), index);\n"
+    "    int radius = int(params.settings.x + 0.5);\n"
+    "    if (radius <= 0 || dot(center_normal, center_normal) < 0.5)\n"
+    "    {\n"
+    "        WRITE_PACKED(index, packRGBA(center.rgb));\n"
+    "        return;\n"
+    "    }\n"
+    "    vec4 sum = vec4(0.0);\n"
+    "    float weight_sum = 0.0;\n"
+    "    for (int dy = -2; dy <= 2; ++dy)\n"
+    "    {\n"
+    "        for (int dx = -2; dx <= 2; ++dx)\n"
+    "        {\n"
+    "            if (abs(dx) > radius || abs(dy) > radius) continue;\n"
+    "            ivec2 p = ivec2(int(x) + dx, int(y) + dy);\n"
+    "            if (p.x < 0 || p.y < 0 || p.x >= int(width) || p.y >= int(height)) continue;\n"
+    "            uint sample_index = uint(p.y) * width + uint(p.x);\n"
+    "            vec3 sample_position = texelFetch(u_denoise_position, p, 0).xyz;\n"
+    "            vec3 sample_normal = texelFetch(u_denoise_normal, p, 0).xyz;\n"
+    "            float spatial = exp(-float(dx * dx + dy * dy) * 0.35);\n"
+    "            float position_weight = exp(-length(sample_position - center_position) * params.settings.y);\n"
+    "            float normal_weight = pow(max(dot(sample_normal, center_normal), 0.0), params.settings.z);\n"
+    "            float weight = spatial * position_weight * normal_weight;\n"
+    "            sum += INPUT(p, sample_index) * weight;\n"
+    "            weight_sum += weight;\n"
+    "        }\n"
+    "    }\n"
+    "    WRITE_PACKED(index, packRGBA(weight_sum > 0.0 ? sum.rgb / weight_sum : center.rgb));\n"
+    "}\n"
+    "\n"
+    "// ---- end #include \"denoise_body.glsl\" ----\n"
+    "";
+static const size_t hybrid_denoise_comp_glsl_size = 12298;
+
+// ---- hybrid/denoise.comp (SPIR-V, Vulkan 1.1) ----
+static const uint32_t hybrid_denoise_comp_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x00000151u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0006000fu, 0x00000005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000003cu, 0x00060010u, 0x00000004u,
+    0x00000011u, 0x00000008u, 0x00000008u, 0x00000001u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u,
+    0x00000004u, 0x6e69616du, 0x00000000u, 0x00060005u, 0x0000000cu, 0x6b636170u, 0x41424752u, 0x33667628u,
+    0x0000003bu, 0x00040005u, 0x0000000bu, 0x6f6c6f63u, 0x00000072u, 0x00030005u, 0x0000001du, 0x00000063u,
+    0x00030005u, 0x0000003au, 0x00000078u, 0x00080005u, 0x0000003cu, 0x475f6c67u, 0x61626f6cu, 0x766e496cu,
+    0x7461636fu, 0x496e6f69u, 0x00000044u, 0x00030005u, 0x00000040u, 0x00000079u, 0x00040005u, 0x00000043u,
+    0x74646977u, 0x00000068u, 0x00070005u, 0x00000046u, 0x72627948u, 0x65446469u, 0x73696f6eu, 0x72615065u,
+    0x00736d61u, 0x00050006u, 0x00000046u, 0x00000000u, 0x657a6973u, 0x00000073u, 0x00060006u, 0x00000046u,
+    0x00000001u, 0x74746573u, 0x73676e69u, 0x00000000u, 0x00040005u, 0x00000048u, 0x61726170u, 0x0000736du,
+    0x00040005u, 0x0000004eu, 0x67696568u, 0x00007468u, 0x00040005u, 0x0000005cu, 0x65646e69u, 0x00000078u,
+    0x00060005u, 0x00000062u, 0x746e6563u, 0x705f7265u, 0x7469736fu, 0x006e6f69u, 0x00070005u, 0x00000066u,
+    0x65645f75u, 0x73696f6eu, 0x6f705f65u, 0x69746973u, 0x00006e6fu, 0x00060005u, 0x00000071u, 0x746e6563u,
+    0x6e5f7265u, 0x616d726fu, 0x0000006cu, 0x00070005u, 0x00000072u, 0x65645f75u, 0x73696f6eu, 0x6f6e5f65u,
+    0x6c616d72u, 0x00000000u, 0x00040005u, 0x0000007du, 0x746e6563u, 0x00007265u, 0x00070005u, 0x0000007fu,
+    0x72627948u, 0x65446469u, 0x73696f6eu, 0x706e4965u, 0x00007475u, 0x00050006u, 0x0000007fu, 0x00000000u,
+    0x61746164u, 0x00000000u, 0x00050005u, 0x00000081u, 0x75706e69u, 0x6d695f74u, 0x00656761u, 0x00040005u,
+    0x00000087u, 0x69646172u, 0x00007375u, 0x00070005u, 0x0000009bu, 0x72627948u, 0x65446469u, 0x73696f6eu,
+    0x74754f65u, 0x00747570u, 0x00050006u, 0x0000009bu, 0x00000000u, 0x61746164u, 0x00000000u, 0x00060005u,
+    0x0000009du, 0x7074756fu, 0x695f7475u, 0x6567616du, 0x00000000u, 0x00040005u, 0x0000009fu, 0x61726170u,
+    0x0000006du, 0x00030005u, 0x000000a6u, 0x006d7573u, 0x00050005u, 0x000000a9u, 0x67696577u, 0x735f7468u,
+    0x00006d75u, 0x00030005u, 0x000000aau, 0x00007964u, 0x00030005u, 0x000000b4u, 0x00007864u, 0x00030005u,
+    0x000000ccu, 0x00000070u, 0x00060005u, 0x000000f5u, 0x706d6173u, 0x695f656cu, 0x7865646eu, 0x00000000u,
+    0x00060005u, 0x000000ffu, 0x706d6173u, 0x705f656cu, 0x7469736fu, 0x006e6f69u, 0x00060005u, 0x00000105u,
+    0x706d6173u, 0x6e5f656cu, 0x616d726fu, 0x0000006cu, 0x00040005u, 0x0000010bu, 0x74617073u, 0x006c6169u,
+    0x00060005u, 0x00000118u, 0x69736f70u, 0x6e6f6974u, 0x6965775fu, 0x00746867u, 0x00060005u, 0x00000122u,
+    0x6d726f6eu, 0x775f6c61u, 0x68676965u, 0x00000074u, 0x00040005u, 0x0000012au, 0x67696577u, 0x00007468u,
+    0x00040005u, 0x0000014cu, 0x61726170u, 0x0000006du, 0x00040047u, 0x0000003cu, 0x0000000bu, 0x0000001cu,
+    0x00050048u, 0x00000046u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000046u, 0x00000001u,
+    0x00000023u, 0x00000010u, 0x00030047u, 0x00000046u, 0x00000002u, 0x00040047u, 0x00000048u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x00000048u, 0x00000021u, 0x00000000u, 0x00040047u, 0x00000066u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x00000066u, 0x00000021u, 0x0000000bu, 0x00040047u, 0x00000072u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x00000072u, 0x00000021u, 0x0000000cu, 0x00040047u, 0x0000007eu, 0x00000006u,
+    0x00000010u, 0x00040048u, 0x0000007fu, 0x00000000u, 0x00000018u, 0x00050048u, 0x0000007fu, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00030047u, 0x0000007fu, 0x00000002u, 0x00040047u, 0x00000081u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x00000081u, 0x00000021u, 0x00000001u, 0x00040047u, 0x0000009au, 0x00000006u,
+    0x00000004u, 0x00040048u, 0x0000009bu, 0x00000000u, 0x00000019u, 0x00050048u, 0x0000009bu, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00030047u, 0x0000009bu, 0x00000002u, 0x00040047u, 0x0000009du, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x0000009du, 0x00000021u, 0x00000002u, 0x00040047u, 0x00000150u, 0x0000000bu,
+    0x00000019u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u,
+    0x00000020u, 0x00040017u, 0x00000007u, 0x00000006u, 0x00000003u, 0x00040020u, 0x00000008u, 0x00000007u,
+    0x00000007u, 0x00040015u, 0x00000009u, 0x00000020u, 0x00000000u, 0x00040021u, 0x0000000au, 0x00000009u,
+    0x00000008u, 0x0004002bu, 0x00000006u, 0x0000000fu, 0x3f800000u, 0x0006002cu, 0x00000007u, 0x00000010u,
+    0x0000000fu, 0x0000000fu, 0x0000000fu, 0x0004002bu, 0x00000006u, 0x00000015u, 0x00000000u, 0x0006002cu,
+    0x00000007u, 0x00000016u, 0x00000015u, 0x00000015u, 0x00000015u, 0x0004002bu, 0x00000006u, 0x00000018u,
+    0x3ee8ba2fu, 0x0006002cu, 0x00000007u, 0x00000019u, 0x00000018u, 0x00000018u, 0x00000018u, 0x00040017u,
+    0x0000001bu, 0x00000009u, 0x00000003u, 0x00040020u, 0x0000001cu, 0x00000007u, 0x0000001bu, 0x0004002bu,
+    0x00000006u, 0x00000020u, 0x437f0000u, 0x0004002bu, 0x00000006u, 0x00000022u, 0x3f000000u, 0x0004002bu,
+    0x00000009u, 0x00000026u, 0x00000000u, 0x00040020u, 0x00000027u, 0x00000007u, 0x00000009u, 0x0004002bu,
+    0x00000009u, 0x0000002au, 0x00000001u, 0x0004002bu, 0x00000009u, 0x0000002du, 0x00000008u, 0x0004002bu,
+    0x00000009u, 0x00000030u, 0x00000002u, 0x0004002bu, 0x00000009u, 0x00000033u, 0x00000010u, 0x0004002bu,
+    0x00000009u, 0x00000036u, 0xff000000u, 0x00040020u, 0x0000003bu, 0x00000001u, 0x0000001bu, 0x0004003bu,
+    0x0000003bu, 0x0000003cu, 0x00000001u, 0x00040020u, 0x0000003du, 0x00000001u, 0x00000009u, 0x00040017u,
+    0x00000044u, 0x00000009u, 0x00000004u, 0x00040017u, 0x00000045u, 0x00000006u, 0x00000004u, 0x0004001eu,
+    0x00000046u, 0x00000044u, 0x00000045u, 0x00040020u, 0x00000047u, 0x00000002u, 0x00000046u, 0x0004003bu,
+    0x00000047u, 0x00000048u, 0x00000002u, 0x00040015u, 0x00000049u, 0x00000020u, 0x00000001u, 0x0004002bu,
+    0x00000049u, 0x0000004au, 0x00000000u, 0x00040020u, 0x0000004bu, 0x00000002u, 0x00000009u, 0x00020014u,
+    0x00000053u, 0x00090019u, 0x00000063u, 0x00000006u, 0x00000001u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000001u, 0x00000000u, 0x0003001bu, 0x00000064u, 0x00000063u, 0x00040020u, 0x00000065u, 0x00000000u,
+    0x00000064u, 0x0004003bu, 0x00000065u, 0x00000066u, 0x00000000u, 0x00040017u, 0x0000006cu, 0x00000049u,
+    0x00000002u, 0x0004003bu, 0x00000065u, 0x00000072u, 0x00000000u, 0x00040020u, 0x0000007cu, 0x00000007u,
+    0x00000045u, 0x0003001du, 0x0000007eu, 0x00000045u, 0x0003001eu, 0x0000007fu, 0x0000007eu, 0x00040020u,
+    0x00000080u, 0x0000000cu, 0x0000007fu, 0x0004003bu, 0x00000080u, 0x00000081u, 0x0000000cu, 0x00040020u,
+    0x00000083u, 0x0000000cu, 0x00000045u, 0x00040020u, 0x00000086u, 0x00000007u, 0x00000049u, 0x0004002bu,
+    0x00000049u, 0x00000088u, 0x00000001u, 0x00040020u, 0x00000089u, 0x00000002u, 0x00000006u, 0x0003001du,
+    0x0000009au, 0x00000009u, 0x0003001eu, 0x0000009bu, 0x0000009au, 0x00040020u, 0x0000009cu, 0x0000000cu,
+    0x0000009bu, 0x0004003bu, 0x0000009cu, 0x0000009du, 0x0000000cu, 0x00040020u, 0x000000a3u, 0x0000000cu,
+    0x00000009u, 0x0007002cu, 0x00000045u, 0x000000a7u, 0x00000015u, 0x00000015u, 0x00000015u, 0x00000015u,
+    0x00040020u, 0x000000a8u, 0x00000007u, 0x00000006u, 0x0004002bu, 0x00000049u, 0x000000abu, 0xfffffffeu,
+    0x0004002bu, 0x00000049u, 0x000000b2u, 0x00000002u, 0x00040020u, 0x000000cbu, 0x00000007u, 0x0000006cu,
+    0x0004002bu, 0x00000006u, 0x00000115u, 0x3eb33333u, 0x0006002cu, 0x0000001bu, 0x00000150u, 0x0000002du,
+    0x0000002du, 0x0000002au, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u,
+    0x00000005u, 0x0004003bu, 0x00000027u, 0x0000003au, 0x00000007u, 0x0004003bu, 0x00000027u, 0x00000040u,
+    0x00000007u, 0x0004003bu, 0x00000027u, 0x00000043u, 0x00000007u, 0x0004003bu, 0x00000027u, 0x0000004eu,
+    0x00000007u, 0x0004003bu, 0x00000027u, 0x0000005cu, 0x00000007u, 0x0004003bu, 0x00000008u, 0x00000062u,
+    0x00000007u, 0x0004003bu, 0x00000008u, 0x00000071u, 0x00000007u, 0x0004003bu, 0x0000007cu, 0x0000007du,
+    0x00000007u, 0x0004003bu, 0x00000086u, 0x00000087u, 0x00000007u, 0x0004003bu, 0x00000008u, 0x0000009fu,
+    0x00000007u, 0x0004003bu, 0x0000007cu, 0x000000a6u, 0x00000007u, 0x0004003bu, 0x000000a8u, 0x000000a9u,
+    0x00000007u, 0x0004003bu, 0x00000086u, 0x000000aau, 0x00000007u, 0x0004003bu, 0x00000086u, 0x000000b4u,
+    0x00000007u, 0x0004003bu, 0x000000cbu, 0x000000ccu, 0x00000007u, 0x0004003bu, 0x00000027u, 0x000000f5u,
+    0x00000007u, 0x0004003bu, 0x00000008u, 0x000000ffu, 0x00000007u, 0x0004003bu, 0x00000008u, 0x00000105u,
+    0x00000007u, 0x0004003bu, 0x000000a8u, 0x0000010bu, 0x00000007u, 0x0004003bu, 0x000000a8u, 0x00000118u,
+    0x00000007u, 0x0004003bu, 0x000000a8u, 0x00000122u, 0x00000007u, 0x0004003bu, 0x000000a8u, 0x0000012au,
+    0x00000007u, 0x0004003bu, 0x00000008u, 0x00000141u, 0x00000007u, 0x0004003bu, 0x00000008u, 0x0000014cu,
+    0x00000007u, 0x00050041u, 0x0000003du, 0x0000003eu, 0x0000003cu, 0x00000026u, 0x0004003du, 0x00000009u,
+    0x0000003fu, 0x0000003eu, 0x0003003eu, 0x0000003au, 0x0000003fu, 0x00050041u, 0x0000003du, 0x00000041u,
+    0x0000003cu, 0x0000002au, 0x0004003du, 0x00000009u, 0x00000042u, 0x00000041u, 0x0003003eu, 0x00000040u,
+    0x00000042u, 0x00060041u, 0x0000004bu, 0x0000004cu, 0x00000048u, 0x0000004au, 0x00000026u, 0x0004003du,
+    0x00000009u, 0x0000004du, 0x0000004cu, 0x0003003eu, 0x00000043u, 0x0000004du, 0x00060041u, 0x0000004bu,
+    0x0000004fu, 0x00000048u, 0x0000004au, 0x0000002au, 0x0004003du, 0x00000009u, 0x00000050u, 0x0000004fu,
+    0x0003003eu, 0x0000004eu, 0x00000050u, 0x0004003du, 0x00000009u, 0x00000051u, 0x0000003au, 0x0004003du,
+    0x00000009u, 0x00000052u, 0x00000043u, 0x000500aeu, 0x00000053u, 0x00000054u, 0x00000051u, 0x00000052u,
+    0x0004003du, 0x00000009u, 0x00000055u, 0x00000040u, 0x0004003du, 0x00000009u, 0x00000056u, 0x0000004eu,
+    0x000500aeu, 0x00000053u, 0x00000057u, 0x00000055u, 0x00000056u, 0x000500a6u, 0x00000053u, 0x00000058u,
+    0x00000054u, 0x00000057u, 0x000300f7u, 0x0000005au, 0x00000000u, 0x000400fau, 0x00000058u, 0x00000059u,
+    0x0000005au, 0x000200f8u, 0x00000059u, 0x000100fdu, 0x000200f8u, 0x0000005au, 0x0004003du, 0x00000009u,
+    0x0000005du, 0x00000040u, 0x0004003du, 0x00000009u, 0x0000005eu, 0x00000043u, 0x00050084u, 0x00000009u,
+    0x0000005fu, 0x0000005du, 0x0000005eu, 0x0004003du, 0x00000009u, 0x00000060u, 0x0000003au, 0x00050080u,
+    0x00000009u, 0x00000061u, 0x0000005fu, 0x00000060u, 0x0003003eu, 0x0000005cu, 0x00000061u, 0x0004003du,
+    0x00000064u, 0x00000067u, 0x00000066u, 0x0004003du, 0x00000009u, 0x00000068u, 0x0000003au, 0x0004007cu,
+    0x00000049u, 0x00000069u, 0x00000068u, 0x0004003du, 0x00000009u, 0x0000006au, 0x00000040u, 0x0004007cu,
+    0x00000049u, 0x0000006bu, 0x0000006au, 0x00050050u, 0x0000006cu, 0x0000006du, 0x00000069u, 0x0000006bu,
+    0x00040064u, 0x00000063u, 0x0000006eu, 0x00000067u, 0x0007005fu, 0x00000045u, 0x0000006fu, 0x0000006eu,
+    0x0000006du, 0x00000002u, 0x0000004au, 0x0008004fu, 0x00000007u, 0x00000070u, 0x0000006fu, 0x0000006fu,
+    0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000062u, 0x00000070u, 0x0004003du, 0x00000064u,
+    0x00000073u, 0x00000072u, 0x0004003du, 0x00000009u, 0x00000074u, 0x0000003au, 0x0004007cu, 0x00000049u,
+    0x00000075u, 0x00000074u, 0x0004003du, 0x00000009u, 0x00000076u, 0x00000040u, 0x0004007cu, 0x00000049u,
+    0x00000077u, 0x00000076u, 0x00050050u, 0x0000006cu, 0x00000078u, 0x00000075u, 0x00000077u, 0x00040064u,
+    0x00000063u, 0x00000079u, 0x00000073u, 0x0007005fu, 0x00000045u, 0x0000007au, 0x00000079u, 0x00000078u,
+    0x00000002u, 0x0000004au, 0x0008004fu, 0x00000007u, 0x0000007bu, 0x0000007au, 0x0000007au, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x0003003eu, 0x00000071u, 0x0000007bu, 0x0004003du, 0x00000009u, 0x00000082u,
+    0x0000005cu, 0x00060041u, 0x00000083u, 0x00000084u, 0x00000081u, 0x0000004au, 0x00000082u, 0x0004003du,
+    0x00000045u, 0x00000085u, 0x00000084u, 0x0003003eu, 0x0000007du, 0x00000085u, 0x00060041u, 0x00000089u,
+    0x0000008au, 0x00000048u, 0x00000088u, 0x00000026u, 0x0004003du, 0x00000006u, 0x0000008bu, 0x0000008au,
+    0x00050081u, 0x00000006u, 0x0000008cu, 0x0000008bu, 0x00000022u, 0x0004006eu, 0x00000049u, 0x0000008du,
+    0x0000008cu, 0x0003003eu, 0x00000087u, 0x0000008du, 0x0004003du, 0x00000049u, 0x0000008eu, 0x00000087u,
+    0x000500b3u, 0x00000053u, 0x0000008fu, 0x0000008eu, 0x0000004au, 0x000400a8u, 0x00000053u, 0x00000090u,
+    0x0000008fu, 0x000300f7u, 0x00000092u, 0x00000000u, 0x000400fau, 0x00000090u, 0x00000091u, 0x00000092u,
+    0x000200f8u, 0x00000091u, 0x0004003du, 0x00000007u, 0x00000093u, 0x00000071u, 0x0004003du, 0x00000007u,
+    0x00000094u, 0x00000071u, 0x00050094u, 0x00000006u, 0x00000095u, 0x00000093u, 0x00000094u, 0x000500b8u,
+    0x00000053u, 0x00000096u, 0x00000095u, 0x00000022u, 0x000200f9u, 0x00000092u, 0x000200f8u, 0x00000092u,
+    0x000700f5u, 0x00000053u, 0x00000097u, 0x0000008fu, 0x0000005au, 0x00000096u, 0x00000091u, 0x000300f7u,
+    0x00000099u, 0x00000000u, 0x000400fau, 0x00000097u, 0x00000098u, 0x00000099u, 0x000200f8u, 0x00000098u,
+    0x0004003du, 0x00000009u, 0x0000009eu, 0x0000005cu, 0x0004003du, 0x00000045u, 0x000000a0u, 0x0000007du,
+    0x0008004fu, 0x00000007u, 0x000000a1u, 0x000000a0u, 0x000000a0u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0003003eu, 0x0000009fu, 0x000000a1u, 0x00050039u, 0x00000009u, 0x000000a2u, 0x0000000cu, 0x0000009fu,
+    0x00060041u, 0x000000a3u, 0x000000a4u, 0x0000009du, 0x0000004au, 0x0000009eu, 0x0003003eu, 0x000000a4u,
+    0x000000a2u, 0x000100fdu, 0x000200f8u, 0x00000099u, 0x0003003eu, 0x000000a6u, 0x000000a7u, 0x0003003eu,
+    0x000000a9u, 0x00000015u, 0x0003003eu, 0x000000aau, 0x000000abu, 0x000200f9u, 0x000000acu, 0x000200f8u,
+    0x000000acu, 0x000400f6u, 0x000000aeu, 0x000000afu, 0x00000000u, 0x000200f9u, 0x000000b0u, 0x000200f8u,
+    0x000000b0u, 0x0004003du, 0x00000049u, 0x000000b1u, 0x000000aau, 0x000500b3u, 0x00000053u, 0x000000b3u,
+    0x000000b1u, 0x000000b2u, 0x000400fau, 0x000000b3u, 0x000000adu, 0x000000aeu, 0x000200f8u, 0x000000adu,
+    0x0003003eu, 0x000000b4u, 0x000000abu, 0x000200f9u, 0x000000b5u, 0x000200f8u, 0x000000b5u, 0x000400f6u,
+    0x000000b7u, 0x000000b8u, 0x00000000u, 0x000200f9u, 0x000000b9u, 0x000200f8u, 0x000000b9u, 0x0004003du,
+    0x00000049u, 0x000000bau, 0x000000b4u, 0x000500b3u, 0x00000053u, 0x000000bbu, 0x000000bau, 0x000000b2u,
+    0x000400fau, 0x000000bbu, 0x000000b6u, 0x000000b7u, 0x000200f8u, 0x000000b6u, 0x0004003du, 0x00000049u,
+    0x000000bcu, 0x000000b4u, 0x0006000cu, 0x00000049u, 0x000000bdu, 0x00000001u, 0x00000005u, 0x000000bcu,
+    0x0004003du, 0x00000049u, 0x000000beu, 0x00000087u, 0x000500adu, 0x00000053u, 0x000000bfu, 0x000000bdu,
+    0x000000beu, 0x000400a8u, 0x00000053u, 0x000000c0u, 0x000000bfu, 0x000300f7u, 0x000000c2u, 0x00000000u,
+    0x000400fau, 0x000000c0u, 0x000000c1u, 0x000000c2u, 0x000200f8u, 0x000000c1u, 0x0004003du, 0x00000049u,
+    0x000000c3u, 0x000000aau, 0x0006000cu, 0x00000049u, 0x000000c4u, 0x00000001u, 0x00000005u, 0x000000c3u,
+    0x0004003du, 0x00000049u, 0x000000c5u, 0x00000087u, 0x000500adu, 0x00000053u, 0x000000c6u, 0x000000c4u,
+    0x000000c5u, 0x000200f9u, 0x000000c2u, 0x000200f8u, 0x000000c2u, 0x000700f5u, 0x00000053u, 0x000000c7u,
+    0x000000bfu, 0x000000b6u, 0x000000c6u, 0x000000c1u, 0x000300f7u, 0x000000c9u, 0x00000000u, 0x000400fau,
+    0x000000c7u, 0x000000c8u, 0x000000c9u, 0x000200f8u, 0x000000c8u, 0x000200f9u, 0x000000b8u, 0x000200f8u,
+    0x000000c9u, 0x0004003du, 0x00000009u, 0x000000cdu, 0x0000003au, 0x0004007cu, 0x00000049u, 0x000000ceu,
+    0x000000cdu, 0x0004003du, 0x00000049u, 0x000000cfu, 0x000000b4u, 0x00050080u, 0x00000049u, 0x000000d0u,
+    0x000000ceu, 0x000000cfu, 0x0004003du, 0x00000009u, 0x000000d1u, 0x00000040u, 0x0004007cu, 0x00000049u,
+    0x000000d2u, 0x000000d1u, 0x0004003du, 0x00000049u, 0x000000d3u, 0x000000aau, 0x00050080u, 0x00000049u,
+    0x000000d4u, 0x000000d2u, 0x000000d3u, 0x00050050u, 0x0000006cu, 0x000000d5u, 0x000000d0u, 0x000000d4u,
+    0x0003003eu, 0x000000ccu, 0x000000d5u, 0x00050041u, 0x00000086u, 0x000000d6u, 0x000000ccu, 0x00000026u,
+    0x0004003du, 0x00000049u, 0x000000d7u, 0x000000d6u, 0x000500b1u, 0x00000053u, 0x000000d8u, 0x000000d7u,
+    0x0000004au, 0x000400a8u, 0x00000053u, 0x000000d9u, 0x000000d8u, 0x000300f7u, 0x000000dbu, 0x00000000u,
+    0x000400fau, 0x000000d9u, 0x000000dau, 0x000000dbu, 0x000200f8u, 0x000000dau, 0x00050041u, 0x00000086u,
+    0x000000dcu, 0x000000ccu, 0x0000002au, 0x0004003du, 0x00000049u, 0x000000ddu, 0x000000dcu, 0x000500b1u,
+    0x00000053u, 0x000000deu, 0x000000ddu, 0x0000004au, 0x000200f9u, 0x000000dbu, 0x000200f8u, 0x000000dbu,
+    0x000700f5u, 0x00000053u, 0x000000dfu, 0x000000d8u, 0x000000c9u, 0x000000deu, 0x000000dau, 0x000400a8u,
+    0x00000053u, 0x000000e0u, 0x000000dfu, 0x000300f7u, 0x000000e2u, 0x00000000u, 0x000400fau, 0x000000e0u,
+    0x000000e1u, 0x000000e2u, 0x000200f8u, 0x000000e1u, 0x00050041u, 0x00000086u, 0x000000e3u, 0x000000ccu,
+    0x00000026u, 0x0004003du, 0x00000049u, 0x000000e4u, 0x000000e3u, 0x0004003du, 0x00000009u, 0x000000e5u,
+    0x00000043u, 0x0004007cu, 0x00000049u, 0x000000e6u, 0x000000e5u, 0x000500afu, 0x00000053u, 0x000000e7u,
+    0x000000e4u, 0x000000e6u, 0x000200f9u, 0x000000e2u, 0x000200f8u, 0x000000e2u, 0x000700f5u, 0x00000053u,
+    0x000000e8u, 0x000000dfu, 0x000000dbu, 0x000000e7u, 0x000000e1u, 0x000400a8u, 0x00000053u, 0x000000e9u,
+    0x000000e8u, 0x000300f7u, 0x000000ebu, 0x00000000u, 0x000400fau, 0x000000e9u, 0x000000eau, 0x000000ebu,
+    0x000200f8u, 0x000000eau, 0x00050041u, 0x00000086u, 0x000000ecu, 0x000000ccu, 0x0000002au, 0x0004003du,
+    0x00000049u, 0x000000edu, 0x000000ecu, 0x0004003du, 0x00000009u, 0x000000eeu, 0x0000004eu, 0x0004007cu,
+    0x00000049u, 0x000000efu, 0x000000eeu, 0x000500afu, 0x00000053u, 0x000000f0u, 0x000000edu, 0x000000efu,
+    0x000200f9u, 0x000000ebu, 0x000200f8u, 0x000000ebu, 0x000700f5u, 0x00000053u, 0x000000f1u, 0x000000e8u,
+    0x000000e2u, 0x000000f0u, 0x000000eau, 0x000300f7u, 0x000000f3u, 0x00000000u, 0x000400fau, 0x000000f1u,
+    0x000000f2u, 0x000000f3u, 0x000200f8u, 0x000000f2u, 0x000200f9u, 0x000000b8u, 0x000200f8u, 0x000000f3u,
+    0x00050041u, 0x00000086u, 0x000000f6u, 0x000000ccu, 0x0000002au, 0x0004003du, 0x00000049u, 0x000000f7u,
+    0x000000f6u, 0x0004007cu, 0x00000009u, 0x000000f8u, 0x000000f7u, 0x0004003du, 0x00000009u, 0x000000f9u,
+    0x00000043u, 0x00050084u, 0x00000009u, 0x000000fau, 0x000000f8u, 0x000000f9u, 0x00050041u, 0x00000086u,
+    0x000000fbu, 0x000000ccu, 0x00000026u, 0x0004003du, 0x00000049u, 0x000000fcu, 0x000000fbu, 0x0004007cu,
+    0x00000009u, 0x000000fdu, 0x000000fcu, 0x00050080u, 0x00000009u, 0x000000feu, 0x000000fau, 0x000000fdu,
+    0x0003003eu, 0x000000f5u, 0x000000feu, 0x0004003du, 0x00000064u, 0x00000100u, 0x00000066u, 0x0004003du,
+    0x0000006cu, 0x00000101u, 0x000000ccu, 0x00040064u, 0x00000063u, 0x00000102u, 0x00000100u, 0x0007005fu,
+    0x00000045u, 0x00000103u, 0x00000102u, 0x00000101u, 0x00000002u, 0x0000004au, 0x0008004fu, 0x00000007u,
+    0x00000104u, 0x00000103u, 0x00000103u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x000000ffu,
+    0x00000104u, 0x0004003du, 0x00000064u, 0x00000106u, 0x00000072u, 0x0004003du, 0x0000006cu, 0x00000107u,
+    0x000000ccu, 0x00040064u, 0x00000063u, 0x00000108u, 0x00000106u, 0x0007005fu, 0x00000045u, 0x00000109u,
+    0x00000108u, 0x00000107u, 0x00000002u, 0x0000004au, 0x0008004fu, 0x00000007u, 0x0000010au, 0x00000109u,
+    0x00000109u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000105u, 0x0000010au, 0x0004003du,
+    0x00000049u, 0x0000010cu, 0x000000b4u, 0x0004003du, 0x00000049u, 0x0000010du, 0x000000b4u, 0x00050084u,
+    0x00000049u, 0x0000010eu, 0x0000010cu, 0x0000010du, 0x0004003du, 0x00000049u, 0x0000010fu, 0x000000aau,
+    0x0004003du, 0x00000049u, 0x00000110u, 0x000000aau, 0x00050084u, 0x00000049u, 0x00000111u, 0x0000010fu,
+    0x00000110u, 0x00050080u, 0x00000049u, 0x00000112u, 0x0000010eu, 0x00000111u, 0x0004006fu, 0x00000006u,
+    0x00000113u, 0x00000112u, 0x0004007fu, 0x00000006u, 0x00000114u, 0x00000113u, 0x00050085u, 0x00000006u,
+    0x00000116u, 0x00000114u, 0x00000115u, 0x0006000cu, 0x00000006u, 0x00000117u, 0x00000001u, 0x0000001bu,
+    0x00000116u, 0x0003003eu, 0x0000010bu, 0x00000117u, 0x0004003du, 0x00000007u, 0x00000119u, 0x000000ffu,
+    0x0004003du, 0x00000007u, 0x0000011au, 0x00000062u, 0x00050083u, 0x00000007u, 0x0000011bu, 0x00000119u,
+    0x0000011au, 0x0006000cu, 0x00000006u, 0x0000011cu, 0x00000001u, 0x00000042u, 0x0000011bu, 0x0004007fu,
+    0x00000006u, 0x0000011du, 0x0000011cu, 0x00060041u, 0x00000089u, 0x0000011eu, 0x00000048u, 0x00000088u,
+    0x0000002au, 0x0004003du, 0x00000006u, 0x0000011fu, 0x0000011eu, 0x00050085u, 0x00000006u, 0x00000120u,
+    0x0000011du, 0x0000011fu, 0x0006000cu, 0x00000006u, 0x00000121u, 0x00000001u, 0x0000001bu, 0x00000120u,
+    0x0003003eu, 0x00000118u, 0x00000121u, 0x0004003du, 0x00000007u, 0x00000123u, 0x00000105u, 0x0004003du,
+    0x00000007u, 0x00000124u, 0x00000071u, 0x00050094u, 0x00000006u, 0x00000125u, 0x00000123u, 0x00000124u,
+    0x0007000cu, 0x00000006u, 0x00000126u, 0x00000001u, 0x00000028u, 0x00000125u, 0x00000015u, 0x00060041u,
+    0x00000089u, 0x00000127u, 0x00000048u, 0x00000088u, 0x00000030u, 0x0004003du, 0x00000006u, 0x00000128u,
+    0x00000127u, 0x0007000cu, 0x00000006u, 0x00000129u, 0x00000001u, 0x0000001au, 0x00000126u, 0x00000128u,
+    0x0003003eu, 0x00000122u, 0x00000129u, 0x0004003du, 0x00000006u, 0x0000012bu, 0x0000010bu, 0x0004003du,
+    0x00000006u, 0x0000012cu, 0x00000118u, 0x00050085u, 0x00000006u, 0x0000012du, 0x0000012bu, 0x0000012cu,
+    0x0004003du, 0x00000006u, 0x0000012eu, 0x00000122u, 0x00050085u, 0x00000006u, 0x0000012fu, 0x0000012du,
+    0x0000012eu, 0x0003003eu, 0x0000012au, 0x0000012fu, 0x0004003du, 0x00000009u, 0x00000130u, 0x000000f5u,
+    0x00060041u, 0x00000083u, 0x00000131u, 0x00000081u, 0x0000004au, 0x00000130u, 0x0004003du, 0x00000045u,
+    0x00000132u, 0x00000131u, 0x0004003du, 0x00000006u, 0x00000133u, 0x0000012au, 0x0005008eu, 0x00000045u,
+    0x00000134u, 0x00000132u, 0x00000133u, 0x0004003du, 0x00000045u, 0x00000135u, 0x000000a6u, 0x00050081u,
+    0x00000045u, 0x00000136u, 0x00000135u, 0x00000134u, 0x0003003eu, 0x000000a6u, 0x00000136u, 0x0004003du,
+    0x00000006u, 0x00000137u, 0x0000012au, 0x0004003du, 0x00000006u, 0x00000138u, 0x000000a9u, 0x00050081u,
+    0x00000006u, 0x00000139u, 0x00000138u, 0x00000137u, 0x0003003eu, 0x000000a9u, 0x00000139u, 0x000200f9u,
+    0x000000b8u, 0x000200f8u, 0x000000b8u, 0x0004003du, 0x00000049u, 0x0000013au, 0x000000b4u, 0x00050080u,
+    0x00000049u, 0x0000013bu, 0x0000013au, 0x00000088u, 0x0003003eu, 0x000000b4u, 0x0000013bu, 0x000200f9u,
+    0x000000b5u, 0x000200f8u, 0x000000b7u, 0x000200f9u, 0x000000afu, 0x000200f8u, 0x000000afu, 0x0004003du,
+    0x00000049u, 0x0000013cu, 0x000000aau, 0x00050080u, 0x00000049u, 0x0000013du, 0x0000013cu, 0x00000088u,
+    0x0003003eu, 0x000000aau, 0x0000013du, 0x000200f9u, 0x000000acu, 0x000200f8u, 0x000000aeu, 0x0004003du,
+    0x00000009u, 0x0000013eu, 0x0000005cu, 0x0004003du, 0x00000006u, 0x0000013fu, 0x000000a9u, 0x000500bau,
+    0x00000053u, 0x00000140u, 0x0000013fu, 0x00000015u, 0x000300f7u, 0x00000143u, 0x00000000u, 0x000400fau,
+    0x00000140u, 0x00000142u, 0x00000149u, 0x000200f8u, 0x00000142u, 0x0004003du, 0x00000045u, 0x00000144u,
+    0x000000a6u, 0x0008004fu, 0x00000007u, 0x00000145u, 0x00000144u, 0x00000144u, 0x00000000u, 0x00000001u,
+    0x00000002u, 0x0004003du, 0x00000006u, 0x00000146u, 0x000000a9u, 0x00060050u, 0x00000007u, 0x00000147u,
+    0x00000146u, 0x00000146u, 0x00000146u, 0x00050088u, 0x00000007u, 0x00000148u, 0x00000145u, 0x00000147u,
+    0x0003003eu, 0x00000141u, 0x00000148u, 0x000200f9u, 0x00000143u, 0x000200f8u, 0x00000149u, 0x0004003du,
+    0x00000045u, 0x0000014au, 0x0000007du, 0x0008004fu, 0x00000007u, 0x0000014bu, 0x0000014au, 0x0000014au,
+    0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000141u, 0x0000014bu, 0x000200f9u, 0x00000143u,
+    0x000200f8u, 0x00000143u, 0x0004003du, 0x00000007u, 0x0000014du, 0x00000141u, 0x0003003eu, 0x0000014cu,
+    0x0000014du, 0x00050039u, 0x00000009u, 0x0000014eu, 0x0000000cu, 0x0000014cu, 0x00060041u, 0x000000a3u,
+    0x0000014fu, 0x0000009du, 0x0000004au, 0x0000013eu, 0x0003003eu, 0x0000014fu, 0x0000014eu, 0x000100fdu,
+    0x00010038u, 0x00050036u, 0x00000009u, 0x0000000cu, 0x00000000u, 0x0000000au, 0x00030037u, 0x00000008u,
+    0x0000000bu, 0x000200f8u, 0x0000000du, 0x0004003bu, 0x0000001cu, 0x0000001du, 0x00000007u, 0x0004003du,
+    0x00000007u, 0x0000000eu, 0x0000000bu, 0x0004003du, 0x00000007u, 0x00000011u, 0x0000000bu, 0x00050081u,
+    0x00000007u, 0x00000012u, 0x00000010u, 0x00000011u, 0x00050088u, 0x00000007u, 0x00000013u, 0x0000000eu,
+    0x00000012u, 0x0003003eu, 0x0000000bu, 0x00000013u, 0x0004003du, 0x00000007u, 0x00000014u, 0x0000000bu,
+    0x0007000cu, 0x00000007u, 0x00000017u, 0x00000001u, 0x00000028u, 0x00000014u, 0x00000016u, 0x0007000cu,
+    0x00000007u, 0x0000001au, 0x00000001u, 0x0000001au, 0x00000017u, 0x00000019u, 0x0003003eu, 0x0000000bu,
+    0x0000001au, 0x0004003du, 0x00000007u, 0x0000001eu, 0x0000000bu, 0x0008000cu, 0x00000007u, 0x0000001fu,
+    0x00000001u, 0x0000002bu, 0x0000001eu, 0x00000016u, 0x00000010u, 0x0005008eu, 0x00000007u, 0x00000021u,
+    0x0000001fu, 0x00000020u, 0x00060050u, 0x00000007u, 0x00000023u, 0x00000022u, 0x00000022u, 0x00000022u,
+    0x00050081u, 0x00000007u, 0x00000024u, 0x00000021u, 0x00000023u, 0x0004006du, 0x0000001bu, 0x00000025u,
+    0x00000024u, 0x0003003eu, 0x0000001du, 0x00000025u, 0x00050041u, 0x00000027u, 0x00000028u, 0x0000001du,
+    0x00000026u, 0x0004003du, 0x00000009u, 0x00000029u, 0x00000028u, 0x00050041u, 0x00000027u, 0x0000002bu,
+    0x0000001du, 0x0000002au, 0x0004003du, 0x00000009u, 0x0000002cu, 0x0000002bu, 0x000500c4u, 0x00000009u,
+    0x0000002eu, 0x0000002cu, 0x0000002du, 0x000500c5u, 0x00000009u, 0x0000002fu, 0x00000029u, 0x0000002eu,
+    0x00050041u, 0x00000027u, 0x00000031u, 0x0000001du, 0x00000030u, 0x0004003du, 0x00000009u, 0x00000032u,
+    0x00000031u, 0x000500c4u, 0x00000009u, 0x00000034u, 0x00000032u, 0x00000033u, 0x000500c5u, 0x00000009u,
+    0x00000035u, 0x0000002fu, 0x00000034u, 0x000500c5u, 0x00000009u, 0x00000037u, 0x00000035u, 0x00000036u,
+    0x000200feu, 0x00000037u, 0x00010038u,
+};
+static const size_t hybrid_denoise_comp_spirv_words = 1971;
+
+// ---- hybrid/denoise.comp (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char hybrid_denoise_comp_msl[] =
+    "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n"
+    "\n"
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct HybridDenoiseParams\n"
+    "{\n"
+    "    uint4 sizes;\n"
+    "    float4 settings;\n"
+    "};\n"
+    "\n"
+    "struct HybridDenoiseInput\n"
+    "{\n"
+    "    float4 data[1];\n"
+    "};\n"
+    "\n"
+    "struct HybridDenoiseOutput\n"
+    "{\n"
+    "    uint data[1];\n"
+    "};\n"
+    "\n"
+    "constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "uint packRGBA(thread float3& color)\n"
+    "{\n"
+    "    color /= (float3(1.0) + color);\n"
+    "    color = powr(fast::max(color, float3(0.0)), float3(0.4545454680919647216796875));\n"
+    "    uint3 c = uint3((fast::clamp(color, float3(0.0), float3(1.0)) * 255.0) + float3(0.5));\n"
+    "    return ((c.x | (c.y << 8u)) | (c.z << 16u)) | 4278190080u;\n"
+    "}\n"
+    "\n"
+    "kernel void main0(constant HybridDenoiseParams& params [[buffer(0)]], const device HybridDenoiseInput& input_image [[buffer(1)]], device HybridDenoiseOutput& output_image [[buffer(2)]], texture2d<float> u_denoise_position [[texture(11)]], texture2d<float> u_denoise_normal [[texture(12)]], sampler u_denoise_positionSmplr [[sampler(11)]], sampler u_denoise_normalSmplr [[sampler(12)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint x = gl_GlobalInvocationID.x;\n"
+    "    uint y = gl_GlobalInvocationID.y;\n"
+    "    uint width = params.sizes.x;\n"
+    "    uint height = params.sizes.y;\n"
+    "    if ((x >= width) || (y >= height))\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    uint index = (y * width) + x;\n"
+    "    float3 center_position = u_denoise_position.read(uint2(int2(int(x), int(y))), 0).xyz;\n"
+    "    float3 center_normal = u_denoise_normal.read(uint2(int2(int(x), int(y))), 0).xyz;\n"
+    "    float4 center = input_image.data[index];\n"
+    "    int radius = int(params.settings.x + 0.5);\n"
+    "    bool _143 = radius <= 0;\n"
+    "    bool _151;\n"
+    "    if (!_143)\n"
+    "    {\n"
+    "        _151 = dot(center_normal, center_normal) < 0.5;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _151 = _143;\n"
+    "    }\n"
+    "    if (_151)\n"
+    "    {\n"
+    "        float3 param = center.xyz;\n"
+    "        uint _162 = packRGBA(param);\n"
+    "        output_image.data[index] = _162;\n"
+    "        return;\n"
+    "    }\n"
+    "    float4 sum = float4(0.0);\n"
+    "    float weight_sum = 0.0;\n"
+    "    for (int dy = -2; dy <= 2; dy++)\n"
+    "    {\n"
+    "        for (int dx = -2; dx <= 2; dx++)\n"
+    "        {\n"
+    "            bool _191 = abs(dx) > radius;\n"
+    "            bool _199;\n"
+    "            if (!_191)\n"
+    "            {\n"
+    "                _199 = abs(dy) > radius;\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                _199 = _191;\n"
+    "            }\n"
+    "            if (_199)\n"
+    "            {\n"
+    "                continue;\n"
+    "            }\n"
+    "            int2 p = int2(int(x) + dx, int(y) + dy);\n"
+    "            bool _216 = p.x < 0;\n"
+    "            bool _223;\n"
+    "            if (!_216)\n"
+    "            {\n"
+    "                _223 = p.y < 0;\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                _223 = _216;\n"
+    "            }\n"
+    "            bool _232;\n"
+    "            if (!_223)\n"
+    "            {\n"
+    "                _232 = p.x >= int(width);\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                _232 = _223;\n"
+    "            }\n"
+    "            bool _241;\n"
+    "            if (!_232)\n"
+    "            {\n"
+    "                _241 = p.y >= int(height);\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                _241 = _232;\n"
+    "            }\n"
+    "            if (_241)\n"
+    "            {\n"
+    "                continue;\n"
+    "            }\n"
+    "            uint sample_index = (uint(p.y) * width) + uint(p.x);\n"
+    "            float3 sample_position = u_denoise_position.read(uint2(p), 0).xyz;\n"
+    "            float3 sample_normal = u_denoise_normal.read(uint2(p), 0).xyz;\n"
+    "            float spatial = exp((-float((dx * dx) + (dy * dy))) * 0.3499999940395355224609375);\n"
+    "            float position_weight = exp((-length(sample_position - center_position)) * params.settings.y);\n"
+    "            float normal_weight = powr(fast::max(dot(sample_normal, center_normal), 0.0), params.settings.z);\n"
+    "            float weight = (spatial * position_weight) * normal_weight;\n"
+    "            sum += (input_image.data[sample_index] * weight);\n"
+    "            weight_sum += weight;\n"
+    "        }\n"
+    "    }\n"
+    "    float3 _321;\n"
+    "    if (weight_sum > 0.0)\n"
+    "    {\n"
+    "        _321 = sum.xyz / float3(weight_sum);\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _321 = center.xyz;\n"
+    "    }\n"
+    "    float3 param_1 = _321;\n"
+    "    uint _334 = packRGBA(param_1);\n"
+    "    output_image.data[index] = _334;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t hybrid_denoise_comp_msl_size = 4165;
+
+// ---- hybrid/denoise.comp (WGSL, Dawn / Emscripten via naga) ----
+static const char hybrid_denoise_comp_wgsl[] =
+    "struct HybridDenoiseParams {\n"
+    "    sizes: vec4<u32>,\n"
+    "    settings: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct HybridDenoiseInput {\n"
+    "    data: array<vec4<f32>>,\n"
+    "}\n"
+    "\n"
+    "struct HybridDenoiseOutput {\n"
+    "    data: array<u32>,\n"
+    "}\n"
+    "\n"
+    "var<private> gl_GlobalInvocationID_1: vec3<u32>;\n"
+    "@group(0) @binding(0) \n"
+    "var<uniform> params: HybridDenoiseParams;\n"
+    "@group(0) @binding(11) \n"
+    "var u_denoise_position: texture_2d<f32>;\n"
+    "@group(0) @binding(12) \n"
+    "var u_denoise_normal: texture_2d<f32>;\n"
+    "@group(0) @binding(1) \n"
+    "var<storage, read_write> input_image: HybridDenoiseInput;\n"
+    "@group(0) @binding(2) \n"
+    "var<storage, read_write> output_image: HybridDenoiseOutput;\n"
+    "@group(0) @binding(44) \n"
+    "var global: sampler;\n"
+    "@group(0) @binding(43) \n"
+    "var global_1: sampler;\n"
+    "\n"
+    "fn packRGBAvf3_(color: ptr<function, vec3<f32>>) -> u32 {\n"
+    "    var c: vec3<u32>;\n"
+    "\n"
+    "    let _e31 = (*color);\n"
+    "    let _e32 = (*color);\n"
+    "    (*color) = (_e31 / (vec3<f32>(1f, 1f, 1f) + _e32));\n"
+    "    let _e35 = (*color);\n"
+    "    (*color) = pow(max(_e35, vec3<f32>(0f, 0f, 0f)), vec3<f32>(0.45454547f, 0.45454547f, 0.45454547f));\n"
+    "    let _e38 = (*color);\n"
+    "    c = vec3<u32>(((clamp(_e38, vec3<f32>(0f, 0f, 0f), vec3<f32>(1f, 1f, 1f)) * 255f) + vec3(0.5f)));\n"
+    "    let _e45 = c[0u];\n"
+    "    let _e47 = c[1u];\n"
+    "    let _e52 = c[2u];\n"
+    "    return (((_e45 | (_e47 << bitcast<u32>(8u))) | (_e52 << bitcast<u32>(16u))) | 4278190080u);\n"
+    "}\n"
+    "\n"
+    "fn main_1() {\n"
+    "    var x: u32;\n"
+    "    var y: u32;\n"
+    "    var width: u32;\n"
+    "    var height: u32;\n"
+    "    var index: u32;\n"
+    "    var center_position: vec3<f32>;\n"
+    "    var center_normal: vec3<f32>;\n"
+    "    var center: vec4<f32>;\n"
+    "    var radius: i32;\n"
+    "    var param: vec3<f32>;\n"
+    "    var sum: vec4<f32>;\n"
+    "    var weight_sum: f32;\n"
+    "    var dy: i32;\n"
+    "    var dx: i32;\n"
+    "    var p: vec2<i32>;\n"
+    "    var sample_index: u32;\n"
+    "    var sample_position: vec3<f32>;\n"
+    "    var sample_normal: vec3<f32>;\n"
+    "    var spatial: f32;\n"
+    "    var position_weight: f32;\n"
+    "    var normal_weight: f32;\n"
+    "    var weight: f32;\n"
+    "    var local: vec3<f32>;\n"
+    "    var param_1: vec3<f32>;\n"
+    "    var phi_151_: bool;\n"
+    "    var phi_199_: bool;\n"
+    "    var phi_223_: bool;\n"
+    "    var phi_232_: bool;\n"
+    "    var phi_241_: bool;\n"
+    "\n"
+    "    let _e54 = gl_GlobalInvocationID_1[0u];\n"
+    "    x = _e54;\n"
+    "    let _e56 = gl_GlobalInvocationID_1[1u];\n"
+    "    y = _e56;\n"
+    "    let _e59 = params.sizes[0u];\n"
+    "    width = _e59;\n"
+    "    let _e62 = params.sizes[1u];\n"
+    "    height = _e62;\n"
+    "    let _e63 = x;\n"
+    "    let _e64 = width;\n"
+    "    let _e66 = y;\n"
+    "    let _e67 = height;\n"
+    "    if ((_e63 >= _e64) || (_e66 >= _e67)) {\n"
+    "        return;\n"
+    "    }\n"
+    "    let _e70 = y;\n"
+    "    let _e71 = width;\n"
+    "    let _e73 = x;\n"
+    "    index = ((_e70 * _e71) + _e73);\n"
+    "    let _e75 = x;\n"
+    "    let _e77 = y;\n"
+    "    let _e80 = textureLoad(u_denoise_position, vec2<i32>(bitcast<i32>(_e75), bitcast<i32>(_e77)), 0i);\n"
+    "    center_position = _e80.xyz;\n"
+    "    let _e82 = x;\n"
+    "    let _e84 = y;\n"
+    "    let _e87 = textureLoad(u_denoise_normal, vec2<i32>(bitcast<i32>(_e82), bitcast<i32>(_e84)), 0i);\n"
+    "    center_normal = _e87.xyz;\n"
+    "    let _e89 = index;\n"
+    "    let _e92 = input_image.data[_e89];\n"
+    "    center = _e92;\n"
+    "    let _e95 = params.settings[0u];\n"
+    "    radius = i32((_e95 + 0.5f));\n"
+    "    let _e98 = radius;\n"
+    "    let _e99 = (_e98 <= 0i);\n"
+    "    phi_151_ = _e99;\n"
+    "    if !(_e99) {\n"
+    "        let _e101 = center_normal;\n"
+    "        let _e102 = center_normal;\n"
+    "        phi_151_ = (dot(_e101, _e102) < 0.5f);\n"
+    "    }\n"
+    "    let _e106 = phi_151_;\n"
+    "    if _e106 {\n"
+    "        let _e107 = index;\n"
+    "        let _e108 = center;\n"
+    "        param = _e108.xyz;\n"
+    "        let _e110 = packRGBAvf3_((&param));\n"
+    "        output_image.data[_e107] = _e110;\n"
+    "        return;\n"
+    "    }\n"
+    "    sum = vec4<f32>(0f, 0f, 0f, 0f);\n"
+    "    weight_sum = 0f;\n"
+    "    dy = -2i;\n"
+    "    loop {\n"
+    "        let _e113 = dy;\n"
+    "        if (_e113 <= 2i) {\n"
+    "            dx = -2i;\n"
+    "            loop {\n"
+    "                let _e115 = dx;\n"
+    "                if (_e115 <= 2i) {\n"
+    "                    let _e117 = dx;\n"
+    "                    let _e119 = radius;\n"
+    "                    let _e120 = (abs(_e117) > _e119);\n"
+    "                    phi_199_ = _e120;\n"
+    "                    if !(_e120) {\n"
+    "                        let _e122 = dy;\n"
+    "                        let _e124 = radius;\n"
+    "                        phi_199_ = (abs(_e122) > _e124);\n"
+    "                    }\n"
+    "                    let _e127 = phi_199_;\n"
+    "                    if _e127 {\n"
+    "                        continue;\n"
+    "                    }\n"
+    "                    let _e128 = x;\n"
+    "                    let _e130 = dx;\n"
+    "                    let _e132 = y;\n"
+    "                    let _e134 = dy;\n"
+    "                    p = vec2<i32>((bitcast<i32>(_e128) + _e130), (bitcast<i32>(_e132) + _e134));\n"
+    "                    let _e138 = p[0u];\n"
+    "                    let _e139 = (_e138 < 0i);\n"
+    "                    phi_223_ = _e139;\n"
+    "                    if !(_e139) {\n"
+    "                        let _e142 = p[1u];\n"
+    "                        phi_223_ = (_e142 < 0i);\n"
+    "                    }\n"
+    "                    let _e145 = phi_223_;\n"
+    "                    phi_232_ = _e145;\n"
+    "                    if !(_e145) {\n"
+    "                        let _e148 = p[0u];\n"
+    "                        let _e149 = width;\n"
+    "                        phi_232_ = (_e148 >= bitcast<i32>(_e149));\n"
+    "                    }\n"
+    "                    let _e153 = phi_232_;\n"
+    "                    phi_241_ = _e153;\n"
+    "                    if !(_e153) {\n"
+    "                        let _e156 = p[1u];\n"
+    "                        let _e157 = height;\n"
+    "                        phi_241_ = (_e156 >= bitcast<i32>(_e157));\n"
+    "                    }\n"
+    "                    let _e161 = phi_241_;\n"
+    "                    if _e161 {\n"
+    "                        continue;\n"
+    "                    }\n"
+    "                    let _e163 = p[1u];\n"
+    "                    let _e165 = width;\n"
+    "                    let _e168 = p[0u];\n"
+    "                    sample_index = ((bitcast<u32>(_e163) * _e165) + bitcast<u32>(_e168));\n"
+    "                    let _e171 = p;\n"
+    "                    let _e172 = textureLoad(u_denoise_position, _e171, 0i);\n"
+    "                    sample_position = _e172.xyz;\n"
+    "                    let _e174 = p;\n"
+    "                    let _e175 = textureLoad(u_denoise_normal, _e174, 0i);\n"
+    "                    sample_normal = _e175.xyz;\n"
+    "                    let _e177 = dx;\n"
+    "                    let _e178 = dx;\n"
+    "                    let _e180 = dy;\n"
+    "                    let _e181 = dy;\n"
+    "                    spatial = exp((-(f32(((_e177 * _e178) + (_e180 * _e181)))) * 0.35f));\n"
+    "                    let _e188 = sample_position;\n"
+    "                    let _e189 = center_position;\n"
+    "                    let _e195 = params.settings[1u];\n"
+    "                    position_weight = exp((-(length((_e188 - _e189))) * _e195));\n"
+    "                    let _e198 = sample_normal;\n"
+    "                    let _e199 = center_normal;\n"
+    "                    let _e204 = params.settings[2u];\n"
+    "                    normal_weight = pow(max(dot(_e198, _e199), 0f), _e204);\n"
+    "                    let _e206 = spatial;\n"
+    "                    let _e207 = position_weight;\n"
+    "                    let _e209 = normal_weight;\n"
+    "                    weight = ((_e206 * _e207) * _e209);\n"
+    "                    let _e211 = sample_index;\n"
+    "                    let _e214 = input_image.data[_e211];\n"
+    "                    let _e215 = weight;\n"
+    "                    let _e217 = sum;\n"
+    "                    sum = (_e217 + (_e214 * _e215));\n"
+    "                    let _e219 = weight;\n"
+    "                    let _e220 = weight_sum;\n"
+    "                    weight_sum = (_e220 + _e219);\n"
+    "                    continue;\n"
+    "                } else {\n"
+    "                    break;\n"
+    "                }\n"
+    "                continuing {\n"
+    "                    let _e222 = dx;\n"
+    "                    dx = (_e222 + 1i);\n"
+    "                }\n"
+    "            }\n"
+    "            continue;\n"
+    "        } else {\n"
+    "            break;\n"
+    "        }\n"
+    "        continuing {\n"
+    "            let _e224 = dy;\n"
+    "            dy = (_e224 + 1i);\n"
+    "        }\n"
+    "    }\n"
+    "    let _e226 = index;\n"
+    "    let _e227 = weight_sum;\n"
+    "    if (_e227 > 0f) {\n"
+    "        let _e229 = sum;\n"
+    "        let _e231 = weight_sum;\n"
+    "        local = (_e229.xyz / vec3(_e231));\n"
+    "    } else {\n"
+    "        let _e234 = center;\n"
+    "        local = _e234.xyz;\n"
+    "    }\n"
+    "    let _e236 = local;\n"
+    "    param_1 = _e236;\n"
+    "    let _e237 = packRGBAvf3_((&param_1));\n"
+    "    output_image.data[_e226] = _e237;\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@compute @workgroup_size(8, 8, 1) \n"
+    "fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3<u32>) {\n"
+    "    gl_GlobalInvocationID_1 = gl_GlobalInvocationID;\n"
+    "    main_1();\n"
+    "}\n"
+    "";
+static const size_t hybrid_denoise_comp_wgsl_size = 8110;
+
+// ---- hybrid/gbuffer.frag (OpenGL 4.10 variant) ----
+static const char hybrid_gbuffer_frag_glsl[] =
+    "#version 410\n"
+    "#define GENESIS_GLSL 1\n"
+    "/* Genesis Render - hybrid GBuffer fragment stage */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 8\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "GS_IN(0, vec3, v_world_position);\n"
+    "GS_IN(1, vec3, v_world_normal);\n"
+    "GS_PUSH(PushConstants) { vec4 base_color; vec4 material; } push_constants;\n"
+    "\n"
+    "layout(location = 0) out vec4 out_position;\n"
+    "layout(location = 1) out vec4 out_normal;\n"
+    "layout(location = 2) out vec4 out_albedo;\n"
+    "layout(location = 3) out vec4 out_material;\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    vec3 albedo = push_constants.base_color.rgb;\n"
+    "    if (push_constants.material.z > 0.5)\n"
+    "    {\n"
+    "        float checker = mod(floor(v_world_position.x) + floor(v_world_position.z), 2.0);\n"
+    "        albedo = mix(albedo * 0.35, albedo, checker);\n"
+    "    }\n"
+    "    out_position = vec4(v_world_position, 1.0);\n"
+    "    out_normal = vec4(normalize(v_world_normal), 1.0);\n"
+    "    out_albedo = vec4(albedo, 1.0);\n"
+    "    out_material = vec4(push_constants.material.x, push_constants.material.y, 0.0, 1.0);\n"
+    "}\n"
+    "";
+static const size_t hybrid_gbuffer_frag_glsl_size = 10483;
+
+// ---- hybrid/gbuffer.frag (SPIR-V, Vulkan 1.1) ----
+static const uint32_t hybrid_gbuffer_frag_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000au, 0x00000053u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x000b000fu, 0x00000004u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000022u, 0x00000036u, 0x0000003du,
+    0x0000003eu, 0x00000045u, 0x0000004bu, 0x00030010u, 0x00000004u, 0x00000007u, 0x00030003u, 0x00000002u,
+    0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00040005u, 0x00000009u, 0x65626c61u,
+    0x00006f64u, 0x00060005u, 0x0000000bu, 0x68737550u, 0x736e6f43u, 0x746e6174u, 0x00000073u, 0x00060006u,
+    0x0000000bu, 0x00000000u, 0x65736162u, 0x6c6f635fu, 0x0000726fu, 0x00060006u, 0x0000000bu, 0x00000001u,
+    0x6574616du, 0x6c616972u, 0x00000000u, 0x00060005u, 0x0000000du, 0x68737570u, 0x6e6f635fu, 0x6e617473u,
+    0x00007374u, 0x00040005u, 0x00000020u, 0x63656863u, 0x0072656bu, 0x00070005u, 0x00000022u, 0x6f775f76u,
+    0x5f646c72u, 0x69736f70u, 0x6e6f6974u, 0x00000000u, 0x00060005u, 0x00000036u, 0x5f74756fu, 0x69736f70u,
+    0x6e6f6974u, 0x00000000u, 0x00050005u, 0x0000003du, 0x5f74756fu, 0x6d726f6eu, 0x00006c61u, 0x00060005u,
+    0x0000003eu, 0x6f775f76u, 0x5f646c72u, 0x6d726f6eu, 0x00006c61u, 0x00050005u, 0x00000045u, 0x5f74756fu,
+    0x65626c61u, 0x00006f64u, 0x00060005u, 0x0000004bu, 0x5f74756fu, 0x6574616du, 0x6c616972u, 0x00000000u,
+    0x00050048u, 0x0000000bu, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x0000000bu, 0x00000001u,
+    0x00000023u, 0x00000010u, 0x00030047u, 0x0000000bu, 0x00000002u, 0x00040047u, 0x00000022u, 0x0000001eu,
+    0x00000000u, 0x00040047u, 0x00000036u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x0000003du, 0x0000001eu,
+    0x00000001u, 0x00040047u, 0x0000003eu, 0x0000001eu, 0x00000001u, 0x00040047u, 0x00000045u, 0x0000001eu,
+    0x00000002u, 0x00040047u, 0x0000004bu, 0x0000001eu, 0x00000003u, 0x00020013u, 0x00000002u, 0x00030021u,
+    0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u, 0x00000006u,
+    0x00000003u, 0x00040020u, 0x00000008u, 0x00000007u, 0x00000007u, 0x00040017u, 0x0000000au, 0x00000006u,
+    0x00000004u, 0x0004001eu, 0x0000000bu, 0x0000000au, 0x0000000au, 0x00040020u, 0x0000000cu, 0x00000009u,
+    0x0000000bu, 0x0004003bu, 0x0000000cu, 0x0000000du, 0x00000009u, 0x00040015u, 0x0000000eu, 0x00000020u,
+    0x00000001u, 0x0004002bu, 0x0000000eu, 0x0000000fu, 0x00000000u, 0x00040020u, 0x00000010u, 0x00000009u,
+    0x0000000au, 0x0004002bu, 0x0000000eu, 0x00000014u, 0x00000001u, 0x00040015u, 0x00000015u, 0x00000020u,
+    0x00000000u, 0x0004002bu, 0x00000015u, 0x00000016u, 0x00000002u, 0x00040020u, 0x00000017u, 0x00000009u,
+    0x00000006u, 0x0004002bu, 0x00000006u, 0x0000001au, 0x3f000000u, 0x00020014u, 0x0000001bu, 0x00040020u,
+    0x0000001fu, 0x00000007u, 0x00000006u, 0x00040020u, 0x00000021u, 0x00000001u, 0x00000007u, 0x0004003bu,
+    0x00000021u, 0x00000022u, 0x00000001u, 0x0004002bu, 0x00000015u, 0x00000023u, 0x00000000u, 0x00040020u,
+    0x00000024u, 0x00000001u, 0x00000006u, 0x0004002bu, 0x00000006u, 0x0000002cu, 0x40000000u, 0x0004002bu,
+    0x00000006u, 0x0000002fu, 0x3eb33333u, 0x00040020u, 0x00000035u, 0x00000003u, 0x0000000au, 0x0004003bu,
+    0x00000035u, 0x00000036u, 0x00000003u, 0x0004002bu, 0x00000006u, 0x00000038u, 0x3f800000u, 0x0004003bu,
+    0x00000035u, 0x0000003du, 0x00000003u, 0x0004003bu, 0x00000021u, 0x0000003eu, 0x00000001u, 0x0004003bu,
+    0x00000035u, 0x00000045u, 0x00000003u, 0x0004003bu, 0x00000035u, 0x0000004bu, 0x00000003u, 0x0004002bu,
+    0x00000015u, 0x0000004eu, 0x00000001u, 0x0004002bu, 0x00000006u, 0x00000051u, 0x00000000u, 0x00050036u,
+    0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003bu, 0x00000008u,
+    0x00000009u, 0x00000007u, 0x0004003bu, 0x0000001fu, 0x00000020u, 0x00000007u, 0x00050041u, 0x00000010u,
+    0x00000011u, 0x0000000du, 0x0000000fu, 0x0004003du, 0x0000000au, 0x00000012u, 0x00000011u, 0x0008004fu,
+    0x00000007u, 0x00000013u, 0x00000012u, 0x00000012u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu,
+    0x00000009u, 0x00000013u, 0x00060041u, 0x00000017u, 0x00000018u, 0x0000000du, 0x00000014u, 0x00000016u,
+    0x0004003du, 0x00000006u, 0x00000019u, 0x00000018u, 0x000500bau, 0x0000001bu, 0x0000001cu, 0x00000019u,
+    0x0000001au, 0x000300f7u, 0x0000001eu, 0x00000000u, 0x000400fau, 0x0000001cu, 0x0000001du, 0x0000001eu,
+    0x000200f8u, 0x0000001du, 0x00050041u, 0x00000024u, 0x00000025u, 0x00000022u, 0x00000023u, 0x0004003du,
+    0x00000006u, 0x00000026u, 0x00000025u, 0x0006000cu, 0x00000006u, 0x00000027u, 0x00000001u, 0x00000008u,
+    0x00000026u, 0x00050041u, 0x00000024u, 0x00000028u, 0x00000022u, 0x00000016u, 0x0004003du, 0x00000006u,
+    0x00000029u, 0x00000028u, 0x0006000cu, 0x00000006u, 0x0000002au, 0x00000001u, 0x00000008u, 0x00000029u,
+    0x00050081u, 0x00000006u, 0x0000002bu, 0x00000027u, 0x0000002au, 0x0005008du, 0x00000006u, 0x0000002du,
+    0x0000002bu, 0x0000002cu, 0x0003003eu, 0x00000020u, 0x0000002du, 0x0004003du, 0x00000007u, 0x0000002eu,
+    0x00000009u, 0x0005008eu, 0x00000007u, 0x00000030u, 0x0000002eu, 0x0000002fu, 0x0004003du, 0x00000007u,
+    0x00000031u, 0x00000009u, 0x0004003du, 0x00000006u, 0x00000032u, 0x00000020u, 0x00060050u, 0x00000007u,
+    0x00000033u, 0x00000032u, 0x00000032u, 0x00000032u, 0x0008000cu, 0x00000007u, 0x00000034u, 0x00000001u,
+    0x0000002eu, 0x00000030u, 0x00000031u, 0x00000033u, 0x0003003eu, 0x00000009u, 0x00000034u, 0x000200f9u,
+    0x0000001eu, 0x000200f8u, 0x0000001eu, 0x0004003du, 0x00000007u, 0x00000037u, 0x00000022u, 0x00050051u,
+    0x00000006u, 0x00000039u, 0x00000037u, 0x00000000u, 0x00050051u, 0x00000006u, 0x0000003au, 0x00000037u,
+    0x00000001u, 0x00050051u, 0x00000006u, 0x0000003bu, 0x00000037u, 0x00000002u, 0x00070050u, 0x0000000au,
+    0x0000003cu, 0x00000039u, 0x0000003au, 0x0000003bu, 0x00000038u, 0x0003003eu, 0x00000036u, 0x0000003cu,
+    0x0004003du, 0x00000007u, 0x0000003fu, 0x0000003eu, 0x0006000cu, 0x00000007u, 0x00000040u, 0x00000001u,
+    0x00000045u, 0x0000003fu, 0x00050051u, 0x00000006u, 0x00000041u, 0x00000040u, 0x00000000u, 0x00050051u,
+    0x00000006u, 0x00000042u, 0x00000040u, 0x00000001u, 0x00050051u, 0x00000006u, 0x00000043u, 0x00000040u,
+    0x00000002u, 0x00070050u, 0x0000000au, 0x00000044u, 0x00000041u, 0x00000042u, 0x00000043u, 0x00000038u,
+    0x0003003eu, 0x0000003du, 0x00000044u, 0x0004003du, 0x00000007u, 0x00000046u, 0x00000009u, 0x00050051u,
+    0x00000006u, 0x00000047u, 0x00000046u, 0x00000000u, 0x00050051u, 0x00000006u, 0x00000048u, 0x00000046u,
+    0x00000001u, 0x00050051u, 0x00000006u, 0x00000049u, 0x00000046u, 0x00000002u, 0x00070050u, 0x0000000au,
+    0x0000004au, 0x00000047u, 0x00000048u, 0x00000049u, 0x00000038u, 0x0003003eu, 0x00000045u, 0x0000004au,
+    0x00060041u, 0x00000017u, 0x0000004cu, 0x0000000du, 0x00000014u, 0x00000023u, 0x0004003du, 0x00000006u,
+    0x0000004du, 0x0000004cu, 0x00060041u, 0x00000017u, 0x0000004fu, 0x0000000du, 0x00000014u, 0x0000004eu,
+    0x0004003du, 0x00000006u, 0x00000050u, 0x0000004fu, 0x00070050u, 0x0000000au, 0x00000052u, 0x0000004du,
+    0x00000050u, 0x00000051u, 0x00000038u, 0x0003003eu, 0x0000004bu, 0x00000052u, 0x000100fdu, 0x00010038u,
+};
+static const size_t hybrid_gbuffer_frag_spirv_words = 536;
+
+// ---- hybrid/gbuffer.frag (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char hybrid_gbuffer_frag_msl[] =
+    "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n"
+    "\n"
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct PushConstants\n"
+    "{\n"
+    "    float4 base_color;\n"
+    "    float4 material;\n"
+    "};\n"
+    "\n"
+    "struct main0_out\n"
+    "{\n"
+    "    float4 out_position [[color(0)]];\n"
+    "    float4 out_normal [[color(1)]];\n"
+    "    float4 out_albedo [[color(2)]];\n"
+    "    float4 out_material [[color(3)]];\n"
+    "};\n"
+    "\n"
+    "struct main0_in\n"
+    "{\n"
+    "    float3 v_world_position [[user(locn0)]];\n"
+    "    float3 v_world_normal [[user(locn1)]];\n"
+    "};\n"
+    "\n"
+    "// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()\n"
+    "template<typename Tx, typename Ty>\n"
+    "inline Tx mod(Tx x, Ty y)\n"
+    "{\n"
+    "    return x - y * floor(x / y);\n"
+    "}\n"
+    "\n"
+    "fragment main0_out main0(main0_in in [[stage_in]], constant PushConstants& push_constants [[buffer(24)]])\n"
+    "{\n"
+    "    main0_out out = {};\n"
+    "    float3 albedo = push_constants.base_color.xyz;\n"
+    "    if (push_constants.material.z > 0.5)\n"
+    "    {\n"
+    "        float checker = mod(floor(in.v_world_position.x) + floor(in.v_world_position.z), 2.0);\n"
+    "        albedo = mix(albedo * 0.3499999940395355224609375, albedo, float3(checker));\n"
+    "    }\n"
+    "    out.out_position = float4(in.v_world_position, 1.0);\n"
+    "    out.out_normal = float4(normalize(in.v_world_normal), 1.0);\n"
+    "    out.out_albedo = float4(albedo, 1.0);\n"
+    "    out.out_material = float4(push_constants.material.x, push_constants.material.y, 0.0, 1.0);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t hybrid_gbuffer_frag_msl_size = 1365;
+
+// ---- hybrid/gbuffer.frag (WGSL, Dawn / Emscripten via naga) ----
+static const char hybrid_gbuffer_frag_wgsl[] =
+    "struct PushConstants {\n"
+    "    base_color: vec4<f32>,\n"
+    "    material: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct FragmentOutput {\n"
+    "    @location(0) member: vec4<f32>,\n"
+    "    @location(1) member_1: vec4<f32>,\n"
+    "    @location(2) member_2: vec4<f32>,\n"
+    "    @location(3) member_3: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "@group(3) @binding(0) \n"
+    "var<uniform> push_constants: PushConstants;\n"
+    "var<private> v_world_position_1: vec3<f32>;\n"
+    "var<private> out_position: vec4<f32>;\n"
+    "var<private> out_normal: vec4<f32>;\n"
+    "var<private> v_world_normal_1: vec3<f32>;\n"
+    "var<private> out_albedo: vec4<f32>;\n"
+    "var<private> out_material: vec4<f32>;\n"
+    "\n"
+    "fn main_1() {\n"
+    "    var albedo: vec3<f32>;\n"
+    "    var checker: f32;\n"
+    "\n"
+    "    let _e20 = push_constants.base_color;\n"
+    "    albedo = _e20.xyz;\n"
+    "    let _e24 = push_constants.material[2u];\n"
+    "    if (_e24 > 0.5f) {\n"
+    "        let _e27 = v_world_position_1[0u];\n"
+    "        let _e30 = v_world_position_1[2u];\n"
+    "        let _e32 = (floor(_e27) + floor(_e30));\n"
+    "        checker = (_e32 - (floor((_e32 / 2f)) * 2f));\n"
+    "        let _e37 = albedo;\n"
+    "        let _e39 = albedo;\n"
+    "        let _e40 = checker;\n"
+    "        albedo = mix((_e37 * 0.35f), _e39, vec3(_e40));\n"
+    "    }\n"
+    "    let _e43 = v_world_position_1;\n"
+    "    out_position = vec4<f32>(_e43.x, _e43.y, _e43.z, 1f);\n"
+    "    let _e48 = v_world_normal_1;\n"
+    "    let _e49 = normalize(_e48);\n"
+    "    out_normal = vec4<f32>(_e49.x, _e49.y, _e49.z, 1f);\n"
+    "    let _e54 = albedo;\n"
+    "    out_albedo = vec4<f32>(_e54.x, _e54.y, _e54.z, 1f);\n"
+    "    let _e61 = push_constants.material[0u];\n"
+    "    let _e64 = push_constants.material[1u];\n"
+    "    out_material = vec4<f32>(_e61, _e64, 0f, 1f);\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@fragment \n"
+    "fn main(@location(0) v_world_position: vec3<f32>, @location(1) v_world_normal: vec3<f32>) -> FragmentOutput {\n"
+    "    v_world_position_1 = v_world_position;\n"
+    "    v_world_normal_1 = v_world_normal;\n"
+    "    main_1();\n"
+    "    let _e8 = out_position;\n"
+    "    let _e9 = out_normal;\n"
+    "    let _e10 = out_albedo;\n"
+    "    let _e11 = out_material;\n"
+    "    return FragmentOutput(_e8, _e9, _e10, _e11);\n"
+    "}\n"
+    "";
+static const size_t hybrid_gbuffer_frag_wgsl_size = 1909;
+
+// ---- hybrid/gbuffer.vert (OpenGL 4.10 variant) ----
+static const char hybrid_gbuffer_vert_glsl[] =
+    "#version 410\n"
+    "#define GENESIS_GLSL 1\n"
+    "/* Genesis Render - hybrid GBuffer vertex stage */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 8\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "GS_IN(0, vec3, a_position);\n"
+    "GS_IN(1, vec3, a_normal);\n"
+    "GS_IN(2, vec4, a_tangent);\n"
+    "GS_IN(3, vec2, a_uv0);\n"
+    "GS_IN(4, vec2, a_uv1);\n"
+    "GS_IN(5, vec4, a_joints);\n"
+    "GS_IN(6, vec4, a_weights);\n"
+    "\n"
+    "GS_UBO(0, 0, HybridFrame) { mat4 view_projection; } frame;\n"
+    "GS_OUT(0, vec3, v_world_position);\n"
+    "GS_OUT(1, vec3, v_world_normal);\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    v_world_position = a_position;\n"
+    "    v_world_normal = a_normal;\n"
+    "    gl_Position = frame.view_projection * vec4(a_position, 1.0);\n"
+    "}\n"
+    "";
+static const size_t hybrid_gbuffer_vert_glsl_size = 10133;
+
+// ---- hybrid/gbuffer.vert (SPIR-V, Vulkan 1.1) ----
+static const uint32_t hybrid_gbuffer_vert_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000au, 0x00000031u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x000f000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000009u, 0x0000000bu, 0x0000000du,
+    0x0000000eu, 0x00000016u, 0x0000002au, 0x0000002du, 0x0000002eu, 0x0000002fu, 0x00000030u, 0x00030003u,
+    0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00070005u, 0x00000009u,
+    0x6f775f76u, 0x5f646c72u, 0x69736f70u, 0x6e6f6974u, 0x00000000u, 0x00050005u, 0x0000000bu, 0x6f705f61u,
+    0x69746973u, 0x00006e6fu, 0x00060005u, 0x0000000du, 0x6f775f76u, 0x5f646c72u, 0x6d726f6eu, 0x00006c61u,
+    0x00050005u, 0x0000000eu, 0x6f6e5f61u, 0x6c616d72u, 0x00000000u, 0x00060005u, 0x00000014u, 0x505f6c67u,
+    0x65567265u, 0x78657472u, 0x00000000u, 0x00060006u, 0x00000014u, 0x00000000u, 0x505f6c67u, 0x7469736fu,
+    0x006e6f69u, 0x00070006u, 0x00000014u, 0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u,
+    0x00070006u, 0x00000014u, 0x00000002u, 0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u,
+    0x00000014u, 0x00000003u, 0x435f6c67u, 0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x00000016u,
+    0x00000000u, 0x00050005u, 0x0000001au, 0x72627948u, 0x72466469u, 0x00656d61u, 0x00070006u, 0x0000001au,
+    0x00000000u, 0x77656976u, 0x6f72705fu, 0x7463656au, 0x006e6f69u, 0x00040005u, 0x0000001cu, 0x6d617266u,
+    0x00000065u, 0x00050005u, 0x0000002au, 0x61745f61u, 0x6e65676eu, 0x00000074u, 0x00040005u, 0x0000002du,
+    0x76755f61u, 0x00000030u, 0x00040005u, 0x0000002eu, 0x76755f61u, 0x00000031u, 0x00050005u, 0x0000002fu,
+    0x6f6a5f61u, 0x73746e69u, 0x00000000u, 0x00050005u, 0x00000030u, 0x65775f61u, 0x74686769u, 0x00000073u,
+    0x00040047u, 0x00000009u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x0000000bu, 0x0000001eu, 0x00000000u,
+    0x00040047u, 0x0000000du, 0x0000001eu, 0x00000001u, 0x00040047u, 0x0000000eu, 0x0000001eu, 0x00000001u,
+    0x00050048u, 0x00000014u, 0x00000000u, 0x0000000bu, 0x00000000u, 0x00050048u, 0x00000014u, 0x00000001u,
+    0x0000000bu, 0x00000001u, 0x00050048u, 0x00000014u, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u,
+    0x00000014u, 0x00000003u, 0x0000000bu, 0x00000004u, 0x00030047u, 0x00000014u, 0x00000002u, 0x00040048u,
+    0x0000001au, 0x00000000u, 0x00000005u, 0x00050048u, 0x0000001au, 0x00000000u, 0x00000023u, 0x00000000u,
+    0x00050048u, 0x0000001au, 0x00000000u, 0x00000007u, 0x00000010u, 0x00030047u, 0x0000001au, 0x00000002u,
+    0x00040047u, 0x0000001cu, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000001cu, 0x00000021u, 0x00000000u,
+    0x00040047u, 0x0000002au, 0x0000001eu, 0x00000002u, 0x00040047u, 0x0000002du, 0x0000001eu, 0x00000003u,
+    0x00040047u, 0x0000002eu, 0x0000001eu, 0x00000004u, 0x00040047u, 0x0000002fu, 0x0000001eu, 0x00000005u,
+    0x00040047u, 0x00000030u, 0x0000001eu, 0x00000006u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u,
+    0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u, 0x00000006u, 0x00000003u,
+    0x00040020u, 0x00000008u, 0x00000003u, 0x00000007u, 0x0004003bu, 0x00000008u, 0x00000009u, 0x00000003u,
+    0x00040020u, 0x0000000au, 0x00000001u, 0x00000007u, 0x0004003bu, 0x0000000au, 0x0000000bu, 0x00000001u,
+    0x0004003bu, 0x00000008u, 0x0000000du, 0x00000003u, 0x0004003bu, 0x0000000au, 0x0000000eu, 0x00000001u,
+    0x00040017u, 0x00000010u, 0x00000006u, 0x00000004u, 0x00040015u, 0x00000011u, 0x00000020u, 0x00000000u,
+    0x0004002bu, 0x00000011u, 0x00000012u, 0x00000001u, 0x0004001cu, 0x00000013u, 0x00000006u, 0x00000012u,
+    0x0006001eu, 0x00000014u, 0x00000010u, 0x00000006u, 0x00000013u, 0x00000013u, 0x00040020u, 0x00000015u,
+    0x00000003u, 0x00000014u, 0x0004003bu, 0x00000015u, 0x00000016u, 0x00000003u, 0x00040015u, 0x00000017u,
+    0x00000020u, 0x00000001u, 0x0004002bu, 0x00000017u, 0x00000018u, 0x00000000u, 0x00040018u, 0x00000019u,
+    0x00000010u, 0x00000004u, 0x0003001eu, 0x0000001au, 0x00000019u, 0x00040020u, 0x0000001bu, 0x00000002u,
+    0x0000001au, 0x0004003bu, 0x0000001bu, 0x0000001cu, 0x00000002u, 0x00040020u, 0x0000001du, 0x00000002u,
+    0x00000019u, 0x0004002bu, 0x00000006u, 0x00000021u, 0x3f800000u, 0x00040020u, 0x00000027u, 0x00000003u,
+    0x00000010u, 0x00040020u, 0x00000029u, 0x00000001u, 0x00000010u, 0x0004003bu, 0x00000029u, 0x0000002au,
+    0x00000001u, 0x00040017u, 0x0000002bu, 0x00000006u, 0x00000002u, 0x00040020u, 0x0000002cu, 0x00000001u,
+    0x0000002bu, 0x0004003bu, 0x0000002cu, 0x0000002du, 0x00000001u, 0x0004003bu, 0x0000002cu, 0x0000002eu,
+    0x00000001u, 0x0004003bu, 0x00000029u, 0x0000002fu, 0x00000001u, 0x0004003bu, 0x00000029u, 0x00000030u,
+    0x00000001u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u,
+    0x0004003du, 0x00000007u, 0x0000000cu, 0x0000000bu, 0x0003003eu, 0x00000009u, 0x0000000cu, 0x0004003du,
+    0x00000007u, 0x0000000fu, 0x0000000eu, 0x0003003eu, 0x0000000du, 0x0000000fu, 0x00050041u, 0x0000001du,
+    0x0000001eu, 0x0000001cu, 0x00000018u, 0x0004003du, 0x00000019u, 0x0000001fu, 0x0000001eu, 0x0004003du,
+    0x00000007u, 0x00000020u, 0x0000000bu, 0x00050051u, 0x00000006u, 0x00000022u, 0x00000020u, 0x00000000u,
+    0x00050051u, 0x00000006u, 0x00000023u, 0x00000020u, 0x00000001u, 0x00050051u, 0x00000006u, 0x00000024u,
+    0x00000020u, 0x00000002u, 0x00070050u, 0x00000010u, 0x00000025u, 0x00000022u, 0x00000023u, 0x00000024u,
+    0x00000021u, 0x00050091u, 0x00000010u, 0x00000026u, 0x0000001fu, 0x00000025u, 0x00050041u, 0x00000027u,
+    0x00000028u, 0x00000016u, 0x00000018u, 0x0003003eu, 0x00000028u, 0x00000026u, 0x000100fdu, 0x00010038u,
+};
+static const size_t hybrid_gbuffer_vert_spirv_words = 424;
+
+// ---- hybrid/gbuffer.vert (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char hybrid_gbuffer_vert_msl[] =
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct HybridFrame\n"
+    "{\n"
+    "    float4x4 view_projection;\n"
+    "};\n"
+    "\n"
+    "struct main0_out\n"
+    "{\n"
+    "    float3 v_world_position [[user(locn0)]];\n"
+    "    float3 v_world_normal [[user(locn1)]];\n"
+    "    float4 gl_Position [[position]];\n"
+    "};\n"
+    "\n"
+    "struct main0_in\n"
+    "{\n"
+    "    float3 a_position [[attribute(0)]];\n"
+    "    float3 a_normal [[attribute(1)]];\n"
+    "};\n"
+    "\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], constant HybridFrame& frame [[buffer(0)]])\n"
+    "{\n"
+    "    main0_out out = {};\n"
+    "    out.v_world_position = in.a_position;\n"
+    "    out.v_world_normal = in.a_normal;\n"
+    "    out.gl_Position = frame.view_projection * float4(in.a_position, 1.0);\n"
+    "    out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t hybrid_gbuffer_vert_msl_size = 742;
+
+// ---- hybrid/gbuffer.vert (WGSL, Dawn / Emscripten via naga) ----
+static const char hybrid_gbuffer_vert_wgsl[] =
+    "struct gl_PerVertex {\n"
+    "    @builtin(position) gl_Position: vec4<f32>,\n"
+    "    gl_PointSize: f32,\n"
+    "    gl_ClipDistance: array<f32, 1>,\n"
+    "    gl_CullDistance: array<f32, 1>,\n"
+    "}\n"
+    "\n"
+    "struct HybridFrame {\n"
+    "    view_projection: mat4x4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct VertexOutput {\n"
+    "    @location(0) member: vec3<f32>,\n"
+    "    @location(1) member_1: vec3<f32>,\n"
+    "    @builtin(position) gl_Position: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "var<private> v_world_position: vec3<f32>;\n"
+    "var<private> a_position_1: vec3<f32>;\n"
+    "var<private> v_world_normal: vec3<f32>;\n"
+    "var<private> a_normal_1: vec3<f32>;\n"
+    "var<private> unnamed: gl_PerVertex = gl_PerVertex(vec4<f32>(0f, 0f, 0f, 1f), 1f, array<f32, 1>(), array<f32, 1>());\n"
+    "@group(0) @binding(0) \n"
+    "var<uniform> frame: HybridFrame;\n"
+    "var<private> a_tangent_1: vec4<f32>;\n"
+    "var<private> a_uv0_1: vec2<f32>;\n"
+    "var<private> a_uv1_1: vec2<f32>;\n"
+    "var<private> a_joints_1: vec4<f32>;\n"
+    "var<private> a_weights_1: vec4<f32>;\n"
+    "\n"
+    "fn main_1() {\n"
+    "    let _e14 = a_position_1;\n"
+    "    v_world_position = _e14;\n"
+    "    let _e15 = a_normal_1;\n"
+    "    v_world_normal = _e15;\n"
+    "    let _e17 = frame.view_projection;\n"
+    "    let _e18 = a_position_1;\n"
+    "    let _e23 = (_e17 * vec4<f32>(_e18.x, _e18.y, _e18.z, 1f));\n"
+    "    unnamed.gl_Position = vec4<f32>(_e23.x, -(_e23.y), _e23.z, _e23.w);\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@vertex \n"
+    "fn main(@location(0) a_position: vec3<f32>, @location(1) a_normal: vec3<f32>, @location(2) a_tangent: vec4<f32>, @location(3) a_uv0_: vec2<f32>, @location(4) a_uv1_: vec2<f32>, @location(5) a_joints: vec4<f32>, @location(6) a_weights: vec4<f32>) -> VertexOutput {\n"
+    "    a_position_1 = a_position;\n"
+    "    a_normal_1 = a_normal;\n"
+    "    a_tangent_1 = a_tangent;\n"
+    "    a_uv0_1 = a_uv0_;\n"
+    "    a_uv1_1 = a_uv1_;\n"
+    "    a_joints_1 = a_joints;\n"
+    "    a_weights_1 = a_weights;\n"
+    "    main_1();\n"
+    "    let _e18 = v_world_position;\n"
+    "    let _e19 = v_world_normal;\n"
+    "    let _e20 = unnamed.gl_Position;\n"
+    "    return VertexOutput(_e18, _e19, _e20);\n"
+    "}\n"
+    "";
+static const size_t hybrid_gbuffer_vert_wgsl_size = 1838;
+
+// ---- hybrid/rayquery.comp (OpenGL 4.10 variant) ----
+static const char hybrid_rayquery_comp_glsl[] =
+    "#version 430\n"
+    "#define GENESIS_GLSL 1\n"
+    "/*\n"
+    " * Genesis Render - portable BVH ray query for the hybrid pipeline.\n"
+    " * Hardware RT backends may replace the dispatch with native TraceRay while\n"
+    " * retaining the same GBuffer inputs and raw output contract.\n"
+    " */\n"
+    "#ifdef GENESIS_INLINE_QUERY\n"
+    "#extension GL_EXT_ray_query : require\n"
+    "layout(set=0, binding=3) uniform accelerationStructureEXT scene_as;\n"
+    "#endif\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 8\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "\n"
+    "GS_UBO(0, 0, HybridTraceParams)\n"
+    "{\n"
+    "    uvec4 sizes;       // width, height, node count, index type (0=u16, 1=u32)\n"
+    "    vec4 camera_pos;\n"
+    "    vec4 sun_direction;\n"
+    "    vec4 settings;     // AO radius, reflection strength, effect mask, triangle count\n"
+    "} params;\n"
+    "GS_SSBO_RO(0, 1, HybridVertices) { float data[]; } vertices;\n"
+    "GS_SSBO_RO(0, 2, HybridIndices) { uint data[]; } indices;\n"
+    "#ifndef GENESIS_INLINE_QUERY\n"
+    "struct BVHNode { vec3 bounds_min; uint left_first; vec3 bounds_max; uint count; };\n"
+    "GS_SSBO_RO(0, 3, HybridBVHNodes) { BVHNode data[]; } nodes;\n"
+    "GS_SSBO_RO(0, 4, HybridPrimitiveOrder) { uint data[]; } primitive_order;\n"
+    "#endif\n"
+    "GS_SSBO_WO(0, 5, HybridRawOutput) { vec4 data[]; } raw_output;\n"
+    "GS_TEX2D(0, 6, u_gbuffer_position);\n"
+    "GS_TEX2D(0, 7, u_gbuffer_normal);\n"
+    "GS_TEX2D(0, 8, u_gbuffer_albedo);\n"
+    "GS_TEX2D(0, 9, u_gbuffer_material);\n"
+    "GS_SSBO_RO(0, 10, HybridPrimitiveMaterials) { vec4 data[]; } primitive_materials;\n"
+    "\n"
+    "#define VERTEX(i) vertices.data[i]\n"
+    "#define INDEX_WORD(i) indices.data[i]\n"
+    "#define NODE(i) nodes.data[i]\n"
+    "#define PRIMITIVE(i) primitive_order.data[i]\n"
+    "#define MATERIAL(i) primitive_materials.data[i]\n"
+    "#define WRITE_COLOR(i, c) raw_output.data[i] = (c)\n"
+    "#define PIXEL_X gl_GlobalInvocationID.x\n"
+    "#define PIXEL_Y gl_GlobalInvocationID.y\n"
+    "// ---- begin rayquery_body.glsl ----\n"
+    "struct Hit\n"
+    "{\n"
+    "    float t;\n"
+    "    vec3 normal;\n"
+    "    vec3 bary;\n"
+    "    uint primitive;\n"
+    "};\n"
+    "\n"
+    "uint readIndex(uint index)\n"
+    "{\n"
+    "    if (params.sizes.w != 0u) return INDEX_WORD(index);\n"
+    "    uint packed_indices = INDEX_WORD(index >> 1u);\n"
+    "    return (index & 1u) != 0u ? (packed_indices >> 16u) : (packed_indices & 0xffffu);\n"
+    "}\n"
+    "\n"
+    "vec3 vertexPosition(uint vertex)\n"
+    "{\n"
+    "    uint base = vertex * 22u;\n"
+    "    return vec3(VERTEX(base), VERTEX(base + 1u), VERTEX(base + 2u));\n"
+    "}\n"
+    "\n"
+    "vec3 vertexNormal(uint vertex)\n"
+    "{\n"
+    "    uint base = vertex * 22u;\n"
+    "    return vec3(VERTEX(base + 3u), VERTEX(base + 4u), VERTEX(base + 5u));\n"
+    "}\n"
+    "\n"
+    "#ifdef GENESIS_INLINE_QUERY\n"
+    "bool traceClosest(vec3 ro, vec3 rd, float t_max, out Hit hit)\n"
+    "{\n"
+    "    rayQueryEXT q;\n"
+    "    rayQueryInitializeEXT(q, scene_as, gl_RayFlagsOpaqueEXT, 255u, ro, 0.001, rd, t_max);\n"
+    "    while (rayQueryProceedEXT(q)) {}\n"
+    "    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT)\n"
+    "        return false;\n"
+    "    hit.t = rayQueryGetIntersectionTEXT(q, true);\n"
+    "    hit.primitive = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));\n"
+    "    vec2 uv = rayQueryGetIntersectionBarycentricsEXT(q, true);\n"
+    "    hit.bary = vec3(1.0 - uv.x - uv.y, uv);\n"
+    "    uint base = 3u * hit.primitive;\n"
+    "    hit.normal = normalize(vertexNormal(readIndex(base)) * hit.bary.x +\n"
+    "                           vertexNormal(readIndex(base + 1u)) * uv.x +\n"
+    "                           vertexNormal(readIndex(base + 2u)) * uv.y);\n"
+    "    return true;\n"
+    "}\n"
+    "#else\n"
+    "bool slabIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, float t_max)\n"
+    "{\n"
+    "    vec3 safe_dir = rd + vec3(equal(rd, vec3(0.0))) * 1e-8;\n"
+    "    vec3 inv_dir = 1.0 / safe_dir;\n"
+    "    vec3 a = (bmin - ro) * inv_dir;\n"
+    "    vec3 b = (bmax - ro) * inv_dir;\n"
+    "    vec3 lo = min(a, b);\n"
+    "    vec3 hi = max(a, b);\n"
+    "    float near_t = max(max(lo.x, lo.y), max(lo.z, 0.001));\n"
+    "    float far_t = min(min(hi.x, hi.y), min(hi.z, t_max));\n"
+    "    return near_t <= far_t;\n"
+    "}\n"
+    "\n"
+    "bool triangleIntersect(vec3 ro, vec3 rd, uint primitive, inout Hit hit)\n"
+    "{\n"
+    "    uint base = primitive * 3u;\n"
+    "    uint ia = readIndex(base);\n"
+    "    uint ib = readIndex(base + 1u);\n"
+    "    uint ic = readIndex(base + 2u);\n"
+    "    vec3 a = vertexPosition(ia);\n"
+    "    vec3 b = vertexPosition(ib);\n"
+    "    vec3 c = vertexPosition(ic);\n"
+    "    vec3 e1 = b - a;\n"
+    "    vec3 e2 = c - a;\n"
+    "    vec3 p = cross(rd, e2);\n"
+    "    float det = dot(e1, p);\n"
+    "    if (abs(det) < 1e-8) return false;\n"
+    "    float inv_det = 1.0 / det;\n"
+    "    vec3 tv = ro - a;\n"
+    "    float u = dot(tv, p) * inv_det;\n"
+    "    if (u < 0.0 || u > 1.0) return false;\n"
+    "    vec3 q = cross(tv, e1);\n"
+    "    float v = dot(rd, q) * inv_det;\n"
+    "    if (v < 0.0 || u + v > 1.0) return false;\n"
+    "    float t = dot(e2, q) * inv_det;\n"
+    "    if (t <= 0.001 || t >= hit.t) return false;\n"
+    "    hit.t = t;\n"
+    "    hit.bary = vec3(1.0 - u - v, u, v);\n"
+    "    hit.normal = normalize(vertexNormal(ia) * hit.bary.x + vertexNormal(ib) * hit.bary.y +\n"
+    "                           vertexNormal(ic) * hit.bary.z);\n"
+    "    hit.primitive = primitive;\n"
+    "    return true;\n"
+    "}\n"
+    "\n"
+    "bool traceClosest(vec3 ro, vec3 rd, float t_max, out Hit hit)\n"
+    "{\n"
+    "    hit.t = t_max;\n"
+    "    hit.normal = vec3(0.0, 1.0, 0.0);\n"
+    "    hit.bary = vec3(0.0);\n"
+    "    hit.primitive = 0xffffffffu;\n"
+    "    uint stack[64];\n"
+    "    uint stack_size = 0u;\n"
+    "    stack[stack_size++] = 0u;\n"
+    "    uint iterations = 0u;\n"
+    "    while (stack_size > 0u && iterations++ < 4096u)\n"
+    "    {\n"
+    "        uint node_index = stack[--stack_size];\n"
+    "        BVHNode node = NODE(node_index);\n"
+    "        if (!slabIntersect(ro, rd, node.bounds_min, node.bounds_max, hit.t)) continue;\n"
+    "        if (node.count != 0u)\n"
+    "        {\n"
+    "            for (uint i = 0u; i < node.count; ++i)\n"
+    "            {\n"
+    "                uint primitive = PRIMITIVE(node.left_first + i);\n"
+    "                triangleIntersect(ro, rd, primitive, hit);\n"
+    "            }\n"
+    "        }\n"
+    "        else if (stack_size < 62u)\n"
+    "        {\n"
+    "            stack[stack_size++] = node.left_first + 1u;\n"
+    "            stack[stack_size++] = node.left_first;\n"
+    "        }\n"
+    "    }\n"
+    "    return hit.primitive != 0xffffffffu;\n"
+    "}\n"
+    "\n"
+    "#endif\n"
+    "\n"
+    "bool traceAny(vec3 ro, vec3 rd, float t_max)\n"
+    "{\n"
+    "    Hit hit;\n"
+    "    return traceClosest(ro, rd, t_max, hit);\n"
+    "}\n"
+    "\n"
+    "float hash12(vec2 p)\n"
+    "{\n"
+    "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+    "    p3 += dot(p3, p3.yzx + 33.33);\n"
+    "    return fract((p3.x + p3.y) * p3.z);\n"
+    "}\n"
+    "\n"
+    "vec3 sky(vec2 uv)\n"
+    "{\n"
+    "    return mix(vec3(0.10, 0.16, 0.25), vec3(0.32, 0.48, 0.70), uv.y);\n"
+    "}\n"
+    "\n"
+    "vec3 directLight(vec3 p, vec3 n, vec3 albedo, float metallic, float shadow)\n"
+    "{\n"
+    "    vec3 sun = normalize(params.sun_direction.xyz);\n"
+    "    float ndl = max(dot(n, sun), 0.0);\n"
+    "    vec3 view_dir = normalize(params.camera_pos.xyz - p);\n"
+    "    vec3 half_dir = normalize(sun + view_dir);\n"
+    "    float spec_power = mix(96.0, 8.0, clamp(1.0 - metallic, 0.0, 1.0));\n"
+    "    float spec = pow(max(dot(n, half_dir), 0.0), spec_power) * mix(0.12, 0.8, metallic);\n"
+    "    return albedo * (0.12 + ndl * shadow * params.sun_direction.w) + vec3(spec * shadow);\n"
+    "}\n"
+    "\n"
+    "vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)\n"
+    "{\n"
+    "    vec3 p = origin + direction * hit.t;\n"
+    "    vec4 m = MATERIAL(hit.primitive);\n"
+    "    if (m.a < 0.0)\n"
+    "    {\n"
+    "        m.a = -m.a - 1.0;\n"
+    "        m.rgb *= mix(0.35, 1.0, mod(floor(p.x) + floor(p.z), 2.0));\n"
+    "    }\n"
+    "    float visibility = 1.0;\n"
+    "    if (shadows && traceAny(p + hit.normal * 0.012, normalize(params.sun_direction.xyz), 100.0))\n"
+    "        visibility = 0.18;\n"
+    "    return directLight(p, hit.normal, m.rgb, m.a, visibility);\n"
+    "}\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    uint x = PIXEL_X;\n"
+    "    uint y = PIXEL_Y;\n"
+    "    uint width = params.sizes.x;\n"
+    "    uint height = params.sizes.y;\n"
+    "    if (x >= width || y >= height) return;\n"
+    "    ivec2 pixel = ivec2(x, y);\n"
+    "    vec4 albedo = texelFetch(u_gbuffer_albedo, pixel, 0);\n"
+    "    vec2 uv = (vec2(x, y) + 0.5) / vec2(width, height);\n"
+    "    if (albedo.a < 0.5 || params.sizes.z == 0u)\n"
+    "    {\n"
+    "        WRITE_COLOR(y * width + x, vec4(sky(uv), 1.0));\n"
+    "        return;\n"
+    "    }\n"
+    "\n"
+    "    vec3 p = texelFetch(u_gbuffer_position, pixel, 0).xyz;\n"
+    "    vec3 n = normalize(texelFetch(u_gbuffer_normal, pixel, 0).xyz);\n"
+    "    vec4 material = texelFetch(u_gbuffer_material, pixel, 0);\n"
+    "    uint effects = uint(params.settings.z + 0.5);\n"
+    "    vec3 sun = normalize(params.sun_direction.xyz);\n"
+    "    float shadow = 1.0;\n"
+    "    if ((effects & 1u) != 0u && traceAny(p + n * 0.01, sun, 100.0)) shadow = 0.18;\n"
+    "\n"
+    "    float ao = 1.0;\n"
+    "    if ((effects & 2u) != 0u)\n"
+    "    {\n"
+    "        vec3 tangent = normalize(abs(n.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), n) : vec3(1.0, 0.0, 0.0));\n"
+    "        vec3 bitangent = cross(n, tangent);\n"
+    "        float visibility = 0.0;\n"
+    "        const uint sample_count = 6u;\n"
+    "        float angle_offset = hash12(vec2(x, y)) * 6.2831853;\n"
+    "        for (uint s = 0u; s < sample_count; ++s)\n"
+    "        {\n"
+    "            float angle = angle_offset + float(s) * 2.399963;\n"
+    "            float z = 0.25 + 0.75 * float(s + 1u) / float(sample_count);\n"
+    "            float radius = sqrt(max(0.0, 1.0 - z * z));\n"
+    "            vec3 dir = normalize(tangent * (cos(angle) * radius) + bitangent * (sin(angle) * radius) + n * z);\n"
+    "            if (!traceAny(p + n * 0.012, dir, params.settings.x)) visibility += 1.0;\n"
+    "        }\n"
+    "        ao = mix(0.35, 1.0, visibility / float(sample_count));\n"
+    "    }\n"
+    "\n"
+    "    vec3 color = directLight(p, n, albedo.rgb, material.x, shadow) * ao;\n"
+    "    // Diffuse one-bounce radiance from nearby surfaces plus sky on a miss.\n"
+    "    if ((effects & 8u) != 0u && material.x < 1.0)\n"
+    "    {\n"
+    "        vec3 tangent = normalize(abs(n.y) < 0.99 ? cross(vec3(0,1,0), n) : vec3(1,0,0));\n"
+    "        vec3 bitangent = cross(n, tangent);\n"
+    "        vec3 origin = p + n * 0.015;\n"
+    "        vec3 indirect = vec3(0);\n"
+    "        float phase = 6.2831853 * hash12(vec2(x, y));\n"
+    "        for (uint i = 0u; i < 4u; ++i)\n"
+    "        {\n"
+    "            float r = sqrt((float(i) + 0.5) / 4.0);\n"
+    "            float a = phase + float(i) * 2.399963;\n"
+    "            vec3 dir = tangent * (r * cos(a)) + bitangent * (r * sin(a)) + n * sqrt(1.0-r*r);\n"
+    "            Hit bounced;\n"
+    "            if (traceClosest(origin, dir, 10.0, bounced))\n"
+    "                indirect += shadeHit(origin, dir, bounced, (effects & 1u) != 0u);\n"
+    "            else indirect += sky(vec2(0.0, clamp(dir.y, 0.0, 1.0))) * 0.5;\n"
+    "        }\n"
+    "        color += albedo.rgb * (1.0 - material.x) * indirect * 0.125;\n"
+    "    }\n"
+    "    if ((effects & 4u) != 0u && material.x > 0.05)\n"
+    "    {\n"
+    "        vec3 incoming = normalize(p - params.camera_pos.xyz);\n"
+    "        vec3 reflected_dir = reflect(incoming, n);\n"
+    "        Hit reflected;\n"
+    "        vec3 reflected_color = sky(uv);\n"
+    "        if (traceClosest(p + n * 0.015, reflected_dir, 100.0, reflected))\n"
+    "        {\n"
+    "            reflected_color = shadeHit(p + n * 0.015, reflected_dir, reflected, (effects & 1u) != 0u);\n"
+    "        }\n"
+    "        color = mix(color, reflected_color * albedo.rgb * 1.35,\n"
+    "                    clamp(material.x * params.settings.y, 0.0, 0.85));\n"
+    "    }\n"
+    "    WRITE_COLOR(y * width + x, vec4(max(color, vec3(0.0)), 1.0));\n"
+    "}\n"
+    "\n"
+    "// ---- end #include \"rayquery_body.glsl\" ----\n"
+    "";
+static const size_t hybrid_rayquery_comp_glsl_size = 19996;
+
+// ---- hybrid/rayquery.comp (SPIR-V, Vulkan 1.1) ----
+static const uint32_t hybrid_rayquery_comp_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x000004b4u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0006000fu, 0x00000005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x000002d4u, 0x00060010u, 0x00000004u,
+    0x00000011u, 0x00000008u, 0x00000008u, 0x00000001u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u,
+    0x00000004u, 0x6e69616du, 0x00000000u, 0x00060005u, 0x0000000au, 0x64616572u, 0x65646e49u, 0x31752878u,
+    0x0000003bu, 0x00040005u, 0x00000009u, 0x65646e69u, 0x00000078u, 0x00070005u, 0x00000010u, 0x74726576u,
+    0x6f507865u, 0x69746973u, 0x75286e6fu, 0x00003b31u, 0x00040005u, 0x0000000fu, 0x74726576u, 0x00007865u,
+    0x00070005u, 0x00000013u, 0x74726576u, 0x6f4e7865u, 0x6c616d72u, 0x3b317528u, 0x00000000u, 0x00040005u,
+    0x00000012u, 0x74726576u, 0x00007865u, 0x000b0005u, 0x0000001eu, 0x62616c73u, 0x65746e49u, 0x63657372u,
+    0x66762874u, 0x66763b33u, 0x66763b33u, 0x66763b33u, 0x31663b33u, 0x0000003bu, 0x00030005u, 0x00000019u,
+    0x00006f72u, 0x00030005u, 0x0000001au, 0x00006472u, 0x00040005u, 0x0000001bu, 0x6e696d62u, 0x00000000u,
+    0x00040005u, 0x0000001cu, 0x78616d62u, 0x00000000u, 0x00040005u, 0x0000001du, 0x616d5f74u, 0x00000078u,
+    0x00030005u, 0x00000020u, 0x00746948u, 0x00040006u, 0x00000020u, 0x00000000u, 0x00000074u, 0x00050006u,
+    0x00000020u, 0x00000001u, 0x6d726f6eu, 0x00006c61u, 0x00050006u, 0x00000020u, 0x00000002u, 0x79726162u,
+    0x00000000u, 0x00060006u, 0x00000020u, 0x00000003u, 0x6d697270u, 0x76697469u, 0x00000065u, 0x00100005u,
+    0x00000027u, 0x61697274u, 0x656c676eu, 0x65746e49u, 0x63657372u, 0x66762874u, 0x66763b33u, 0x31753b33u,
+    0x7274733bu, 0x2d746375u, 0x2d746948u, 0x762d3166u, 0x762d3366u, 0x752d3366u, 0x003b3131u, 0x00030005u,
+    0x00000023u, 0x00006f72u, 0x00030005u, 0x00000024u, 0x00006472u, 0x00050005u, 0x00000025u, 0x6d697270u,
+    0x76697469u, 0x00000065u, 0x00030005u, 0x00000026u, 0x00746968u, 0x000f0005u, 0x0000002eu, 0x63617274u,
+    0x6f6c4365u, 0x74736573u, 0x33667628u, 0x3366763bu, 0x3b31663bu, 0x75727473u, 0x482d7463u, 0x662d7469u,
+    0x66762d31u, 0x66762d33u, 0x31752d33u, 0x00003b31u, 0x00030005u, 0x0000002au, 0x00006f72u, 0x00030005u,
+    0x0000002bu, 0x00006472u, 0x00040005u, 0x0000002cu, 0x616d5f74u, 0x00000078u, 0x00030005u, 0x0000002du,
+    0x00746968u, 0x00080005u, 0x00000034u, 0x63617274u, 0x796e4165u, 0x33667628u, 0x3366763bu, 0x3b31663bu,
+    0x00000000u, 0x00030005u, 0x00000031u, 0x00006f72u, 0x00030005u, 0x00000032u, 0x00006472u, 0x00040005u,
+    0x00000033u, 0x616d5f74u, 0x00000078u, 0x00050005u, 0x0000003au, 0x68736168u, 0x76283231u, 0x003b3266u,
+    0x00030005u, 0x00000039u, 0x00000070u, 0x00050005u, 0x0000003eu, 0x28796b73u, 0x3b326676u, 0x00000000u,
+    0x00030005u, 0x0000003du, 0x00007675u, 0x000a0005u, 0x00000046u, 0x65726964u, 0x694c7463u, 0x28746867u,
+    0x3b336676u, 0x3b336676u, 0x3b336676u, 0x663b3166u, 0x00003b31u, 0x00030005u, 0x00000041u, 0x00000070u,
+    0x00030005u, 0x00000042u, 0x0000006eu, 0x00040005u, 0x00000043u, 0x65626c61u, 0x00006f64u, 0x00050005u,
+    0x00000044u, 0x6174656du, 0x63696c6cu, 0x00000000u, 0x00040005u, 0x00000045u, 0x64616873u, 0x0000776fu,
+    0x000e0005u, 0x0000004eu, 0x64616873u, 0x74694865u, 0x33667628u, 0x3366763bu, 0x7274733bu, 0x2d746375u,
+    0x2d746948u, 0x762d3166u, 0x762d3366u, 0x752d3366u, 0x623b3131u, 0x00003b31u, 0x00040005u, 0x0000004au,
+    0x6769726fu, 0x00006e69u, 0x00050005u, 0x0000004bu, 0x65726964u, 0x6f697463u, 0x0000006eu, 0x00030005u,
+    0x0000004cu, 0x00746968u, 0x00040005u, 0x0000004du, 0x64616873u, 0x0073776fu, 0x00070005u, 0x00000052u,
+    0x72627948u, 0x72546469u, 0x50656361u, 0x6d617261u, 0x00000073u, 0x00050006u, 0x00000052u, 0x00000000u,
+    0x657a6973u, 0x00000073u, 0x00060006u, 0x00000052u, 0x00000001u, 0x656d6163u, 0x705f6172u, 0x0000736fu,
+    0x00070006u, 0x00000052u, 0x00000002u, 0x5f6e7573u, 0x65726964u, 0x6f697463u, 0x0000006eu, 0x00060006u,
+    0x00000052u, 0x00000003u, 0x74746573u, 0x73676e69u, 0x00000000u, 0x00040005u, 0x00000054u, 0x61726170u,
+    0x0000736du, 0x00060005u, 0x00000060u, 0x72627948u, 0x6e496469u, 0x65636964u, 0x00000073u, 0x00050006u,
+    0x00000060u, 0x00000000u, 0x61746164u, 0x00000000u, 0x00040005u, 0x00000062u, 0x69646e69u, 0x00736563u,
+    0x00060005u, 0x00000068u, 0x6b636170u, 0x695f6465u, 0x6369646eu, 0x00007365u, 0x00040005u, 0x0000007eu,
+    0x65736162u, 0x00000000u, 0x00060005u, 0x00000083u, 0x72627948u, 0x65566469u, 0x63697472u, 0x00007365u,
+    0x00050006u, 0x00000083u, 0x00000000u, 0x61746164u, 0x00000000u, 0x00050005u, 0x00000085u, 0x74726576u,
+    0x73656369u, 0x00000000u, 0x00040005u, 0x00000096u, 0x65736162u, 0x00000000u, 0x00050005u, 0x000000aau,
+    0x65666173u, 0x7269645fu, 0x00000000u, 0x00040005u, 0x000000b7u, 0x5f766e69u, 0x00726964u, 0x00030005u,
+    0x000000bbu, 0x00000061u, 0x00030005u, 0x000000c1u, 0x00000062u, 0x00030005u, 0x000000c7u, 0x00006f6cu,
+    0x00030005u, 0x000000cbu, 0x00006968u, 0x00040005u, 0x000000cfu, 0x7261656eu, 0x0000745fu, 0x00040005u,
+    0x000000dau, 0x5f726166u, 0x00000074u, 0x00040005u, 0x000000eau, 0x65736162u, 0x00000000u, 0x00030005u,
+    0x000000edu, 0x00006169u, 0x00040005u, 0x000000eeu, 0x61726170u, 0x0000006du, 0x00030005u, 0x000000f1u,
+    0x00006269u, 0x00040005u, 0x000000f4u, 0x61726170u, 0x0000006du, 0x00030005u, 0x000000f6u, 0x00006369u,
+    0x00040005u, 0x000000f9u, 0x61726170u, 0x0000006du, 0x00030005u, 0x000000fbu, 0x00000061u, 0x00040005u,
+    0x000000fcu, 0x61726170u, 0x0000006du, 0x00030005u, 0x000000ffu, 0x00000062u, 0x00040005u, 0x00000100u,
+    0x61726170u, 0x0000006du, 0x00030005u, 0x00000103u, 0x00000063u, 0x00040005u, 0x00000104u, 0x61726170u,
+    0x0000006du, 0x00030005u, 0x00000107u, 0x00003165u, 0x00030005u, 0x0000010bu, 0x00003265u, 0x00030005u,
+    0x0000010fu, 0x00000070u, 0x00030005u, 0x00000113u, 0x00746564u, 0x00040005u, 0x0000011eu, 0x5f766e69u,
+    0x00746564u, 0x00030005u, 0x00000121u, 0x00007674u, 0x00030005u, 0x00000125u, 0x00000075u, 0x00030005u,
+    0x00000133u, 0x00000071u, 0x00030005u, 0x00000137u, 0x00000076u, 0x00030005u, 0x0000014au, 0x00000074u,
+    0x00040005u, 0x00000169u, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000016fu, 0x61726170u, 0x0000006du,
+    0x00040005u, 0x00000176u, 0x61726170u, 0x0000006du, 0x00050005u, 0x0000018cu, 0x63617473u, 0x69735f6bu,
+    0x0000657au, 0x00040005u, 0x00000190u, 0x63617473u, 0x0000006bu, 0x00050005u, 0x00000194u, 0x72657469u,
+    0x6f697461u, 0x0000736eu, 0x00050005u, 0x000001a3u, 0x65646f6eu, 0x646e695fu, 0x00007865u, 0x00040005u,
+    0x000001a8u, 0x4e485642u, 0x0065646fu, 0x00060006u, 0x000001a8u, 0x00000000u, 0x6e756f62u, 0x6d5f7364u,
+    0x00006e69u, 0x00060006u, 0x000001a8u, 0x00000001u, 0x7466656cu, 0x7269665fu, 0x00007473u, 0x00060006u,
+    0x000001a8u, 0x00000002u, 0x6e756f62u, 0x6d5f7364u, 0x00007861u, 0x00050006u, 0x000001a8u, 0x00000003u,
+    0x6e756f63u, 0x00000074u, 0x00040005u, 0x000001aau, 0x65646f6eu, 0x00000000u, 0x00040005u, 0x000001abu,
+    0x4e485642u, 0x0065646fu, 0x00060006u, 0x000001abu, 0x00000000u, 0x6e756f62u, 0x6d5f7364u, 0x00006e69u,
+    0x00060006u, 0x000001abu, 0x00000001u, 0x7466656cu, 0x7269665fu, 0x00007473u, 0x00060006u, 0x000001abu,
+    0x00000002u, 0x6e756f62u, 0x6d5f7364u, 0x00007861u, 0x00050006u, 0x000001abu, 0x00000003u, 0x6e756f63u,
+    0x00000074u, 0x00060005u, 0x000001adu, 0x72627948u, 0x56426469u, 0x646f4e48u, 0x00007365u, 0x00050006u,
+    0x000001adu, 0x00000000u, 0x61746164u, 0x00000000u, 0x00040005u, 0x000001afu, 0x65646f6eu, 0x00000073u,
+    0x00040005u, 0x000001bcu, 0x61726170u, 0x0000006du, 0x00040005u, 0x000001beu, 0x61726170u, 0x0000006du,
+    0x00040005u, 0x000001c0u, 0x61726170u, 0x0000006du, 0x00040005u, 0x000001c3u, 0x61726170u, 0x0000006du,
+    0x00040005u, 0x000001c6u, 0x61726170u, 0x0000006du, 0x00030005u, 0x000001d3u, 0x00000069u, 0x00050005u,
+    0x000001ddu, 0x6d697270u, 0x76697469u, 0x00000065u, 0x00080005u, 0x000001dfu, 0x72627948u, 0x72506469u,
+    0x74696d69u, 0x4f657669u, 0x72656472u, 0x00000000u, 0x00050006u, 0x000001dfu, 0x00000000u, 0x61746164u,
+    0x00000000u, 0x00060005u, 0x000001e1u, 0x6d697270u, 0x76697469u, 0x726f5f65u, 0x00726564u, 0x00040005u,
+    0x000001e8u, 0x61726170u, 0x0000006du, 0x00040005u, 0x000001eau, 0x61726170u, 0x0000006du, 0x00040005u,
+    0x000001ecu, 0x61726170u, 0x0000006du, 0x00040005u, 0x000001eeu, 0x61726170u, 0x0000006du, 0x00030005u,
+    0x0000020au, 0x00746968u, 0x00040005u, 0x0000020bu, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000020du,
+    0x61726170u, 0x0000006du, 0x00040005u, 0x0000020fu, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000211u,
+    0x61726170u, 0x0000006du, 0x00030005u, 0x00000216u, 0x00003370u, 0x00030005u, 0x0000023fu, 0x006e7573u,
+    0x00030005u, 0x00000245u, 0x006c646eu, 0x00050005u, 0x0000024au, 0x77656976u, 0x7269645fu, 0x00000000u,
+    0x00050005u, 0x00000251u, 0x666c6168u, 0x7269645fu, 0x00000000u, 0x00050005u, 0x00000256u, 0x63657073u,
+    0x776f705fu, 0x00007265u, 0x00040005u, 0x0000025du, 0x63657073u, 0x00000000u, 0x00030005u, 0x0000027au,
+    0x00000070u, 0x00030005u, 0x00000282u, 0x0000006du, 0x00090005u, 0x00000284u, 0x72627948u, 0x72506469u,
+    0x74696d69u, 0x4d657669u, 0x72657461u, 0x736c6169u, 0x00000000u, 0x00050006u, 0x00000284u, 0x00000000u,
+    0x61746164u, 0x00000000u, 0x00070005u, 0x00000286u, 0x6d697270u, 0x76697469u, 0x616d5f65u, 0x69726574u,
+    0x00736c61u, 0x00050005u, 0x000002aau, 0x69736976u, 0x696c6962u, 0x00007974u, 0x00040005u, 0x000002b9u,
+    0x61726170u, 0x0000006du, 0x00040005u, 0x000002bau, 0x61726170u, 0x0000006du, 0x00040005u, 0x000002bbu,
+    0x61726170u, 0x0000006du, 0x00040005u, 0x000002c1u, 0x61726170u, 0x0000006du, 0x00040005u, 0x000002c3u,
+    0x61726170u, 0x0000006du, 0x00040005u, 0x000002c6u, 0x61726170u, 0x0000006du, 0x00040005u, 0x000002c9u,
+    0x61726170u, 0x0000006du, 0x00040005u, 0x000002ccu, 0x61726170u, 0x0000006du, 0x00030005u, 0x000002d1u,
+    0x00000078u, 0x00080005u, 0x000002d4u, 0x475f6c67u, 0x61626f6cu, 0x766e496cu, 0x7461636fu, 0x496e6f69u,
+    0x00000044u, 0x00030005u, 0x000002d8u, 0x00000079u, 0x00040005u, 0x000002dbu, 0x74646977u, 0x00000068u,
+    0x00040005u, 0x000002deu, 0x67696568u, 0x00007468u, 0x00040005u, 0x000002edu, 0x65786970u, 0x0000006cu,
+    0x00040005u, 0x000002f3u, 0x65626c61u, 0x00006f64u, 0x00070005u, 0x000002f7u, 0x62675f75u, 0x65666675u,
+    0x6c615f72u, 0x6f646562u, 0x00000000u, 0x00030005u, 0x000002fcu, 0x00007675u, 0x00060005u, 0x00000318u,
+    0x72627948u, 0x61526469u, 0x74754f77u, 0x00747570u, 0x00050006u, 0x00000318u, 0x00000000u, 0x61746164u,
+    0x00000000u, 0x00050005u, 0x0000031au, 0x5f776172u, 0x7074756fu, 0x00007475u, 0x00040005u, 0x00000320u,
+    0x61726170u, 0x0000006du, 0x00030005u, 0x00000329u, 0x00000070u, 0x00070005u, 0x0000032au, 0x62675f75u,
+    0x65666675u, 0x6f705f72u, 0x69746973u, 0x00006e6fu, 0x00030005u, 0x00000330u, 0x0000006eu, 0x00070005u,
+    0x00000331u, 0x62675f75u, 0x65666675u, 0x6f6e5f72u, 0x6c616d72u, 0x00000000u, 0x00050005u, 0x00000338u,
+    0x6574616du, 0x6c616972u, 0x00000000u, 0x00070005u, 0x00000339u, 0x62675f75u, 0x65666675u, 0x616d5f72u,
+    0x69726574u, 0x00006c61u, 0x00040005u, 0x0000033eu, 0x65666665u, 0x00737463u, 0x00030005u, 0x00000343u,
+    0x006e7573u, 0x00040005u, 0x00000348u, 0x64616873u, 0x0000776fu, 0x00040005u, 0x00000353u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000354u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000356u, 0x61726170u,
+    0x0000006du, 0x00030005u, 0x0000035bu, 0x00006f61u, 0x00040005u, 0x00000361u, 0x676e6174u, 0x00746e65u,
+    0x00050005u, 0x00000370u, 0x61746962u, 0x6e65676eu, 0x00000074u, 0x00050005u, 0x00000374u, 0x69736976u,
+    0x696c6962u, 0x00007974u, 0x00060005u, 0x00000375u, 0x6c676e61u, 0x666f5f65u, 0x74657366u, 0x00000000u,
+    0x00040005u, 0x0000037bu, 0x61726170u, 0x0000006du, 0x00030005u, 0x0000037fu, 0x00000073u, 0x00040005u,
+    0x00000388u, 0x6c676e61u, 0x00000065u, 0x00030005u, 0x0000038fu, 0x0000007au, 0x00040005u, 0x00000398u,
+    0x69646172u, 0x00007375u, 0x00030005u, 0x0000039fu, 0x00726964u, 0x00040005u, 0x000003b6u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000003b7u, 0x61726170u, 0x0000006du, 0x00040005u, 0x000003b9u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000003c7u, 0x6f6c6f63u, 0x00000072u, 0x00040005u, 0x000003c8u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000003cau, 0x61726170u, 0x0000006du, 0x00040005u, 0x000003ccu, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000003cfu, 0x61726170u, 0x0000006du, 0x00040005u, 0x000003d2u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000003e3u, 0x676e6174u, 0x00746e65u, 0x00050005u, 0x000003f0u, 0x61746962u,
+    0x6e65676eu, 0x00000074u, 0x00040005u, 0x000003f4u, 0x6769726fu, 0x00006e69u, 0x00050005u, 0x000003fau,
+    0x69646e69u, 0x74636572u, 0x00000000u, 0x00040005u, 0x000003fbu, 0x73616870u, 0x00000065u, 0x00040005u,
+    0x00000401u, 0x61726170u, 0x0000006du, 0x00030005u, 0x00000404u, 0x00000069u, 0x00030005u, 0x0000040cu,
+    0x00000072u, 0x00030005u, 0x00000413u, 0x00000061u, 0x00030005u, 0x00000419u, 0x00726964u, 0x00040005u,
+    0x00000430u, 0x6e756f62u, 0x00646563u, 0x00040005u, 0x00000431u, 0x61726170u, 0x0000006du, 0x00040005u,
+    0x00000433u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000435u, 0x61726170u, 0x0000006du, 0x00040005u,
+    0x00000436u, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000043eu, 0x61726170u, 0x0000006du, 0x00040005u,
+    0x00000440u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000442u, 0x61726170u, 0x0000006du, 0x00040005u,
+    0x00000444u, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000044du, 0x61726170u, 0x0000006du, 0x00050005u,
+    0x0000046cu, 0x6f636e69u, 0x676e696du, 0x00000000u, 0x00060005u, 0x00000473u, 0x6c666572u, 0x65746365u,
+    0x69645f64u, 0x00000072u, 0x00060005u, 0x00000477u, 0x6c666572u, 0x65746365u, 0x6f635f64u, 0x00726f6cu,
+    0x00040005u, 0x00000478u, 0x61726170u, 0x0000006du, 0x00050005u, 0x0000047fu, 0x6c666572u, 0x65746365u,
+    0x00000064u, 0x00040005u, 0x00000480u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000481u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000483u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000484u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000490u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000491u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000493u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000495u, 0x61726170u,
+    0x0000006du, 0x00050048u, 0x00000052u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000052u,
+    0x00000001u, 0x00000023u, 0x00000010u, 0x00050048u, 0x00000052u, 0x00000002u, 0x00000023u, 0x00000020u,
+    0x00050048u, 0x00000052u, 0x00000003u, 0x00000023u, 0x00000030u, 0x00030047u, 0x00000052u, 0x00000002u,
+    0x00040047u, 0x00000054u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000054u, 0x00000021u, 0x00000000u,
+    0x00040047u, 0x0000005fu, 0x00000006u, 0x00000004u, 0x00040048u, 0x00000060u, 0x00000000u, 0x00000018u,
+    0x00050048u, 0x00000060u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000060u, 0x00000002u,
+    0x00040047u, 0x00000062u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000062u, 0x00000021u, 0x00000002u,
+    0x00040047u, 0x00000082u, 0x00000006u, 0x00000004u, 0x00040048u, 0x00000083u, 0x00000000u, 0x00000018u,
+    0x00050048u, 0x00000083u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000083u, 0x00000002u,
+    0x00040047u, 0x00000085u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000085u, 0x00000021u, 0x00000001u,
+    0x00050048u, 0x000001abu, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x000001abu, 0x00000001u,
+    0x00000023u, 0x0000000cu, 0x00050048u, 0x000001abu, 0x00000002u, 0x00000023u, 0x00000010u, 0x00050048u,
+    0x000001abu, 0x00000003u, 0x00000023u, 0x0000001cu, 0x00040047u, 0x000001acu, 0x00000006u, 0x00000020u,
+    0x00040048u, 0x000001adu, 0x00000000u, 0x00000018u, 0x00050048u, 0x000001adu, 0x00000000u, 0x00000023u,
+    0x00000000u, 0x00030047u, 0x000001adu, 0x00000002u, 0x00040047u, 0x000001afu, 0x00000022u, 0x00000000u,
+    0x00040047u, 0x000001afu, 0x00000021u, 0x00000003u, 0x00040047u, 0x000001deu, 0x00000006u, 0x00000004u,
+    0x00040048u, 0x000001dfu, 0x00000000u, 0x00000018u, 0x00050048u, 0x000001dfu, 0x00000000u, 0x00000023u,
+    0x00000000u, 0x00030047u, 0x000001dfu, 0x00000002u, 0x00040047u, 0x000001e1u, 0x00000022u, 0x00000000u,
+    0x00040047u, 0x000001e1u, 0x00000021u, 0x00000004u, 0x00040047u, 0x00000283u, 0x00000006u, 0x00000010u,
+    0x00040048u, 0x00000284u, 0x00000000u, 0x00000018u, 0x00050048u, 0x00000284u, 0x00000000u, 0x00000023u,
+    0x00000000u, 0x00030047u, 0x00000284u, 0x00000002u, 0x00040047u, 0x00000286u, 0x00000022u, 0x00000000u,
+    0x00040047u, 0x00000286u, 0x00000021u, 0x0000000au, 0x00040047u, 0x000002d4u, 0x0000000bu, 0x0000001cu,
+    0x00040047u, 0x000002f7u, 0x00000022u, 0x00000000u, 0x00040047u, 0x000002f7u, 0x00000021u, 0x00000008u,
+    0x00040047u, 0x00000317u, 0x00000006u, 0x00000010u, 0x00040048u, 0x00000318u, 0x00000000u, 0x00000019u,
+    0x00050048u, 0x00000318u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000318u, 0x00000002u,
+    0x00040047u, 0x0000031au, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000031au, 0x00000021u, 0x00000005u,
+    0x00040047u, 0x0000032au, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000032au, 0x00000021u, 0x00000006u,
+    0x00040047u, 0x00000331u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000331u, 0x00000021u, 0x00000007u,
+    0x00040047u, 0x00000339u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000339u, 0x00000021u, 0x00000009u,
+    0x00040047u, 0x000004b3u, 0x0000000bu, 0x00000019u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u,
+    0x00000002u, 0x00040015u, 0x00000006u, 0x00000020u, 0x00000000u, 0x00040020u, 0x00000007u, 0x00000007u,
+    0x00000006u, 0x00040021u, 0x00000008u, 0x00000006u, 0x00000007u, 0x00030016u, 0x0000000cu, 0x00000020u,
+    0x00040017u, 0x0000000du, 0x0000000cu, 0x00000003u, 0x00040021u, 0x0000000eu, 0x0000000du, 0x00000007u,
+    0x00040020u, 0x00000015u, 0x00000007u, 0x0000000du, 0x00040020u, 0x00000016u, 0x00000007u, 0x0000000cu,
+    0x00020014u, 0x00000017u, 0x00080021u, 0x00000018u, 0x00000017u, 0x00000015u, 0x00000015u, 0x00000015u,
+    0x00000015u, 0x00000016u, 0x0006001eu, 0x00000020u, 0x0000000cu, 0x0000000du, 0x0000000du, 0x00000006u,
+    0x00040020u, 0x00000021u, 0x00000007u, 0x00000020u, 0x00070021u, 0x00000022u, 0x00000017u, 0x00000015u,
+    0x00000015u, 0x00000007u, 0x00000021u, 0x00070021u, 0x00000029u, 0x00000017u, 0x00000015u, 0x00000015u,
+    0x00000016u, 0x00000021u, 0x00060021u, 0x00000030u, 0x00000017u, 0x00000015u, 0x00000015u, 0x00000016u,
+    0x00040017u, 0x00000036u, 0x0000000cu, 0x00000002u, 0x00040020u, 0x00000037u, 0x00000007u, 0x00000036u,
+    0x00040021u, 0x00000038u, 0x0000000cu, 0x00000037u, 0x00040021u, 0x0000003cu, 0x0000000du, 0x00000037u,
+    0x00080021u, 0x00000040u, 0x0000000du, 0x00000015u, 0x00000015u, 0x00000015u, 0x00000016u, 0x00000016u,
+    0x00040020u, 0x00000048u, 0x00000007u, 0x00000017u, 0x00070021u, 0x00000049u, 0x0000000du, 0x00000015u,
+    0x00000015u, 0x00000021u, 0x00000048u, 0x00040017u, 0x00000050u, 0x00000006u, 0x00000004u, 0x00040017u,
+    0x00000051u, 0x0000000cu, 0x00000004u, 0x0006001eu, 0x00000052u, 0x00000050u, 0x00000051u, 0x00000051u,
+    0x00000051u, 0x00040020u, 0x00000053u, 0x00000002u, 0x00000052u, 0x0004003bu, 0x00000053u, 0x00000054u,
+    0x00000002u, 0x00040015u, 0x00000055u, 0x00000020u, 0x00000001u, 0x0004002bu, 0x00000055u, 0x00000056u,
+    0x00000000u, 0x0004002bu, 0x00000006u, 0x00000057u, 0x00000003u, 0x00040020u, 0x00000058u, 0x00000002u,
+    0x00000006u, 0x0004002bu, 0x00000006u, 0x0000005bu, 0x00000000u, 0x0003001du, 0x0000005fu, 0x00000006u,
+    0x0003001eu, 0x00000060u, 0x0000005fu, 0x00040020u, 0x00000061u, 0x0000000cu, 0x00000060u, 0x0004003bu,
+    0x00000061u, 0x00000062u, 0x0000000cu, 0x00040020u, 0x00000064u, 0x0000000cu, 0x00000006u, 0x0004002bu,
+    0x00000006u, 0x0000006au, 0x00000001u, 0x0004002bu, 0x00000006u, 0x00000075u, 0x00000010u, 0x0004002bu,
+    0x00000006u, 0x00000079u, 0x0000ffffu, 0x0004002bu, 0x00000006u, 0x00000080u, 0x00000016u, 0x0003001du,
+    0x00000082u, 0x0000000cu, 0x0003001eu, 0x00000083u, 0x00000082u, 0x00040020u, 0x00000084u, 0x0000000cu,
+    0x00000083u, 0x0004003bu, 0x00000084u, 0x00000085u, 0x0000000cu, 0x00040020u, 0x00000087u, 0x0000000cu,
+    0x0000000cu, 0x0004002bu, 0x00000006u, 0x0000008fu, 0x00000002u, 0x0004002bu, 0x00000006u, 0x0000009eu,
+    0x00000004u, 0x0004002bu, 0x00000006u, 0x000000a3u, 0x00000005u, 0x0004002bu, 0x0000000cu, 0x000000adu,
+    0x00000000u, 0x0006002cu, 0x0000000du, 0x000000aeu, 0x000000adu, 0x000000adu, 0x000000adu, 0x00040017u,
+    0x000000afu, 0x00000017u, 0x00000003u, 0x0004002bu, 0x0000000cu, 0x000000b1u, 0x3f800000u, 0x0006002cu,
+    0x0000000du, 0x000000b2u, 0x000000b1u, 0x000000b1u, 0x000000b1u, 0x0004002bu, 0x0000000cu, 0x000000b4u,
+    0x322bcc77u, 0x0004002bu, 0x0000000cu, 0x000000d7u, 0x3a83126fu, 0x0003002au, 0x00000017u, 0x0000011cu,
+    0x0004002bu, 0x00000055u, 0x0000015fu, 0x00000002u, 0x0004002bu, 0x00000055u, 0x00000168u, 0x00000001u,
+    0x0004002bu, 0x00000055u, 0x0000017fu, 0x00000003u, 0x00030029u, 0x00000017u, 0x00000182u, 0x0006002cu,
+    0x0000000du, 0x00000187u, 0x000000adu, 0x000000b1u, 0x000000adu, 0x0004002bu, 0x00000006u, 0x0000018au,
+    0xffffffffu, 0x0004002bu, 0x00000006u, 0x0000018du, 0x00000040u, 0x0004001cu, 0x0000018eu, 0x00000006u,
+    0x0000018du, 0x00040020u, 0x0000018fu, 0x00000007u, 0x0000018eu, 0x0004002bu, 0x00000006u, 0x000001a0u,
+    0x00001000u, 0x0006001eu, 0x000001a8u, 0x0000000du, 0x00000006u, 0x0000000du, 0x00000006u, 0x00040020u,
+    0x000001a9u, 0x00000007u, 0x000001a8u, 0x0006001eu, 0x000001abu, 0x0000000du, 0x00000006u, 0x0000000du,
+    0x00000006u, 0x0003001du, 0x000001acu, 0x000001abu, 0x0003001eu, 0x000001adu, 0x000001acu, 0x00040020u,
+    0x000001aeu, 0x0000000cu, 0x000001adu, 0x0004003bu, 0x000001aeu, 0x000001afu, 0x0000000cu, 0x00040020u,
+    0x000001b1u, 0x0000000cu, 0x000001abu, 0x0003001du, 0x000001deu, 0x00000006u, 0x0003001eu, 0x000001dfu,
+    0x000001deu, 0x00040020u, 0x000001e0u, 0x0000000cu, 0x000001dfu, 0x0004003bu, 0x000001e0u, 0x000001e1u,
+    0x0000000cu, 0x0004002bu, 0x00000006u, 0x000001f6u, 0x0000003eu, 0x0004002bu, 0x0000000cu, 0x00000219u,
+    0x3dd32618u, 0x0004002bu, 0x0000000cu, 0x0000021fu, 0x420551ecu, 0x0004002bu, 0x0000000cu, 0x00000231u,
+    0x3dcccccdu, 0x0004002bu, 0x0000000cu, 0x00000232u, 0x3e23d70au, 0x0004002bu, 0x0000000cu, 0x00000233u,
+    0x3e800000u, 0x0006002cu, 0x0000000du, 0x00000234u, 0x00000231u, 0x00000232u, 0x00000233u, 0x0004002bu,
+    0x0000000cu, 0x00000235u, 0x3ea3d70au, 0x0004002bu, 0x0000000cu, 0x00000236u, 0x3ef5c28fu, 0x0004002bu,
+    0x0000000cu, 0x00000237u, 0x3f333333u, 0x0006002cu, 0x0000000du, 0x00000238u, 0x00000235u, 0x00000236u,
+    0x00000237u, 0x00040020u, 0x00000240u, 0x00000002u, 0x00000051u, 0x0004002bu, 0x0000000cu, 0x00000257u,
+    0x42c00000u, 0x0004002bu, 0x0000000cu, 0x00000258u, 0x41000000u, 0x0004002bu, 0x0000000cu, 0x00000264u,
+    0x3df5c28fu, 0x0004002bu, 0x0000000cu, 0x00000265u, 0x3f4ccccdu, 0x00040020u, 0x0000026du, 0x00000002u,
+    0x0000000cu, 0x00040020u, 0x00000281u, 0x00000007u, 0x00000051u, 0x0003001du, 0x00000283u, 0x00000051u,
+    0x0003001eu, 0x00000284u, 0x00000283u, 0x00040020u, 0x00000285u, 0x0000000cu, 0x00000284u, 0x0004003bu,
+    0x00000285u, 0x00000286u, 0x0000000cu, 0x00040020u, 0x00000289u, 0x0000000cu, 0x00000051u, 0x0004002bu,
+    0x0000000cu, 0x00000296u, 0x3eb33333u, 0x0004002bu, 0x0000000cu, 0x0000029eu, 0x40000000u, 0x0004002bu,
+    0x0000000cu, 0x000002b1u, 0x3c449ba6u, 0x0004002bu, 0x0000000cu, 0x000002b8u, 0x42c80000u, 0x0004002bu,
+    0x0000000cu, 0x000002c0u, 0x3e3851ecu, 0x00040017u, 0x000002d2u, 0x00000006u, 0x00000003u, 0x00040020u,
+    0x000002d3u, 0x00000001u, 0x000002d2u, 0x0004003bu, 0x000002d3u, 0x000002d4u, 0x00000001u, 0x00040020u,
+    0x000002d5u, 0x00000001u, 0x00000006u, 0x00040017u, 0x000002ebu, 0x00000055u, 0x00000002u, 0x00040020u,
+    0x000002ecu, 0x00000007u, 0x000002ebu, 0x00090019u, 0x000002f4u, 0x0000000cu, 0x00000001u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000001u, 0x00000000u, 0x0003001bu, 0x000002f5u, 0x000002f4u, 0x00040020u,
+    0x000002f6u, 0x00000000u, 0x000002f5u, 0x0004003bu, 0x000002f6u, 0x000002f7u, 0x00000000u, 0x0004002bu,
+    0x0000000cu, 0x00000302u, 0x3f000000u, 0x0003001du, 0x00000317u, 0x00000051u, 0x0003001eu, 0x00000318u,
+    0x00000317u, 0x00040020u, 0x00000319u, 0x0000000cu, 0x00000318u, 0x0004003bu, 0x00000319u, 0x0000031au,
+    0x0000000cu, 0x0004003bu, 0x000002f6u, 0x0000032au, 0x00000000u, 0x0004003bu, 0x000002f6u, 0x00000331u,
+    0x00000000u, 0x0004003bu, 0x000002f6u, 0x00000339u, 0x00000000u, 0x0004002bu, 0x0000000cu, 0x00000350u,
+    0x3c23d70au, 0x0004002bu, 0x0000000cu, 0x00000365u, 0x3f7d70a4u, 0x0006002cu, 0x0000000du, 0x0000036du,
+    0x000000b1u, 0x000000adu, 0x000000adu, 0x0004002bu, 0x0000000cu, 0x0000037du, 0x40c90fdbu, 0x0004002bu,
+    0x00000006u, 0x00000386u, 0x00000006u, 0x0004002bu, 0x0000000cu, 0x0000038cu, 0x401998feu, 0x0004002bu,
+    0x0000000cu, 0x00000390u, 0x3f400000u, 0x0004002bu, 0x0000000cu, 0x00000395u, 0x40c00000u, 0x0004002bu,
+    0x00000006u, 0x000003d8u, 0x00000008u, 0x0004002bu, 0x0000000cu, 0x000003f7u, 0x3c75c28fu, 0x0004002bu,
+    0x0000000cu, 0x00000410u, 0x40800000u, 0x0004002bu, 0x0000000cu, 0x0000042fu, 0x41200000u, 0x0004002bu,
+    0x0000000cu, 0x0000045cu, 0x3e000000u, 0x0004002bu, 0x0000000cu, 0x00000467u, 0x3d4ccccdu, 0x0004002bu,
+    0x0000000cu, 0x0000049cu, 0x3faccccdu, 0x0004002bu, 0x0000000cu, 0x000004a3u, 0x3f59999au, 0x0006002cu,
+    0x000002d2u, 0x000004b3u, 0x000003d8u, 0x000003d8u, 0x0000006au, 0x00050036u, 0x00000002u, 0x00000004u,
+    0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003bu, 0x00000007u, 0x000002d1u, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x000002d8u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000002dbu, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x000002deu, 0x00000007u, 0x0004003bu, 0x000002ecu, 0x000002edu, 0x00000007u,
+    0x0004003bu, 0x00000281u, 0x000002f3u, 0x00000007u, 0x0004003bu, 0x00000037u, 0x000002fcu, 0x00000007u,
+    0x0004003bu, 0x00000037u, 0x00000320u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000329u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000330u, 0x00000007u, 0x0004003bu, 0x00000281u, 0x00000338u, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x0000033eu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000343u, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x00000348u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000353u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000354u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000356u, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x0000035bu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000361u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000367u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000370u, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x00000374u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000375u, 0x00000007u,
+    0x0004003bu, 0x00000037u, 0x0000037bu, 0x00000007u, 0x0004003bu, 0x00000007u, 0x0000037fu, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x00000388u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x0000038fu, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x00000398u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x0000039fu, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000003b6u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003b7u, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x000003b9u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003c7u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000003c8u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003cau, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000003ccu, 0x00000007u, 0x0004003bu, 0x00000016u, 0x000003cfu, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x000003d2u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003e3u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000003e8u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003f0u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000003f4u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000003fau, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x000003fbu, 0x00000007u, 0x0004003bu, 0x00000037u, 0x00000401u, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x00000404u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x0000040cu, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x00000413u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000419u, 0x00000007u,
+    0x0004003bu, 0x00000021u, 0x00000430u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000431u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000433u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000435u, 0x00000007u,
+    0x0004003bu, 0x00000021u, 0x00000436u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x0000043eu, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000440u, 0x00000007u, 0x0004003bu, 0x00000021u, 0x00000442u, 0x00000007u,
+    0x0004003bu, 0x00000048u, 0x00000444u, 0x00000007u, 0x0004003bu, 0x00000037u, 0x0000044du, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x0000046cu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000473u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000477u, 0x00000007u, 0x0004003bu, 0x00000037u, 0x00000478u, 0x00000007u,
+    0x0004003bu, 0x00000021u, 0x0000047fu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000480u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000481u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000483u, 0x00000007u,
+    0x0004003bu, 0x00000021u, 0x00000484u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000490u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x00000491u, 0x00000007u, 0x0004003bu, 0x00000021u, 0x00000493u, 0x00000007u,
+    0x0004003bu, 0x00000048u, 0x00000495u, 0x00000007u, 0x00050041u, 0x000002d5u, 0x000002d6u, 0x000002d4u,
+    0x0000005bu, 0x0004003du, 0x00000006u, 0x000002d7u, 0x000002d6u, 0x0003003eu, 0x000002d1u, 0x000002d7u,
+    0x00050041u, 0x000002d5u, 0x000002d9u, 0x000002d4u, 0x0000006au, 0x0004003du, 0x00000006u, 0x000002dau,
+    0x000002d9u, 0x0003003eu, 0x000002d8u, 0x000002dau, 0x00060041u, 0x00000058u, 0x000002dcu, 0x00000054u,
+    0x00000056u, 0x0000005bu, 0x0004003du, 0x00000006u, 0x000002ddu, 0x000002dcu, 0x0003003eu, 0x000002dbu,
+    0x000002ddu, 0x00060041u, 0x00000058u, 0x000002dfu, 0x00000054u, 0x00000056u, 0x0000006au, 0x0004003du,
+    0x00000006u, 0x000002e0u, 0x000002dfu, 0x0003003eu, 0x000002deu, 0x000002e0u, 0x0004003du, 0x00000006u,
+    0x000002e1u, 0x000002d1u, 0x0004003du, 0x00000006u, 0x000002e2u, 0x000002dbu, 0x000500aeu, 0x00000017u,
+    0x000002e3u, 0x000002e1u, 0x000002e2u, 0x0004003du, 0x00000006u, 0x000002e4u, 0x000002d8u, 0x0004003du,
+    0x00000006u, 0x000002e5u, 0x000002deu, 0x000500aeu, 0x00000017u, 0x000002e6u, 0x000002e4u, 0x000002e5u,
+    0x000500a6u, 0x00000017u, 0x000002e7u, 0x000002e3u, 0x000002e6u, 0x000300f7u, 0x000002e9u, 0x00000000u,
+    0x000400fau, 0x000002e7u, 0x000002e8u, 0x000002e9u, 0x000200f8u, 0x000002e8u, 0x000100fdu, 0x000200f8u,
+    0x000002e9u, 0x0004003du, 0x00000006u, 0x000002eeu, 0x000002d1u, 0x0004007cu, 0x00000055u, 0x000002efu,
+    0x000002eeu, 0x0004003du, 0x00000006u, 0x000002f0u, 0x000002d8u, 0x0004007cu, 0x00000055u, 0x000002f1u,
+    0x000002f0u, 0x00050050u, 0x000002ebu, 0x000002f2u, 0x000002efu, 0x000002f1u, 0x0003003eu, 0x000002edu,
+    0x000002f2u, 0x0004003du, 0x000002f5u, 0x000002f8u, 0x000002f7u, 0x0004003du, 0x000002ebu, 0x000002f9u,
+    0x000002edu, 0x00040064u, 0x000002f4u, 0x000002fau, 0x000002f8u, 0x0007005fu, 0x00000051u, 0x000002fbu,
+    0x000002fau, 0x000002f9u, 0x00000002u, 0x00000056u, 0x0003003eu, 0x000002f3u, 0x000002fbu, 0x0004003du,
+    0x00000006u, 0x000002fdu, 0x000002d1u, 0x00040070u, 0x0000000cu, 0x000002feu, 0x000002fdu, 0x0004003du,
+    0x00000006u, 0x000002ffu, 0x000002d8u, 0x00040070u, 0x0000000cu, 0x00000300u, 0x000002ffu, 0x00050050u,
+    0x00000036u, 0x00000301u, 0x000002feu, 0x00000300u, 0x00050050u, 0x00000036u, 0x00000303u, 0x00000302u,
+    0x00000302u, 0x00050081u, 0x00000036u, 0x00000304u, 0x00000301u, 0x00000303u, 0x0004003du, 0x00000006u,
+    0x00000305u, 0x000002dbu, 0x00040070u, 0x0000000cu, 0x00000306u, 0x00000305u, 0x0004003du, 0x00000006u,
+    0x00000307u, 0x000002deu, 0x00040070u, 0x0000000cu, 0x00000308u, 0x00000307u, 0x00050050u, 0x00000036u,
+    0x00000309u, 0x00000306u, 0x00000308u, 0x00050088u, 0x00000036u, 0x0000030au, 0x00000304u, 0x00000309u,
+    0x0003003eu, 0x000002fcu, 0x0000030au, 0x00050041u, 0x00000016u, 0x0000030bu, 0x000002f3u, 0x00000057u,
+    0x0004003du, 0x0000000cu, 0x0000030cu, 0x0000030bu, 0x000500b8u, 0x00000017u, 0x0000030du, 0x0000030cu,
+    0x00000302u, 0x000400a8u, 0x00000017u, 0x0000030eu, 0x0000030du, 0x000300f7u, 0x00000310u, 0x00000000u,
+    0x000400fau, 0x0000030eu, 0x0000030fu, 0x00000310u, 0x000200f8u, 0x0000030fu, 0x00060041u, 0x00000058u,
+    0x00000311u, 0x00000054u, 0x00000056u, 0x0000008fu, 0x0004003du, 0x00000006u, 0x00000312u, 0x00000311u,
+    0x000500aau, 0x00000017u, 0x00000313u, 0x00000312u, 0x0000005bu, 0x000200f9u, 0x00000310u, 0x000200f8u,
+    0x00000310u, 0x000700f5u, 0x00000017u, 0x00000314u, 0x0000030du, 0x000002e9u, 0x00000313u, 0x0000030fu,
+    0x000300f7u, 0x00000316u, 0x00000000u, 0x000400fau, 0x00000314u, 0x00000315u, 0x00000316u, 0x000200f8u,
+    0x00000315u, 0x0004003du, 0x00000006u, 0x0000031bu, 0x000002d8u, 0x0004003du, 0x00000006u, 0x0000031cu,
+    0x000002dbu, 0x00050084u, 0x00000006u, 0x0000031du, 0x0000031bu, 0x0000031cu, 0x0004003du, 0x00000006u,
+    0x0000031eu, 0x000002d1u, 0x00050080u, 0x00000006u, 0x0000031fu, 0x0000031du, 0x0000031eu, 0x0004003du,
+    0x00000036u, 0x00000321u, 0x000002fcu, 0x0003003eu, 0x00000320u, 0x00000321u, 0x00050039u, 0x0000000du,
+    0x00000322u, 0x0000003eu, 0x00000320u, 0x00050051u, 0x0000000cu, 0x00000323u, 0x00000322u, 0x00000000u,
+    0x00050051u, 0x0000000cu, 0x00000324u, 0x00000322u, 0x00000001u, 0x00050051u, 0x0000000cu, 0x00000325u,
+    0x00000322u, 0x00000002u, 0x00070050u, 0x00000051u, 0x00000326u, 0x00000323u, 0x00000324u, 0x00000325u,
+    0x000000b1u, 0x00060041u, 0x00000289u, 0x00000327u, 0x0000031au, 0x00000056u, 0x0000031fu, 0x0003003eu,
+    0x00000327u, 0x00000326u, 0x000100fdu, 0x000200f8u, 0x00000316u, 0x0004003du, 0x000002f5u, 0x0000032bu,
+    0x0000032au, 0x0004003du, 0x000002ebu, 0x0000032cu, 0x000002edu, 0x00040064u, 0x000002f4u, 0x0000032du,
+    0x0000032bu, 0x0007005fu, 0x00000051u, 0x0000032eu, 0x0000032du, 0x0000032cu, 0x00000002u, 0x00000056u,
+    0x0008004fu, 0x0000000du, 0x0000032fu, 0x0000032eu, 0x0000032eu, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0003003eu, 0x00000329u, 0x0000032fu, 0x0004003du, 0x000002f5u, 0x00000332u, 0x00000331u, 0x0004003du,
+    0x000002ebu, 0x00000333u, 0x000002edu, 0x00040064u, 0x000002f4u, 0x00000334u, 0x00000332u, 0x0007005fu,
+    0x00000051u, 0x00000335u, 0x00000334u, 0x00000333u, 0x00000002u, 0x00000056u, 0x0008004fu, 0x0000000du,
+    0x00000336u, 0x00000335u, 0x00000335u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0006000cu, 0x0000000du,
+    0x00000337u, 0x00000001u, 0x00000045u, 0x00000336u, 0x0003003eu, 0x00000330u, 0x00000337u, 0x0004003du,
+    0x000002f5u, 0x0000033au, 0x00000339u, 0x0004003du, 0x000002ebu, 0x0000033bu, 0x000002edu, 0x00040064u,
+    0x000002f4u, 0x0000033cu, 0x0000033au, 0x0007005fu, 0x00000051u, 0x0000033du, 0x0000033cu, 0x0000033bu,
+    0x00000002u, 0x00000056u, 0x0003003eu, 0x00000338u, 0x0000033du, 0x00060041u, 0x0000026du, 0x0000033fu,
+    0x00000054u, 0x0000017fu, 0x0000008fu, 0x0004003du, 0x0000000cu, 0x00000340u, 0x0000033fu, 0x00050081u,
+    0x0000000cu, 0x00000341u, 0x00000340u, 0x00000302u, 0x0004006du, 0x00000006u, 0x00000342u, 0x00000341u,
+    0x0003003eu, 0x0000033eu, 0x00000342u, 0x00050041u, 0x00000240u, 0x00000344u, 0x00000054u, 0x0000015fu,
+    0x0004003du, 0x00000051u, 0x00000345u, 0x00000344u, 0x0008004fu, 0x0000000du, 0x00000346u, 0x00000345u,
+    0x00000345u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0006000cu, 0x0000000du, 0x00000347u, 0x00000001u,
+    0x00000045u, 0x00000346u, 0x0003003eu, 0x00000343u, 0x00000347u, 0x0003003eu, 0x00000348u, 0x000000b1u,
+    0x0004003du, 0x00000006u, 0x00000349u, 0x0000033eu, 0x000500c7u, 0x00000006u, 0x0000034au, 0x00000349u,
+    0x0000006au, 0x000500abu, 0x00000017u, 0x0000034bu, 0x0000034au, 0x0000005bu, 0x000300f7u, 0x0000034du,
+    0x00000000u, 0x000400fau, 0x0000034bu, 0x0000034cu, 0x0000034du, 0x000200f8u, 0x0000034cu, 0x0004003du,
+    0x0000000du, 0x0000034eu, 0x00000329u, 0x0004003du, 0x0000000du, 0x0000034fu, 0x00000330u, 0x0005008eu,
+    0x0000000du, 0x00000351u, 0x0000034fu, 0x00000350u, 0x00050081u, 0x0000000du, 0x00000352u, 0x0000034eu,
+    0x00000351u, 0x0003003eu, 0x00000353u, 0x00000352u, 0x0004003du, 0x0000000du, 0x00000355u, 0x00000343u,
+    0x0003003eu, 0x00000354u, 0x00000355u, 0x0003003eu, 0x00000356u, 0x000002b8u, 0x00070039u, 0x00000017u,
+    0x00000357u, 0x00000034u, 0x00000353u, 0x00000354u, 0x00000356u, 0x000200f9u, 0x0000034du, 0x000200f8u,
+    0x0000034du, 0x000700f5u, 0x00000017u, 0x00000358u, 0x0000034bu, 0x00000316u, 0x00000357u, 0x0000034cu,
+    0x000300f7u, 0x0000035au, 0x00000000u, 0x000400fau, 0x00000358u, 0x00000359u, 0x0000035au, 0x000200f8u,
+    0x00000359u, 0x0003003eu, 0x00000348u, 0x000002c0u, 0x000200f9u, 0x0000035au, 0x000200f8u, 0x0000035au,
+    0x0003003eu, 0x0000035bu, 0x000000b1u, 0x0004003du, 0x00000006u, 0x0000035cu, 0x0000033eu, 0x000500c7u,
+    0x00000006u, 0x0000035du, 0x0000035cu, 0x0000008fu, 0x000500abu, 0x00000017u, 0x0000035eu, 0x0000035du,
+    0x0000005bu, 0x000300f7u, 0x00000360u, 0x00000000u, 0x000400fau, 0x0000035eu, 0x0000035fu, 0x00000360u,
+    0x000200f8u, 0x0000035fu, 0x00050041u, 0x00000016u, 0x00000362u, 0x00000330u, 0x0000006au, 0x0004003du,
+    0x0000000cu, 0x00000363u, 0x00000362u, 0x0006000cu, 0x0000000cu, 0x00000364u, 0x00000001u, 0x00000004u,
+    0x00000363u, 0x000500b8u, 0x00000017u, 0x00000366u, 0x00000364u, 0x00000365u, 0x000300f7u, 0x00000369u,
+    0x00000000u, 0x000400fau, 0x00000366u, 0x00000368u, 0x0000036cu, 0x000200f8u, 0x00000368u, 0x0004003du,
+    0x0000000du, 0x0000036au, 0x00000330u, 0x0007000cu, 0x0000000du, 0x0000036bu, 0x00000001u, 0x00000044u,
+    0x00000187u, 0x0000036au, 0x0003003eu, 0x00000367u, 0x0000036bu, 0x000200f9u, 0x00000369u, 0x000200f8u,
+    0x0000036cu, 0x0003003eu, 0x00000367u, 0x0000036du, 0x000200f9u, 0x00000369u, 0x000200f8u, 0x00000369u,
+    0x0004003du, 0x0000000du, 0x0000036eu, 0x00000367u, 0x0006000cu, 0x0000000du, 0x0000036fu, 0x00000001u,
+    0x00000045u, 0x0000036eu, 0x0003003eu, 0x00000361u, 0x0000036fu, 0x0004003du, 0x0000000du, 0x00000371u,
+    0x00000330u, 0x0004003du, 0x0000000du, 0x00000372u, 0x00000361u, 0x0007000cu, 0x0000000du, 0x00000373u,
+    0x00000001u, 0x00000044u, 0x00000371u, 0x00000372u, 0x0003003eu, 0x00000370u, 0x00000373u, 0x0003003eu,
+    0x00000374u, 0x000000adu, 0x0004003du, 0x00000006u, 0x00000376u, 0x000002d1u, 0x00040070u, 0x0000000cu,
+    0x00000377u, 0x00000376u, 0x0004003du, 0x00000006u, 0x00000378u, 0x000002d8u, 0x00040070u, 0x0000000cu,
+    0x00000379u, 0x00000378u, 0x00050050u, 0x00000036u, 0x0000037au, 0x00000377u, 0x00000379u, 0x0003003eu,
+    0x0000037bu, 0x0000037au, 0x00050039u, 0x0000000cu, 0x0000037cu, 0x0000003au, 0x0000037bu, 0x00050085u,
+    0x0000000cu, 0x0000037eu, 0x0000037cu, 0x0000037du, 0x0003003eu, 0x00000375u, 0x0000037eu, 0x0003003eu,
+    0x0000037fu, 0x0000005bu, 0x000200f9u, 0x00000380u, 0x000200f8u, 0x00000380u, 0x000400f6u, 0x00000382u,
+    0x00000383u, 0x00000000u, 0x000200f9u, 0x00000384u, 0x000200f8u, 0x00000384u, 0x0004003du, 0x00000006u,
+    0x00000385u, 0x0000037fu, 0x000500b0u, 0x00000017u, 0x00000387u, 0x00000385u, 0x00000386u, 0x000400fau,
+    0x00000387u, 0x00000381u, 0x00000382u, 0x000200f8u, 0x00000381u, 0x0004003du, 0x0000000cu, 0x00000389u,
+    0x00000375u, 0x0004003du, 0x00000006u, 0x0000038au, 0x0000037fu, 0x00040070u, 0x0000000cu, 0x0000038bu,
+    0x0000038au, 0x00050085u, 0x0000000cu, 0x0000038du, 0x0000038bu, 0x0000038cu, 0x00050081u, 0x0000000cu,
+    0x0000038eu, 0x00000389u, 0x0000038du, 0x0003003eu, 0x00000388u, 0x0000038eu, 0x0004003du, 0x00000006u,
+    0x00000391u, 0x0000037fu, 0x00050080u, 0x00000006u, 0x00000392u, 0x00000391u, 0x0000006au, 0x00040070u,
+    0x0000000cu, 0x00000393u, 0x00000392u, 0x00050085u, 0x0000000cu, 0x00000394u, 0x00000390u, 0x00000393u,
+    0x00050088u, 0x0000000cu, 0x00000396u, 0x00000394u, 0x00000395u, 0x00050081u, 0x0000000cu, 0x00000397u,
+    0x00000233u, 0x00000396u, 0x0003003eu, 0x0000038fu, 0x00000397u, 0x0004003du, 0x0000000cu, 0x00000399u,
+    0x0000038fu, 0x0004003du, 0x0000000cu, 0x0000039au, 0x0000038fu, 0x00050085u, 0x0000000cu, 0x0000039bu,
+    0x00000399u, 0x0000039au, 0x00050083u, 0x0000000cu, 0x0000039cu, 0x000000b1u, 0x0000039bu, 0x0007000cu,
+    0x0000000cu, 0x0000039du, 0x00000001u, 0x00000028u, 0x000000adu, 0x0000039cu, 0x0006000cu, 0x0000000cu,
+    0x0000039eu, 0x00000001u, 0x0000001fu, 0x0000039du, 0x0003003eu, 0x00000398u, 0x0000039eu, 0x0004003du,
+    0x0000000du, 0x000003a0u, 0x00000361u, 0x0004003du, 0x0000000cu, 0x000003a1u, 0x00000388u, 0x0006000cu,
+    0x0000000cu, 0x000003a2u, 0x00000001u, 0x0000000eu, 0x000003a1u, 0x0004003du, 0x0000000cu, 0x000003a3u,
+    0x00000398u, 0x00050085u, 0x0000000cu, 0x000003a4u, 0x000003a2u, 0x000003a3u, 0x0005008eu, 0x0000000du,
+    0x000003a5u, 0x000003a0u, 0x000003a4u, 0x0004003du, 0x0000000du, 0x000003a6u, 0x00000370u, 0x0004003du,
+    0x0000000cu, 0x000003a7u, 0x00000388u, 0x0006000cu, 0x0000000cu, 0x000003a8u, 0x00000001u, 0x0000000du,
+    0x000003a7u, 0x0004003du, 0x0000000cu, 0x000003a9u, 0x00000398u, 0x00050085u, 0x0000000cu, 0x000003aau,
+    0x000003a8u, 0x000003a9u, 0x0005008eu, 0x0000000du, 0x000003abu, 0x000003a6u, 0x000003aau, 0x00050081u,
+    0x0000000du, 0x000003acu, 0x000003a5u, 0x000003abu, 0x0004003du, 0x0000000du, 0x000003adu, 0x00000330u,
+    0x0004003du, 0x0000000cu, 0x000003aeu, 0x0000038fu, 0x0005008eu, 0x0000000du, 0x000003afu, 0x000003adu,
+    0x000003aeu, 0x00050081u, 0x0000000du, 0x000003b0u, 0x000003acu, 0x000003afu, 0x0006000cu, 0x0000000du,
+    0x000003b1u, 0x00000001u, 0x00000045u, 0x000003b0u, 0x0003003eu, 0x0000039fu, 0x000003b1u, 0x0004003du,
+    0x0000000du, 0x000003b2u, 0x00000329u, 0x0004003du, 0x0000000du, 0x000003b3u, 0x00000330u, 0x0005008eu,
+    0x0000000du, 0x000003b4u, 0x000003b3u, 0x000002b1u, 0x00050081u, 0x0000000du, 0x000003b5u, 0x000003b2u,
+    0x000003b4u, 0x0003003eu, 0x000003b6u, 0x000003b5u, 0x0004003du, 0x0000000du, 0x000003b8u, 0x0000039fu,
+    0x0003003eu, 0x000003b7u, 0x000003b8u, 0x00060041u, 0x0000026du, 0x000003bau, 0x00000054u, 0x0000017fu,
+    0x0000005bu, 0x0004003du, 0x0000000cu, 0x000003bbu, 0x000003bau, 0x0003003eu, 0x000003b9u, 0x000003bbu,
+    0x00070039u, 0x00000017u, 0x000003bcu, 0x00000034u, 0x000003b6u, 0x000003b7u, 0x000003b9u, 0x000400a8u,
+    0x00000017u, 0x000003bdu, 0x000003bcu, 0x000300f7u, 0x000003bfu, 0x00000000u, 0x000400fau, 0x000003bdu,
+    0x000003beu, 0x000003bfu, 0x000200f8u, 0x000003beu, 0x0004003du, 0x0000000cu, 0x000003c0u, 0x00000374u,
+    0x00050081u, 0x0000000cu, 0x000003c1u, 0x000003c0u, 0x000000b1u, 0x0003003eu, 0x00000374u, 0x000003c1u,
+    0x000200f9u, 0x000003bfu, 0x000200f8u, 0x000003bfu, 0x000200f9u, 0x00000383u, 0x000200f8u, 0x00000383u,
+    0x0004003du, 0x00000006u, 0x000003c2u, 0x0000037fu, 0x00050080u, 0x00000006u, 0x000003c3u, 0x000003c2u,
+    0x00000168u, 0x0003003eu, 0x0000037fu, 0x000003c3u, 0x000200f9u, 0x00000380u, 0x000200f8u, 0x00000382u,
+    0x0004003du, 0x0000000cu, 0x000003c4u, 0x00000374u, 0x00050088u, 0x0000000cu, 0x000003c5u, 0x000003c4u,
+    0x00000395u, 0x0008000cu, 0x0000000cu, 0x000003c6u, 0x00000001u, 0x0000002eu, 0x00000296u, 0x000000b1u,
+    0x000003c5u, 0x0003003eu, 0x0000035bu, 0x000003c6u, 0x000200f9u, 0x00000360u, 0x000200f8u, 0x00000360u,
+    0x0004003du, 0x0000000du, 0x000003c9u, 0x00000329u, 0x0003003eu, 0x000003c8u, 0x000003c9u, 0x0004003du,
+    0x0000000du, 0x000003cbu, 0x00000330u, 0x0003003eu, 0x000003cau, 0x000003cbu, 0x0004003du, 0x00000051u,
+    0x000003cdu, 0x000002f3u, 0x0008004fu, 0x0000000du, 0x000003ceu, 0x000003cdu, 0x000003cdu, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x0003003eu, 0x000003ccu, 0x000003ceu, 0x00050041u, 0x00000016u, 0x000003d0u,
+    0x00000338u, 0x0000005bu, 0x0004003du, 0x0000000cu, 0x000003d1u, 0x000003d0u, 0x0003003eu, 0x000003cfu,
+    0x000003d1u, 0x0004003du, 0x0000000cu, 0x000003d3u, 0x00000348u, 0x0003003eu, 0x000003d2u, 0x000003d3u,
+    0x00090039u, 0x0000000du, 0x000003d4u, 0x00000046u, 0x000003c8u, 0x000003cau, 0x000003ccu, 0x000003cfu,
+    0x000003d2u, 0x0004003du, 0x0000000cu, 0x000003d5u, 0x0000035bu, 0x0005008eu, 0x0000000du, 0x000003d6u,
+    0x000003d4u, 0x000003d5u, 0x0003003eu, 0x000003c7u, 0x000003d6u, 0x0004003du, 0x00000006u, 0x000003d7u,
+    0x0000033eu, 0x000500c7u, 0x00000006u, 0x000003d9u, 0x000003d7u, 0x000003d8u, 0x000500abu, 0x00000017u,
+    0x000003dau, 0x000003d9u, 0x0000005bu, 0x000300f7u, 0x000003dcu, 0x00000000u, 0x000400fau, 0x000003dau,
+    0x000003dbu, 0x000003dcu, 0x000200f8u, 0x000003dbu, 0x00050041u, 0x00000016u, 0x000003ddu, 0x00000338u,
+    0x0000005bu, 0x0004003du, 0x0000000cu, 0x000003deu, 0x000003ddu, 0x000500b8u, 0x00000017u, 0x000003dfu,
+    0x000003deu, 0x000000b1u, 0x000200f9u, 0x000003dcu, 0x000200f8u, 0x000003dcu, 0x000700f5u, 0x00000017u,
+    0x000003e0u, 0x000003dau, 0x00000360u, 0x000003dfu, 0x000003dbu, 0x000300f7u, 0x000003e2u, 0x00000000u,
+    0x000400fau, 0x000003e0u, 0x000003e1u, 0x000003e2u, 0x000200f8u, 0x000003e1u, 0x00050041u, 0x00000016u,
+    0x000003e4u, 0x00000330u, 0x0000006au, 0x0004003du, 0x0000000cu, 0x000003e5u, 0x000003e4u, 0x0006000cu,
+    0x0000000cu, 0x000003e6u, 0x00000001u, 0x00000004u, 0x000003e5u, 0x000500b8u, 0x00000017u, 0x000003e7u,
+    0x000003e6u, 0x00000365u, 0x000300f7u, 0x000003eau, 0x00000000u, 0x000400fau, 0x000003e7u, 0x000003e9u,
+    0x000003edu, 0x000200f8u, 0x000003e9u, 0x0004003du, 0x0000000du, 0x000003ebu, 0x00000330u, 0x0007000cu,
+    0x0000000du, 0x000003ecu, 0x00000001u, 0x00000044u, 0x00000187u, 0x000003ebu, 0x0003003eu, 0x000003e8u,
+    0x000003ecu, 0x000200f9u, 0x000003eau, 0x000200f8u, 0x000003edu, 0x0003003eu, 0x000003e8u, 0x0000036du,
+    0x000200f9u, 0x000003eau, 0x000200f8u, 0x000003eau, 0x0004003du, 0x0000000du, 0x000003eeu, 0x000003e8u,
+    0x0006000cu, 0x0000000du, 0x000003efu, 0x00000001u, 0x00000045u, 0x000003eeu, 0x0003003eu, 0x000003e3u,
+    0x000003efu, 0x0004003du, 0x0000000du, 0x000003f1u, 0x00000330u, 0x0004003du, 0x0000000du, 0x000003f2u,
+    0x000003e3u, 0x0007000cu, 0x0000000du, 0x000003f3u, 0x00000001u, 0x00000044u, 0x000003f1u, 0x000003f2u,
+    0x0003003eu, 0x000003f0u, 0x000003f3u, 0x0004003du, 0x0000000du, 0x000003f5u, 0x00000329u, 0x0004003du,
+    0x0000000du, 0x000003f6u, 0x00000330u, 0x0005008eu, 0x0000000du, 0x000003f8u, 0x000003f6u, 0x000003f7u,
+    0x00050081u, 0x0000000du, 0x000003f9u, 0x000003f5u, 0x000003f8u, 0x0003003eu, 0x000003f4u, 0x000003f9u,
+    0x0003003eu, 0x000003fau, 0x000000aeu, 0x0004003du, 0x00000006u, 0x000003fcu, 0x000002d1u, 0x00040070u,
+    0x0000000cu, 0x000003fdu, 0x000003fcu, 0x0004003du, 0x00000006u, 0x000003feu, 0x000002d8u, 0x00040070u,
+    0x0000000cu, 0x000003ffu, 0x000003feu, 0x00050050u, 0x00000036u, 0x00000400u, 0x000003fdu, 0x000003ffu,
+    0x0003003eu, 0x00000401u, 0x00000400u, 0x00050039u, 0x0000000cu, 0x00000402u, 0x0000003au, 0x00000401u,
+    0x00050085u, 0x0000000cu, 0x00000403u, 0x0000037du, 0x00000402u, 0x0003003eu, 0x000003fbu, 0x00000403u,
+    0x0003003eu, 0x00000404u, 0x0000005bu, 0x000200f9u, 0x00000405u, 0x000200f8u, 0x00000405u, 0x000400f6u,
+    0x00000407u, 0x00000408u, 0x00000000u, 0x000200f9u, 0x00000409u, 0x000200f8u, 0x00000409u, 0x0004003du,
+    0x00000006u, 0x0000040au, 0x00000404u, 0x000500b0u, 0x00000017u, 0x0000040bu, 0x0000040au, 0x0000009eu,
+    0x000400fau, 0x0000040bu, 0x00000406u, 0x00000407u, 0x000200f8u, 0x00000406u, 0x0004003du, 0x00000006u,
+    0x0000040du, 0x00000404u, 0x00040070u, 0x0000000cu, 0x0000040eu, 0x0000040du, 0x00050081u, 0x0000000cu,
+    0x0000040fu, 0x0000040eu, 0x00000302u, 0x00050088u, 0x0000000cu, 0x00000411u, 0x0000040fu, 0x00000410u,
+    0x0006000cu, 0x0000000cu, 0x00000412u, 0x00000001u, 0x0000001fu, 0x00000411u, 0x0003003eu, 0x0000040cu,
+    0x00000412u, 0x0004003du, 0x0000000cu, 0x00000414u, 0x000003fbu, 0x0004003du, 0x00000006u, 0x00000415u,
+    0x00000404u, 0x00040070u, 0x0000000cu, 0x00000416u, 0x00000415u, 0x00050085u, 0x0000000cu, 0x00000417u,
+    0x00000416u, 0x0000038cu, 0x00050081u, 0x0000000cu, 0x00000418u, 0x00000414u, 0x00000417u, 0x0003003eu,
+    0x00000413u, 0x00000418u, 0x0004003du, 0x0000000du, 0x0000041au, 0x000003e3u, 0x0004003du, 0x0000000cu,
+    0x0000041bu, 0x0000040cu, 0x0004003du, 0x0000000cu, 0x0000041cu, 0x00000413u, 0x0006000cu, 0x0000000cu,
+    0x0000041du, 0x00000001u, 0x0000000eu, 0x0000041cu, 0x00050085u, 0x0000000cu, 0x0000041eu, 0x0000041bu,
+    0x0000041du, 0x0005008eu, 0x0000000du, 0x0000041fu, 0x0000041au, 0x0000041eu, 0x0004003du, 0x0000000du,
+    0x00000420u, 0x000003f0u, 0x0004003du, 0x0000000cu, 0x00000421u, 0x0000040cu, 0x0004003du, 0x0000000cu,
+    0x00000422u, 0x00000413u, 0x0006000cu, 0x0000000cu, 0x00000423u, 0x00000001u, 0x0000000du, 0x00000422u,
+    0x00050085u, 0x0000000cu, 0x00000424u, 0x00000421u, 0x00000423u, 0x0005008eu, 0x0000000du, 0x00000425u,
+    0x00000420u, 0x00000424u, 0x00050081u, 0x0000000du, 0x00000426u, 0x0000041fu, 0x00000425u, 0x0004003du,
+    0x0000000du, 0x00000427u, 0x00000330u, 0x0004003du, 0x0000000cu, 0x00000428u, 0x0000040cu, 0x0004003du,
+    0x0000000cu, 0x00000429u, 0x0000040cu, 0x00050085u, 0x0000000cu, 0x0000042au, 0x00000428u, 0x00000429u,
+    0x00050083u, 0x0000000cu, 0x0000042bu, 0x000000b1u, 0x0000042au, 0x0006000cu, 0x0000000cu, 0x0000042cu,
+    0x00000001u, 0x0000001fu, 0x0000042bu, 0x0005008eu, 0x0000000du, 0x0000042du, 0x00000427u, 0x0000042cu,
+    0x00050081u, 0x0000000du, 0x0000042eu, 0x00000426u, 0x0000042du, 0x0003003eu, 0x00000419u, 0x0000042eu,
+    0x0004003du, 0x0000000du, 0x00000432u, 0x000003f4u, 0x0003003eu, 0x00000431u, 0x00000432u, 0x0004003du,
+    0x0000000du, 0x00000434u, 0x00000419u, 0x0003003eu, 0x00000433u, 0x00000434u, 0x0003003eu, 0x00000435u,
+    0x0000042fu, 0x00080039u, 0x00000017u, 0x00000437u, 0x0000002eu, 0x00000431u, 0x00000433u, 0x00000435u,
+    0x00000436u, 0x0004003du, 0x00000020u, 0x00000438u, 0x00000436u, 0x0003003eu, 0x00000430u, 0x00000438u,
+    0x000300f7u, 0x0000043au, 0x00000000u, 0x000400fau, 0x00000437u, 0x00000439u, 0x00000448u, 0x000200f8u,
+    0x00000439u, 0x0004003du, 0x00000006u, 0x0000043bu, 0x0000033eu, 0x000500c7u, 0x00000006u, 0x0000043cu,
+    0x0000043bu, 0x0000006au, 0x000500abu, 0x00000017u, 0x0000043du, 0x0000043cu, 0x0000005bu, 0x0004003du,
+    0x0000000du, 0x0000043fu, 0x000003f4u, 0x0003003eu, 0x0000043eu, 0x0000043fu, 0x0004003du, 0x0000000du,
+    0x00000441u, 0x00000419u, 0x0003003eu, 0x00000440u, 0x00000441u, 0x0004003du, 0x00000020u, 0x00000443u,
+    0x00000430u, 0x0003003eu, 0x00000442u, 0x00000443u, 0x0003003eu, 0x00000444u, 0x0000043du, 0x00080039u,
+    0x0000000du, 0x00000445u, 0x0000004eu, 0x0000043eu, 0x00000440u, 0x00000442u, 0x00000444u, 0x0004003du,
+    0x0000000du, 0x00000446u, 0x000003fau, 0x00050081u, 0x0000000du, 0x00000447u, 0x00000446u, 0x00000445u,
+    0x0003003eu, 0x000003fau, 0x00000447u, 0x000200f9u, 0x0000043au, 0x000200f8u, 0x00000448u, 0x00050041u,
+    0x00000016u, 0x00000449u, 0x00000419u, 0x0000006au, 0x0004003du, 0x0000000cu, 0x0000044au, 0x00000449u,
+    0x0008000cu, 0x0000000cu, 0x0000044bu, 0x00000001u, 0x0000002bu, 0x0000044au, 0x000000adu, 0x000000b1u,
+    0x00050050u, 0x00000036u, 0x0000044cu, 0x000000adu, 0x0000044bu, 0x0003003eu, 0x0000044du, 0x0000044cu,
+    0x00050039u, 0x0000000du, 0x0000044eu, 0x0000003eu, 0x0000044du, 0x0005008eu, 0x0000000du, 0x0000044fu,
+    0x0000044eu, 0x00000302u, 0x0004003du, 0x0000000du, 0x00000450u, 0x000003fau, 0x00050081u, 0x0000000du,
+    0x00000451u, 0x00000450u, 0x0000044fu, 0x0003003eu, 0x000003fau, 0x00000451u, 0x000200f9u, 0x0000043au,
+    0x000200f8u, 0x0000043au, 0x000200f9u, 0x00000408u, 0x000200f8u, 0x00000408u, 0x0004003du, 0x00000006u,
+    0x00000452u, 0x00000404u, 0x00050080u, 0x00000006u, 0x00000453u, 0x00000452u, 0x00000168u, 0x0003003eu,
+    0x00000404u, 0x00000453u, 0x000200f9u, 0x00000405u, 0x000200f8u, 0x00000407u, 0x0004003du, 0x00000051u,
+    0x00000454u, 0x000002f3u, 0x0008004fu, 0x0000000du, 0x00000455u, 0x00000454u, 0x00000454u, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x00050041u, 0x00000016u, 0x00000456u, 0x00000338u, 0x0000005bu, 0x0004003du,
+    0x0000000cu, 0x00000457u, 0x00000456u, 0x00050083u, 0x0000000cu, 0x00000458u, 0x000000b1u, 0x00000457u,
+    0x0005008eu, 0x0000000du, 0x00000459u, 0x00000455u, 0x00000458u, 0x0004003du, 0x0000000du, 0x0000045au,
+    0x000003fau, 0x00050085u, 0x0000000du, 0x0000045bu, 0x00000459u, 0x0000045au, 0x0005008eu, 0x0000000du,
+    0x0000045du, 0x0000045bu, 0x0000045cu, 0x0004003du, 0x0000000du, 0x0000045eu, 0x000003c7u, 0x00050081u,
+    0x0000000du, 0x0000045fu, 0x0000045eu, 0x0000045du, 0x0003003eu, 0x000003c7u, 0x0000045fu, 0x000200f9u,
+    0x000003e2u, 0x000200f8u, 0x000003e2u, 0x0004003du, 0x00000006u, 0x00000460u, 0x0000033eu, 0x000500c7u,
+    0x00000006u, 0x00000461u, 0x00000460u, 0x0000009eu, 0x000500abu, 0x00000017u, 0x00000462u, 0x00000461u,
+    0x0000005bu, 0x000300f7u, 0x00000464u, 0x00000000u, 0x000400fau, 0x00000462u, 0x00000463u, 0x00000464u,
+    0x000200f8u, 0x00000463u, 0x00050041u, 0x00000016u, 0x00000465u, 0x00000338u, 0x0000005bu, 0x0004003du,
+    0x0000000cu, 0x00000466u, 0x00000465u, 0x000500bau, 0x00000017u, 0x00000468u, 0x00000466u, 0x00000467u,
+    0x000200f9u, 0x00000464u, 0x000200f8u, 0x00000464u, 0x000700f5u, 0x00000017u, 0x00000469u, 0x00000462u,
+    0x000003e2u, 0x00000468u, 0x00000463u, 0x000300f7u, 0x0000046bu, 0x00000000u, 0x000400fau, 0x00000469u,
+    0x0000046au, 0x0000046bu, 0x000200f8u, 0x0000046au, 0x0004003du, 0x0000000du, 0x0000046du, 0x00000329u,
+    0x00050041u, 0x00000240u, 0x0000046eu, 0x00000054u, 0x00000168u, 0x0004003du, 0x00000051u, 0x0000046fu,
+    0x0000046eu, 0x0008004fu, 0x0000000du, 0x00000470u, 0x0000046fu, 0x0000046fu, 0x00000000u, 0x00000001u,
+    0x00000002u, 0x00050083u, 0x0000000du, 0x00000471u, 0x0000046du, 0x00000470u, 0x0006000cu, 0x0000000du,
+    0x00000472u, 0x00000001u, 0x00000045u, 0x00000471u, 0x0003003eu, 0x0000046cu, 0x00000472u, 0x0004003du,
+    0x0000000du, 0x00000474u, 0x0000046cu, 0x0004003du, 0x0000000du, 0x00000475u, 0x00000330u, 0x0007000cu,
+    0x0000000du, 0x00000476u, 0x00000001u, 0x00000047u, 0x00000474u, 0x00000475u, 0x0003003eu, 0x00000473u,
+    0x00000476u, 0x0004003du, 0x00000036u, 0x00000479u, 0x000002fcu, 0x0003003eu, 0x00000478u, 0x00000479u,
+    0x00050039u, 0x0000000du, 0x0000047au, 0x0000003eu, 0x00000478u, 0x0003003eu, 0x00000477u, 0x0000047au,
+    0x0004003du, 0x0000000du, 0x0000047bu, 0x00000329u, 0x0004003du, 0x0000000du, 0x0000047cu, 0x00000330u,
+    0x0005008eu, 0x0000000du, 0x0000047du, 0x0000047cu, 0x000003f7u, 0x00050081u, 0x0000000du, 0x0000047eu,
+    0x0000047bu, 0x0000047du, 0x0003003eu, 0x00000480u, 0x0000047eu, 0x0004003du, 0x0000000du, 0x00000482u,
+    0x00000473u, 0x0003003eu, 0x00000481u, 0x00000482u, 0x0003003eu, 0x00000483u, 0x000002b8u, 0x00080039u,
+    0x00000017u, 0x00000485u, 0x0000002eu, 0x00000480u, 0x00000481u, 0x00000483u, 0x00000484u, 0x0004003du,
+    0x00000020u, 0x00000486u, 0x00000484u, 0x0003003eu, 0x0000047fu, 0x00000486u, 0x000300f7u, 0x00000488u,
+    0x00000000u, 0x000400fau, 0x00000485u, 0x00000487u, 0x00000488u, 0x000200f8u, 0x00000487u, 0x0004003du,
+    0x0000000du, 0x00000489u, 0x00000329u, 0x0004003du, 0x0000000du, 0x0000048au, 0x00000330u, 0x0005008eu,
+    0x0000000du, 0x0000048bu, 0x0000048au, 0x000003f7u, 0x00050081u, 0x0000000du, 0x0000048cu, 0x00000489u,
+    0x0000048bu, 0x0004003du, 0x00000006u, 0x0000048du, 0x0000033eu, 0x000500c7u, 0x00000006u, 0x0000048eu,
+    0x0000048du, 0x0000006au, 0x000500abu, 0x00000017u, 0x0000048fu, 0x0000048eu, 0x0000005bu, 0x0003003eu,
+    0x00000490u, 0x0000048cu, 0x0004003du, 0x0000000du, 0x00000492u, 0x00000473u, 0x0003003eu, 0x00000491u,
+    0x00000492u, 0x0004003du, 0x00000020u, 0x00000494u, 0x0000047fu, 0x0003003eu, 0x00000493u, 0x00000494u,
+    0x0003003eu, 0x00000495u, 0x0000048fu, 0x00080039u, 0x0000000du, 0x00000496u, 0x0000004eu, 0x00000490u,
+    0x00000491u, 0x00000493u, 0x00000495u, 0x0003003eu, 0x00000477u, 0x00000496u, 0x000200f9u, 0x00000488u,
+    0x000200f8u, 0x00000488u, 0x0004003du, 0x0000000du, 0x00000497u, 0x000003c7u, 0x0004003du, 0x0000000du,
+    0x00000498u, 0x00000477u, 0x0004003du, 0x00000051u, 0x00000499u, 0x000002f3u, 0x0008004fu, 0x0000000du,
+    0x0000049au, 0x00000499u, 0x00000499u, 0x00000000u, 0x00000001u, 0x00000002u, 0x00050085u, 0x0000000du,
+    0x0000049bu, 0x00000498u, 0x0000049au, 0x0005008eu, 0x0000000du, 0x0000049du, 0x0000049bu, 0x0000049cu,
+    0x00050041u, 0x00000016u, 0x0000049eu, 0x00000338u, 0x0000005bu, 0x0004003du, 0x0000000cu, 0x0000049fu,
+    0x0000049eu, 0x00060041u, 0x0000026du, 0x000004a0u, 0x00000054u, 0x0000017fu, 0x0000006au, 0x0004003du,
+    0x0000000cu, 0x000004a1u, 0x000004a0u, 0x00050085u, 0x0000000cu, 0x000004a2u, 0x0000049fu, 0x000004a1u,
+    0x0008000cu, 0x0000000cu, 0x000004a4u, 0x00000001u, 0x0000002bu, 0x000004a2u, 0x000000adu, 0x000004a3u,
+    0x00060050u, 0x0000000du, 0x000004a5u, 0x000004a4u, 0x000004a4u, 0x000004a4u, 0x0008000cu, 0x0000000du,
+    0x000004a6u, 0x00000001u, 0x0000002eu, 0x00000497u, 0x0000049du, 0x000004a5u, 0x0003003eu, 0x000003c7u,
+    0x000004a6u, 0x000200f9u, 0x0000046bu, 0x000200f8u, 0x0000046bu, 0x0004003du, 0x00000006u, 0x000004a7u,
+    0x000002d8u, 0x0004003du, 0x00000006u, 0x000004a8u, 0x000002dbu, 0x00050084u, 0x00000006u, 0x000004a9u,
+    0x000004a7u, 0x000004a8u, 0x0004003du, 0x00000006u, 0x000004aau, 0x000002d1u, 0x00050080u, 0x00000006u,
+    0x000004abu, 0x000004a9u, 0x000004aau, 0x0004003du, 0x0000000du, 0x000004acu, 0x000003c7u, 0x0007000cu,
+    0x0000000du, 0x000004adu, 0x00000001u, 0x00000028u, 0x000004acu, 0x000000aeu, 0x00050051u, 0x0000000cu,
+    0x000004aeu, 0x000004adu, 0x00000000u, 0x00050051u, 0x0000000cu, 0x000004afu, 0x000004adu, 0x00000001u,
+    0x00050051u, 0x0000000cu, 0x000004b0u, 0x000004adu, 0x00000002u, 0x00070050u, 0x00000051u, 0x000004b1u,
+    0x000004aeu, 0x000004afu, 0x000004b0u, 0x000000b1u, 0x00060041u, 0x00000289u, 0x000004b2u, 0x0000031au,
+    0x00000056u, 0x000004abu, 0x0003003eu, 0x000004b2u, 0x000004b1u, 0x000100fdu, 0x00010038u, 0x00050036u,
+    0x00000006u, 0x0000000au, 0x00000000u, 0x00000008u, 0x00030037u, 0x00000007u, 0x00000009u, 0x000200f8u,
+    0x0000000bu, 0x0004003bu, 0x00000007u, 0x00000068u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x00000071u,
+    0x00000007u, 0x00060041u, 0x00000058u, 0x00000059u, 0x00000054u, 0x00000056u, 0x00000057u, 0x0004003du,
+    0x00000006u, 0x0000005au, 0x00000059u, 0x000500abu, 0x00000017u, 0x0000005cu, 0x0000005au, 0x0000005bu,
+    0x000300f7u, 0x0000005eu, 0x00000000u, 0x000400fau, 0x0000005cu, 0x0000005du, 0x0000005eu, 0x000200f8u,
+    0x0000005du, 0x0004003du, 0x00000006u, 0x00000063u, 0x00000009u, 0x00060041u, 0x00000064u, 0x00000065u,
+    0x00000062u, 0x00000056u, 0x00000063u, 0x0004003du, 0x00000006u, 0x00000066u, 0x00000065u, 0x000200feu,
+    0x00000066u, 0x000200f8u, 0x0000005eu, 0x0004003du, 0x00000006u, 0x00000069u, 0x00000009u, 0x000500c2u,
+    0x00000006u, 0x0000006bu, 0x00000069u, 0x0000006au, 0x00060041u, 0x00000064u, 0x0000006cu, 0x00000062u,
+    0x00000056u, 0x0000006bu, 0x0004003du, 0x00000006u, 0x0000006du, 0x0000006cu, 0x0003003eu, 0x00000068u,
+    0x0000006du, 0x0004003du, 0x00000006u, 0x0000006eu, 0x00000009u, 0x000500c7u, 0x00000006u, 0x0000006fu,
+    0x0000006eu, 0x0000006au, 0x000500abu, 0x00000017u, 0x00000070u, 0x0000006fu, 0x0000005bu, 0x000300f7u,
+    0x00000073u, 0x00000000u, 0x000400fau, 0x00000070u, 0x00000072u, 0x00000077u, 0x000200f8u, 0x00000072u,
+    0x0004003du, 0x00000006u, 0x00000074u, 0x00000068u, 0x000500c2u, 0x00000006u, 0x00000076u, 0x00000074u,
+    0x00000075u, 0x0003003eu, 0x00000071u, 0x00000076u, 0x000200f9u, 0x00000073u, 0x000200f8u, 0x00000077u,
+    0x0004003du, 0x00000006u, 0x00000078u, 0x00000068u, 0x000500c7u, 0x00000006u, 0x0000007au, 0x00000078u,
+    0x00000079u, 0x0003003eu, 0x00000071u, 0x0000007au, 0x000200f9u, 0x00000073u, 0x000200f8u, 0x00000073u,
+    0x0004003du, 0x00000006u, 0x0000007bu, 0x00000071u, 0x000200feu, 0x0000007bu, 0x00010038u, 0x00050036u,
+    0x0000000du, 0x00000010u, 0x00000000u, 0x0000000eu, 0x00030037u, 0x00000007u, 0x0000000fu, 0x000200f8u,
+    0x00000011u, 0x0004003bu, 0x00000007u, 0x0000007eu, 0x00000007u, 0x0004003du, 0x00000006u, 0x0000007fu,
+    0x0000000fu, 0x00050084u, 0x00000006u, 0x00000081u, 0x0000007fu, 0x00000080u, 0x0003003eu, 0x0000007eu,
+    0x00000081u, 0x0004003du, 0x00000006u, 0x00000086u, 0x0000007eu, 0x00060041u, 0x00000087u, 0x00000088u,
+    0x00000085u, 0x00000056u, 0x00000086u, 0x0004003du, 0x0000000cu, 0x00000089u, 0x00000088u, 0x0004003du,
+    0x00000006u, 0x0000008au, 0x0000007eu, 0x00050080u, 0x00000006u, 0x0000008bu, 0x0000008au, 0x0000006au,
+    0x00060041u, 0x00000087u, 0x0000008cu, 0x00000085u, 0x00000056u, 0x0000008bu, 0x0004003du, 0x0000000cu,
+    0x0000008du, 0x0000008cu, 0x0004003du, 0x00000006u, 0x0000008eu, 0x0000007eu, 0x00050080u, 0x00000006u,
+    0x00000090u, 0x0000008eu, 0x0000008fu, 0x00060041u, 0x00000087u, 0x00000091u, 0x00000085u, 0x00000056u,
+    0x00000090u, 0x0004003du, 0x0000000cu, 0x00000092u, 0x00000091u, 0x00060050u, 0x0000000du, 0x00000093u,
+    0x00000089u, 0x0000008du, 0x00000092u, 0x000200feu, 0x00000093u, 0x00010038u, 0x00050036u, 0x0000000du,
+    0x00000013u, 0x00000000u, 0x0000000eu, 0x00030037u, 0x00000007u, 0x00000012u, 0x000200f8u, 0x00000014u,
+    0x0004003bu, 0x00000007u, 0x00000096u, 0x00000007u, 0x0004003du, 0x00000006u, 0x00000097u, 0x00000012u,
+    0x00050084u, 0x00000006u, 0x00000098u, 0x00000097u, 0x00000080u, 0x0003003eu, 0x00000096u, 0x00000098u,
+    0x0004003du, 0x00000006u, 0x00000099u, 0x00000096u, 0x00050080u, 0x00000006u, 0x0000009au, 0x00000099u,
+    0x00000057u, 0x00060041u, 0x00000087u, 0x0000009bu, 0x00000085u, 0x00000056u, 0x0000009au, 0x0004003du,
+    0x0000000cu, 0x0000009cu, 0x0000009bu, 0x0004003du, 0x00000006u, 0x0000009du, 0x00000096u, 0x00050080u,
+    0x00000006u, 0x0000009fu, 0x0000009du, 0x0000009eu, 0x00060041u, 0x00000087u, 0x000000a0u, 0x00000085u,
+    0x00000056u, 0x0000009fu, 0x0004003du, 0x0000000cu, 0x000000a1u, 0x000000a0u, 0x0004003du, 0x00000006u,
+    0x000000a2u, 0x00000096u, 0x00050080u, 0x00000006u, 0x000000a4u, 0x000000a2u, 0x000000a3u, 0x00060041u,
+    0x00000087u, 0x000000a5u, 0x00000085u, 0x00000056u, 0x000000a4u, 0x0004003du, 0x0000000cu, 0x000000a6u,
+    0x000000a5u, 0x00060050u, 0x0000000du, 0x000000a7u, 0x0000009cu, 0x000000a1u, 0x000000a6u, 0x000200feu,
+    0x000000a7u, 0x00010038u, 0x00050036u, 0x00000017u, 0x0000001eu, 0x00000000u, 0x00000018u, 0x00030037u,
+    0x00000015u, 0x00000019u, 0x00030037u, 0x00000015u, 0x0000001au, 0x00030037u, 0x00000015u, 0x0000001bu,
+    0x00030037u, 0x00000015u, 0x0000001cu, 0x00030037u, 0x00000016u, 0x0000001du, 0x000200f8u, 0x0000001fu,
+    0x0004003bu, 0x00000015u, 0x000000aau, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000000b7u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000000bbu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000000c1u, 0x00000007u,
+    0x0004003bu, 0x00000015u, 0x000000c7u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000000cbu, 0x00000007u,
+    0x0004003bu, 0x00000016u, 0x000000cfu, 0x00000007u, 0x0004003bu, 0x00000016u, 0x000000dau, 0x00000007u,
+    0x0004003du, 0x0000000du, 0x000000abu, 0x0000001au, 0x0004003du, 0x0000000du, 0x000000acu, 0x0000001au,
+    0x000500b4u, 0x000000afu, 0x000000b0u, 0x000000acu, 0x000000aeu, 0x000600a9u, 0x0000000du, 0x000000b3u,
+    0x000000b0u, 0x000000b2u, 0x000000aeu, 0x0005008eu, 0x0000000du, 0x000000b5u, 0x000000b3u, 0x000000b4u,
+    0x00050081u, 0x0000000du, 0x000000b6u, 0x000000abu, 0x000000b5u, 0x0003003eu, 0x000000aau, 0x000000b6u,
+    0x0004003du, 0x0000000du, 0x000000b8u, 0x000000aau, 0x00060050u, 0x0000000du, 0x000000b9u, 0x000000b1u,
+    0x000000b1u, 0x000000b1u, 0x00050088u, 0x0000000du, 0x000000bau, 0x000000b9u, 0x000000b8u, 0x0003003eu,
+    0x000000b7u, 0x000000bau, 0x0004003du, 0x0000000du, 0x000000bcu, 0x0000001bu, 0x0004003du, 0x0000000du,
+    0x000000bdu, 0x00000019u, 0x00050083u, 0x0000000du, 0x000000beu, 0x000000bcu, 0x000000bdu, 0x0004003du,
+    0x0000000du, 0x000000bfu, 0x000000b7u, 0x00050085u, 0x0000000du, 0x000000c0u, 0x000000beu, 0x000000bfu,
+    0x0003003eu, 0x000000bbu, 0x000000c0u, 0x0004003du, 0x0000000du, 0x000000c2u, 0x0000001cu, 0x0004003du,
+    0x0000000du, 0x000000c3u, 0x00000019u, 0x00050083u, 0x0000000du, 0x000000c4u, 0x000000c2u, 0x000000c3u,
+    0x0004003du, 0x0000000du, 0x000000c5u, 0x000000b7u, 0x00050085u, 0x0000000du, 0x000000c6u, 0x000000c4u,
+    0x000000c5u, 0x0003003eu, 0x000000c1u, 0x000000c6u, 0x0004003du, 0x0000000du, 0x000000c8u, 0x000000bbu,
+    0x0004003du, 0x0000000du, 0x000000c9u, 0x000000c1u, 0x0007000cu, 0x0000000du, 0x000000cau, 0x00000001u,
+    0x00000025u, 0x000000c8u, 0x000000c9u, 0x0003003eu, 0x000000c7u, 0x000000cau, 0x0004003du, 0x0000000du,
+    0x000000ccu, 0x000000bbu, 0x0004003du, 0x0000000du, 0x000000cdu, 0x000000c1u, 0x0007000cu, 0x0000000du,
+    0x000000ceu, 0x00000001u, 0x00000028u, 0x000000ccu, 0x000000cdu, 0x0003003eu, 0x000000cbu, 0x000000ceu,
+    0x00050041u, 0x00000016u, 0x000000d0u, 0x000000c7u, 0x0000005bu, 0x0004003du, 0x0000000cu, 0x000000d1u,
+    0x000000d0u, 0x00050041u, 0x00000016u, 0x000000d2u, 0x000000c7u, 0x0000006au, 0x0004003du, 0x0000000cu,
+    0x000000d3u, 0x000000d2u, 0x0007000cu, 0x0000000cu, 0x000000d4u, 0x00000001u, 0x00000028u, 0x000000d1u,
+    0x000000d3u, 0x00050041u, 0x00000016u, 0x000000d5u, 0x000000c7u, 0x0000008fu, 0x0004003du, 0x0000000cu,
+    0x000000d6u, 0x000000d5u, 0x0007000cu, 0x0000000cu, 0x000000d8u, 0x00000001u, 0x00000028u, 0x000000d6u,
+    0x000000d7u, 0x0007000cu, 0x0000000cu, 0x000000d9u, 0x00000001u, 0x00000028u, 0x000000d4u, 0x000000d8u,
+    0x0003003eu, 0x000000cfu, 0x000000d9u, 0x00050041u, 0x00000016u, 0x000000dbu, 0x000000cbu, 0x0000005bu,
+    0x0004003du, 0x0000000cu, 0x000000dcu, 0x000000dbu, 0x00050041u, 0x00000016u, 0x000000ddu, 0x000000cbu,
+    0x0000006au, 0x0004003du, 0x0000000cu, 0x000000deu, 0x000000ddu, 0x0007000cu, 0x0000000cu, 0x000000dfu,
+    0x00000001u, 0x00000025u, 0x000000dcu, 0x000000deu, 0x00050041u, 0x00000016u, 0x000000e0u, 0x000000cbu,
+    0x0000008fu, 0x0004003du, 0x0000000cu, 0x000000e1u, 0x000000e0u, 0x0004003du, 0x0000000cu, 0x000000e2u,
+    0x0000001du, 0x0007000cu, 0x0000000cu, 0x000000e3u, 0x00000001u, 0x00000025u, 0x000000e1u, 0x000000e2u,
+    0x0007000cu, 0x0000000cu, 0x000000e4u, 0x00000001u, 0x00000025u, 0x000000dfu, 0x000000e3u, 0x0003003eu,
+    0x000000dau, 0x000000e4u, 0x0004003du, 0x0000000cu, 0x000000e5u, 0x000000cfu, 0x0004003du, 0x0000000cu,
+    0x000000e6u, 0x000000dau, 0x000500bcu, 0x00000017u, 0x000000e7u, 0x000000e5u, 0x000000e6u, 0x000200feu,
+    0x000000e7u, 0x00010038u, 0x00050036u, 0x00000017u, 0x00000027u, 0x00000000u, 0x00000022u, 0x00030037u,
+    0x00000015u, 0x00000023u, 0x00030037u, 0x00000015u, 0x00000024u, 0x00030037u, 0x00000007u, 0x00000025u,
+    0x00030037u, 0x00000021u, 0x00000026u, 0x000200f8u, 0x00000028u, 0x0004003bu, 0x00000007u, 0x000000eau,
+    0x00000007u, 0x0004003bu, 0x00000007u, 0x000000edu, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000eeu,
+    0x00000007u, 0x0004003bu, 0x00000007u, 0x000000f1u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000f4u,
+    0x00000007u, 0x0004003bu, 0x00000007u, 0x000000f6u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000f9u,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x000000fbu, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000fcu,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x000000ffu, 0x00000007u, 0x0004003bu, 0x00000007u, 0x00000100u,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x00000103u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x00000104u,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x00000107u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x0000010bu,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x0000010fu, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000113u,
+    0x00000007u, 0x0004003bu, 0x00000016u, 0x0000011eu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000121u,
+    0x00000007u, 0x0004003bu, 0x00000016u, 0x00000125u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x00000133u,
+    0x00000007u, 0x0004003bu, 0x00000016u, 0x00000137u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x0000014au,
+    0x00000007u, 0x0004003bu, 0x00000007u, 0x00000169u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x0000016fu,
+    0x00000007u, 0x0004003bu, 0x00000007u, 0x00000176u, 0x00000007u, 0x0004003du, 0x00000006u, 0x000000ebu,
+    0x00000025u, 0x00050084u, 0x00000006u, 0x000000ecu, 0x000000ebu, 0x00000057u, 0x0003003eu, 0x000000eau,
+    0x000000ecu, 0x0004003du, 0x00000006u, 0x000000efu, 0x000000eau, 0x0003003eu, 0x000000eeu, 0x000000efu,
+    0x00050039u, 0x00000006u, 0x000000f0u, 0x0000000au, 0x000000eeu, 0x0003003eu, 0x000000edu, 0x000000f0u,
+    0x0004003du, 0x00000006u, 0x000000f2u, 0x000000eau, 0x00050080u, 0x00000006u, 0x000000f3u, 0x000000f2u,
+    0x0000006au, 0x0003003eu, 0x000000f4u, 0x000000f3u, 0x00050039u, 0x00000006u, 0x000000f5u, 0x0000000au,
+    0x000000f4u, 0x0003003eu, 0x000000f1u, 0x000000f5u, 0x0004003du, 0x00000006u, 0x000000f7u, 0x000000eau,
+    0x00050080u, 0x00000006u, 0x000000f8u, 0x000000f7u, 0x0000008fu, 0x0003003eu, 0x000000f9u, 0x000000f8u,
+    0x00050039u, 0x00000006u, 0x000000fau, 0x0000000au, 0x000000f9u, 0x0003003eu, 0x000000f6u, 0x000000fau,
+    0x0004003du, 0x00000006u, 0x000000fdu, 0x000000edu, 0x0003003eu, 0x000000fcu, 0x000000fdu, 0x00050039u,
+    0x0000000du, 0x000000feu, 0x00000010u, 0x000000fcu, 0x0003003eu, 0x000000fbu, 0x000000feu, 0x0004003du,
+    0x00000006u, 0x00000101u, 0x000000f1u, 0x0003003eu, 0x00000100u, 0x00000101u, 0x00050039u, 0x0000000du,
+    0x00000102u, 0x00000010u, 0x00000100u, 0x0003003eu, 0x000000ffu, 0x00000102u, 0x0004003du, 0x00000006u,
+    0x00000105u, 0x000000f6u, 0x0003003eu, 0x00000104u, 0x00000105u, 0x00050039u, 0x0000000du, 0x00000106u,
+    0x00000010u, 0x00000104u, 0x0003003eu, 0x00000103u, 0x00000106u, 0x0004003du, 0x0000000du, 0x00000108u,
+    0x000000ffu, 0x0004003du, 0x0000000du, 0x00000109u, 0x000000fbu, 0x00050083u, 0x0000000du, 0x0000010au,
+    0x00000108u, 0x00000109u, 0x0003003eu, 0x00000107u, 0x0000010au, 0x0004003du, 0x0000000du, 0x0000010cu,
+    0x00000103u, 0x0004003du, 0x0000000du, 0x0000010du, 0x000000fbu, 0x00050083u, 0x0000000du, 0x0000010eu,
+    0x0000010cu, 0x0000010du, 0x0003003eu, 0x0000010bu, 0x0000010eu, 0x0004003du, 0x0000000du, 0x00000110u,
+    0x00000024u, 0x0004003du, 0x0000000du, 0x00000111u, 0x0000010bu, 0x0007000cu, 0x0000000du, 0x00000112u,
+    0x00000001u, 0x00000044u, 0x00000110u, 0x00000111u, 0x0003003eu, 0x0000010fu, 0x00000112u, 0x0004003du,
+    0x0000000du, 0x00000114u, 0x00000107u, 0x0004003du, 0x0000000du, 0x00000115u, 0x0000010fu, 0x00050094u,
+    0x0000000cu, 0x00000116u, 0x00000114u, 0x00000115u, 0x0003003eu, 0x00000113u, 0x00000116u, 0x0004003du,
+    0x0000000cu, 0x00000117u, 0x00000113u, 0x0006000cu, 0x0000000cu, 0x00000118u, 0x00000001u, 0x00000004u,
+    0x00000117u, 0x000500b8u, 0x00000017u, 0x00000119u, 0x00000118u, 0x000000b4u, 0x000300f7u, 0x0000011bu,
+    0x00000000u, 0x000400fau, 0x00000119u, 0x0000011au, 0x0000011bu, 0x000200f8u, 0x0000011au, 0x000200feu,
+    0x0000011cu, 0x000200f8u, 0x0000011bu, 0x0004003du, 0x0000000cu, 0x0000011fu, 0x00000113u, 0x00050088u,
+    0x0000000cu, 0x00000120u, 0x000000b1u, 0x0000011fu, 0x0003003eu, 0x0000011eu, 0x00000120u, 0x0004003du,
+    0x0000000du, 0x00000122u, 0x00000023u, 0x0004003du, 0x0000000du, 0x00000123u, 0x000000fbu, 0x00050083u,
+    0x0000000du, 0x00000124u, 0x00000122u, 0x00000123u, 0x0003003eu, 0x00000121u, 0x00000124u, 0x0004003du,
+    0x0000000du, 0x00000126u, 0x00000121u, 0x0004003du, 0x0000000du, 0x00000127u, 0x0000010fu, 0x00050094u,
+    0x0000000cu, 0x00000128u, 0x00000126u, 0x00000127u, 0x0004003du, 0x0000000cu, 0x00000129u, 0x0000011eu,
+    0x00050085u, 0x0000000cu, 0x0000012au, 0x00000128u, 0x00000129u, 0x0003003eu, 0x00000125u, 0x0000012au,
+    0x0004003du, 0x0000000cu, 0x0000012bu, 0x00000125u, 0x000500b8u, 0x00000017u, 0x0000012cu, 0x0000012bu,
+    0x000000adu, 0x0004003du, 0x0000000cu, 0x0000012du, 0x00000125u, 0x000500bau, 0x00000017u, 0x0000012eu,
+    0x0000012du, 0x000000b1u, 0x000500a6u, 0x00000017u, 0x0000012fu, 0x0000012cu, 0x0000012eu, 0x000300f7u,
+    0x00000131u, 0x00000000u, 0x000400fau, 0x0000012fu, 0x00000130u, 0x00000131u, 0x000200f8u, 0x00000130u,
+    0x000200feu, 0x0000011cu, 0x000200f8u, 0x00000131u, 0x0004003du, 0x0000000du, 0x00000134u, 0x00000121u,
+    0x0004003du, 0x0000000du, 0x00000135u, 0x00000107u, 0x0007000cu, 0x0000000du, 0x00000136u, 0x00000001u,
+    0x00000044u, 0x00000134u, 0x00000135u, 0x0003003eu, 0x00000133u, 0x00000136u, 0x0004003du, 0x0000000du,
+    0x00000138u, 0x00000024u, 0x0004003du, 0x0000000du, 0x00000139u, 0x00000133u, 0x00050094u, 0x0000000cu,
+    0x0000013au, 0x00000138u, 0x00000139u, 0x0004003du, 0x0000000cu, 0x0000013bu, 0x0000011eu, 0x00050085u,
+    0x0000000cu, 0x0000013cu, 0x0000013au, 0x0000013bu, 0x0003003eu, 0x00000137u, 0x0000013cu, 0x0004003du,
+    0x0000000cu, 0x0000013du, 0x00000137u, 0x000500b8u, 0x00000017u, 0x0000013eu, 0x0000013du, 0x000000adu,
+    0x000400a8u, 0x00000017u, 0x0000013fu, 0x0000013eu, 0x000300f7u, 0x00000141u, 0x00000000u, 0x000400fau,
+    0x0000013fu, 0x00000140u, 0x00000141u, 0x000200f8u, 0x00000140u, 0x0004003du, 0x0000000cu, 0x00000142u,
+    0x00000125u, 0x0004003du, 0x0000000cu, 0x00000143u, 0x00000137u, 0x00050081u, 0x0000000cu, 0x00000144u,
+    0x00000142u, 0x00000143u, 0x000500bau, 0x00000017u, 0x00000145u, 0x00000144u, 0x000000b1u, 0x000200f9u,
+    0x00000141u, 0x000200f8u, 0x00000141u, 0x000700f5u, 0x00000017u, 0x00000146u, 0x0000013eu, 0x00000131u,
+    0x00000145u, 0x00000140u, 0x000300f7u, 0x00000148u, 0x00000000u, 0x000400fau, 0x00000146u, 0x00000147u,
+    0x00000148u, 0x000200f8u, 0x00000147u, 0x000200feu, 0x0000011cu, 0x000200f8u, 0x00000148u, 0x0004003du,
+    0x0000000du, 0x0000014bu, 0x0000010bu, 0x0004003du, 0x0000000du, 0x0000014cu, 0x00000133u, 0x00050094u,
+    0x0000000cu, 0x0000014du, 0x0000014bu, 0x0000014cu, 0x0004003du, 0x0000000cu, 0x0000014eu, 0x0000011eu,
+    0x00050085u, 0x0000000cu, 0x0000014fu, 0x0000014du, 0x0000014eu, 0x0003003eu, 0x0000014au, 0x0000014fu,
+    0x0004003du, 0x0000000cu, 0x00000150u, 0x0000014au, 0x000500bcu, 0x00000017u, 0x00000151u, 0x00000150u,
+    0x000000d7u, 0x000400a8u, 0x00000017u, 0x00000152u, 0x00000151u, 0x000300f7u, 0x00000154u, 0x00000000u,
+    0x000400fau, 0x00000152u, 0x00000153u, 0x00000154u, 0x000200f8u, 0x00000153u, 0x0004003du, 0x0000000cu,
+    0x00000155u, 0x0000014au, 0x00050041u, 0x00000016u, 0x00000156u, 0x00000026u, 0x00000056u, 0x0004003du,
+    0x0000000cu, 0x00000157u, 0x00000156u, 0x000500beu, 0x00000017u, 0x00000158u, 0x00000155u, 0x00000157u,
+    0x000200f9u, 0x00000154u, 0x000200f8u, 0x00000154u, 0x000700f5u, 0x00000017u, 0x00000159u, 0x00000151u,
+    0x00000148u, 0x00000158u, 0x00000153u, 0x000300f7u, 0x0000015bu, 0x00000000u, 0x000400fau, 0x00000159u,
+    0x0000015au, 0x0000015bu, 0x000200f8u, 0x0000015au, 0x000200feu, 0x0000011cu, 0x000200f8u, 0x0000015bu,
+    0x0004003du, 0x0000000cu, 0x0000015du, 0x0000014au, 0x00050041u, 0x00000016u, 0x0000015eu, 0x00000026u,
+    0x00000056u, 0x0003003eu, 0x0000015eu, 0x0000015du, 0x0004003du, 0x0000000cu, 0x00000160u, 0x00000125u,
+    0x00050083u, 0x0000000cu, 0x00000161u, 0x000000b1u, 0x00000160u, 0x0004003du, 0x0000000cu, 0x00000162u,
+    0x00000137u, 0x00050083u, 0x0000000cu, 0x00000163u, 0x00000161u, 0x00000162u, 0x0004003du, 0x0000000cu,
+    0x00000164u, 0x00000125u, 0x0004003du, 0x0000000cu, 0x00000165u, 0x00000137u, 0x00060050u, 0x0000000du,
+    0x00000166u, 0x00000163u, 0x00000164u, 0x00000165u, 0x00050041u, 0x00000015u, 0x00000167u, 0x00000026u,
+    0x0000015fu, 0x0003003eu, 0x00000167u, 0x00000166u, 0x0004003du, 0x00000006u, 0x0000016au, 0x000000edu,
+    0x0003003eu, 0x00000169u, 0x0000016au, 0x00050039u, 0x0000000du, 0x0000016bu, 0x00000013u, 0x00000169u,
+    0x00060041u, 0x00000016u, 0x0000016cu, 0x00000026u, 0x0000015fu, 0x0000005bu, 0x0004003du, 0x0000000cu,
+    0x0000016du, 0x0000016cu, 0x0005008eu, 0x0000000du, 0x0000016eu, 0x0000016bu, 0x0000016du, 0x0004003du,
+    0x00000006u, 0x00000170u, 0x000000f1u, 0x0003003eu, 0x0000016fu, 0x00000170u, 0x00050039u, 0x0000000du,
+    0x00000171u, 0x00000013u, 0x0000016fu, 0x00060041u, 0x00000016u, 0x00000172u, 0x00000026u, 0x0000015fu,
+    0x0000006au, 0x0004003du, 0x0000000cu, 0x00000173u, 0x00000172u, 0x0005008eu, 0x0000000du, 0x00000174u,
+    0x00000171u, 0x00000173u, 0x00050081u, 0x0000000du, 0x00000175u, 0x0000016eu, 0x00000174u, 0x0004003du,
+    0x00000006u, 0x00000177u, 0x000000f6u, 0x0003003eu, 0x00000176u, 0x00000177u, 0x00050039u, 0x0000000du,
+    0x00000178u, 0x00000013u, 0x00000176u, 0x00060041u, 0x00000016u, 0x00000179u, 0x00000026u, 0x0000015fu,
+    0x0000008fu, 0x0004003du, 0x0000000cu, 0x0000017au, 0x00000179u, 0x0005008eu, 0x0000000du, 0x0000017bu,
+    0x00000178u, 0x0000017au, 0x00050081u, 0x0000000du, 0x0000017cu, 0x00000175u, 0x0000017bu, 0x0006000cu,
+    0x0000000du, 0x0000017du, 0x00000001u, 0x00000045u, 0x0000017cu, 0x00050041u, 0x00000015u, 0x0000017eu,
+    0x00000026u, 0x00000168u, 0x0003003eu, 0x0000017eu, 0x0000017du, 0x0004003du, 0x00000006u, 0x00000180u,
+    0x00000025u, 0x00050041u, 0x00000007u, 0x00000181u, 0x00000026u, 0x0000017fu, 0x0003003eu, 0x00000181u,
+    0x00000180u, 0x000200feu, 0x00000182u, 0x00010038u, 0x00050036u, 0x00000017u, 0x0000002eu, 0x00000000u,
+    0x00000029u, 0x00030037u, 0x00000015u, 0x0000002au, 0x00030037u, 0x00000015u, 0x0000002bu, 0x00030037u,
+    0x00000016u, 0x0000002cu, 0x00030037u, 0x00000021u, 0x0000002du, 0x000200f8u, 0x0000002fu, 0x0004003bu,
+    0x00000007u, 0x0000018cu, 0x00000007u, 0x0004003bu, 0x0000018fu, 0x00000190u, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x00000194u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000001a3u, 0x00000007u, 0x0004003bu,
+    0x000001a9u, 0x000001aau, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000001bcu, 0x00000007u, 0x0004003bu,
+    0x00000015u, 0x000001beu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000001c0u, 0x00000007u, 0x0004003bu,
+    0x00000015u, 0x000001c3u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x000001c6u, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x000001d3u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000001ddu, 0x00000007u, 0x0004003bu,
+    0x00000015u, 0x000001e8u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000001eau, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x000001ecu, 0x00000007u, 0x0004003bu, 0x00000021u, 0x000001eeu, 0x00000007u, 0x0004003du,
+    0x0000000cu, 0x00000185u, 0x0000002cu, 0x00050041u, 0x00000016u, 0x00000186u, 0x0000002du, 0x00000056u,
+    0x0003003eu, 0x00000186u, 0x00000185u, 0x00050041u, 0x00000015u, 0x00000188u, 0x0000002du, 0x00000168u,
+    0x0003003eu, 0x00000188u, 0x00000187u, 0x00050041u, 0x00000015u, 0x00000189u, 0x0000002du, 0x0000015fu,
+    0x0003003eu, 0x00000189u, 0x000000aeu, 0x00050041u, 0x00000007u, 0x0000018bu, 0x0000002du, 0x0000017fu,
+    0x0003003eu, 0x0000018bu, 0x0000018au, 0x0003003eu, 0x0000018cu, 0x0000005bu, 0x0004003du, 0x00000006u,
+    0x00000191u, 0x0000018cu, 0x00050080u, 0x00000006u, 0x00000192u, 0x00000191u, 0x00000168u, 0x0003003eu,
+    0x0000018cu, 0x00000192u, 0x00050041u, 0x00000007u, 0x00000193u, 0x00000190u, 0x00000191u, 0x0003003eu,
+    0x00000193u, 0x0000005bu, 0x0003003eu, 0x00000194u, 0x0000005bu, 0x000200f9u, 0x00000195u, 0x000200f8u,
+    0x00000195u, 0x000400f6u, 0x00000197u, 0x00000198u, 0x00000000u, 0x000200f9u, 0x00000199u, 0x000200f8u,
+    0x00000199u, 0x0004003du, 0x00000006u, 0x0000019au, 0x0000018cu, 0x000500acu, 0x00000017u, 0x0000019bu,
+    0x0000019au, 0x0000005bu, 0x000300f7u, 0x0000019du, 0x00000000u, 0x000400fau, 0x0000019bu, 0x0000019cu,
+    0x0000019du, 0x000200f8u, 0x0000019cu, 0x0004003du, 0x00000006u, 0x0000019eu, 0x00000194u, 0x00050080u,
+    0x00000006u, 0x0000019fu, 0x0000019eu, 0x00000168u, 0x0003003eu, 0x00000194u, 0x0000019fu, 0x000500b0u,
+    0x00000017u, 0x000001a1u, 0x0000019eu, 0x000001a0u, 0x000200f9u, 0x0000019du, 0x000200f8u, 0x0000019du,
+    0x000700f5u, 0x00000017u, 0x000001a2u, 0x0000019bu, 0x00000199u, 0x000001a1u, 0x0000019cu, 0x000400fau,
+    0x000001a2u, 0x00000196u, 0x00000197u, 0x000200f8u, 0x00000196u, 0x0004003du, 0x00000006u, 0x000001a4u,
+    0x0000018cu, 0x00050082u, 0x00000006u, 0x000001a5u, 0x000001a4u, 0x00000168u, 0x0003003eu, 0x0000018cu,
+    0x000001a5u, 0x00050041u, 0x00000007u, 0x000001a6u, 0x00000190u, 0x000001a5u, 0x0004003du, 0x00000006u,
+    0x000001a7u, 0x000001a6u, 0x0003003eu, 0x000001a3u, 0x000001a7u, 0x0004003du, 0x00000006u, 0x000001b0u,
+    0x000001a3u, 0x00060041u, 0x000001b1u, 0x000001b2u, 0x000001afu, 0x00000056u, 0x000001b0u, 0x0004003du,
+    0x000001abu, 0x000001b3u, 0x000001b2u, 0x00050051u, 0x0000000du, 0x000001b4u, 0x000001b3u, 0x00000000u,
+    0x00050041u, 0x00000015u, 0x000001b5u, 0x000001aau, 0x00000056u, 0x0003003eu, 0x000001b5u, 0x000001b4u,
+    0x00050051u, 0x00000006u, 0x000001b6u, 0x000001b3u, 0x00000001u, 0x00050041u, 0x00000007u, 0x000001b7u,
+    0x000001aau, 0x00000168u, 0x0003003eu, 0x000001b7u, 0x000001b6u, 0x00050051u, 0x0000000du, 0x000001b8u,
+    0x000001b3u, 0x00000002u, 0x00050041u, 0x00000015u, 0x000001b9u, 0x000001aau, 0x0000015fu, 0x0003003eu,
+    0x000001b9u, 0x000001b8u, 0x00050051u, 0x00000006u, 0x000001bau, 0x000001b3u, 0x00000003u, 0x00050041u,
+    0x00000007u, 0x000001bbu, 0x000001aau, 0x0000017fu, 0x0003003eu, 0x000001bbu, 0x000001bau, 0x0004003du,
+    0x0000000du, 0x000001bdu, 0x0000002au, 0x0003003eu, 0x000001bcu, 0x000001bdu, 0x0004003du, 0x0000000du,
+    0x000001bfu, 0x0000002bu, 0x0003003eu, 0x000001beu, 0x000001bfu, 0x00050041u, 0x00000015u, 0x000001c1u,
+    0x000001aau, 0x00000056u, 0x0004003du, 0x0000000du, 0x000001c2u, 0x000001c1u, 0x0003003eu, 0x000001c0u,
+    0x000001c2u, 0x00050041u, 0x00000015u, 0x000001c4u, 0x000001aau, 0x0000015fu, 0x0004003du, 0x0000000du,
+    0x000001c5u, 0x000001c4u, 0x0003003eu, 0x000001c3u, 0x000001c5u, 0x00050041u, 0x00000016u, 0x000001c7u,
+    0x0000002du, 0x00000056u, 0x0004003du, 0x0000000cu, 0x000001c8u, 0x000001c7u, 0x0003003eu, 0x000001c6u,
+    0x000001c8u, 0x00090039u, 0x00000017u, 0x000001c9u, 0x0000001eu, 0x000001bcu, 0x000001beu, 0x000001c0u,
+    0x000001c3u, 0x000001c6u, 0x000400a8u, 0x00000017u, 0x000001cau, 0x000001c9u, 0x000300f7u, 0x000001ccu,
+    0x00000000u, 0x000400fau, 0x000001cau, 0x000001cbu, 0x000001ccu, 0x000200f8u, 0x000001cbu, 0x000200f9u,
+    0x00000198u, 0x000200f8u, 0x000001ccu, 0x00050041u, 0x00000007u, 0x000001ceu, 0x000001aau, 0x0000017fu,
+    0x0004003du, 0x00000006u, 0x000001cfu, 0x000001ceu, 0x000500abu, 0x00000017u, 0x000001d0u, 0x000001cfu,
+    0x0000005bu, 0x000300f7u, 0x000001d2u, 0x00000000u, 0x000400fau, 0x000001d0u, 0x000001d1u, 0x000001f4u,
+    0x000200f8u, 0x000001d1u, 0x0003003eu, 0x000001d3u, 0x0000005bu, 0x000200f9u, 0x000001d4u, 0x000200f8u,
+    0x000001d4u, 0x000400f6u, 0x000001d6u, 0x000001d7u, 0x00000000u, 0x000200f9u, 0x000001d8u, 0x000200f8u,
+    0x000001d8u, 0x0004003du, 0x00000006u, 0x000001d9u, 0x000001d3u, 0x00050041u, 0x00000007u, 0x000001dau,
+    0x000001aau, 0x0000017fu, 0x0004003du, 0x00000006u, 0x000001dbu, 0x000001dau, 0x000500b0u, 0x00000017u,
+    0x000001dcu, 0x000001d9u, 0x000001dbu, 0x000400fau, 0x000001dcu, 0x000001d5u, 0x000001d6u, 0x000200f8u,
+    0x000001d5u, 0x00050041u, 0x00000007u, 0x000001e2u, 0x000001aau, 0x00000168u, 0x0004003du, 0x00000006u,
+    0x000001e3u, 0x000001e2u, 0x0004003du, 0x00000006u, 0x000001e4u, 0x000001d3u, 0x00050080u, 0x00000006u,
+    0x000001e5u, 0x000001e3u, 0x000001e4u, 0x00060041u, 0x00000064u, 0x000001e6u, 0x000001e1u, 0x00000056u,
+    0x000001e5u, 0x0004003du, 0x00000006u, 0x000001e7u, 0x000001e6u, 0x0003003eu, 0x000001ddu, 0x000001e7u,
+    0x0004003du, 0x0000000du, 0x000001e9u, 0x0000002au, 0x0003003eu, 0x000001e8u, 0x000001e9u, 0x0004003du,
+    0x0000000du, 0x000001ebu, 0x0000002bu, 0x0003003eu, 0x000001eau, 0x000001ebu, 0x0004003du, 0x00000006u,
+    0x000001edu, 0x000001ddu, 0x0003003eu, 0x000001ecu, 0x000001edu, 0x0004003du, 0x00000020u, 0x000001efu,
+    0x0000002du, 0x0003003eu, 0x000001eeu, 0x000001efu, 0x00080039u, 0x00000017u, 0x000001f0u, 0x00000027u,
+    0x000001e8u, 0x000001eau, 0x000001ecu, 0x000001eeu, 0x0004003du, 0x00000020u, 0x000001f1u, 0x000001eeu,
+    0x0003003eu, 0x0000002du, 0x000001f1u, 0x000200f9u, 0x000001d7u, 0x000200f8u, 0x000001d7u, 0x0004003du,
+    0x00000006u, 0x000001f2u, 0x000001d3u, 0x00050080u, 0x00000006u, 0x000001f3u, 0x000001f2u, 0x00000168u,
+    0x0003003eu, 0x000001d3u, 0x000001f3u, 0x000200f9u, 0x000001d4u, 0x000200f8u, 0x000001d6u, 0x000200f9u,
+    0x000001d2u, 0x000200f8u, 0x000001f4u, 0x0004003du, 0x00000006u, 0x000001f5u, 0x0000018cu, 0x000500b0u,
+    0x00000017u, 0x000001f7u, 0x000001f5u, 0x000001f6u, 0x000300f7u, 0x000001f9u, 0x00000000u, 0x000400fau,
+    0x000001f7u, 0x000001f8u, 0x000001f9u, 0x000200f8u, 0x000001f8u, 0x0004003du, 0x00000006u, 0x000001fau,
+    0x0000018cu, 0x00050080u, 0x00000006u, 0x000001fbu, 0x000001fau, 0x00000168u, 0x0003003eu, 0x0000018cu,
+    0x000001fbu, 0x00050041u, 0x00000007u, 0x000001fcu, 0x000001aau, 0x00000168u, 0x0004003du, 0x00000006u,
+    0x000001fdu, 0x000001fcu, 0x00050080u, 0x00000006u, 0x000001feu, 0x000001fdu, 0x0000006au, 0x00050041u,
+    0x00000007u, 0x000001ffu, 0x00000190u, 0x000001fau, 0x0003003eu, 0x000001ffu, 0x000001feu, 0x0004003du,
+    0x00000006u, 0x00000200u, 0x0000018cu, 0x00050080u, 0x00000006u, 0x00000201u, 0x00000200u, 0x00000168u,
+    0x0003003eu, 0x0000018cu, 0x00000201u, 0x00050041u, 0x00000007u, 0x00000202u, 0x000001aau, 0x00000168u,
+    0x0004003du, 0x00000006u, 0x00000203u, 0x00000202u, 0x00050041u, 0x00000007u, 0x00000204u, 0x00000190u,
+    0x00000200u, 0x0003003eu, 0x00000204u, 0x00000203u, 0x000200f9u, 0x000001f9u, 0x000200f8u, 0x000001f9u,
+    0x000200f9u, 0x000001d2u, 0x000200f8u, 0x000001d2u, 0x000200f9u, 0x00000198u, 0x000200f8u, 0x00000198u,
+    0x000200f9u, 0x00000195u, 0x000200f8u, 0x00000197u, 0x00050041u, 0x00000007u, 0x00000205u, 0x0000002du,
+    0x0000017fu, 0x0004003du, 0x00000006u, 0x00000206u, 0x00000205u, 0x000500abu, 0x00000017u, 0x00000207u,
+    0x00000206u, 0x0000018au, 0x000200feu, 0x00000207u, 0x00010038u, 0x00050036u, 0x00000017u, 0x00000034u,
+    0x00000000u, 0x00000030u, 0x00030037u, 0x00000015u, 0x00000031u, 0x00030037u, 0x00000015u, 0x00000032u,
+    0x00030037u, 0x00000016u, 0x00000033u, 0x000200f8u, 0x00000035u, 0x0004003bu, 0x00000021u, 0x0000020au,
+    0x00000007u, 0x0004003bu, 0x00000015u, 0x0000020bu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x0000020du,
+    0x00000007u, 0x0004003bu, 0x00000016u, 0x0000020fu, 0x00000007u, 0x0004003bu, 0x00000021u, 0x00000211u,
+    0x00000007u, 0x0004003du, 0x0000000du, 0x0000020cu, 0x00000031u, 0x0003003eu, 0x0000020bu, 0x0000020cu,
+    0x0004003du, 0x0000000du, 0x0000020eu, 0x00000032u, 0x0003003eu, 0x0000020du, 0x0000020eu, 0x0004003du,
+    0x0000000cu, 0x00000210u, 0x00000033u, 0x0003003eu, 0x0000020fu, 0x00000210u, 0x00080039u, 0x00000017u,
+    0x00000212u, 0x0000002eu, 0x0000020bu, 0x0000020du, 0x0000020fu, 0x00000211u, 0x0004003du, 0x00000020u,
+    0x00000213u, 0x00000211u, 0x0003003eu, 0x0000020au, 0x00000213u, 0x000200feu, 0x00000212u, 0x00010038u,
+    0x00050036u, 0x0000000cu, 0x0000003au, 0x00000000u, 0x00000038u, 0x00030037u, 0x00000037u, 0x00000039u,
+    0x000200f8u, 0x0000003bu, 0x0004003bu, 0x00000015u, 0x00000216u, 0x00000007u, 0x0004003du, 0x00000036u,
+    0x00000217u, 0x00000039u, 0x0008004fu, 0x0000000du, 0x00000218u, 0x00000217u, 0x00000217u, 0x00000000u,
+    0x00000001u, 0x00000000u, 0x0005008eu, 0x0000000du, 0x0000021au, 0x00000218u, 0x00000219u, 0x0006000cu,
+    0x0000000du, 0x0000021bu, 0x00000001u, 0x0000000au, 0x0000021au, 0x0003003eu, 0x00000216u, 0x0000021bu,
+    0x0004003du, 0x0000000du, 0x0000021cu, 0x00000216u, 0x0004003du, 0x0000000du, 0x0000021du, 0x00000216u,
+    0x0008004fu, 0x0000000du, 0x0000021eu, 0x0000021du, 0x0000021du, 0x00000001u, 0x00000002u, 0x00000000u,
+    0x00060050u, 0x0000000du, 0x00000220u, 0x0000021fu, 0x0000021fu, 0x0000021fu, 0x00050081u, 0x0000000du,
+    0x00000221u, 0x0000021eu, 0x00000220u, 0x00050094u, 0x0000000cu, 0x00000222u, 0x0000021cu, 0x00000221u,
+    0x0004003du, 0x0000000du, 0x00000223u, 0x00000216u, 0x00060050u, 0x0000000du, 0x00000224u, 0x00000222u,
+    0x00000222u, 0x00000222u, 0x00050081u, 0x0000000du, 0x00000225u, 0x00000223u, 0x00000224u, 0x0003003eu,
+    0x00000216u, 0x00000225u, 0x00050041u, 0x00000016u, 0x00000226u, 0x00000216u, 0x0000005bu, 0x0004003du,
+    0x0000000cu, 0x00000227u, 0x00000226u, 0x00050041u, 0x00000016u, 0x00000228u, 0x00000216u, 0x0000006au,
+    0x0004003du, 0x0000000cu, 0x00000229u, 0x00000228u, 0x00050081u, 0x0000000cu, 0x0000022au, 0x00000227u,
+    0x00000229u, 0x00050041u, 0x00000016u, 0x0000022bu, 0x00000216u, 0x0000008fu, 0x0004003du, 0x0000000cu,
+    0x0000022cu, 0x0000022bu, 0x00050085u, 0x0000000cu, 0x0000022du, 0x0000022au, 0x0000022cu, 0x0006000cu,
+    0x0000000cu, 0x0000022eu, 0x00000001u, 0x0000000au, 0x0000022du, 0x000200feu, 0x0000022eu, 0x00010038u,
+    0x00050036u, 0x0000000du, 0x0000003eu, 0x00000000u, 0x0000003cu, 0x00030037u, 0x00000037u, 0x0000003du,
+    0x000200f8u, 0x0000003fu, 0x00050041u, 0x00000016u, 0x00000239u, 0x0000003du, 0x0000006au, 0x0004003du,
+    0x0000000cu, 0x0000023au, 0x00000239u, 0x00060050u, 0x0000000du, 0x0000023bu, 0x0000023au, 0x0000023au,
+    0x0000023au, 0x0008000cu, 0x0000000du, 0x0000023cu, 0x00000001u, 0x0000002eu, 0x00000234u, 0x00000238u,
+    0x0000023bu, 0x000200feu, 0x0000023cu, 0x00010038u, 0x00050036u, 0x0000000du, 0x00000046u, 0x00000000u,
+    0x00000040u, 0x00030037u, 0x00000015u, 0x00000041u, 0x00030037u, 0x00000015u, 0x00000042u, 0x00030037u,
+    0x00000015u, 0x00000043u, 0x00030037u, 0x00000016u, 0x00000044u, 0x00030037u, 0x00000016u, 0x00000045u,
+    0x000200f8u, 0x00000047u, 0x0004003bu, 0x00000015u, 0x0000023fu, 0x00000007u, 0x0004003bu, 0x00000016u,
+    0x00000245u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x0000024au, 0x00000007u, 0x0004003bu, 0x00000015u,
+    0x00000251u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x00000256u, 0x00000007u, 0x0004003bu, 0x00000016u,
+    0x0000025du, 0x00000007u, 0x00050041u, 0x00000240u, 0x00000241u, 0x00000054u, 0x0000015fu, 0x0004003du,
+    0x00000051u, 0x00000242u, 0x00000241u, 0x0008004fu, 0x0000000du, 0x00000243u, 0x00000242u, 0x00000242u,
+    0x00000000u, 0x00000001u, 0x00000002u, 0x0006000cu, 0x0000000du, 0x00000244u, 0x00000001u, 0x00000045u,
+    0x00000243u, 0x0003003eu, 0x0000023fu, 0x00000244u, 0x0004003du, 0x0000000du, 0x00000246u, 0x00000042u,
+    0x0004003du, 0x0000000du, 0x00000247u, 0x0000023fu, 0x00050094u, 0x0000000cu, 0x00000248u, 0x00000246u,
+    0x00000247u, 0x0007000cu, 0x0000000cu, 0x00000249u, 0x00000001u, 0x00000028u, 0x00000248u, 0x000000adu,
+    0x0003003eu, 0x00000245u, 0x00000249u, 0x00050041u, 0x00000240u, 0x0000024bu, 0x00000054u, 0x00000168u,
+    0x0004003du, 0x00000051u, 0x0000024cu, 0x0000024bu, 0x0008004fu, 0x0000000du, 0x0000024du, 0x0000024cu,
+    0x0000024cu, 0x00000000u, 0x00000001u, 0x00000002u, 0x0004003du, 0x0000000du, 0x0000024eu, 0x00000041u,
+    0x00050083u, 0x0000000du, 0x0000024fu, 0x0000024du, 0x0000024eu, 0x0006000cu, 0x0000000du, 0x00000250u,
+    0x00000001u, 0x00000045u, 0x0000024fu, 0x0003003eu, 0x0000024au, 0x00000250u, 0x0004003du, 0x0000000du,
+    0x00000252u, 0x0000023fu, 0x0004003du, 0x0000000du, 0x00000253u, 0x0000024au, 0x00050081u, 0x0000000du,
+    0x00000254u, 0x00000252u, 0x00000253u, 0x0006000cu, 0x0000000du, 0x00000255u, 0x00000001u, 0x00000045u,
+    0x00000254u, 0x0003003eu, 0x00000251u, 0x00000255u, 0x0004003du, 0x0000000cu, 0x00000259u, 0x00000044u,
+    0x00050083u, 0x0000000cu, 0x0000025au, 0x000000b1u, 0x00000259u, 0x0008000cu, 0x0000000cu, 0x0000025bu,
+    0x00000001u, 0x0000002bu, 0x0000025au, 0x000000adu, 0x000000b1u, 0x0008000cu, 0x0000000cu, 0x0000025cu,
+    0x00000001u, 0x0000002eu, 0x00000257u, 0x00000258u, 0x0000025bu, 0x0003003eu, 0x00000256u, 0x0000025cu,
+    0x0004003du, 0x0000000du, 0x0000025eu, 0x00000042u, 0x0004003du, 0x0000000du, 0x0000025fu, 0x00000251u,
+    0x00050094u, 0x0000000cu, 0x00000260u, 0x0000025eu, 0x0000025fu, 0x0007000cu, 0x0000000cu, 0x00000261u,
+    0x00000001u, 0x00000028u, 0x00000260u, 0x000000adu, 0x0004003du, 0x0000000cu, 0x00000262u, 0x00000256u,
+    0x0007000cu, 0x0000000cu, 0x00000263u, 0x00000001u, 0x0000001au, 0x00000261u, 0x00000262u, 0x0004003du,
+    0x0000000cu, 0x00000266u, 0x00000044u, 0x0008000cu, 0x0000000cu, 0x00000267u, 0x00000001u, 0x0000002eu,
+    0x00000264u, 0x00000265u, 0x00000266u, 0x00050085u, 0x0000000cu, 0x00000268u, 0x00000263u, 0x00000267u,
+    0x0003003eu, 0x0000025du, 0x00000268u, 0x0004003du, 0x0000000du, 0x00000269u, 0x00000043u, 0x0004003du,
+    0x0000000cu, 0x0000026au, 0x00000245u, 0x0004003du, 0x0000000cu, 0x0000026bu, 0x00000045u, 0x00050085u,
+    0x0000000cu, 0x0000026cu, 0x0000026au, 0x0000026bu, 0x00060041u, 0x0000026du, 0x0000026eu, 0x00000054u,
+    0x0000015fu, 0x00000057u, 0x0004003du, 0x0000000cu, 0x0000026fu, 0x0000026eu, 0x00050085u, 0x0000000cu,
+    0x00000270u, 0x0000026cu, 0x0000026fu, 0x00050081u, 0x0000000cu, 0x00000271u, 0x00000264u, 0x00000270u,
+    0x0005008eu, 0x0000000du, 0x00000272u, 0x00000269u, 0x00000271u, 0x0004003du, 0x0000000cu, 0x00000273u,
+    0x0000025du, 0x0004003du, 0x0000000cu, 0x00000274u, 0x00000045u, 0x00050085u, 0x0000000cu, 0x00000275u,
+    0x00000273u, 0x00000274u, 0x00060050u, 0x0000000du, 0x00000276u, 0x00000275u, 0x00000275u, 0x00000275u,
+    0x00050081u, 0x0000000du, 0x00000277u, 0x00000272u, 0x00000276u, 0x000200feu, 0x00000277u, 0x00010038u,
+    0x00050036u, 0x0000000du, 0x0000004eu, 0x00000000u, 0x00000049u, 0x00030037u, 0x00000015u, 0x0000004au,
+    0x00030037u, 0x00000015u, 0x0000004bu, 0x00030037u, 0x00000021u, 0x0000004cu, 0x00030037u, 0x00000048u,
+    0x0000004du, 0x000200f8u, 0x0000004fu, 0x0004003bu, 0x00000015u, 0x0000027au, 0x00000007u, 0x0004003bu,
+    0x00000281u, 0x00000282u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x000002aau, 0x00000007u, 0x0004003bu,
+    0x00000015u, 0x000002b9u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000002bau, 0x00000007u, 0x0004003bu,
+    0x00000016u, 0x000002bbu, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000002c1u, 0x00000007u, 0x0004003bu,
+    0x00000015u, 0x000002c3u, 0x00000007u, 0x0004003bu, 0x00000015u, 0x000002c6u, 0x00000007u, 0x0004003bu,
+    0x00000016u, 0x000002c9u, 0x00000007u, 0x0004003bu, 0x00000016u, 0x000002ccu, 0x00000007u, 0x0004003du,
+    0x0000000du, 0x0000027bu, 0x0000004au, 0x0004003du, 0x0000000du, 0x0000027cu, 0x0000004bu, 0x00050041u,
+    0x00000016u, 0x0000027du, 0x0000004cu, 0x00000056u, 0x0004003du, 0x0000000cu, 0x0000027eu, 0x0000027du,
+    0x0005008eu, 0x0000000du, 0x0000027fu, 0x0000027cu, 0x0000027eu, 0x00050081u, 0x0000000du, 0x00000280u,
+    0x0000027bu, 0x0000027fu, 0x0003003eu, 0x0000027au, 0x00000280u, 0x00050041u, 0x00000007u, 0x00000287u,
+    0x0000004cu, 0x0000017fu, 0x0004003du, 0x00000006u, 0x00000288u, 0x00000287u, 0x00060041u, 0x00000289u,
+    0x0000028au, 0x00000286u, 0x00000056u, 0x00000288u, 0x0004003du, 0x00000051u, 0x0000028bu, 0x0000028au,
+    0x0003003eu, 0x00000282u, 0x0000028bu, 0x00050041u, 0x00000016u, 0x0000028cu, 0x00000282u, 0x00000057u,
+    0x0004003du, 0x0000000cu, 0x0000028du, 0x0000028cu, 0x000500b8u, 0x00000017u, 0x0000028eu, 0x0000028du,
+    0x000000adu, 0x000300f7u, 0x00000290u, 0x00000000u, 0x000400fau, 0x0000028eu, 0x0000028fu, 0x00000290u,
+    0x000200f8u, 0x0000028fu, 0x00050041u, 0x00000016u, 0x00000291u, 0x00000282u, 0x00000057u, 0x0004003du,
+    0x0000000cu, 0x00000292u, 0x00000291u, 0x0004007fu, 0x0000000cu, 0x00000293u, 0x00000292u, 0x00050083u,
+    0x0000000cu, 0x00000294u, 0x00000293u, 0x000000b1u, 0x00050041u, 0x00000016u, 0x00000295u, 0x00000282u,
+    0x00000057u, 0x0003003eu, 0x00000295u, 0x00000294u, 0x00050041u, 0x00000016u, 0x00000297u, 0x0000027au,
+    0x0000005bu, 0x0004003du, 0x0000000cu, 0x00000298u, 0x00000297u, 0x0006000cu, 0x0000000cu, 0x00000299u,
+    0x00000001u, 0x00000008u, 0x00000298u, 0x00050041u, 0x00000016u, 0x0000029au, 0x0000027au, 0x0000008fu,
+    0x0004003du, 0x0000000cu, 0x0000029bu, 0x0000029au, 0x0006000cu, 0x0000000cu, 0x0000029cu, 0x00000001u,
+    0x00000008u, 0x0000029bu, 0x00050081u, 0x0000000cu, 0x0000029du, 0x00000299u, 0x0000029cu, 0x0005008du,
+    0x0000000cu, 0x0000029fu, 0x0000029du, 0x0000029eu, 0x0008000cu, 0x0000000cu, 0x000002a0u, 0x00000001u,
+    0x0000002eu, 0x00000296u, 0x000000b1u, 0x0000029fu, 0x0004003du, 0x00000051u, 0x000002a1u, 0x00000282u,
+    0x0008004fu, 0x0000000du, 0x000002a2u, 0x000002a1u, 0x000002a1u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0005008eu, 0x0000000du, 0x000002a3u, 0x000002a2u, 0x000002a0u, 0x00050041u, 0x00000016u, 0x000002a4u,
+    0x00000282u, 0x0000005bu, 0x00050051u, 0x0000000cu, 0x000002a5u, 0x000002a3u, 0x00000000u, 0x0003003eu,
+    0x000002a4u, 0x000002a5u, 0x00050041u, 0x00000016u, 0x000002a6u, 0x00000282u, 0x0000006au, 0x00050051u,
+    0x0000000cu, 0x000002a7u, 0x000002a3u, 0x00000001u, 0x0003003eu, 0x000002a6u, 0x000002a7u, 0x00050041u,
+    0x00000016u, 0x000002a8u, 0x00000282u, 0x0000008fu, 0x00050051u, 0x0000000cu, 0x000002a9u, 0x000002a3u,
+    0x00000002u, 0x0003003eu, 0x000002a8u, 0x000002a9u, 0x000200f9u, 0x00000290u, 0x000200f8u, 0x00000290u,
+    0x0003003eu, 0x000002aau, 0x000000b1u, 0x0004003du, 0x00000017u, 0x000002abu, 0x0000004du, 0x000300f7u,
+    0x000002adu, 0x00000000u, 0x000400fau, 0x000002abu, 0x000002acu, 0x000002adu, 0x000200f8u, 0x000002acu,
+    0x0004003du, 0x0000000du, 0x000002aeu, 0x0000027au, 0x00050041u, 0x00000015u, 0x000002afu, 0x0000004cu,
+    0x00000168u, 0x0004003du, 0x0000000du, 0x000002b0u, 0x000002afu, 0x0005008eu, 0x0000000du, 0x000002b2u,
+    0x000002b0u, 0x000002b1u, 0x00050081u, 0x0000000du, 0x000002b3u, 0x000002aeu, 0x000002b2u, 0x00050041u,
+    0x00000240u, 0x000002b4u, 0x00000054u, 0x0000015fu, 0x0004003du, 0x00000051u, 0x000002b5u, 0x000002b4u,
+    0x0008004fu, 0x0000000du, 0x000002b6u, 0x000002b5u, 0x000002b5u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0006000cu, 0x0000000du, 0x000002b7u, 0x00000001u, 0x00000045u, 0x000002b6u, 0x0003003eu, 0x000002b9u,
+    0x000002b3u, 0x0003003eu, 0x000002bau, 0x000002b7u, 0x0003003eu, 0x000002bbu, 0x000002b8u, 0x00070039u,
+    0x00000017u, 0x000002bcu, 0x00000034u, 0x000002b9u, 0x000002bau, 0x000002bbu, 0x000200f9u, 0x000002adu,
+    0x000200f8u, 0x000002adu, 0x000700f5u, 0x00000017u, 0x000002bdu, 0x000002abu, 0x00000290u, 0x000002bcu,
+    0x000002acu, 0x000300f7u, 0x000002bfu, 0x00000000u, 0x000400fau, 0x000002bdu, 0x000002beu, 0x000002bfu,
+    0x000200f8u, 0x000002beu, 0x0003003eu, 0x000002aau, 0x000002c0u, 0x000200f9u, 0x000002bfu, 0x000200f8u,
+    0x000002bfu, 0x0004003du, 0x0000000du, 0x000002c2u, 0x0000027au, 0x0003003eu, 0x000002c1u, 0x000002c2u,
+    0x00050041u, 0x00000015u, 0x000002c4u, 0x0000004cu, 0x00000168u, 0x0004003du, 0x0000000du, 0x000002c5u,
+    0x000002c4u, 0x0003003eu, 0x000002c3u, 0x000002c5u, 0x0004003du, 0x00000051u, 0x000002c7u, 0x00000282u,
+    0x0008004fu, 0x0000000du, 0x000002c8u, 0x000002c7u, 0x000002c7u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0003003eu, 0x000002c6u, 0x000002c8u, 0x00050041u, 0x00000016u, 0x000002cau, 0x00000282u, 0x00000057u,
+    0x0004003du, 0x0000000cu, 0x000002cbu, 0x000002cau, 0x0003003eu, 0x000002c9u, 0x000002cbu, 0x0004003du,
+    0x0000000cu, 0x000002cdu, 0x000002aau, 0x0003003eu, 0x000002ccu, 0x000002cdu, 0x00090039u, 0x0000000du,
+    0x000002ceu, 0x00000046u, 0x000002c1u, 0x000002c3u, 0x000002c6u, 0x000002c9u, 0x000002ccu, 0x000200feu,
+    0x000002ceu, 0x00010038u,
+};
+static const size_t hybrid_rayquery_comp_spirv_words = 7378;
+
+// ---- hybrid/rayquery.comp (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char hybrid_rayquery_comp_msl[] =
+    "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n"
+    "#pragma clang diagnostic ignored \"-Wmissing-braces\"\n"
+    "\n"
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "template<typename T, size_t Num>\n"
+    "struct spvUnsafeArray\n"
+    "{\n"
+    "    T elements[Num ? Num : 1];\n"
+    "    \n"
+    "    thread T& operator [] (size_t pos) thread\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    constexpr const thread T& operator [] (size_t pos) const thread\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    \n"
+    "    device T& operator [] (size_t pos) device\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    constexpr const device T& operator [] (size_t pos) const device\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    \n"
+    "    constexpr const constant T& operator [] (size_t pos) const constant\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    \n"
+    "    threadgroup T& operator [] (size_t pos) threadgroup\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "    constexpr const threadgroup T& operator [] (size_t pos) const threadgroup\n"
+    "    {\n"
+    "        return elements[pos];\n"
+    "    }\n"
+    "};\n"
+    "\n"
+    "// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()\n"
+    "template<typename Tx, typename Ty>\n"
+    "inline Tx mod(Tx x, Ty y)\n"
+    "{\n"
+    "    return x - y * floor(x / y);\n"
+    "}\n"
+    "\n"
+    "struct Hit\n"
+    "{\n"
+    "    float t;\n"
+    "    float3 normal;\n"
+    "    float3 bary;\n"
+    "    uint primitive;\n"
+    "};\n"
+    "\n"
+    "struct HybridTraceParams\n"
+    "{\n"
+    "    uint4 sizes;\n"
+    "    float4 camera_pos;\n"
+    "    float4 sun_direction;\n"
+    "    float4 settings;\n"
+    "};\n"
+    "\n"
+    "struct HybridIndices\n"
+    "{\n"
+    "    uint data[1];\n"
+    "};\n"
+    "\n"
+    "struct HybridVertices\n"
+    "{\n"
+    "    float data[1];\n"
+    "};\n"
+    "\n"
+    "struct BVHNode\n"
+    "{\n"
+    "    float3 bounds_min;\n"
+    "    uint left_first;\n"
+    "    float3 bounds_max;\n"
+    "    uint count;\n"
+    "};\n"
+    "\n"
+    "struct BVHNode_1\n"
+    "{\n"
+    "    packed_float3 bounds_min;\n"
+    "    uint left_first;\n"
+    "    packed_float3 bounds_max;\n"
+    "    uint count;\n"
+    "};\n"
+    "\n"
+    "struct HybridBVHNodes\n"
+    "{\n"
+    "    BVHNode_1 data[1];\n"
+    "};\n"
+    "\n"
+    "struct HybridPrimitiveOrder\n"
+    "{\n"
+    "    uint data[1];\n"
+    "};\n"
+    "\n"
+    "struct HybridPrimitiveMaterials\n"
+    "{\n"
+    "    float4 data[1];\n"
+    "};\n"
+    "\n"
+    "struct HybridRawOutput\n"
+    "{\n"
+    "    float4 data[1];\n"
+    "};\n"
+    "\n"
+    "constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float3 sky(thread const float2& uv)\n"
+    "{\n"
+    "    return mix(float3(0.100000001490116119384765625, 0.1599999964237213134765625, 0.25), float3(0.319999992847442626953125, 0.4799999892711639404296875, 0.699999988079071044921875), float3(uv.y));\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "bool slabIntersect(thread const float3& ro, thread const float3& rd, thread const float3& bmin, thread const float3& bmax, thread const float& t_max)\n"
+    "{\n"
+    "    float3 safe_dir = rd + (float3(rd == float3(0.0)) * 9.9999999392252902907785028219223e-09);\n"
+    "    float3 inv_dir = float3(1.0) / safe_dir;\n"
+    "    float3 a = (bmin - ro) * inv_dir;\n"
+    "    float3 b = (bmax - ro) * inv_dir;\n"
+    "    float3 lo = fast::min(a, b);\n"
+    "    float3 hi = fast::max(a, b);\n"
+    "    float near_t = fast::max(fast::max(lo.x, lo.y), fast::max(lo.z, 0.001000000047497451305389404296875));\n"
+    "    float far_t = fast::min(fast::min(hi.x, hi.y), fast::min(hi.z, t_max));\n"
+    "    return near_t <= far_t;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "uint readIndex(thread const uint& index, constant HybridTraceParams& params, const device HybridIndices& indices)\n"
+    "{\n"
+    "    if (params.sizes.w != 0u)\n"
+    "    {\n"
+    "        return indices.data[index];\n"
+    "    }\n"
+    "    uint packed_indices = indices.data[index >> 1u];\n"
+    "    uint _113;\n"
+    "    if ((index & 1u) != 0u)\n"
+    "    {\n"
+    "        _113 = packed_indices >> 16u;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _113 = packed_indices & 65535u;\n"
+    "    }\n"
+    "    return _113;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float3 vertexPosition(thread const uint& vertex0, const device HybridVertices& vertices)\n"
+    "{\n"
+    "    uint base = vertex0 * 22u;\n"
+    "    return float3(vertices.data[base], vertices.data[base + 1u], vertices.data[base + 2u]);\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float3 vertexNormal(thread const uint& vertex0, const device HybridVertices& vertices)\n"
+    "{\n"
+    "    uint base = vertex0 * 22u;\n"
+    "    return float3(vertices.data[base + 3u], vertices.data[base + 4u], vertices.data[base + 5u]);\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "bool triangleIntersect(thread const float3& ro, thread const float3& rd, thread const uint& primitive, thread Hit& hit, constant HybridTraceParams& params, const device HybridIndices& indices, const device HybridVertices& vertices)\n"
+    "{\n"
+    "    uint base = primitive * 3u;\n"
+    "    uint param = base;\n"
+    "    uint ia = readIndex(param, params, indices);\n"
+    "    uint param_1 = base + 1u;\n"
+    "    uint ib = readIndex(param_1, params, indices);\n"
+    "    uint param_2 = base + 2u;\n"
+    "    uint ic = readIndex(param_2, params, indices);\n"
+    "    uint param_3 = ia;\n"
+    "    float3 a = vertexPosition(param_3, vertices);\n"
+    "    uint param_4 = ib;\n"
+    "    float3 b = vertexPosition(param_4, vertices);\n"
+    "    uint param_5 = ic;\n"
+    "    float3 c = vertexPosition(param_5, vertices);\n"
+    "    float3 e1 = b - a;\n"
+    "    float3 e2 = c - a;\n"
+    "    float3 p = cross(rd, e2);\n"
+    "    float det = dot(e1, p);\n"
+    "    if (abs(det) < 9.9999999392252902907785028219223e-09)\n"
+    "    {\n"
+    "        return false;\n"
+    "    }\n"
+    "    float inv_det = 1.0 / det;\n"
+    "    float3 tv = ro - a;\n"
+    "    float u = dot(tv, p) * inv_det;\n"
+    "    if ((u < 0.0) || (u > 1.0))\n"
+    "    {\n"
+    "        return false;\n"
+    "    }\n"
+    "    float3 q = cross(tv, e1);\n"
+    "    float v = dot(rd, q) * inv_det;\n"
+    "    bool _318 = v < 0.0;\n"
+    "    bool _326;\n"
+    "    if (!_318)\n"
+    "    {\n"
+    "        _326 = (u + v) > 1.0;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _326 = _318;\n"
+    "    }\n"
+    "    if (_326)\n"
+    "    {\n"
+    "        return false;\n"
+    "    }\n"
+    "    float t = dot(e2, q) * inv_det;\n"
+    "    bool _337 = t <= 0.001000000047497451305389404296875;\n"
+    "    bool _345;\n"
+    "    if (!_337)\n"
+    "    {\n"
+    "        _345 = t >= hit.t;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _345 = _337;\n"
+    "    }\n"
+    "    if (_345)\n"
+    "    {\n"
+    "        return false;\n"
+    "    }\n"
+    "    hit.t = t;\n"
+    "    hit.bary = float3((1.0 - u) - v, u, v);\n"
+    "    uint param_6 = ia;\n"
+    "    uint param_7 = ib;\n"
+    "    uint param_8 = ic;\n"
+    "    hit.normal = fast::normalize(((vertexNormal(param_6, vertices) * hit.bary.x) + (vertexNormal(param_7, vertices) * hit.bary.y)) + (vertexNormal(param_8, vertices) * hit.bary.z));\n"
+    "    hit.primitive = primitive;\n"
+    "    return true;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "bool traceClosest(thread const float3& ro, thread const float3& rd, thread const float& t_max, thread Hit& hit, constant HybridTraceParams& params, const device HybridIndices& indices, const device HybridVertices& vertices, const device HybridBVHNodes& nodes, const device HybridPrimitiveOrder& primitive_order)\n"
+    "{\n"
+    "    hit.t = t_max;\n"
+    "    hit.normal = float3(0.0, 1.0, 0.0);\n"
+    "    hit.bary = float3(0.0);\n"
+    "    hit.primitive = 4294967295u;\n"
+    "    uint stack_size = 0u;\n"
+    "    uint _401 = stack_size;\n"
+    "    stack_size = _401 + uint(1);\n"
+    "    spvUnsafeArray<uint, 64> stack;\n"
+    "    stack[_401] = 0u;\n"
+    "    uint iterations = 0u;\n"
+    "    BVHNode node;\n"
+    "    for (;;)\n"
+    "    {\n"
+    "        bool _411 = stack_size > 0u;\n"
+    "        bool _418;\n"
+    "        if (_411)\n"
+    "        {\n"
+    "            uint _414 = iterations;\n"
+    "            iterations = _414 + uint(1);\n"
+    "            _418 = _414 < 4096u;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _418 = _411;\n"
+    "        }\n"
+    "        if (_418)\n"
+    "        {\n"
+    "            uint _420 = stack_size;\n"
+    "            uint _421 = _420 - uint(1);\n"
+    "            stack_size = _421;\n"
+    "            uint node_index = stack[_421];\n"
+    "            node.bounds_min = float3(nodes.data[node_index].bounds_min);\n"
+    "            node.left_first = nodes.data[node_index].left_first;\n"
+    "            node.bounds_max = float3(nodes.data[node_index].bounds_max);\n"
+    "            node.count = nodes.data[node_index].count;\n"
+    "            float3 param = ro;\n"
+    "            float3 param_1 = rd;\n"
+    "            float3 param_2 = node.bounds_min;\n"
+    "            float3 param_3 = node.bounds_max;\n"
+    "            float param_4 = hit.t;\n"
+    "            if (!slabIntersect(param, param_1, param_2, param_3, param_4))\n"
+    "            {\n"
+    "                continue;\n"
+    "            }\n"
+    "            if (node.count != 0u)\n"
+    "            {\n"
+    "                for (uint i = 0u; i < node.count; i++)\n"
+    "                {\n"
+    "                    uint primitive = primitive_order.data[node.left_first + i];\n"
+    "                    float3 param_5 = ro;\n"
+    "                    float3 param_6 = rd;\n"
+    "                    uint param_7 = primitive;\n"
+    "                    Hit param_8 = hit;\n"
+    "                    bool _496 = triangleIntersect(param_5, param_6, param_7, param_8, params, indices, vertices);\n"
+    "                    hit = param_8;\n"
+    "                }\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                if (stack_size < 62u)\n"
+    "                {\n"
+    "                    uint _506 = stack_size;\n"
+    "                    stack_size = _506 + uint(1);\n"
+    "                    stack[_506] = node.left_first + 1u;\n"
+    "                    uint _512 = stack_size;\n"
+    "                    stack_size = _512 + uint(1);\n"
+    "                    stack[_512] = node.left_first;\n"
+    "                }\n"
+    "            }\n"
+    "            continue;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            break;\n"
+    "        }\n"
+    "    }\n"
+    "    return hit.primitive != 4294967295u;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "bool traceAny(thread const float3& ro, thread const float3& rd, thread const float& t_max, constant HybridTraceParams& params, const device HybridIndices& indices, const device HybridVertices& vertices, const device HybridBVHNodes& nodes, const device HybridPrimitiveOrder& primitive_order)\n"
+    "{\n"
+    "    float3 param = ro;\n"
+    "    float3 param_1 = rd;\n"
+    "    float param_2 = t_max;\n"
+    "    Hit param_3;\n"
+    "    bool _530 = traceClosest(param, param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);\n"
+    "    Hit hit = param_3;\n"
+    "    return _530;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float hash12(thread const float2& p)\n"
+    "{\n"
+    "    float3 p3 = fract(p.xyx * 0.103100001811981201171875);\n"
+    "    p3 += float3(dot(p3, p3.yzx + float3(33.3300018310546875)));\n"
+    "    return fract((p3.x + p3.y) * p3.z);\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float3 directLight(thread const float3& p, thread const float3& n, thread const float3& albedo, thread const float& metallic, thread const float& shadow, constant HybridTraceParams& params)\n"
+    "{\n"
+    "    float3 sun = fast::normalize(params.sun_direction.xyz);\n"
+    "    float ndl = fast::max(dot(n, sun), 0.0);\n"
+    "    float3 view_dir = fast::normalize(params.camera_pos.xyz - p);\n"
+    "    float3 half_dir = fast::normalize(sun + view_dir);\n"
+    "    float spec_power = mix(96.0, 8.0, fast::clamp(1.0 - metallic, 0.0, 1.0));\n"
+    "    float spec = powr(fast::max(dot(n, half_dir), 0.0), spec_power) * mix(0.119999997317790985107421875, 0.800000011920928955078125, metallic);\n"
+    "    return (albedo * (0.119999997317790985107421875 + ((ndl * shadow) * params.sun_direction.w))) + float3(spec * shadow);\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float3 shadeHit(thread const float3& origin, thread const float3& direction, thread const Hit& hit, thread const bool& shadows, constant HybridTraceParams& params, const device HybridIndices& indices, const device HybridVertices& vertices, const device HybridBVHNodes& nodes, const device HybridPrimitiveOrder& primitive_order, const device HybridPrimitiveMaterials& primitive_materials)\n"
+    "{\n"
+    "    float3 p = origin + (direction * hit.t);\n"
+    "    float4 m = primitive_materials.data[hit.primitive];\n"
+    "    if (m.w < 0.0)\n"
+    "    {\n"
+    "        m.w = (-m.w) - 1.0;\n"
+    "        float4 _673 = m;\n"
+    "        float3 _675 = _673.xyz * mix(0.3499999940395355224609375, 1.0, mod(floor(p.x) + floor(p.z), 2.0));\n"
+    "        m.x = _675.x;\n"
+    "        m.y = _675.y;\n"
+    "        m.z = _675.z;\n"
+    "    }\n"
+    "    float visibility = 1.0;\n"
+    "    bool _701;\n"
+    "    if (shadows)\n"
+    "    {\n"
+    "        float3 param = p + (hit.normal * 0.01200000010430812835693359375);\n"
+    "        float3 param_1 = fast::normalize(params.sun_direction.xyz);\n"
+    "        float param_2 = 100.0;\n"
+    "        _701 = traceAny(param, param_1, param_2, params, indices, vertices, nodes, primitive_order);\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _701 = shadows;\n"
+    "    }\n"
+    "    if (_701)\n"
+    "    {\n"
+    "        visibility = 0.180000007152557373046875;\n"
+    "    }\n"
+    "    float3 param_3 = p;\n"
+    "    float3 param_4 = hit.normal;\n"
+    "    float3 param_5 = m.xyz;\n"
+    "    float param_6 = m.w;\n"
+    "    float param_7 = visibility;\n"
+    "    return directLight(param_3, param_4, param_5, param_6, param_7, params);\n"
+    "}\n"
+    "\n"
+    "kernel void main0(constant HybridTraceParams& params [[buffer(0)]], const device HybridVertices& vertices [[buffer(1)]], const device HybridIndices& indices [[buffer(2)]], const device HybridBVHNodes& nodes [[buffer(3)]], const device HybridPrimitiveOrder& primitive_order [[buffer(4)]], device HybridRawOutput& raw_output [[buffer(5)]], const device HybridPrimitiveMaterials& primitive_materials [[buffer(10)]], texture2d<float> u_gbuffer_position [[texture(6)]], texture2d<float> u_gbuffer_normal [[texture(7)]], texture2d<float> u_gbuffer_albedo [[texture(8)]], texture2d<float> u_gbuffer_material [[texture(9)]], sampler u_gbuffer_positionSmplr [[sampler(6)]], sampler u_gbuffer_normalSmplr [[sampler(7)]], sampler u_gbuffer_albedoSmplr [[sampler(8)]], sampler u_gbuffer_materialSmplr [[sampler(9)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint x = gl_GlobalInvocationID.x;\n"
+    "    uint y = gl_GlobalInvocationID.y;\n"
+    "    uint width = params.sizes.x;\n"
+    "    uint height = params.sizes.y;\n"
+    "    if ((x >= width) || (y >= height))\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    int2 pixel = int2(int(x), int(y));\n"
+    "    float4 albedo = u_gbuffer_albedo.read(uint2(pixel), 0);\n"
+    "    float2 uv = (float2(float(x), float(y)) + float2(0.5)) / float2(float(width), float(height));\n"
+    "    bool _781 = albedo.w < 0.5;\n"
+    "    bool _788;\n"
+    "    if (!_781)\n"
+    "    {\n"
+    "        _788 = params.sizes.z == 0u;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _788 = _781;\n"
+    "    }\n"
+    "    if (_788)\n"
+    "    {\n"
+    "        float2 param = uv;\n"
+    "        raw_output.data[(y * width) + x] = float4(sky(param), 1.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    float3 p = u_gbuffer_position.read(uint2(pixel), 0).xyz;\n"
+    "    float3 n = fast::normalize(u_gbuffer_normal.read(uint2(pixel), 0).xyz);\n"
+    "    float4 material = u_gbuffer_material.read(uint2(pixel), 0);\n"
+    "    uint effects = uint(params.settings.z + 0.5);\n"
+    "    float3 sun = fast::normalize(params.sun_direction.xyz);\n"
+    "    float shadow = 1.0;\n"
+    "    bool _843 = (effects & 1u) != 0u;\n"
+    "    bool _856;\n"
+    "    if (_843)\n"
+    "    {\n"
+    "        float3 param_1 = p + (n * 0.00999999977648258209228515625);\n"
+    "        float3 param_2 = sun;\n"
+    "        float param_3 = 100.0;\n"
+    "        _856 = traceAny(param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _856 = _843;\n"
+    "    }\n"
+    "    if (_856)\n"
+    "    {\n"
+    "        shadow = 0.180000007152557373046875;\n"
+    "    }\n"
+    "    float ao = 1.0;\n"
+    "    if ((effects & 2u) != 0u)\n"
+    "    {\n"
+    "        float3 _871;\n"
+    "        if (abs(n.y) < 0.9900000095367431640625)\n"
+    "        {\n"
+    "            _871 = cross(float3(0.0, 1.0, 0.0), n);\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _871 = float3(1.0, 0.0, 0.0);\n"
+    "        }\n"
+    "        float3 tangent = fast::normalize(_871);\n"
+    "        float3 bitangent = cross(n, tangent);\n"
+    "        float visibility = 0.0;\n"
+    "        float2 param_4 = float2(float(x), float(y));\n"
+    "        float angle_offset = hash12(param_4) * 6.283185482025146484375;\n"
+    "        for (uint s = 0u; s < 6u; s++)\n"
+    "        {\n"
+    "            float angle = angle_offset + (float(s) * 2.399962902069091796875);\n"
+    "            float z = 0.25 + ((0.75 * float(s + 1u)) / 6.0);\n"
+    "            float radius = sqrt(fast::max(0.0, 1.0 - (z * z)));\n"
+    "            float3 dir = fast::normalize(((tangent * (cos(angle) * radius)) + (bitangent * (sin(angle) * radius))) + (n * z));\n"
+    "            float3 param_5 = p + (n * 0.01200000010430812835693359375);\n"
+    "            float3 param_6 = dir;\n"
+    "            float param_7 = params.settings.x;\n"
+    "            if (!traceAny(param_5, param_6, param_7, params, indices, vertices, nodes, primitive_order))\n"
+    "            {\n"
+    "                visibility += 1.0;\n"
+    "            }\n"
+    "        }\n"
+    "        ao = mix(0.3499999940395355224609375, 1.0, visibility / 6.0);\n"
+    "    }\n"
+    "    float3 param_8 = p;\n"
+    "    float3 param_9 = n;\n"
+    "    float3 param_10 = albedo.xyz;\n"
+    "    float param_11 = material.x;\n"
+    "    float param_12 = shadow;\n"
+    "    float3 color = directLight(param_8, param_9, param_10, param_11, param_12, params) * ao;\n"
+    "    bool _986 = (effects & 8u) != 0u;\n"
+    "    bool _992;\n"
+    "    if (_986)\n"
+    "    {\n"
+    "        _992 = material.x < 1.0;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _992 = _986;\n"
+    "    }\n"
+    "    if (_992)\n"
+    "    {\n"
+    "        float3 _1000;\n"
+    "        if (abs(n.y) < 0.9900000095367431640625)\n"
+    "        {\n"
+    "            _1000 = cross(float3(0.0, 1.0, 0.0), n);\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _1000 = float3(1.0, 0.0, 0.0);\n"
+    "        }\n"
+    "        float3 tangent_1 = fast::normalize(_1000);\n"
+    "        float3 bitangent_1 = cross(n, tangent_1);\n"
+    "        float3 origin = p + (n * 0.014999999664723873138427734375);\n"
+    "        float3 indirect = float3(0.0);\n"
+    "        float2 param_13 = float2(float(x), float(y));\n"
+    "        float phase = 6.283185482025146484375 * hash12(param_13);\n"
+    "        Hit param_17;\n"
+    "        for (uint i = 0u; i < 4u; i++)\n"
+    "        {\n"
+    "            float r = sqrt((float(i) + 0.5) / 4.0);\n"
+    "            float a = phase + (float(i) * 2.399962902069091796875);\n"
+    "            float3 dir_1 = ((tangent_1 * (r * cos(a))) + (bitangent_1 * (r * sin(a)))) + (n * sqrt(1.0 - (r * r)));\n"
+    "            float3 param_14 = origin;\n"
+    "            float3 param_15 = dir_1;\n"
+    "            float param_16 = 10.0;\n"
+    "            bool _1079 = traceClosest(param_14, param_15, param_16, param_17, params, indices, vertices, nodes, primitive_order);\n"
+    "            Hit bounced = param_17;\n"
+    "            if (_1079)\n"
+    "            {\n"
+    "                float3 param_18 = origin;\n"
+    "                float3 param_19 = dir_1;\n"
+    "                Hit param_20 = bounced;\n"
+    "                bool param_21 = (effects & 1u) != 0u;\n"
+    "                indirect += shadeHit(param_18, param_19, param_20, param_21, params, indices, vertices, nodes, primitive_order, primitive_materials);\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                float2 param_22 = float2(0.0, fast::clamp(dir_1.y, 0.0, 1.0));\n"
+    "                indirect += (sky(param_22) * 0.5);\n"
+    "            }\n"
+    "        }\n"
+    "        color += (((albedo.xyz * (1.0 - material.x)) * indirect) * 0.125);\n"
+    "    }\n"
+    "    bool _1122 = (effects & 4u) != 0u;\n"
+    "    bool _1129;\n"
+    "    if (_1122)\n"
+    "    {\n"
+    "        _1129 = material.x > 0.0500000007450580596923828125;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _1129 = _1122;\n"
+    "    }\n"
+    "    if (_1129)\n"
+    "    {\n"
+    "        float3 incoming = fast::normalize(p - params.camera_pos.xyz);\n"
+    "        float3 reflected_dir = reflect(incoming, n);\n"
+    "        float2 param_23 = uv;\n"
+    "        float3 reflected_color = sky(param_23);\n"
+    "        float3 param_24 = p + (n * 0.014999999664723873138427734375);\n"
+    "        float3 param_25 = reflected_dir;\n"
+    "        float param_26 = 100.0;\n"
+    "        Hit param_27;\n"
+    "        bool _1157 = traceClosest(param_24, param_25, param_26, param_27, params, indices, vertices, nodes, primitive_order);\n"
+    "        Hit reflected = param_27;\n"
+    "        if (_1157)\n"
+    "        {\n"
+    "            float3 param_28 = p + (n * 0.014999999664723873138427734375);\n"
+    "            float3 param_29 = reflected_dir;\n"
+    "            Hit param_30 = reflected;\n"
+    "            bool param_31 = (effects & 1u) != 0u;\n"
+    "            reflected_color = shadeHit(param_28, param_29, param_30, param_31, params, indices, vertices, nodes, primitive_order, primitive_materials);\n"
+    "        }\n"
+    "        color = mix(color, (reflected_color * albedo.xyz) * 1.35000002384185791015625, float3(fast::clamp(material.x * params.settings.y, 0.0, 0.85000002384185791015625)));\n"
+    "    }\n"
+    "    raw_output.data[(y * width) + x] = float4(fast::max(color, float3(0.0)), 1.0);\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t hybrid_rayquery_comp_msl_size = 19121;
+
+// ---- hybrid/rayquery.comp (WGSL, Dawn / Emscripten via naga) ----
+static const char hybrid_rayquery_comp_wgsl[] =
+    "struct Hit {\n"
+    "    t: f32,\n"
+    "    normal: vec3<f32>,\n"
+    "    bary: vec3<f32>,\n"
+    "    primitive: u32,\n"
+    "}\n"
+    "\n"
+    "struct HybridTraceParams {\n"
+    "    sizes: vec4<u32>,\n"
+    "    camera_pos: vec4<f32>,\n"
+    "    sun_direction: vec4<f32>,\n"
+    "    settings: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct HybridIndices {\n"
+    "    data: array<u32>,\n"
+    "}\n"
+    "\n"
+    "struct HybridVertices {\n"
+    "    data: array<f32>,\n"
+    "}\n"
+    "\n"
+    "struct BVHNode {\n"
+    "    bounds_min: vec3<f32>,\n"
+    "    left_first: u32,\n"
+    "    bounds_max: vec3<f32>,\n"
+    "    count: u32,\n"
+    "}\n"
+    "\n"
+    "struct HybridBVHNodes {\n"
+    "    data: array<BVHNode>,\n"
+    "}\n"
+    "\n"
+    "struct HybridPrimitiveOrder {\n"
+    "    data: array<u32>,\n"
+    "}\n"
+    "\n"
+    "struct HybridPrimitiveMaterials {\n"
+    "    data: array<vec4<f32>>,\n"
+    "}\n"
+    "\n"
+    "struct HybridRawOutput {\n"
+    "    data: array<vec4<f32>>,\n"
+    "}\n"
+    "\n"
+    "@group(0) @binding(0) \n"
+    "var<uniform> params: HybridTraceParams;\n"
+    "@group(0) @binding(2) \n"
+    "var<storage, read_write> indices: HybridIndices;\n"
+    "@group(0) @binding(1) \n"
+    "var<storage, read_write> vertices: HybridVertices;\n"
+    "@group(0) @binding(3) \n"
+    "var<storage, read_write> nodes: HybridBVHNodes;\n"
+    "@group(0) @binding(4) \n"
+    "var<storage, read_write> primitive_order: HybridPrimitiveOrder;\n"
+    "@group(0) @binding(10) \n"
+    "var<storage, read_write> primitive_materials: HybridPrimitiveMaterials;\n"
+    "var<private> gl_GlobalInvocationID_1: vec3<u32>;\n"
+    "@group(0) @binding(8) \n"
+    "var u_gbuffer_albedo: texture_2d<f32>;\n"
+    "@group(0) @binding(5) \n"
+    "var<storage, read_write> raw_output: HybridRawOutput;\n"
+    "@group(0) @binding(6) \n"
+    "var u_gbuffer_position: texture_2d<f32>;\n"
+    "@group(0) @binding(7) \n"
+    "var u_gbuffer_normal: texture_2d<f32>;\n"
+    "@group(0) @binding(9) \n"
+    "var u_gbuffer_material: texture_2d<f32>;\n"
+    "@group(0) @binding(39) \n"
+    "var global: sampler;\n"
+    "@group(0) @binding(41) \n"
+    "var global_1: sampler;\n"
+    "@group(0) @binding(38) \n"
+    "var global_2: sampler;\n"
+    "@group(0) @binding(40) \n"
+    "var global_3: sampler;\n"
+    "\n"
+    "fn directLightvf3vf3vf3f1f1_(p: ptr<function, vec3<f32>>, n: ptr<function, vec3<f32>>, albedo: ptr<function, vec3<f32>>, metallic: ptr<function, f32>, shadow: ptr<function, f32>) -> vec3<f32> {\n"
+    "    var sun: vec3<f32>;\n"
+    "    var ndl: f32;\n"
+    "    var view_dir: vec3<f32>;\n"
+    "    var half_dir: vec3<f32>;\n"
+    "    var spec_power: f32;\n"
+    "    var spec: f32;\n"
+    "\n"
+    "    let _e91 = params.sun_direction;\n"
+    "    sun = normalize(_e91.xyz);\n"
+    "    let _e94 = (*n);\n"
+    "    let _e95 = sun;\n"
+    "    ndl = max(dot(_e94, _e95), 0f);\n"
+    "    let _e99 = params.camera_pos;\n"
+    "    let _e101 = (*p);\n"
+    "    view_dir = normalize((_e99.xyz - _e101));\n"
+    "    let _e104 = sun;\n"
+    "    let _e105 = view_dir;\n"
+    "    half_dir = normalize((_e104 + _e105));\n"
+    "    let _e108 = (*metallic);\n"
+    "    spec_power = mix(96f, 8f, clamp((1f - _e108), 0f, 1f));\n"
+    "    let _e112 = (*n);\n"
+    "    let _e113 = half_dir;\n"
+    "    let _e116 = spec_power;\n"
+    "    let _e118 = (*metallic);\n"
+    "    spec = (pow(max(dot(_e112, _e113), 0f), _e116) * mix(0.12f, 0.8f, _e118));\n"
+    "    let _e121 = (*albedo);\n"
+    "    let _e122 = ndl;\n"
+    "    let _e123 = (*shadow);\n"
+    "    let _e127 = params.sun_direction[3u];\n"
+    "    let _e131 = spec;\n"
+    "    let _e132 = (*shadow);\n"
+    "    return ((_e121 * (0.12f + ((_e122 * _e123) * _e127))) + vec3((_e131 * _e132)));\n"
+    "}\n"
+    "\n"
+    "fn vertexNormalu1_(vertex: ptr<function, u32>) -> vec3<f32> {\n"
+    "    var base: u32;\n"
+    "\n"
+    "    let _e81 = (*vertex);\n"
+    "    base = (_e81 * 22u);\n"
+    "    let _e83 = base;\n"
+    "    let _e87 = vertices.data[(_e83 + 3u)];\n"
+    "    let _e88 = base;\n"
+    "    let _e92 = vertices.data[(_e88 + 4u)];\n"
+    "    let _e93 = base;\n"
+    "    let _e97 = vertices.data[(_e93 + 5u)];\n"
+    "    return vec3<f32>(_e87, _e92, _e97);\n"
+    "}\n"
+    "\n"
+    "fn vertexPositionu1_(vertex_1: ptr<function, u32>) -> vec3<f32> {\n"
+    "    var base_1: u32;\n"
+    "\n"
+    "    let _e81 = (*vertex_1);\n"
+    "    base_1 = (_e81 * 22u);\n"
+    "    let _e83 = base_1;\n"
+    "    let _e86 = vertices.data[_e83];\n"
+    "    let _e87 = base_1;\n"
+    "    let _e91 = vertices.data[(_e87 + 1u)];\n"
+    "    let _e92 = base_1;\n"
+    "    let _e96 = vertices.data[(_e92 + 2u)];\n"
+    "    return vec3<f32>(_e86, _e91, _e96);\n"
+    "}\n"
+    "\n"
+    "fn readIndexu1_(index: ptr<function, u32>) -> u32 {\n"
+    "    var packed_indices: u32;\n"
+    "    var local: u32;\n"
+    "\n"
+    "    let _e84 = params.sizes[3u];\n"
+    "    if (_e84 != 0u) {\n"
+    "        let _e86 = (*index);\n"
+    "        let _e89 = indices.data[_e86];\n"
+    "        return _e89;\n"
+    "    }\n"
+    "    let _e90 = (*index);\n"
+    "    let _e95 = indices.data[(_e90 >> bitcast<u32>(1u))];\n"
+    "    packed_indices = _e95;\n"
+    "    let _e96 = (*index);\n"
+    "    if ((_e96 & 1u) != 0u) {\n"
+    "        let _e99 = packed_indices;\n"
+    "        local = (_e99 >> bitcast<u32>(16u));\n"
+    "    } else {\n"
+    "        let _e102 = packed_indices;\n"
+    "        local = (_e102 & 65535u);\n"
+    "    }\n"
+    "    let _e104 = local;\n"
+    "    return _e104;\n"
+    "}\n"
+    "\n"
+    "fn triangleIntersectvf3vf3u1structHitf1vf3vf3u11_(ro: ptr<function, vec3<f32>>, rd: ptr<function, vec3<f32>>, primitive: ptr<function, u32>, hit: ptr<function, Hit>) -> bool {\n"
+    "    var base_2: u32;\n"
+    "    var ia: u32;\n"
+    "    var param: u32;\n"
+    "    var ib: u32;\n"
+    "    var param_1: u32;\n"
+    "    var ic: u32;\n"
+    "    var param_2: u32;\n"
+    "    var a: vec3<f32>;\n"
+    "    var param_3: u32;\n"
+    "    var b: vec3<f32>;\n"
+    "    var param_4: u32;\n"
+    "    var c: vec3<f32>;\n"
+    "    var param_5: u32;\n"
+    "    var e1_: vec3<f32>;\n"
+    "    var e2_: vec3<f32>;\n"
+    "    var p_1: vec3<f32>;\n"
+    "    var det: f32;\n"
+    "    var inv_det: f32;\n"
+    "    var tv: vec3<f32>;\n"
+    "    var u: f32;\n"
+    "    var q: vec3<f32>;\n"
+    "    var v: f32;\n"
+    "    var t: f32;\n"
+    "    var param_6: u32;\n"
+    "    var param_7: u32;\n"
+    "    var param_8: u32;\n"
+    "    var phi_326_: bool;\n"
+    "    var phi_345_: bool;\n"
+    "\n"
+    "    let _e109 = (*primitive);\n"
+    "    base_2 = (_e109 * 3u);\n"
+    "    let _e111 = base_2;\n"
+    "    param = _e111;\n"
+    "    let _e112 = readIndexu1_((&param));\n"
+    "    ia = _e112;\n"
+    "    let _e113 = base_2;\n"
+    "    param_1 = (_e113 + 1u);\n"
+    "    let _e115 = readIndexu1_((&param_1));\n"
+    "    ib = _e115;\n"
+    "    let _e116 = base_2;\n"
+    "    param_2 = (_e116 + 2u);\n"
+    "    let _e118 = readIndexu1_((&param_2));\n"
+    "    ic = _e118;\n"
+    "    let _e119 = ia;\n"
+    "    param_3 = _e119;\n"
+    "    let _e120 = vertexPositionu1_((&param_3));\n"
+    "    a = _e120;\n"
+    "    let _e121 = ib;\n"
+    "    param_4 = _e121;\n"
+    "    let _e122 = vertexPositionu1_((&param_4));\n"
+    "    b = _e122;\n"
+    "    let _e123 = ic;\n"
+    "    param_5 = _e123;\n"
+    "    let _e124 = vertexPositionu1_((&param_5));\n"
+    "    c = _e124;\n"
+    "    let _e125 = b;\n"
+    "    let _e126 = a;\n"
+    "    e1_ = (_e125 - _e126);\n"
+    "    let _e128 = c;\n"
+    "    let _e129 = a;\n"
+    "    e2_ = (_e128 - _e129);\n"
+    "    let _e131 = (*rd);\n"
+    "    let _e132 = e2_;\n"
+    "    p_1 = cross(_e131, _e132);\n"
+    "    let _e134 = e1_;\n"
+    "    let _e135 = p_1;\n"
+    "    det = dot(_e134, _e135);\n"
+    "    let _e137 = det;\n"
+    "    if (abs(_e137) < 0.00000001f) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    let _e140 = det;\n"
+    "    inv_det = (1f / _e140);\n"
+    "    let _e142 = (*ro);\n"
+    "    let _e143 = a;\n"
+    "    tv = (_e142 - _e143);\n"
+    "    let _e145 = tv;\n"
+    "    let _e146 = p_1;\n"
+    "    let _e148 = inv_det;\n"
+    "    u = (dot(_e145, _e146) * _e148);\n"
+    "    let _e150 = u;\n"
+    "    let _e152 = u;\n"
+    "    if ((_e150 < 0f) || (_e152 > 1f)) {\n"
+    "        return false;\n"
+    "    }\n"
+    "    let _e155 = tv;\n"
+    "    let _e156 = e1_;\n"
+    "    q = cross(_e155, _e156);\n"
+    "    let _e158 = (*rd);\n"
+    "    let _e159 = q;\n"
+    "    let _e161 = inv_det;\n"
+    "    v = (dot(_e158, _e159) * _e161);\n"
+    "    let _e163 = v;\n"
+    "    let _e164 = (_e163 < 0f);\n"
+    "    phi_326_ = _e164;\n"
+    "    if !(_e164) {\n"
+    "        let _e166 = u;\n"
+    "        let _e167 = v;\n"
+    "        phi_326_ = ((_e166 + _e167) > 1f);\n"
+    "    }\n"
+    "    let _e171 = phi_326_;\n"
+    "    if _e171 {\n"
+    "        return false;\n"
+    "    }\n"
+    "    let _e172 = e2_;\n"
+    "    let _e173 = q;\n"
+    "    let _e175 = inv_det;\n"
+    "    t = (dot(_e172, _e173) * _e175);\n"
+    "    let _e177 = t;\n"
+    "    let _e178 = (_e177 <= 0.001f);\n"
+    "    phi_345_ = _e178;\n"
+    "    if !(_e178) {\n"
+    "        let _e180 = t;\n"
+    "        let _e182 = (*hit).t;\n"
+    "        phi_345_ = (_e180 >= _e182);\n"
+    "    }\n"
+    "    let _e185 = phi_345_;\n"
+    "    if _e185 {\n"
+    "        return false;\n"
+    "    }\n"
+    "    let _e186 = t;\n"
+    "    (*hit).t = _e186;\n"
+    "    let _e188 = u;\n"
+    "    let _e190 = v;\n"
+    "    let _e192 = u;\n"
+    "    let _e193 = v;\n"
+    "    (*hit).bary = vec3<f32>(((1f - _e188) - _e190), _e192, _e193);\n"
+    "    let _e196 = ia;\n"
+    "    param_6 = _e196;\n"
+    "    let _e197 = vertexNormalu1_((&param_6));\n"
+    "    let _e200 = (*hit).bary[0u];\n"
+    "    let _e202 = ib;\n"
+    "    param_7 = _e202;\n"
+    "    let _e203 = vertexNormalu1_((&param_7));\n"
+    "    let _e206 = (*hit).bary[1u];\n"
+    "    let _e209 = ic;\n"
+    "    param_8 = _e209;\n"
+    "    let _e210 = vertexNormalu1_((&param_8));\n"
+    "    let _e213 = (*hit).bary[2u];\n"
+    "    (*hit).normal = normalize((((_e197 * _e200) + (_e203 * _e206)) + (_e210 * _e213)));\n"
+    "    let _e218 = (*primitive);\n"
+    "    (*hit).primitive = _e218;\n"
+    "    return true;\n"
+    "}\n"
+    "\n"
+    "fn slabIntersectvf3vf3vf3vf3f1_(ro_1: ptr<function, vec3<f32>>, rd_1: ptr<function, vec3<f32>>, bmin: ptr<function, vec3<f32>>, bmax: ptr<function, vec3<f32>>, t_max: ptr<function, f32>) -> bool {\n"
+    "    var safe_dir: vec3<f32>;\n"
+    "    var inv_dir: vec3<f32>;\n"
+    "    var a_1: vec3<f32>;\n"
+    "    var b_1: vec3<f32>;\n"
+    "    var lo: vec3<f32>;\n"
+    "    var hi: vec3<f32>;\n"
+    "    var near_t: f32;\n"
+    "    var far_t: f32;\n"
+    "\n"
+    "    let _e92 = (*rd_1);\n"
+    "    let _e93 = (*rd_1);\n"
+    "    safe_dir = (_e92 + (select(vec3<f32>(0f, 0f, 0f), vec3<f32>(1f, 1f, 1f), (_e93 == vec3<f32>(0f, 0f, 0f))) * 0.00000001f));\n"
+    "    let _e98 = safe_dir;\n"
+    "    inv_dir = (vec3(1f) / _e98);\n"
+    "    let _e101 = (*bmin);\n"
+    "    let _e102 = (*ro_1);\n"
+    "    let _e104 = inv_dir;\n"
+    "    a_1 = ((_e101 - _e102) * _e104);\n"
+    "    let _e106 = (*bmax);\n"
+    "    let _e107 = (*ro_1);\n"
+    "    let _e109 = inv_dir;\n"
+    "    b_1 = ((_e106 - _e107) * _e109);\n"
+    "    let _e111 = a_1;\n"
+    "    let _e112 = b_1;\n"
+    "    lo = min(_e111, _e112);\n"
+    "    let _e114 = a_1;\n"
+    "    let _e115 = b_1;\n"
+    "    hi = max(_e114, _e115);\n"
+    "    let _e118 = lo[0u];\n"
+    "    let _e120 = lo[1u];\n"
+    "    let _e123 = lo[2u];\n"
+    "    near_t = max(max(_e118, _e120), max(_e123, 0.001f));\n"
+    "    let _e127 = hi[0u];\n"
+    "    let _e129 = hi[1u];\n"
+    "    let _e132 = hi[2u];\n"
+    "    let _e133 = (*t_max);\n"
+    "    far_t = min(min(_e127, _e129), min(_e132, _e133));\n"
+    "    let _e136 = near_t;\n"
+    "    let _e137 = far_t;\n"
+    "    return (_e136 <= _e137);\n"
+    "}\n"
+    "\n"
+    "fn traceClosestvf3vf3f1structHitf1vf3vf3u11_(ro_2: ptr<function, vec3<f32>>, rd_2: ptr<function, vec3<f32>>, t_max_1: ptr<function, f32>, hit_1: ptr<function, Hit>) -> bool {\n"
+    "    var stack_size: u32;\n"
+    "    var stack: array<u32, 64>;\n"
+    "    var iterations: u32;\n"
+    "    var node_index: u32;\n"
+    "    var node: BVHNode;\n"
+    "    var param_9: vec3<f32>;\n"
+    "    var param_10: vec3<f32>;\n"
+    "    var param_11: vec3<f32>;\n"
+    "    var param_12: vec3<f32>;\n"
+    "    var param_13: f32;\n"
+    "    var i: u32;\n"
+    "    var primitive_1: u32;\n"
+    "    var param_14: vec3<f32>;\n"
+    "    var param_15: vec3<f32>;\n"
+    "    var param_16: u32;\n"
+    "    var param_17: Hit;\n"
+    "    var phi_418_: bool;\n"
+    "\n"
+    "    let _e99 = (*t_max_1);\n"
+    "    (*hit_1).t = _e99;\n"
+    "    (*hit_1).normal = vec3<f32>(0f, 1f, 0f);\n"
+    "    (*hit_1).bary = vec3<f32>(0f, 0f, 0f);\n"
+    "    (*hit_1).primitive = 4294967295u;\n"
+    "    stack_size = 0u;\n"
+    "    let _e104 = stack_size;\n"
+    "    stack_size = (_e104 + bitcast<u32>(1i));\n"
+    "    stack[_e104] = 0u;\n"
+    "    iterations = 0u;\n"
+    "    loop {\n"
+    "        let _e108 = stack_size;\n"
+    "        let _e109 = (_e108 > 0u);\n"
+    "        phi_418_ = _e109;\n"
+    "        if _e109 {\n"
+    "            let _e110 = iterations;\n"
+    "            iterations = (_e110 + bitcast<u32>(1i));\n"
+    "            phi_418_ = (_e110 < 4096u);\n"
+    "        }\n"
+    "        let _e115 = phi_418_;\n"
+    "        if _e115 {\n"
+    "            let _e116 = stack_size;\n"
+    "            let _e118 = (_e116 - bitcast<u32>(1i));\n"
+    "            stack_size = _e118;\n"
+    "            let _e120 = stack[_e118];\n"
+    "            node_index = _e120;\n"
+    "            let _e121 = node_index;\n"
+    "            let _e124 = nodes.data[_e121];\n"
+    "            node.bounds_min = _e124.bounds_min;\n"
+    "            node.left_first = _e124.left_first;\n"
+    "            node.bounds_max = _e124.bounds_max;\n"
+    "            node.count = _e124.count;\n"
+    "            let _e133 = (*ro_2);\n"
+    "            param_9 = _e133;\n"
+    "            let _e134 = (*rd_2);\n"
+    "            param_10 = _e134;\n"
+    "            let _e136 = node.bounds_min;\n"
+    "            param_11 = _e136;\n"
+    "            let _e138 = node.bounds_max;\n"
+    "            param_12 = _e138;\n"
+    "            let _e140 = (*hit_1).t;\n"
+    "            param_13 = _e140;\n"
+    "            let _e141 = slabIntersectvf3vf3vf3vf3f1_((&param_9), (&param_10), (&param_11), (&param_12), (&param_13));\n"
+    "            if !(_e141) {\n"
+    "                continue;\n"
+    "            }\n"
+    "            let _e144 = node.count;\n"
+    "            if (_e144 != 0u) {\n"
+    "                i = 0u;\n"
+    "                loop {\n"
+    "                    let _e146 = i;\n"
+    "                    let _e148 = node.count;\n"
+    "                    if (_e146 < _e148) {\n"
+    "                        let _e151 = node.left_first;\n"
+    "                        let _e152 = i;\n"
+    "                        let _e156 = primitive_order.data[(_e151 + _e152)];\n"
+    "                        primitive_1 = _e156;\n"
+    "                        let _e157 = (*ro_2);\n"
+    "                        param_14 = _e157;\n"
+    "                        let _e158 = (*rd_2);\n"
+    "                        param_15 = _e158;\n"
+    "                        let _e159 = primitive_1;\n"
+    "                        param_16 = _e159;\n"
+    "                        let _e160 = (*hit_1);\n"
+    "                        param_17 = _e160;\n"
+    "                        let _e161 = triangleIntersectvf3vf3u1structHitf1vf3vf3u11_((&param_14), (&param_15), (&param_16), (&param_17));\n"
+    "                        let _e162 = param_17;\n"
+    "                        (*hit_1) = _e162;\n"
+    "                        continue;\n"
+    "                    } else {\n"
+    "                        break;\n"
+    "                    }\n"
+    "                    continuing {\n"
+    "                        let _e163 = i;\n"
+    "                        i = (_e163 + bitcast<u32>(1i));\n"
+    "                    }\n"
+    "                }\n"
+    "            } else {\n"
+    "                let _e166 = stack_size;\n"
+    "                if (_e166 < 62u) {\n"
+    "                    let _e168 = stack_size;\n"
+    "                    stack_size = (_e168 + bitcast<u32>(1i));\n"
+    "                    let _e172 = node.left_first;\n"
+    "                    stack[_e168] = (_e172 + 1u);\n"
+    "                    let _e175 = stack_size;\n"
+    "                    stack_size = (_e175 + bitcast<u32>(1i));\n"
+    "                    let _e179 = node.left_first;\n"
+    "                    stack[_e175] = _e179;\n"
+    "                }\n"
+    "            }\n"
+    "            continue;\n"
+    "        } else {\n"
+    "            break;\n"
+    "        }\n"
+    "    }\n"
+    "    let _e182 = (*hit_1).primitive;\n"
+    "    return (_e182 != 4294967295u);\n"
+    "}\n"
+    "\n"
+    "fn traceAnyvf3vf3f1_(ro_3: ptr<function, vec3<f32>>, rd_3: ptr<function, vec3<f32>>, t_max_2: ptr<function, f32>) -> bool {\n"
+    "    var hit_2: Hit;\n"
+    "    var param_18: vec3<f32>;\n"
+    "    var param_19: vec3<f32>;\n"
+    "    var param_20: f32;\n"
+    "    var param_21: Hit;\n"
+    "\n"
+    "    let _e87 = (*ro_3);\n"
+    "    param_18 = _e87;\n"
+    "    let _e88 = (*rd_3);\n"
+    "    param_19 = _e88;\n"
+    "    let _e89 = (*t_max_2);\n"
+    "    param_20 = _e89;\n"
+    "    let _e90 = traceClosestvf3vf3f1structHitf1vf3vf3u11_((&param_18), (&param_19), (&param_20), (&param_21));\n"
+    "    let _e91 = param_21;\n"
+    "    hit_2 = _e91;\n"
+    "    return _e90;\n"
+    "}\n"
+    "\n"
+    "fn shadeHitvf3vf3structHitf1vf3vf3u11b1_(origin: ptr<function, vec3<f32>>, direction: ptr<function, vec3<f32>>, hit_3: ptr<function, Hit>, shadows: ptr<function, bool>) -> vec3<f32> {\n"
+    "    var p_2: vec3<f32>;\n"
+    "    var m: vec4<f32>;\n"
+    "    var visibility: f32;\n"
+    "    var param_22: vec3<f32>;\n"
+    "    var param_23: vec3<f32>;\n"
+    "    var param_24: f32;\n"
+    "    var param_25: vec3<f32>;\n"
+    "    var param_26: vec3<f32>;\n"
+    "    var param_27: vec3<f32>;\n"
+    "    var param_28: f32;\n"
+    "    var param_29: f32;\n"
+    "    var phi_701_: bool;\n"
+    "\n"
+    "    let _e94 = (*origin);\n"
+    "    let _e95 = (*direction);\n"
+    "    let _e97 = (*hit_3).t;\n"
+    "    p_2 = (_e94 + (_e95 * _e97));\n"
+    "    let _e101 = (*hit_3).primitive;\n"
+    "    let _e104 = primitive_materials.data[_e101];\n"
+    "    m = _e104;\n"
+    "    let _e106 = m[3u];\n"
+    "    if (_e106 < 0f) {\n"
+    "        let _e109 = m[3u];\n"
+    "        m[3u] = (-(_e109) - 1f);\n"
+    "        let _e114 = p_2[0u];\n"
+    "        let _e117 = p_2[2u];\n"
+    "        let _e119 = (floor(_e114) + floor(_e117));\n"
+    "        let _e125 = m;\n"
+    "        let _e127 = (_e125.xyz * mix(0.35f, 1f, (_e119 - (floor((_e119 / 2f)) * 2f))));\n"
+    "        m[0u] = _e127.x;\n"
+    "        m[1u] = _e127.y;\n"
+    "        m[2u] = _e127.z;\n"
+    "    }\n"
+    "    visibility = 1f;\n"
+    "    let _e134 = (*shadows);\n"
+    "    phi_701_ = _e134;\n"
+    "    if _e134 {\n"
+    "        let _e135 = p_2;\n"
+    "        let _e137 = (*hit_3).normal;\n"
+    "        let _e141 = params.sun_direction;\n"
+    "        param_22 = (_e135 + (_e137 * 0.012f));\n"
+    "        param_23 = normalize(_e141.xyz);\n"
+    "        param_24 = 100f;\n"
+    "        let _e144 = traceAnyvf3vf3f1_((&param_22), (&param_23), (&param_24));\n"
+    "        phi_701_ = _e144;\n"
+    "    }\n"
+    "    let _e146 = phi_701_;\n"
+    "    if _e146 {\n"
+    "        visibility = 0.18f;\n"
+    "    }\n"
+    "    let _e147 = p_2;\n"
+    "    param_25 = _e147;\n"
+    "    let _e149 = (*hit_3).normal;\n"
+    "    param_26 = _e149;\n"
+    "    let _e150 = m;\n"
+    "    param_27 = _e150.xyz;\n"
+    "    let _e153 = m[3u];\n"
+    "    param_28 = _e153;\n"
+    "    let _e154 = visibility;\n"
+    "    param_29 = _e154;\n"
+    "    let _e155 = directLightvf3vf3vf3f1f1_((&param_25), (&param_26), (&param_27), (&param_28), (&param_29));\n"
+    "    return _e155;\n"
+    "}\n"
+    "\n"
+    "fn hash12vf2_(p_3: ptr<function, vec2<f32>>) -> f32 {\n"
+    "    var p3_: vec3<f32>;\n"
+    "\n"
+    "    let _e81 = (*p_3);\n"
+    "    p3_ = fract((_e81.xyx * 0.1031f));\n"
+    "    let _e85 = p3_;\n"
+    "    let _e86 = p3_;\n"
+    "    let _e91 = p3_;\n"
+    "    p3_ = (_e91 + vec3(dot(_e85, (_e86.yzx + vec3(33.33f)))));\n"
+    "    let _e95 = p3_[0u];\n"
+    "    let _e97 = p3_[1u];\n"
+    "    let _e100 = p3_[2u];\n"
+    "    return fract(((_e95 + _e97) * _e100));\n"
+    "}\n"
+    "\n"
+    "fn skyvf2_(uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "    let _e81 = (*uv)[1u];\n"
+    "    return mix(vec3<f32>(0.1f, 0.16f, 0.25f), vec3<f32>(0.32f, 0.48f, 0.7f), vec3(_e81));\n"
+    "}\n"
+    "\n"
+    "fn main_1() {\n"
+    "    var x: u32;\n"
+    "    var y: u32;\n"
+    "    var width: u32;\n"
+    "    var height: u32;\n"
+    "    var pixel: vec2<i32>;\n"
+    "    var albedo_1: vec4<f32>;\n"
+    "    var uv_1: vec2<f32>;\n"
+    "    var param_30: vec2<f32>;\n"
+    "    var p_4: vec3<f32>;\n"
+    "    var n_1: vec3<f32>;\n"
+    "    var material: vec4<f32>;\n"
+    "    var effects: u32;\n"
+    "    var sun_1: vec3<f32>;\n"
+    "    var shadow_1: f32;\n"
+    "    var param_31: vec3<f32>;\n"
+    "    var param_32: vec3<f32>;\n"
+    "    var param_33: f32;\n"
+    "    var ao: f32;\n"
+    "    var tangent: vec3<f32>;\n"
+    "    var local_1: vec3<f32>;\n"
+    "    var bitangent: vec3<f32>;\n"
+    "    var visibility_1: f32;\n"
+    "    var angle_offset: f32;\n"
+    "    var param_34: vec2<f32>;\n"
+    "    var s: u32;\n"
+    "    var angle: f32;\n"
+    "    var z: f32;\n"
+    "    var radius: f32;\n"
+    "    var dir: vec3<f32>;\n"
+    "    var param_35: vec3<f32>;\n"
+    "    var param_36: vec3<f32>;\n"
+    "    var param_37: f32;\n"
+    "    var color: vec3<f32>;\n"
+    "    var param_38: vec3<f32>;\n"
+    "    var param_39: vec3<f32>;\n"
+    "    var param_40: vec3<f32>;\n"
+    "    var param_41: f32;\n"
+    "    var param_42: f32;\n"
+    "    var tangent_1: vec3<f32>;\n"
+    "    var local_2: vec3<f32>;\n"
+    "    var bitangent_1: vec3<f32>;\n"
+    "    var origin_1: vec3<f32>;\n"
+    "    var indirect: vec3<f32>;\n"
+    "    var phase: f32;\n"
+    "    var param_43: vec2<f32>;\n"
+    "    var i_1: u32;\n"
+    "    var r: f32;\n"
+    "    var a_2: f32;\n"
+    "    var dir_1: vec3<f32>;\n"
+    "    var bounced: Hit;\n"
+    "    var param_44: vec3<f32>;\n"
+    "    var param_45: vec3<f32>;\n"
+    "    var param_46: f32;\n"
+    "    var param_47: Hit;\n"
+    "    var param_48: vec3<f32>;\n"
+    "    var param_49: vec3<f32>;\n"
+    "    var param_50: Hit;\n"
+    "    var param_51: bool;\n"
+    "    var param_52: vec2<f32>;\n"
+    "    var incoming: vec3<f32>;\n"
+    "    var reflected_dir: vec3<f32>;\n"
+    "    var reflected_color: vec3<f32>;\n"
+    "    var param_53: vec2<f32>;\n"
+    "    var reflected: Hit;\n"
+    "    var param_54: vec3<f32>;\n"
+    "    var param_55: vec3<f32>;\n"
+    "    var param_56: f32;\n"
+    "    var param_57: Hit;\n"
+    "    var param_58: vec3<f32>;\n"
+    "    var param_59: vec3<f32>;\n"
+    "    var param_60: Hit;\n"
+    "    var param_61: bool;\n"
+    "    var phi_788_: bool;\n"
+    "    var phi_856_: bool;\n"
+    "    var phi_992_: bool;\n"
+    "    var phi_1129_: bool;\n"
+    "\n"
+    "    let _e152 = gl_GlobalInvocationID_1[0u];\n"
+    "    x = _e152;\n"
+    "    let _e154 = gl_GlobalInvocationID_1[1u];\n"
+    "    y = _e154;\n"
+    "    let _e157 = params.sizes[0u];\n"
+    "    width = _e157;\n"
+    "    let _e160 = params.sizes[1u];\n"
+    "    height = _e160;\n"
+    "    let _e161 = x;\n"
+    "    let _e162 = width;\n"
+    "    let _e164 = y;\n"
+    "    let _e165 = height;\n"
+    "    if ((_e161 >= _e162) || (_e164 >= _e165)) {\n"
+    "        return;\n"
+    "    }\n"
+    "    let _e168 = x;\n"
+    "    let _e170 = y;\n"
+    "    pixel = vec2<i32>(bitcast<i32>(_e168), bitcast<i32>(_e170));\n"
+    "    let _e173 = pixel;\n"
+    "    let _e174 = textureLoad(u_gbuffer_albedo, _e173, 0i);\n"
+    "    albedo_1 = _e174;\n"
+    "    let _e175 = x;\n"
+    "    let _e177 = y;\n"
+    "    let _e182 = width;\n"
+    "    let _e184 = height;\n"
+    "    uv_1 = ((vec2<f32>(f32(_e175), f32(_e177)) + vec2(0.5f)) / vec2<f32>(f32(_e182), f32(_e184)));\n"
+    "    let _e189 = albedo_1[3u];\n"
+    "    let _e190 = (_e189 < 0.5f);\n"
+    "    phi_788_ = _e190;\n"
+    "    if !(_e190) {\n"
+    "        let _e194 = params.sizes[2u];\n"
+    "        phi_788_ = (_e194 == 0u);\n"
+    "    }\n"
+    "    let _e197 = phi_788_;\n"
+    "    if _e197 {\n"
+    "        let _e198 = y;\n"
+    "        let _e199 = width;\n"
+    "        let _e201 = x;\n"
+    "        let _e203 = uv_1;\n"
+    "        param_30 = _e203;\n"
+    "        let _e204 = skyvf2_((&param_30));\n"
+    "        raw_output.data[((_e198 * _e199) + _e201)] = vec4<f32>(_e204.x, _e204.y, _e204.z, 1f);\n"
+    "        return;\n"
+    "    }\n"
+    "    let _e211 = pixel;\n"
+    "    let _e212 = textureLoad(u_gbuffer_position, _e211, 0i);\n"
+    "    p_4 = _e212.xyz;\n"
+    "    let _e214 = pixel;\n"
+    "    let _e215 = textureLoad(u_gbuffer_normal, _e214, 0i);\n"
+    "    n_1 = normalize(_e215.xyz);\n"
+    "    let _e218 = pixel;\n"
+    "    let _e219 = textureLoad(u_gbuffer_material, _e218, 0i);\n"
+    "    material = _e219;\n"
+    "    let _e222 = params.settings[2u];\n"
+    "    effects = u32((_e222 + 0.5f));\n"
+    "    let _e226 = params.sun_direction;\n"
+    "    sun_1 = normalize(_e226.xyz);\n"
+    "    shadow_1 = 1f;\n"
+    "    let _e229 = effects;\n"
+    "    let _e231 = ((_e229 & 1u) != 0u);\n"
+    "    phi_856_ = _e231;\n"
+    "    if _e231 {\n"
+    "        let _e232 = p_4;\n"
+    "        let _e233 = n_1;\n"
+    "        param_31 = (_e232 + (_e233 * 0.01f));\n"
+    "        let _e236 = sun_1;\n"
+    "        param_32 = _e236;\n"
+    "        param_33 = 100f;\n"
+    "        let _e237 = traceAnyvf3vf3f1_((&param_31), (&param_32), (&param_33));\n"
+    "        phi_856_ = _e237;\n"
+    "    }\n"
+    "    let _e239 = phi_856_;\n"
+    "    if _e239 {\n"
+    "        shadow_1 = 0.18f;\n"
+    "    }\n"
+    "    ao = 1f;\n"
+    "    let _e240 = effects;\n"
+    "    if ((_e240 & 2u) != 0u) {\n"
+    "        let _e244 = n_1[1u];\n"
+    "        if (abs(_e244) < 0.99f) {\n"
+    "            let _e247 = n_1;\n"
+    "            local_1 = cross(vec3<f32>(0f, 1f, 0f), _e247);\n"
+    "        } else {\n"
+    "            local_1 = vec3<f32>(1f, 0f, 0f);\n"
+    "        }\n"
+    "        let _e249 = local_1;\n"
+    "        tangent = normalize(_e249);\n"
+    "        let _e251 = n_1;\n"
+    "        let _e252 = tangent;\n"
+    "        bitangent = cross(_e251, _e252);\n"
+    "        visibility_1 = 0f;\n"
+    "        let _e254 = x;\n"
+    "        let _e256 = y;\n"
+    "        param_34 = vec2<f32>(f32(_e254), f32(_e256));\n"
+    "        let _e259 = hash12vf2_((&param_34));\n"
+    "        angle_offset = (_e259 * 6.2831855f);\n"
+    "        s = 0u;\n"
+    "        loop {\n"
+    "            let _e261 = s;\n"
+    "            if (_e261 < 6u) {\n"
+    "                let _e263 = angle_offset;\n"
+    "                let _e264 = s;\n"
+    "                angle = (_e263 + (f32(_e264) * 2.399963f));\n"
+    "                let _e268 = s;\n"
+    "                z = (0.25f + ((0.75f * f32((_e268 + 1u))) / 6f));\n"
+    "                let _e274 = z;\n"
+    "                let _e275 = z;\n"
+    "                radius = sqrt(max(0f, (1f - (_e274 * _e275))));\n"
+    "                let _e280 = tangent;\n"
+    "                let _e281 = angle;\n"
+    "                let _e283 = radius;\n"
+    "                let _e286 = bitangent;\n"
+    "                let _e287 = angle;\n"
+    "                let _e289 = radius;\n"
+    "                let _e293 = n_1;\n"
+    "                let _e294 = z;\n"
+    "                dir = normalize((((_e280 * (cos(_e281) * _e283)) + (_e286 * (sin(_e287) * _e289))) + (_e293 * _e294)));\n"
+    "                let _e298 = p_4;\n"
+    "                let _e299 = n_1;\n"
+    "                param_35 = (_e298 + (_e299 * 0.012f));\n"
+    "                let _e302 = dir;\n"
+    "                param_36 = _e302;\n"
+    "                let _e305 = params.settings[0u];\n"
+    "                param_37 = _e305;\n"
+    "                let _e306 = traceAnyvf3vf3f1_((&param_35), (&param_36), (&param_37));\n"
+    "                if !(_e306) {\n"
+    "                    let _e308 = visibility_1;\n"
+    "                    visibility_1 = (_e308 + 1f);\n"
+    "                }\n"
+    "                continue;\n"
+    "            } else {\n"
+    "                break;\n"
+    "            }\n"
+    "            continuing {\n"
+    "                let _e310 = s;\n"
+    "                s = (_e310 + bitcast<u32>(1i));\n"
+    "            }\n"
+    "        }\n"
+    "        let _e313 = visibility_1;\n"
+    "        ao = mix(0.35f, 1f, (_e313 / 6f));\n"
+    "    }\n"
+    "    let _e316 = p_4;\n"
+    "    param_38 = _e316;\n"
+    "    let _e317 = n_1;\n"
+    "    param_39 = _e317;\n"
+    "    let _e318 = albedo_1;\n"
+    "    param_40 = _e318.xyz;\n"
+    "    let _e321 = material[0u];\n"
+    "    param_41 = _e321;\n"
+    "    let _e322 = shadow_1;\n"
+    "    param_42 = _e322;\n"
+    "    let _e323 = directLightvf3vf3vf3f1f1_((&param_38), (&param_39), (&param_40), (&param_41), (&param_42));\n"
+    "    let _e324 = ao;\n"
+    "    color = (_e323 * _e324);\n"
+    "    let _e326 = effects;\n"
+    "    let _e328 = ((_e326 & 8u) != 0u);\n"
+    "    phi_992_ = _e328;\n"
+    "    if _e328 {\n"
+    "        let _e330 = material[0u];\n"
+    "        phi_992_ = (_e330 < 1f);\n"
+    "    }\n"
+    "    let _e333 = phi_992_;\n"
+    "    if _e333 {\n"
+    "        let _e335 = n_1[1u];\n"
+    "        if (abs(_e335) < 0.99f) {\n"
+    "            let _e338 = n_1;\n"
+    "            local_2 = cross(vec3<f32>(0f, 1f, 0f), _e338);\n"
+    "        } else {\n"
+    "            local_2 = vec3<f32>(1f, 0f, 0f);\n"
+    "        }\n"
+    "        let _e340 = local_2;\n"
+    "        tangent_1 = normalize(_e340);\n"
+    "        let _e342 = n_1;\n"
+    "        let _e343 = tangent_1;\n"
+    "        bitangent_1 = cross(_e342, _e343);\n"
+    "        let _e345 = p_4;\n"
+    "        let _e346 = n_1;\n"
+    "        origin_1 = (_e345 + (_e346 * 0.015f));\n"
+    "        indirect = vec3<f32>(0f, 0f, 0f);\n"
+    "        let _e349 = x;\n"
+    "        let _e351 = y;\n"
+    "        param_43 = vec2<f32>(f32(_e349), f32(_e351));\n"
+    "        let _e354 = hash12vf2_((&param_43));\n"
+    "        phase = (6.2831855f * _e354);\n"
+    "        i_1 = 0u;\n"
+    "        loop {\n"
+    "            let _e356 = i_1;\n"
+    "            if (_e356 < 4u) {\n"
+    "                let _e358 = i_1;\n"
+    "                r = sqrt(((f32(_e358) + 0.5f) / 4f));\n"
+    "                let _e363 = phase;\n"
+    "                let _e364 = i_1;\n"
+    "                a_2 = (_e363 + (f32(_e364) * 2.399963f));\n"
+    "                let _e368 = tangent_1;\n"
+    "                let _e369 = r;\n"
+    "                let _e370 = a_2;\n"
+    "                let _e374 = bitangent_1;\n"
+    "                let _e375 = r;\n"
+    "                let _e376 = a_2;\n"
+    "                let _e381 = n_1;\n"
+    "                let _e382 = r;\n"
+    "                let _e383 = r;\n"
+    "                dir_1 = (((_e368 * (_e369 * cos(_e370))) + (_e374 * (_e375 * sin(_e376)))) + (_e381 * sqrt((1f - (_e382 * _e383)))));\n"
+    "                let _e389 = origin_1;\n"
+    "                param_44 = _e389;\n"
+    "                let _e390 = dir_1;\n"
+    "                param_45 = _e390;\n"
+    "                param_46 = 10f;\n"
+    "                let _e391 = traceClosestvf3vf3f1structHitf1vf3vf3u11_((&param_44), (&param_45), (&param_46), (&param_47));\n"
+    "                let _e392 = param_47;\n"
+    "                bounced = _e392;\n"
+    "                if _e391 {\n"
+    "                    let _e393 = effects;\n"
+    "                    let _e396 = origin_1;\n"
+    "                    param_48 = _e396;\n"
+    "                    let _e397 = dir_1;\n"
+    "                    param_49 = _e397;\n"
+    "                    let _e398 = bounced;\n"
+    "                    param_50 = _e398;\n"
+    "                    param_51 = ((_e393 & 1u) != 0u);\n"
+    "                    let _e399 = shadeHitvf3vf3structHitf1vf3vf3u11b1_((&param_48), (&param_49), (&param_50), (&param_51));\n"
+    "                    let _e400 = indirect;\n"
+    "                    indirect = (_e400 + _e399);\n"
+    "                } else {\n"
+    "                    let _e403 = dir_1[1u];\n"
+    "                    param_52 = vec2<f32>(0f, clamp(_e403, 0f, 1f));\n"
+    "                    let _e406 = skyvf2_((&param_52));\n"
+    "                    let _e408 = indirect;\n"
+    "                    indirect = (_e408 + (_e406 * 0.5f));\n"
+    "                }\n"
+    "                continue;\n"
+    "            } else {\n"
+    "                break;\n"
+    "            }\n"
+    "            continuing {\n"
+    "                let _e410 = i_1;\n"
+    "                i_1 = (_e410 + bitcast<u32>(1i));\n"
+    "            }\n"
+    "        }\n"
+    "        let _e413 = albedo_1;\n"
+    "        let _e416 = material[0u];\n"
+    "        let _e419 = indirect;\n"
+    "        let _e422 = color;\n"
+    "        color = (_e422 + (((_e413.xyz * (1f - _e416)) * _e419) * 0.125f));\n"
+    "    }\n"
+    "    let _e424 = effects;\n"
+    "    let _e426 = ((_e424 & 4u) != 0u);\n"
+    "    phi_1129_ = _e426;\n"
+    "    if _e426 {\n"
+    "        let _e428 = material[0u];\n"
+    "        phi_1129_ = (_e428 > 0.05f);\n"
+    "    }\n"
+    "    let _e431 = phi_1129_;\n"
+    "    if _e431 {\n"
+    "        let _e432 = p_4;\n"
+    "        let _e434 = params.camera_pos;\n"
+    "        incoming = normalize((_e432 - _e434.xyz));\n"
+    "        let _e438 = incoming;\n"
+    "        let _e439 = n_1;\n"
+    "        reflected_dir = reflect(_e438, _e439);\n"
+    "        let _e441 = uv_1;\n"
+    "        param_53 = _e441;\n"
+    "        let _e442 = skyvf2_((&param_53));\n"
+    "        reflected_color = _e442;\n"
+    "        let _e443 = p_4;\n"
+    "        let _e444 = n_1;\n"
+    "        param_54 = (_e443 + (_e444 * 0.015f));\n"
+    "        let _e447 = reflected_dir;\n"
+    "        param_55 = _e447;\n"
+    "        param_56 = 100f;\n"
+    "        let _e448 = traceClosestvf3vf3f1structHitf1vf3vf3u11_((&param_54), (&param_55), (&param_56), (&param_57));\n"
+    "        let _e449 = param_57;\n"
+    "        reflected = _e449;\n"
+    "        if _e448 {\n"
+    "            let _e450 = p_4;\n"
+    "            let _e451 = n_1;\n"
+    "            let _e454 = effects;\n"
+    "            param_58 = (_e450 + (_e451 * 0.015f));\n"
+    "            let _e457 = reflected_dir;\n"
+    "            param_59 = _e457;\n"
+    "            let _e458 = reflected;\n"
+    "            param_60 = _e458;\n"
+    "            param_61 = ((_e454 & 1u) != 0u);\n"
+    "            let _e459 = shadeHitvf3vf3structHitf1vf3vf3u11b1_((&param_58), (&param_59), (&param_60), (&param_61));\n"
+    "            reflected_color = _e459;\n"
+    "        }\n"
+    "        let _e460 = color;\n"
+    "        let _e461 = reflected_color;\n"
+    "        let _e462 = albedo_1;\n"
+    "        let _e467 = material[0u];\n"
+    "        let _e470 = params.settings[1u];\n"
+    "        color = mix(_e460, ((_e461 * _e462.xyz) * 1.35f), vec3(clamp((_e467 * _e470), 0f, 0.85f)));\n"
+    "    }\n"
+    "    let _e475 = y;\n"
+    "    let _e476 = width;\n"
+    "    let _e478 = x;\n"
+    "    let _e480 = color;\n"
+    "    let _e481 = max(_e480, vec3<f32>(0f, 0f, 0f));\n"
+    "    raw_output.data[((_e475 * _e476) + _e478)] = vec4<f32>(_e481.x, _e481.y, _e481.z, 1f);\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@compute @workgroup_size(8, 8, 1) \n"
+    "fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3<u32>) {\n"
+    "    gl_GlobalInvocationID_1 = gl_GlobalInvocationID;\n"
+    "    main_1();\n"
+    "}\n"
+    "";
+static const size_t hybrid_rayquery_comp_wgsl_size = 28833;
 
 // ---- ibl/brdf_lut.frag (OpenGL 4.10 variant) ----
 static const char ibl_brdf_lut_frag_glsl[] =
@@ -1944,12 +6580,12 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "var<private> v_uv_1: vec2<f32>;\n"
     "var<private> out_color: vec4<f32>;\n"
     "\n"
-    "fn gsSaturate_u0028_f1_u003b(v: ptr<function, f32>) -> f32 {\n"
+    "fn gsSaturatef1_(v: ptr<function, f32>) -> f32 {\n"
     "    let _e36 = (*v);\n"
     "    return clamp(_e36, 0f, 1f);\n"
     "}\n"
     "\n"
-    "fn geometrySchlickGGX_IBL_u0028_f1_u003b_f1_u003b(NoX: ptr<function, f32>, roughness: ptr<function, f32>) -> f32 {\n"
+    "fn geometrySchlickGGX_IBLf1f1_(NoX: ptr<function, f32>, roughness: ptr<function, f32>) -> f32 {\n"
     "    var k: f32;\n"
     "\n"
     "    let _e38 = (*roughness);\n"
@@ -1962,7 +6598,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    return (_e42 / ((_e43 * (1f - _e44)) + _e47));\n"
     "}\n"
     "\n"
-    "fn geometrySmithIBL_u0028_f1_u003b_f1_u003b_f1_u003b(NoV: ptr<function, f32>, NoL: ptr<function, f32>, roughness_1: ptr<function, f32>) -> f32 {\n"
+    "fn geometrySmithIBLf1f1f1_(NoV: ptr<function, f32>, NoL: ptr<function, f32>, roughness_1: ptr<function, f32>) -> f32 {\n"
     "    var param: f32;\n"
     "    var param_1: f32;\n"
     "    var param_2: f32;\n"
@@ -1972,16 +6608,16 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    param = _e42;\n"
     "    let _e43 = (*roughness_1);\n"
     "    param_1 = _e43;\n"
-    "    let _e44 = geometrySchlickGGX_IBL_u0028_f1_u003b_f1_u003b((&param), (&param_1));\n"
+    "    let _e44 = geometrySchlickGGX_IBLf1f1_((&param), (&param_1));\n"
     "    let _e45 = (*NoL);\n"
     "    param_2 = _e45;\n"
     "    let _e46 = (*roughness_1);\n"
     "    param_3 = _e46;\n"
-    "    let _e47 = geometrySchlickGGX_IBL_u0028_f1_u003b_f1_u003b((&param_2), (&param_3));\n"
+    "    let _e47 = geometrySchlickGGX_IBLf1f1_((&param_2), (&param_3));\n"
     "    return (_e44 * _e47);\n"
     "}\n"
     "\n"
-    "fn importanceSampleGGX_u0028_vf2_u003b_vf3_u003b_f1_u003b(xi: ptr<function, vec2<f32>>, N: ptr<function, vec3<f32>>, roughness_2: ptr<function, f32>) -> vec3<f32> {\n"
+    "fn importanceSampleGGXvf2vf3f1_(xi: ptr<function, vec2<f32>>, N: ptr<function, vec3<f32>>, roughness_2: ptr<function, f32>) -> vec3<f32> {\n"
     "    var a: f32;\n"
     "    var phi: f32;\n"
     "    var cos_theta: f32;\n"
@@ -2027,7 +6663,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    return normalize((((_e93 * _e95) + (_e97 * _e99)) + (_e102 * _e104)));\n"
     "}\n"
     "\n"
-    "fn radicalInverseVdc_u0028_u1_u003b(bits: ptr<function, u32>) -> f32 {\n"
+    "fn radicalInverseVdcu1_(bits: ptr<function, u32>) -> f32 {\n"
     "    let _e36 = (*bits);\n"
     "    let _e39 = (*bits);\n"
     "    (*bits) = ((_e36 << bitcast<u32>(16u)) | (_e39 >> bitcast<u32>(16u)));\n"
@@ -2047,18 +6683,18 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    return (f32(_e79) * 0.00000000023283064f);\n"
     "}\n"
     "\n"
-    "fn hammersley_u0028_u1_u003b_u1_u003b(i: ptr<function, u32>, n: ptr<function, u32>) -> vec2<f32> {\n"
+    "fn hammersleyu1u1_(i: ptr<function, u32>, n: ptr<function, u32>) -> vec2<f32> {\n"
     "    var param_4: u32;\n"
     "\n"
     "    let _e38 = (*i);\n"
     "    let _e40 = (*n);\n"
     "    let _e43 = (*i);\n"
     "    param_4 = _e43;\n"
-    "    let _e44 = radicalInverseVdc_u0028_u1_u003b((&param_4));\n"
+    "    let _e44 = radicalInverseVdcu1_((&param_4));\n"
     "    return vec2<f32>((f32(_e38) / f32(_e40)), _e44);\n"
     "}\n"
     "\n"
-    "fn integrateBRDF_u0028_f1_u003b_f1_u003b(NoV_1: ptr<function, f32>, roughness_3: ptr<function, f32>) -> vec2<f32> {\n"
+    "fn integrateBRDFf1f1_(NoV_1: ptr<function, f32>, roughness_3: ptr<function, f32>) -> vec2<f32> {\n"
     "    var V: vec3<f32>;\n"
     "    var N_1: vec3<f32>;\n"
     "    var sample_count: u32;\n"
@@ -2101,7 +6737,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "            param_5 = _e75;\n"
     "            let _e76 = sample_count;\n"
     "            param_6 = _e76;\n"
-    "            let _e77 = hammersley_u0028_u1_u003b_u1_u003b((&param_5), (&param_6));\n"
+    "            let _e77 = hammersleyu1u1_((&param_5), (&param_6));\n"
     "            xi_1 = _e77;\n"
     "            let _e78 = xi_1;\n"
     "            param_7 = _e78;\n"
@@ -2109,7 +6745,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "            param_8 = _e79;\n"
     "            let _e80 = (*roughness_3);\n"
     "            param_9 = _e80;\n"
-    "            let _e81 = importanceSampleGGX_u0028_vf2_u003b_vf3_u003b_f1_u003b((&param_7), (&param_8), (&param_9));\n"
+    "            let _e81 = importanceSampleGGXvf2vf3f1_((&param_7), (&param_8), (&param_9));\n"
     "            H_1 = _e81;\n"
     "            let _e82 = V;\n"
     "            let _e83 = H_1;\n"
@@ -2131,7 +6767,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "                param_11 = _e104;\n"
     "                let _e105 = (*roughness_3);\n"
     "                param_12 = _e105;\n"
-    "                let _e106 = geometrySmithIBL_u0028_f1_u003b_f1_u003b_f1_u003b((&param_10), (&param_11), (&param_12));\n"
+    "                let _e106 = geometrySmithIBLf1f1f1_((&param_10), (&param_11), (&param_12));\n"
     "                G = _e106;\n"
     "                let _e107 = G;\n"
     "                let _e108 = VoH;\n"
@@ -2181,14 +6817,14 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    param_13 = _e48;\n"
     "    let _e49 = roughness_4;\n"
     "    param_14 = _e49;\n"
-    "    let _e50 = integrateBRDF_u0028_f1_u003b_f1_u003b((&param_13), (&param_14));\n"
+    "    let _e50 = integrateBRDFf1f1_((&param_13), (&param_14));\n"
     "    brdf = _e50;\n"
     "    let _e52 = brdf[0u];\n"
     "    param_15 = _e52;\n"
-    "    let _e53 = gsSaturate_u0028_f1_u003b((&param_15));\n"
+    "    let _e53 = gsSaturatef1_((&param_15));\n"
     "    let _e55 = brdf[1u];\n"
     "    param_16 = _e55;\n"
-    "    let _e56 = gsSaturate_u0028_f1_u003b((&param_16));\n"
+    "    let _e56 = gsSaturatef1_((&param_16));\n"
     "    out_color = vec4<f32>(_e53, _e56, 0f, 1f);\n"
     "    return;\n"
     "}\n"
@@ -2201,7 +6837,7 @@ static const char ibl_brdf_lut_frag_wgsl[] =
     "    return _e3;\n"
     "}\n"
     "";
-static const size_t ibl_brdf_lut_frag_wgsl_size = 8109;
+static const size_t ibl_brdf_lut_frag_wgsl_size = 7812;
 
 // ---- ibl/equirect_to_cube.frag (OpenGL 4.10 variant) ----
 static const char ibl_equirect_to_cube_frag_glsl[] =
@@ -2962,7 +7598,7 @@ static const char ibl_equirect_to_cube_frag_wgsl[] =
     "@group(0) @binding(33) \n"
     "var global: sampler;\n"
     "\n"
-    "fn gsDirectionToEquirectUV_u0028_vf3_u003b(dir: ptr<function, vec3<f32>>) -> vec2<f32> {\n"
+    "fn gsDirectionToEquirectUVvf3_(dir: ptr<function, vec3<f32>>) -> vec2<f32> {\n"
     "    var d: vec3<f32>;\n"
     "    var u: f32;\n"
     "    var v: f32;\n"
@@ -2979,7 +7615,7 @@ static const char ibl_equirect_to_cube_frag_wgsl[] =
     "    return vec2<f32>(_e40, _e41);\n"
     "}\n"
     "\n"
-    "fn gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "fn gsCubeFaceDirectioni1vf2_(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
     "    var t: vec2<f32>;\n"
     "\n"
     "    let _e25 = (*uv);\n"
@@ -3038,7 +7674,7 @@ static const char ibl_equirect_to_cube_frag_wgsl[] =
     "    param = _e36;\n"
     "    let _e37 = v_uv_1;\n"
     "    param_1 = _e37;\n"
-    "    let _e38 = gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b((&param), (&param_1));\n"
+    "    let _e38 = gsCubeFaceDirectioni1vf2_((&param), (&param_1));\n"
     "    dir_1 = _e38;\n"
     "    let _e40 = unnamed.u_ibl_b;\n"
     "    rot = _e40.xy;\n"
@@ -3054,7 +7690,7 @@ static const char ibl_equirect_to_cube_frag_wgsl[] =
     "    rotated = vec3<f32>(((_e43 * _e45) + (_e48 * _e50)), _e54, ((-(_e56) * _e59) + (_e62 * _e64)));\n"
     "    let _e68 = rotated;\n"
     "    param_2 = _e68;\n"
-    "    let _e69 = gsDirectionToEquirectUV_u0028_vf3_u003b((&param_2));\n"
+    "    let _e69 = gsDirectionToEquirectUVvf3_((&param_2));\n"
     "    uv_1 = _e69;\n"
     "    let _e70 = uv_1;\n"
     "    let _e71 = textureSample(u_src_equirect, global, _e70);\n"
@@ -3073,7 +7709,7 @@ static const char ibl_equirect_to_cube_frag_wgsl[] =
     "    return _e3;\n"
     "}\n"
     "";
-static const size_t ibl_equirect_to_cube_frag_wgsl_size = 3264;
+static const size_t ibl_equirect_to_cube_frag_wgsl_size = 3202;
 
 // ---- ibl/irradiance.frag (OpenGL 4.10 variant) ----
 static const char ibl_irradiance_frag_glsl[] =
@@ -3879,7 +8515,7 @@ static const char ibl_irradiance_frag_wgsl[] =
     "@group(0) @binding(34) \n"
     "var global: sampler;\n"
     "\n"
-    "fn gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "fn gsCubeFaceDirectioni1vf2_(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
     "    var t: vec2<f32>;\n"
     "\n"
     "    let _e31 = (*uv);\n"
@@ -3942,7 +8578,7 @@ static const char ibl_irradiance_frag_wgsl[] =
     "    param = _e46;\n"
     "    let _e47 = v_uv_1;\n"
     "    param_1 = _e47;\n"
-    "    let _e48 = gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b((&param), (&param_1));\n"
+    "    let _e48 = gsCubeFaceDirectioni1vf2_((&param), (&param_1));\n"
     "    N = normalize(_e48);\n"
     "    let _e51 = N[2u];\n"
     "    up = select(vec3<f32>(1f, 0f, 0f), vec3<f32>(0f, 0f, 1f), vec3((abs(_e51) < 0.999f)));\n"
@@ -4018,7 +8654,7 @@ static const char ibl_irradiance_frag_wgsl[] =
     "    return _e3;\n"
     "}\n"
     "";
-static const size_t ibl_irradiance_frag_wgsl_size = 4484;
+static const size_t ibl_irradiance_frag_wgsl_size = 4446;
 
 // ---- ibl/prefilter.frag (OpenGL 4.10 variant) ----
 static const char ibl_prefilter_frag_glsl[] =
@@ -5099,7 +9735,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "@group(0) @binding(34) \n"
     "var global: sampler;\n"
     "\n"
-    "fn gsDistributionGGX_u0028_f1_u003b_f1_u003b(NoH: ptr<function, f32>, roughness: ptr<function, f32>) -> f32 {\n"
+    "fn gsDistributionGGXf1f1_(NoH: ptr<function, f32>, roughness: ptr<function, f32>) -> f32 {\n"
     "    var a: f32;\n"
     "    var a2_: f32;\n"
     "    var d: f32;\n"
@@ -5121,7 +9757,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "    return (_e63 / max(((3.1415927f * _e64) * _e66), 0.0000001f));\n"
     "}\n"
     "\n"
-    "fn importanceSampleGGX_u0028_vf2_u003b_vf3_u003b_f1_u003b(xi: ptr<function, vec2<f32>>, N: ptr<function, vec3<f32>>, roughness_1: ptr<function, f32>) -> vec3<f32> {\n"
+    "fn importanceSampleGGXvf2vf3f1_(xi: ptr<function, vec2<f32>>, N: ptr<function, vec3<f32>>, roughness_1: ptr<function, f32>) -> vec3<f32> {\n"
     "    var a_1: f32;\n"
     "    var phi: f32;\n"
     "    var cos_theta: f32;\n"
@@ -5167,7 +9803,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "    return normalize((((_e102 * _e104) + (_e106 * _e108)) + (_e111 * _e113)));\n"
     "}\n"
     "\n"
-    "fn radicalInverseVdc_u0028_u1_u003b(bits: ptr<function, u32>) -> f32 {\n"
+    "fn radicalInverseVdcu1_(bits: ptr<function, u32>) -> f32 {\n"
     "    let _e45 = (*bits);\n"
     "    let _e48 = (*bits);\n"
     "    (*bits) = ((_e45 << bitcast<u32>(16u)) | (_e48 >> bitcast<u32>(16u)));\n"
@@ -5187,18 +9823,18 @@ static const char ibl_prefilter_frag_wgsl[] =
     "    return (f32(_e88) * 0.00000000023283064f);\n"
     "}\n"
     "\n"
-    "fn hammersley_u0028_u1_u003b_u1_u003b(i: ptr<function, u32>, n: ptr<function, u32>) -> vec2<f32> {\n"
+    "fn hammersleyu1u1_(i: ptr<function, u32>, n: ptr<function, u32>) -> vec2<f32> {\n"
     "    var param: u32;\n"
     "\n"
     "    let _e47 = (*i);\n"
     "    let _e49 = (*n);\n"
     "    let _e52 = (*i);\n"
     "    param = _e52;\n"
-    "    let _e53 = radicalInverseVdc_u0028_u1_u003b((&param));\n"
+    "    let _e53 = radicalInverseVdcu1_((&param));\n"
     "    return vec2<f32>((f32(_e47) / f32(_e49)), _e53);\n"
     "}\n"
     "\n"
-    "fn gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "fn gsCubeFaceDirectioni1vf2_(face: ptr<function, i32>, uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
     "    var t: vec2<f32>;\n"
     "\n"
     "    let _e47 = (*uv);\n"
@@ -5283,7 +9919,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "    param_1 = _e89;\n"
     "    let _e90 = v_uv_1;\n"
     "    param_2 = _e90;\n"
-    "    let _e91 = gsCubeFaceDirection_u0028_i1_u003b_vf2_u003b((&param_1), (&param_2));\n"
+    "    let _e91 = gsCubeFaceDirectioni1vf2_((&param_1), (&param_2));\n"
     "    N_1 = normalize(_e91);\n"
     "    let _e93 = N_1;\n"
     "    R = _e93;\n"
@@ -5301,7 +9937,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "            param_3 = _e98;\n"
     "            let _e99 = sample_count;\n"
     "            param_4 = _e99;\n"
-    "            let _e100 = hammersley_u0028_u1_u003b_u1_u003b((&param_3), (&param_4));\n"
+    "            let _e100 = hammersleyu1u1_((&param_3), (&param_4));\n"
     "            xi_1 = _e100;\n"
     "            let _e101 = xi_1;\n"
     "            param_5 = _e101;\n"
@@ -5309,7 +9945,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "            param_6 = _e102;\n"
     "            let _e103 = roughness_2;\n"
     "            param_7 = _e103;\n"
-    "            let _e104 = importanceSampleGGX_u0028_vf2_u003b_vf3_u003b_f1_u003b((&param_5), (&param_6), (&param_7));\n"
+    "            let _e104 = importanceSampleGGXvf2vf3f1_((&param_5), (&param_6), (&param_7));\n"
     "            H_1 = _e104;\n"
     "            let _e105 = V;\n"
     "            let _e106 = H_1;\n"
@@ -5331,7 +9967,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "                let _e130 = NoH_1;\n"
     "                param_8 = _e130;\n"
     "                param_9 = max(_e128, 0.045f);\n"
-    "                let _e131 = gsDistributionGGX_u0028_f1_u003b_f1_u003b((&param_8), (&param_9));\n"
+    "                let _e131 = gsDistributionGGXf1f1_((&param_8), (&param_9));\n"
     "                D = _e131;\n"
     "                let _e132 = D;\n"
     "                let _e133 = NoH_1;\n"
@@ -5394,7 +10030,7 @@ static const char ibl_prefilter_frag_wgsl[] =
     "    return _e3;\n"
     "}\n"
     "";
-static const size_t ibl_prefilter_frag_wgsl_size = 9366;
+static const size_t ibl_prefilter_frag_wgsl_size = 9176;
 
 // ---- post/bloom_bright.frag (OpenGL 4.10 variant) ----
 static const char post_bloom_bright_frag_glsl[] =
@@ -7035,12 +11671,12 @@ static const char post_effects_frag_wgsl[] =
     "@group(0) @binding(33) \n"
     "var global: sampler;\n"
     "\n"
-    "fn gsSaturate_u0028_vf3_u003b(v: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn gsSaturatevf3_(v: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    let _e66 = (*v);\n"
     "    return clamp(_e66, vec3<f32>(0f, 0f, 0f), vec3<f32>(1f, 1f, 1f));\n"
     "}\n"
     "\n"
-    "fn acesFilm_u0028_vf3_u003b(x: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn acesFilmvf3_(x: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var param: vec3<f32>;\n"
     "\n"
     "    let _e67 = (*x);\n"
@@ -7048,11 +11684,11 @@ static const char post_effects_frag_wgsl[] =
     "    let _e73 = (*x);\n"
     "    let _e74 = (*x);\n"
     "    param = ((_e67 * ((_e68 * 2.51f) + vec3(0.03f))) / ((_e73 * ((_e74 * 2.43f) + vec3(0.59f))) + vec3(0.14f)));\n"
-    "    let _e82 = gsSaturate_u0028_vf3_u003b((&param));\n"
+    "    let _e82 = gsSaturatevf3_((&param));\n"
     "    return _e82;\n"
     "}\n"
     "\n"
-    "fn toDisplayLinear_u0028_vf3_u003b(color: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn toDisplayLinearvf3_(color: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var mode: i32;\n"
     "    var param_1: vec3<f32>;\n"
     "    var param_2: vec3<f32>;\n"
@@ -7077,12 +11713,12 @@ static const char post_effects_frag_wgsl[] =
     "        if (_e91 == 2i) {\n"
     "            let _e93 = (*color);\n"
     "            param_1 = _e93;\n"
-    "            let _e94 = acesFilm_u0028_vf3_u003b((&param_1));\n"
+    "            let _e94 = acesFilmvf3_((&param_1));\n"
     "            (*color) = _e94;\n"
     "        } else {\n"
     "            let _e95 = (*color);\n"
     "            param_2 = _e95;\n"
-    "            let _e96 = gsSaturate_u0028_vf3_u003b((&param_2));\n"
+    "            let _e96 = gsSaturatevf3_((&param_2));\n"
     "            (*color) = _e96;\n"
     "        }\n"
     "    }\n"
@@ -7090,22 +11726,22 @@ static const char post_effects_frag_wgsl[] =
     "    return _e97;\n"
     "}\n"
     "\n"
-    "fn fetchColor_u0028_vf2_u003b(uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "fn fetchColorvf2_(uv: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
     "    var param_3: vec3<f32>;\n"
     "\n"
     "    let _e67 = (*uv);\n"
     "    let _e68 = textureSample(u_scene_color, global, _e67);\n"
     "    param_3 = _e68.xyz;\n"
-    "    let _e70 = toDisplayLinear_u0028_vf3_u003b((&param_3));\n"
+    "    let _e70 = toDisplayLinearvf3_((&param_3));\n"
     "    return _e70;\n"
     "}\n"
     "\n"
-    "fn gsLuminance_u0028_vf3_u003b(c: ptr<function, vec3<f32>>) -> f32 {\n"
+    "fn gsLuminancevf3_(c: ptr<function, vec3<f32>>) -> f32 {\n"
     "    let _e66 = (*c);\n"
     "    return dot(_e66, vec3<f32>(0.2126f, 0.7152f, 0.0722f));\n"
     "}\n"
     "\n"
-    "fn gsSaturate_u0028_f1_u003b(v_1: ptr<function, f32>) -> f32 {\n"
+    "fn gsSaturatef1_(v_1: ptr<function, f32>) -> f32 {\n"
     "    let _e66 = (*v_1);\n"
     "    return clamp(_e66, 0f, 1f);\n"
     "}\n"
@@ -7202,7 +11838,7 @@ static const char post_effects_frag_wgsl[] =
     "    source = _e158;\n"
     "    let _e159 = source;\n"
     "    param_4 = _e159.xyz;\n"
-    "    let _e161 = toDisplayLinear_u0028_vf3_u003b((&param_4));\n"
+    "    let _e161 = toDisplayLinearvf3_((&param_4));\n"
     "    color_1 = _e161;\n"
     "    let _e162 = effect;\n"
     "    if (_e162 == 1i) {\n"
@@ -7210,7 +11846,7 @@ static const char post_effects_frag_wgsl[] =
     "        let _e165 = color_1;\n"
     "        let _e167 = strength;\n"
     "        param_5 = _e167;\n"
-    "        let _e168 = gsSaturate_u0028_f1_u003b((&param_5));\n"
+    "        let _e168 = gsSaturatef1_((&param_5));\n"
     "        color_1 = mix(_e164, (vec3<f32>(1f, 1f, 1f) - _e165), vec3(_e168));\n"
     "    } else {\n"
     "        let _e171 = effect;\n"
@@ -7218,10 +11854,10 @@ static const char post_effects_frag_wgsl[] =
     "            let _e173 = color_1;\n"
     "            let _e174 = color_1;\n"
     "            param_6 = _e174;\n"
-    "            let _e175 = gsLuminance_u0028_vf3_u003b((&param_6));\n"
+    "            let _e175 = gsLuminancevf3_((&param_6));\n"
     "            let _e177 = strength;\n"
     "            param_7 = _e177;\n"
-    "            let _e178 = gsSaturate_u0028_f1_u003b((&param_7));\n"
+    "            let _e178 = gsSaturatef1_((&param_7));\n"
     "            color_1 = mix(_e173, vec3(_e175), vec3(_e178));\n"
     "        } else {\n"
     "            let _e181 = effect;\n"
@@ -7233,10 +11869,10 @@ static const char post_effects_frag_wgsl[] =
     "                let _e190 = color_1;\n"
     "                let _e191 = sepia;\n"
     "                param_8 = _e191;\n"
-    "                let _e192 = gsSaturate_u0028_vf3_u003b((&param_8));\n"
+    "                let _e192 = gsSaturatevf3_((&param_8));\n"
     "                let _e193 = strength;\n"
     "                param_9 = _e193;\n"
-    "                let _e194 = gsSaturate_u0028_f1_u003b((&param_9));\n"
+    "                let _e194 = gsSaturatef1_((&param_9));\n"
     "                color_1 = mix(_e190, _e192, vec3(_e194));\n"
     "            } else {\n"
     "                let _e197 = effect;\n"
@@ -7264,7 +11900,7 @@ static const char post_effects_frag_wgsl[] =
     "                                    let _e224 = texel;\n"
     "                                    let _e226 = radius;\n"
     "                                    param_10 = (_e218 + ((vec2<f32>(f32(_e219), f32(_e221)) * _e224) * _e226));\n"
-    "                                    let _e229 = fetchColor_u0028_vf2_u003b((&param_10));\n"
+    "                                    let _e229 = fetchColorvf2_((&param_10));\n"
     "                                    let _e230 = w;\n"
     "                                    let _e232 = sum;\n"
     "                                    sum = (_e232 + (_e229 * _e230));\n"
@@ -7294,7 +11930,7 @@ static const char post_effects_frag_wgsl[] =
     "                    let _e243 = wsum;\n"
     "                    let _e246 = strength;\n"
     "                    param_11 = _e246;\n"
-    "                    let _e247 = gsSaturate_u0028_f1_u003b((&param_11));\n"
+    "                    let _e247 = gsSaturatef1_((&param_11));\n"
     "                    color_1 = mix(_e241, (_e242 / vec3(_e243)), vec3(_e247));\n"
     "                } else {\n"
     "                    let _e250 = effect;\n"
@@ -7305,65 +11941,65 @@ static const char post_effects_frag_wgsl[] =
     "                        let _e257 = texel;\n"
     "                        let _e259 = r;\n"
     "                        param_12 = (_e256 + ((vec2<f32>(-1f, -1f) * _e257) * _e259));\n"
-    "                        let _e262 = fetchColor_u0028_vf2_u003b((&param_12));\n"
+    "                        let _e262 = fetchColorvf2_((&param_12));\n"
     "                        param_13 = _e262;\n"
-    "                        let _e263 = gsLuminance_u0028_vf3_u003b((&param_13));\n"
+    "                        let _e263 = gsLuminancevf3_((&param_13));\n"
     "                        tl = _e263;\n"
     "                        let _e264 = uv_1;\n"
     "                        let _e265 = texel;\n"
     "                        let _e267 = r;\n"
     "                        param_14 = (_e264 + ((vec2<f32>(0f, -1f) * _e265) * _e267));\n"
-    "                        let _e270 = fetchColor_u0028_vf2_u003b((&param_14));\n"
+    "                        let _e270 = fetchColorvf2_((&param_14));\n"
     "                        param_15 = _e270;\n"
-    "                        let _e271 = gsLuminance_u0028_vf3_u003b((&param_15));\n"
+    "                        let _e271 = gsLuminancevf3_((&param_15));\n"
     "                        tc = _e271;\n"
     "                        let _e272 = uv_1;\n"
     "                        let _e273 = texel;\n"
     "                        let _e275 = r;\n"
     "                        param_16 = (_e272 + ((vec2<f32>(1f, -1f) * _e273) * _e275));\n"
-    "                        let _e278 = fetchColor_u0028_vf2_u003b((&param_16));\n"
+    "                        let _e278 = fetchColorvf2_((&param_16));\n"
     "                        param_17 = _e278;\n"
-    "                        let _e279 = gsLuminance_u0028_vf3_u003b((&param_17));\n"
+    "                        let _e279 = gsLuminancevf3_((&param_17));\n"
     "                        tr = _e279;\n"
     "                        let _e280 = uv_1;\n"
     "                        let _e281 = texel;\n"
     "                        let _e283 = r;\n"
     "                        param_18 = (_e280 + ((vec2<f32>(-1f, 0f) * _e281) * _e283));\n"
-    "                        let _e286 = fetchColor_u0028_vf2_u003b((&param_18));\n"
+    "                        let _e286 = fetchColorvf2_((&param_18));\n"
     "                        param_19 = _e286;\n"
-    "                        let _e287 = gsLuminance_u0028_vf3_u003b((&param_19));\n"
+    "                        let _e287 = gsLuminancevf3_((&param_19));\n"
     "                        ml = _e287;\n"
     "                        let _e288 = uv_1;\n"
     "                        let _e289 = texel;\n"
     "                        let _e291 = r;\n"
     "                        param_20 = (_e288 + ((vec2<f32>(1f, 0f) * _e289) * _e291));\n"
-    "                        let _e294 = fetchColor_u0028_vf2_u003b((&param_20));\n"
+    "                        let _e294 = fetchColorvf2_((&param_20));\n"
     "                        param_21 = _e294;\n"
-    "                        let _e295 = gsLuminance_u0028_vf3_u003b((&param_21));\n"
+    "                        let _e295 = gsLuminancevf3_((&param_21));\n"
     "                        mr = _e295;\n"
     "                        let _e296 = uv_1;\n"
     "                        let _e297 = texel;\n"
     "                        let _e299 = r;\n"
     "                        param_22 = (_e296 + ((vec2<f32>(-1f, 1f) * _e297) * _e299));\n"
-    "                        let _e302 = fetchColor_u0028_vf2_u003b((&param_22));\n"
+    "                        let _e302 = fetchColorvf2_((&param_22));\n"
     "                        param_23 = _e302;\n"
-    "                        let _e303 = gsLuminance_u0028_vf3_u003b((&param_23));\n"
+    "                        let _e303 = gsLuminancevf3_((&param_23));\n"
     "                        bl = _e303;\n"
     "                        let _e304 = uv_1;\n"
     "                        let _e305 = texel;\n"
     "                        let _e307 = r;\n"
     "                        param_24 = (_e304 + ((vec2<f32>(0f, 1f) * _e305) * _e307));\n"
-    "                        let _e310 = fetchColor_u0028_vf2_u003b((&param_24));\n"
+    "                        let _e310 = fetchColorvf2_((&param_24));\n"
     "                        param_25 = _e310;\n"
-    "                        let _e311 = gsLuminance_u0028_vf3_u003b((&param_25));\n"
+    "                        let _e311 = gsLuminancevf3_((&param_25));\n"
     "                        bc = _e311;\n"
     "                        let _e312 = uv_1;\n"
     "                        let _e313 = texel;\n"
     "                        let _e315 = r;\n"
     "                        param_26 = (_e312 + ((vec2<f32>(1f, 1f) * _e313) * _e315));\n"
-    "                        let _e318 = fetchColor_u0028_vf2_u003b((&param_26));\n"
+    "                        let _e318 = fetchColorvf2_((&param_26));\n"
     "                        param_27 = _e318;\n"
-    "                        let _e319 = gsLuminance_u0028_vf3_u003b((&param_27));\n"
+    "                        let _e319 = gsLuminancevf3_((&param_27));\n"
     "                        br = _e319;\n"
     "                        let _e320 = tl;\n"
     "                        let _e322 = ml;\n"
@@ -7383,7 +12019,7 @@ static const char post_effects_frag_wgsl[] =
     "                        let _e349 = gy;\n"
     "                        let _e352 = strength;\n"
     "                        param_28 = (length(vec2<f32>(_e348, _e349)) * max(_e352, 0f));\n"
-    "                        let _e355 = gsSaturate_u0028_f1_u003b((&param_28));\n"
+    "                        let _e355 = gsSaturatef1_((&param_28));\n"
     "                        edge = _e355;\n"
     "                        let _e356 = color_1;\n"
     "                        let _e359 = unnamed.u_tint;\n"
@@ -7401,7 +12037,7 @@ static const char post_effects_frag_wgsl[] =
     "                            snapped = ((floor((_e372 / _e373)) + vec2(0.5f)) * _e378);\n"
     "                            let _e380 = snapped;\n"
     "                            param_29 = _e380;\n"
-    "                            let _e381 = fetchColor_u0028_vf2_u003b((&param_29));\n"
+    "                            let _e381 = fetchColorvf2_((&param_29));\n"
     "                            color_1 = _e381;\n"
     "                        } else {\n"
     "                            let _e382 = effect;\n"
@@ -7412,7 +12048,7 @@ static const char post_effects_frag_wgsl[] =
     "                                let _e388 = d;\n"
     "                                let _e391 = strength;\n"
     "                                param_30 = (1f - ((dot(_e387, _e388) * 2.5f) * max(_e391, 0f)));\n"
-    "                                let _e395 = gsSaturate_u0028_f1_u003b((&param_30));\n"
+    "                                let _e395 = gsSaturatef1_((&param_30));\n"
     "                                let _e396 = color_1;\n"
     "                                color_1 = (_e396 * _e395);\n"
     "                            } else {\n"
@@ -7427,7 +12063,7 @@ static const char post_effects_frag_wgsl[] =
     "                                    if ((_e409 - (floor((_e409 / 2f)) * 2f)) < 1f) {\n"
     "                                        let _e415 = strength;\n"
     "                                        param_31 = _e415;\n"
-    "                                        let _e416 = gsSaturate_u0028_f1_u003b((&param_31));\n"
+    "                                        let _e416 = gsSaturatef1_((&param_31));\n"
     "                                        local = (1f - _e416);\n"
     "                                    } else {\n"
     "                                        local = 1f;\n"
@@ -7447,12 +12083,12 @@ static const char post_effects_frag_wgsl[] =
     "                                        let _e435 = uv_1;\n"
     "                                        let _e436 = dir;\n"
     "                                        param_32 = (_e435 + _e436);\n"
-    "                                        let _e438 = fetchColor_u0028_vf2_u003b((&param_32));\n"
+    "                                        let _e438 = fetchColorvf2_((&param_32));\n"
     "                                        let _e441 = color_1[1u];\n"
     "                                        let _e442 = uv_1;\n"
     "                                        let _e443 = dir;\n"
     "                                        param_33 = (_e442 - _e443);\n"
-    "                                        let _e445 = fetchColor_u0028_vf2_u003b((&param_33));\n"
+    "                                        let _e445 = fetchColorvf2_((&param_33));\n"
     "                                        color_1 = vec3<f32>(_e438.x, _e441, _e445.z);\n"
     "                                    } else {\n"
     "                                        let _e448 = effect;\n"
@@ -7462,7 +12098,7 @@ static const char post_effects_frag_wgsl[] =
     "                                            let _e453 = unnamed.u_tint;\n"
     "                                            let _e456 = strength;\n"
     "                                            param_34 = _e456;\n"
-    "                                            let _e457 = gsSaturate_u0028_f1_u003b((&param_34));\n"
+    "                                            let _e457 = gsSaturatef1_((&param_34));\n"
     "                                            color_1 = mix(_e450, (_e451 * _e453.xyz), vec3(_e457));\n"
     "                                        } else {\n"
     "                                            let _e460 = effect;\n"
@@ -7490,7 +12126,7 @@ static const char post_effects_frag_wgsl[] =
     "    if (abs((_e479 - 1f)) > 0.0001f) {\n"
     "        let _e483 = color_1;\n"
     "        param_35 = _e483;\n"
-    "        let _e484 = gsLuminance_u0028_vf3_u003b((&param_35));\n"
+    "        let _e484 = gsLuminancevf3_((&param_35));\n"
     "        let _e486 = color_1;\n"
     "        let _e487 = sat;\n"
     "        color_1 = mix(vec3(_e484), _e486, vec3(_e487));\n"
@@ -7505,7 +12141,7 @@ static const char post_effects_frag_wgsl[] =
     "        let _e500 = d_1;\n"
     "        let _e502 = vignette;\n"
     "        param_36 = (1f - ((dot(_e499, _e500) * _e502) * 2f));\n"
-    "        let _e506 = gsSaturate_u0028_f1_u003b((&param_36));\n"
+    "        let _e506 = gsSaturatef1_((&param_36));\n"
     "        let _e507 = color_1;\n"
     "        color_1 = (_e507 * _e506);\n"
     "    }\n"
@@ -7518,7 +12154,7 @@ static const char post_effects_frag_wgsl[] =
     "        color_1 = pow(max(_e517, vec3<f32>(0f, 0f, 0f)), vec3((1f / _e519)));\n"
     "        let _e523 = color_1;\n"
     "        param_37 = _e523;\n"
-    "        let _e524 = gsSaturate_u0028_vf3_u003b((&param_37));\n"
+    "        let _e524 = gsSaturatevf3_((&param_37));\n"
     "        out_color = vec4<f32>(_e524.x, _e524.y, _e524.z, 1f);\n"
     "    } else {\n"
     "        let _e529 = color_1;\n"
@@ -7538,7 +12174,7 @@ static const char post_effects_frag_wgsl[] =
     "    return _e5;\n"
     "}\n"
     "";
-static const size_t post_effects_frag_wgsl_size = 21228;
+static const size_t post_effects_frag_wgsl_size = 20700;
 
 // ---- post/fg_blur.frag (OpenGL 4.10 variant) ----
 static const char post_fg_blur_frag_glsl[] =
@@ -8550,7 +13186,7 @@ static const char post_fg_composite_frag_wgsl[] =
     "@group(0) @binding(33) \n"
     "var global_2: sampler;\n"
     "\n"
-    "fn fgACESFilm_u0028_vf3_u003b(x: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn fgACESFilmvf3_(x: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    let _e32 = (*x);\n"
     "    let _e33 = (*x);\n"
     "    let _e38 = (*x);\n"
@@ -8612,7 +13248,7 @@ static const char post_fg_composite_frag_wgsl[] =
     "    if (_e94 > 1.5f) {\n"
     "        let _e96 = color;\n"
     "        param = _e96;\n"
-    "        let _e97 = fgACESFilm_u0028_vf3_u003b((&param));\n"
+    "        let _e97 = fgACESFilmvf3_((&param));\n"
     "        color = _e97;\n"
     "    } else {\n"
     "        let _e98 = mode;\n"
@@ -8658,7 +13294,7 @@ static const char post_fg_composite_frag_wgsl[] =
     "    return _e3;\n"
     "}\n"
     "";
-static const size_t post_fg_composite_frag_wgsl_size = 3690;
+static const size_t post_fg_composite_frag_wgsl_size = 3666;
 
 // ---- post/ssao.frag (OpenGL 4.10 variant) ----
 static const char post_ssao_frag_glsl[] =
@@ -9562,7 +14198,7 @@ static const char post_ssao_frag_wgsl[] =
     "@group(0) @binding(33) \n"
     "var global: sampler;\n"
     "\n"
-    "fn gsViewPos_u0028_vf2_u003b_f1_u003b(uv: ptr<function, vec2<f32>>, depth: ptr<function, f32>) -> vec3<f32> {\n"
+    "fn gsViewPosvf2f1_(uv: ptr<function, vec2<f32>>, depth: ptr<function, f32>) -> vec3<f32> {\n"
     "    var ndc_z: f32;\n"
     "    var local: f32;\n"
     "    var clip: vec4<f32>;\n"
@@ -9590,13 +14226,13 @@ static const char post_ssao_frag_wgsl[] =
     "    return (_e64.xyz / vec3(max(_e67, 0.000001f)));\n"
     "}\n"
     "\n"
-    "fn gsRawDepth_u0028_vf2_u003b(uv_1: ptr<function, vec2<f32>>) -> f32 {\n"
+    "fn gsRawDepthvf2_(uv_1: ptr<function, vec2<f32>>) -> f32 {\n"
     "    let _e38 = (*uv_1);\n"
     "    let _e39 = textureSampleLevel(u_fg_texture, global, _e38, 0f);\n"
     "    return _e39.x;\n"
     "}\n"
     "\n"
-    "fn gsSceneViewZ_u0028_vf2_u003b(uv_2: ptr<function, vec2<f32>>) -> f32 {\n"
+    "fn gsSceneViewZvf2_(uv_2: ptr<function, vec2<f32>>) -> f32 {\n"
     "    var d: f32;\n"
     "    var param: vec2<f32>;\n"
     "    var param_1: vec2<f32>;\n"
@@ -9604,17 +14240,17 @@ static const char post_ssao_frag_wgsl[] =
     "\n"
     "    let _e42 = (*uv_2);\n"
     "    param = _e42;\n"
-    "    let _e43 = gsRawDepth_u0028_vf2_u003b((&param));\n"
+    "    let _e43 = gsRawDepthvf2_((&param));\n"
     "    d = _e43;\n"
     "    let _e44 = (*uv_2);\n"
     "    param_1 = _e44;\n"
     "    let _e45 = d;\n"
     "    param_2 = _e45;\n"
-    "    let _e46 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_1), (&param_2));\n"
+    "    let _e46 = gsViewPosvf2f1_((&param_1), (&param_2));\n"
     "    return _e46.z;\n"
     "}\n"
     "\n"
-    "fn gsHash12_u0028_vf2_u003b(p: ptr<function, vec2<f32>>) -> f32 {\n"
+    "fn gsHash12vf2_(p: ptr<function, vec2<f32>>) -> f32 {\n"
     "    var p3_: vec3<f32>;\n"
     "\n"
     "    let _e39 = (*p);\n"
@@ -9687,7 +14323,7 @@ static const char post_ssao_frag_wgsl[] =
     "\n"
     "    let _e87 = v_uv_1;\n"
     "    param_3 = _e87;\n"
-    "    let _e88 = gsRawDepth_u0028_vf2_u003b((&param_3));\n"
+    "    let _e88 = gsRawDepthvf2_((&param_3));\n"
     "    depth_1 = _e88;\n"
     "    let _e89 = depth_1;\n"
     "    if (_e89 >= 0.99999f) {\n"
@@ -9700,47 +14336,47 @@ static const char post_ssao_frag_wgsl[] =
     "    param_4 = _e94;\n"
     "    let _e95 = depth_1;\n"
     "    param_5 = _e95;\n"
-    "    let _e96 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_4), (&param_5));\n"
+    "    let _e96 = gsViewPosvf2f1_((&param_4), (&param_5));\n"
     "    origin = _e96;\n"
     "    let _e97 = v_uv_1;\n"
     "    let _e99 = texel[0u];\n"
     "    let _e102 = v_uv_1;\n"
     "    let _e104 = texel[0u];\n"
     "    param_6 = (_e102 - vec2<f32>(_e104, 0f));\n"
-    "    let _e107 = gsRawDepth_u0028_vf2_u003b((&param_6));\n"
+    "    let _e107 = gsRawDepthvf2_((&param_6));\n"
     "    param_7 = (_e97 - vec2<f32>(_e99, 0f));\n"
     "    param_8 = _e107;\n"
-    "    let _e108 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_7), (&param_8));\n"
+    "    let _e108 = gsViewPosvf2f1_((&param_7), (&param_8));\n"
     "    pL = _e108;\n"
     "    let _e109 = v_uv_1;\n"
     "    let _e111 = texel[0u];\n"
     "    let _e114 = v_uv_1;\n"
     "    let _e116 = texel[0u];\n"
     "    param_9 = (_e114 + vec2<f32>(_e116, 0f));\n"
-    "    let _e119 = gsRawDepth_u0028_vf2_u003b((&param_9));\n"
+    "    let _e119 = gsRawDepthvf2_((&param_9));\n"
     "    param_10 = (_e109 + vec2<f32>(_e111, 0f));\n"
     "    param_11 = _e119;\n"
-    "    let _e120 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_10), (&param_11));\n"
+    "    let _e120 = gsViewPosvf2f1_((&param_10), (&param_11));\n"
     "    pR = _e120;\n"
     "    let _e121 = v_uv_1;\n"
     "    let _e123 = texel[1u];\n"
     "    let _e126 = v_uv_1;\n"
     "    let _e128 = texel[1u];\n"
     "    param_12 = (_e126 - vec2<f32>(0f, _e128));\n"
-    "    let _e131 = gsRawDepth_u0028_vf2_u003b((&param_12));\n"
+    "    let _e131 = gsRawDepthvf2_((&param_12));\n"
     "    param_13 = (_e121 - vec2<f32>(0f, _e123));\n"
     "    param_14 = _e131;\n"
-    "    let _e132 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_13), (&param_14));\n"
+    "    let _e132 = gsViewPosvf2f1_((&param_13), (&param_14));\n"
     "    pD = _e132;\n"
     "    let _e133 = v_uv_1;\n"
     "    let _e135 = texel[1u];\n"
     "    let _e138 = v_uv_1;\n"
     "    let _e140 = texel[1u];\n"
     "    param_15 = (_e138 + vec2<f32>(0f, _e140));\n"
-    "    let _e143 = gsRawDepth_u0028_vf2_u003b((&param_15));\n"
+    "    let _e143 = gsRawDepthvf2_((&param_15));\n"
     "    param_16 = (_e133 + vec2<f32>(0f, _e135));\n"
     "    param_17 = _e143;\n"
-    "    let _e144 = gsViewPos_u0028_vf2_u003b_f1_u003b((&param_16), (&param_17));\n"
+    "    let _e144 = gsViewPosvf2f1_((&param_16), (&param_17));\n"
     "    pU = _e144;\n"
     "    let _e145 = pR;\n"
     "    let _e146 = pL;\n"
@@ -9773,7 +14409,7 @@ static const char post_ssao_frag_wgsl[] =
     "    power = max(_e187, 1f);\n"
     "    let _e189 = gl_FragCoord_1;\n"
     "    param_18 = (floor((_e189.xy * 0.75f)) + vec2(17f));\n"
-    "    let _e195 = gsHash12_u0028_vf2_u003b((&param_18));\n"
+    "    let _e195 = gsHash12vf2_((&param_18));\n"
     "    rotation = (_e195 * 6.2831855f);\n"
     "    occluded = 0f;\n"
     "    i = 0i;\n"
@@ -9788,7 +14424,7 @@ static const char post_ssao_frag_wgsl[] =
     "            let _e205 = fi;\n"
     "            let _e206 = rotation;\n"
     "            param_19 = vec2<f32>(_e205, _e206);\n"
-    "            let _e208 = gsHash12_u0028_vf2_u003b((&param_19));\n"
+    "            let _e208 = gsHash12vf2_((&param_19));\n"
     "            h = mix(0.15f, 1f, _e208);\n"
     "            let _e210 = angle;\n"
     "            let _e212 = h;\n"
@@ -9849,7 +14485,7 @@ static const char post_ssao_frag_wgsl[] =
     "            }\n"
     "            let _e298 = sample_uv;\n"
     "            param_20 = _e298;\n"
-    "            let _e299 = gsSceneViewZ_u0028_vf2_u003b((&param_20));\n"
+    "            let _e299 = gsSceneViewZvf2_((&param_20));\n"
     "            scene_z = _e299;\n"
     "            let _e300 = radius;\n"
     "            let _e302 = origin[2u];\n"
@@ -9893,7 +14529,7 @@ static const char post_ssao_frag_wgsl[] =
     "    return _e5;\n"
     "}\n"
     "";
-static const size_t post_ssao_frag_wgsl_size = 10554;
+static const size_t post_ssao_frag_wgsl_size = 10277;
 
 // ---- rt/raytrace.comp (OpenGL 4.10 variant) ----
 static const char rt_raytrace_comp_glsl[] =
@@ -11021,7 +15657,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "@group(0) @binding(2) \n"
     "var<storage, read_write> output_image: RtOutput;\n"
     "\n"
-    "fn packRGBA_u0028_vf3_u003b(color: ptr<function, vec3<f32>>) -> u32 {\n"
+    "fn packRGBAvf3_(color: ptr<function, vec3<f32>>) -> u32 {\n"
     "    var c: vec3<u32>;\n"
     "\n"
     "    let _e68 = (*color);\n"
@@ -11032,7 +15668,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return (((_e75 | (_e77 << bitcast<u32>(8i))) | (_e82 << bitcast<u32>(16i))) | 4278190080u);\n"
     "}\n"
     "\n"
-    "fn intersectSphere_u0028_vf3_u003b_vf3_u003b_vf4_u003b_f1_u003b(ro: ptr<function, vec3<f32>>, rd: ptr<function, vec3<f32>>, sphere: ptr<function, vec4<f32>>, t: ptr<function, f32>) -> bool {\n"
+    "fn intersectSpherevf3vf3vf4f1_(ro: ptr<function, vec3<f32>>, rd: ptr<function, vec3<f32>>, sphere: ptr<function, vec4<f32>>, t: ptr<function, f32>) -> bool {\n"
     "    var oc: vec3<f32>;\n"
     "    var b: f32;\n"
     "    var c_1: f32;\n"
@@ -11073,7 +15709,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return (_e110 > 0.001f);\n"
     "}\n"
     "\n"
-    "fn traceScene_u0028_vf3_u003b_vf3_u003b_b1_u003b(ro_1: ptr<function, vec3<f32>>, rd_1: ptr<function, vec3<f32>>, primary: ptr<function, bool>) -> Hit {\n"
+    "fn traceScenevf3vf3b1_(ro_1: ptr<function, vec3<f32>>, rd_1: ptr<function, vec3<f32>>, primary: ptr<function, bool>) -> Hit {\n"
     "    var hit: Hit;\n"
     "    var count: u32;\n"
     "    var i: u32;\n"
@@ -11110,7 +15746,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "            param_1 = _e99;\n"
     "            let _e100 = sphere_1;\n"
     "            param_2 = _e100;\n"
-    "            let _e101 = intersectSphere_u0028_vf3_u003b_vf3_u003b_vf4_u003b_f1_u003b((&param), (&param_1), (&param_2), (&param_3));\n"
+    "            let _e101 = intersectSpherevf3vf3vf4f1_((&param), (&param_1), (&param_2), (&param_3));\n"
     "            let _e102 = param_3;\n"
     "            t_1 = _e102;\n"
     "            phi_170_ = _e101;\n"
@@ -11180,7 +15816,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return _e178;\n"
     "}\n"
     "\n"
-    "fn shadeDirect_u0028_struct_u002d_Hit_u002d_f1_u002d_vf3_u002d_vf3_u002d_f11_u003b_vf3_u003b_vf3_u003b(hit_1: ptr<function, Hit>, p_1: ptr<function, vec3<f32>>, rd_2: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn shadeDirectstructHitf1vf3vf3f11vf3vf3_(hit_1: ptr<function, Hit>, p_1: ptr<function, vec3<f32>>, rd_2: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var sun: vec3<f32>;\n"
     "    var ndl: f32;\n"
     "    var shadow: f32;\n"
@@ -11201,7 +15837,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    let _e87 = sun;\n"
     "    param_5 = _e87;\n"
     "    param_6 = false;\n"
-    "    let _e88 = traceScene_u0028_vf3_u003b_vf3_u003b_b1_u003b((&param_4), (&param_5), (&param_6));\n"
+    "    let _e88 = traceScenevf3vf3b1_((&param_4), (&param_5), (&param_6));\n"
     "    shadow_hit = _e88;\n"
     "    let _e90 = shadow_hit.t;\n"
     "    if (_e90 < 100000000000000000000000000000f) {\n"
@@ -11220,7 +15856,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return _e114;\n"
     "}\n"
     "\n"
-    "fn sky_u0028_vf3_u003b(rd_3: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn skyvf3_(rd_3: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var t_3: f32;\n"
     "\n"
     "    let _e69 = (*rd_3)[1u];\n"
@@ -11229,7 +15865,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return mix(vec3<f32>(0.03f, 0.04f, 0.07f), vec3<f32>(0.25f, 0.45f, 0.85f), vec3(_e73));\n"
     "}\n"
     "\n"
-    "fn shade_u0028_vf3_u003b_vf3_u003b_b1_u003b(ro_2: ptr<function, vec3<f32>>, rd_4: ptr<function, vec3<f32>>, allow_reflection: ptr<function, bool>) -> vec3<f32> {\n"
+    "fn shadevf3vf3b1_(ro_2: ptr<function, vec3<f32>>, rd_4: ptr<function, vec3<f32>>, allow_reflection: ptr<function, bool>) -> vec3<f32> {\n"
     "    var hit_2: Hit;\n"
     "    var param_7: vec3<f32>;\n"
     "    var param_8: vec3<f32>;\n"
@@ -11257,13 +15893,13 @@ static const char rt_raytrace_comp_wgsl[] =
     "    let _e91 = (*rd_4);\n"
     "    param_8 = _e91;\n"
     "    param_9 = true;\n"
-    "    let _e92 = traceScene_u0028_vf3_u003b_vf3_u003b_b1_u003b((&param_7), (&param_8), (&param_9));\n"
+    "    let _e92 = traceScenevf3vf3b1_((&param_7), (&param_8), (&param_9));\n"
     "    hit_2 = _e92;\n"
     "    let _e94 = hit_2.t;\n"
     "    if (_e94 >= 100000000000000000000000000000f) {\n"
     "        let _e96 = (*rd_4);\n"
     "        param_10 = _e96;\n"
-    "        let _e97 = sky_u0028_vf3_u003b((&param_10));\n"
+    "        let _e97 = skyvf3_((&param_10));\n"
     "        return _e97;\n"
     "    }\n"
     "    let _e98 = (*ro_2);\n"
@@ -11276,7 +15912,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    param_12 = _e105;\n"
     "    let _e106 = (*rd_4);\n"
     "    param_13 = _e106;\n"
-    "    let _e107 = shadeDirect_u0028_struct_u002d_Hit_u002d_f1_u002d_vf3_u002d_vf3_u002d_f11_u003b_vf3_u003b_vf3_u003b((&param_11), (&param_12), (&param_13));\n"
+    "    let _e107 = shadeDirectstructHitf1vf3vf3f11vf3vf3_((&param_11), (&param_12), (&param_13));\n"
     "    color_2 = _e107;\n"
     "    let _e109 = hit_2.metallic;\n"
     "    let _e111 = (*allow_reflection);\n"
@@ -11290,13 +15926,13 @@ static const char rt_raytrace_comp_wgsl[] =
     "        let _e122 = r;\n"
     "        param_15 = _e122;\n"
     "        param_16 = false;\n"
-    "        let _e123 = traceScene_u0028_vf3_u003b_vf3_u003b_b1_u003b((&param_14), (&param_15), (&param_16));\n"
+    "        let _e123 = traceScenevf3vf3b1_((&param_14), (&param_15), (&param_16));\n"
     "        reflected_hit = _e123;\n"
     "        let _e125 = reflected_hit.t;\n"
     "        if (_e125 >= 100000000000000000000000000000f) {\n"
     "            let _e127 = r;\n"
     "            param_17 = _e127;\n"
-    "            let _e128 = sky_u0028_vf3_u003b((&param_17));\n"
+    "            let _e128 = skyvf3_((&param_17));\n"
     "            local = _e128;\n"
     "        } else {\n"
     "            let _e129 = p_2;\n"
@@ -11308,7 +15944,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "            param_19 = ((_e129 + (_e131 * 0.002f)) + (_e134 * _e136));\n"
     "            let _e140 = r;\n"
     "            param_20 = _e140;\n"
-    "            let _e141 = shadeDirect_u0028_struct_u002d_Hit_u002d_f1_u002d_vf3_u002d_vf3_u002d_f11_u003b_vf3_u003b_vf3_u003b((&param_18), (&param_19), (&param_20));\n"
+    "            let _e141 = shadeDirectstructHitf1vf3vf3f11vf3vf3_((&param_18), (&param_19), (&param_20));\n"
     "            local = _e141;\n"
     "        }\n"
     "        let _e142 = local;\n"
@@ -11322,7 +15958,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    return _e151;\n"
     "}\n"
     "\n"
-    "fn hash12_u0028_vf2_u003b(p_3: ptr<function, vec2<f32>>) -> f32 {\n"
+    "fn hash12vf2_(p_3: ptr<function, vec2<f32>>) -> f32 {\n"
     "    var p3_: vec3<f32>;\n"
     "\n"
     "    let _e68 = (*p_3);\n"
@@ -11401,12 +16037,12 @@ static const char rt_raytrace_comp_wgsl[] =
     "            let _e135 = y;\n"
     "            let _e138 = s_1;\n"
     "            param_21 = (vec2<f32>(f32(_e133), f32(_e135)) + vec2((f32(_e138) * 17f)));\n"
-    "            let _e143 = hash12_u0028_vf2_u003b((&param_21));\n"
+    "            let _e143 = hash12vf2_((&param_21));\n"
     "            let _e144 = y;\n"
     "            let _e146 = x;\n"
     "            let _e149 = s_1;\n"
     "            param_22 = (vec2<f32>(f32(_e144), f32(_e146)) + vec2((f32(_e149) * 29f)));\n"
-    "            let _e154 = hash12_u0028_vf2_u003b((&param_22));\n"
+    "            let _e154 = hash12vf2_((&param_22));\n"
     "            jitter = (vec2<f32>(_e143, _e154) - vec2(0.5f));\n"
     "            let _e158 = x;\n"
     "            let _e160 = y;\n"
@@ -11430,7 +16066,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "            let _e199 = dir;\n"
     "            param_24 = _e199;\n"
     "            param_25 = true;\n"
-    "            let _e200 = shade_u0028_vf3_u003b_vf3_u003b_b1_u003b((&param_23), (&param_24), (&param_25));\n"
+    "            let _e200 = shadevf3vf3b1_((&param_23), (&param_24), (&param_25));\n"
     "            let _e201 = sum;\n"
     "            sum = (_e201 + _e200);\n"
     "            continue;\n"
@@ -11448,7 +16084,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    let _e211 = sum;\n"
     "    let _e212 = samples;\n"
     "    param_26 = (_e211 / vec3(f32(_e212)));\n"
-    "    let _e216 = packRGBA_u0028_vf3_u003b((&param_26));\n"
+    "    let _e216 = packRGBAvf3_((&param_26));\n"
     "    output_image.pixels[((_e206 * _e207) + _e209)] = _e216;\n"
     "    return;\n"
     "}\n"
@@ -11459,7 +16095,7 @@ static const char rt_raytrace_comp_wgsl[] =
     "    main_1();\n"
     "}\n"
     "";
-static const size_t rt_raytrace_comp_wgsl_size = 14246;
+static const size_t rt_raytrace_comp_wgsl_size = 13745;
 
 // ---- scene/debug_line.frag (OpenGL 4.10 variant) ----
 static const char scene_debug_line_frag_glsl[] =
@@ -12087,12 +16723,12 @@ static const char scene_debug_line_vert_wgsl[] =
     "    a_color_1 = a_color;\n"
     "    a_position_1 = a_position;\n"
     "    main_1();\n"
-    "    let _e10 = v_color;\n"
-    "    let _e11 = unnamed_1.gl_Position;\n"
-    "    return VertexOutput(_e10, _e11);\n"
+    "    let _e7 = v_color;\n"
+    "    let _e8 = unnamed_1.gl_Position;\n"
+    "    return VertexOutput(_e7, _e8);\n"
     "}\n"
     "";
-static const size_t scene_debug_line_vert_wgsl_size = 1485;
+static const size_t scene_debug_line_vert_wgsl_size = 1481;
 
 // ---- scene/pbr_mesh.frag (OpenGL 4.10 variant) ----
 static const char scene_pbr_mesh_frag_glsl[] =
@@ -14971,7 +19607,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "@group(0) @binding(39) \n"
     "var global_8: sampler;\n"
     "\n"
-    "fn gsFresnelSchlickRough_u0028_f1_u003b_vf3_u003b_f1_u003b(cosTheta: ptr<function, f32>, F0_: ptr<function, vec3<f32>>, roughness: ptr<function, f32>) -> vec3<f32> {\n"
+    "fn gsFresnelSchlickRoughf1vf3f1_(cosTheta: ptr<function, f32>, F0_: ptr<function, vec3<f32>>, roughness: ptr<function, f32>) -> vec3<f32> {\n"
     "    var one: vec3<f32>;\n"
     "    var f: f32;\n"
     "\n"
@@ -14987,7 +19623,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e106 + ((_e107 - _e108) * _e110));\n"
     "}\n"
     "\n"
-    "fn gsEvaluateIBL_u0028_struct_u002d_PbrSurface_u002d_vf3_u002d_vf3_u002d_vf3_u002d_f1_u002d_f1_u002d_f1_u002d_vf3_u002d_vf3_u002d_i11_u003b_vf3_u003b_vf3_u003b_vf2_u003b(s: ptr<function, PbrSurface>, irradiance: ptr<function, vec3<f32>>, prefiltered: ptr<function, vec3<f32>>, brdf: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
+    "fn gsEvaluateIBLstructPbrSurfacevf3vf3vf3f1f1f1vf3vf3i11vf3vf3vf2_(s: ptr<function, PbrSurface>, irradiance: ptr<function, vec3<f32>>, prefiltered: ptr<function, vec3<f32>>, brdf: ptr<function, vec2<f32>>) -> vec3<f32> {\n"
     "    var NoV: f32;\n"
     "    var F: vec3<f32>;\n"
     "    var param: f32;\n"
@@ -15007,7 +19643,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    param_1 = _e113;\n"
     "    let _e115 = (*s).roughness;\n"
     "    param_2 = _e115;\n"
-    "    let _e116 = gsFresnelSchlickRough_u0028_f1_u003b_vf3_u003b_f1_u003b((&param), (&param_1), (&param_2));\n"
+    "    let _e116 = gsFresnelSchlickRoughf1vf3f1_((&param), (&param_1), (&param_2));\n"
     "    F = _e116;\n"
     "    let _e117 = F;\n"
     "    kS = _e117;\n"
@@ -15029,12 +19665,12 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return ((_e140 + _e141) * _e144);\n"
     "}\n"
     "\n"
-    "fn gsSaturate_u0028_vf2_u003b(v: ptr<function, vec2<f32>>) -> vec2<f32> {\n"
+    "fn gsSaturatevf2_(v: ptr<function, vec2<f32>>) -> vec2<f32> {\n"
     "    let _e93 = (*v);\n"
     "    return clamp(_e93, vec2<f32>(0f, 0f), vec2<f32>(1f, 1f));\n"
     "}\n"
     "\n"
-    "fn gsEnvBRDFApprox_u0028_f1_u003b_f1_u003b(NoV_1: ptr<function, f32>, roughness_1: ptr<function, f32>) -> vec2<f32> {\n"
+    "fn gsEnvBRDFApproxf1f1_(NoV_1: ptr<function, f32>, roughness_1: ptr<function, f32>) -> vec2<f32> {\n"
     "    var r: vec4<f32>;\n"
     "    var a004_: f32;\n"
     "    var ab: vec2<f32>;\n"
@@ -15053,16 +19689,16 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    ab = ((vec2<f32>(-1.04f, 1.04f) * _e116) + _e118.zw);\n"
     "    let _e121 = ab;\n"
     "    param_3 = _e121;\n"
-    "    let _e122 = gsSaturate_u0028_vf2_u003b((&param_3));\n"
+    "    let _e122 = gsSaturatevf2_((&param_3));\n"
     "    return _e122;\n"
     "}\n"
     "\n"
-    "fn gsSaturate_u0028_f1_u003b(v_1: ptr<function, f32>) -> f32 {\n"
+    "fn gsSaturatef1_(v_1: ptr<function, f32>) -> f32 {\n"
     "    let _e93 = (*v_1);\n"
     "    return clamp(_e93, 0f, 1f);\n"
     "}\n"
     "\n"
-    "fn gsProceduralSky_u0028_vf3_u003b(dir: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn gsProceduralSkyvf3_(dir: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var t: f32;\n"
     "    var param_4: f32;\n"
     "    var sky: vec3<f32>;\n"
@@ -15071,7 +19707,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "\n"
     "    let _e99 = (*dir)[1u];\n"
     "    param_4 = ((_e99 * 0.5f) + 0.5f);\n"
-    "    let _e102 = gsSaturate_u0028_f1_u003b((&param_4));\n"
+    "    let _e102 = gsSaturatef1_((&param_4));\n"
     "    t = _e102;\n"
     "    let _e104 = unnamed.u_ground_tint;\n"
     "    let _e107 = unnamed.u_sky_tint;\n"
@@ -15079,7 +19715,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    sky = mix(_e104.xyz, _e107.xyz, vec3(_e109));\n"
     "    let _e112 = (*dir);\n"
     "    param_5 = dot(normalize(_e112), vec3<f32>(0.51214755f, 0.76822126f, 0.38411063f));\n"
-    "    let _e115 = gsSaturate_u0028_f1_u003b((&param_5));\n"
+    "    let _e115 = gsSaturatef1_((&param_5));\n"
     "    sun = pow(_e115, 256f);\n"
     "    let _e117 = sky;\n"
     "    let _e120 = unnamed.u_env_params[0u];\n"
@@ -15087,7 +19723,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return ((_e117 * _e120) + vec3((_e122 * 8f)));\n"
     "}\n"
     "\n"
-    "fn gsDistributionCharlie_u0028_f1_u003b_f1_u003b(NoH: ptr<function, f32>, sheen_roughness: ptr<function, f32>) -> f32 {\n"
+    "fn gsDistributionCharlief1f1_(NoH: ptr<function, f32>, sheen_roughness: ptr<function, f32>) -> f32 {\n"
     "    var r_1: f32;\n"
     "    var inv_alpha: f32;\n"
     "    var sinH: f32;\n"
@@ -15109,7 +19745,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e113 * pow(max(_e114, 0f), _e116));\n"
     "}\n"
     "\n"
-    "fn gsFresnelSchlick_u0028_f1_u003b_vf3_u003b(cosTheta_1: ptr<function, f32>, F0_1: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
+    "fn gsFresnelSchlickf1vf3_(cosTheta_1: ptr<function, f32>, F0_1: ptr<function, vec3<f32>>) -> vec3<f32> {\n"
     "    var f_1: f32;\n"
     "\n"
     "    let _e95 = (*cosTheta_1);\n"
@@ -15120,7 +19756,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e99 + ((vec3<f32>(1f, 1f, 1f) - _e100) * _e102));\n"
     "}\n"
     "\n"
-    "fn gsGeometrySchlickGGX_u0028_f1_u003b_f1_u003b(NoV_2: ptr<function, f32>, roughness_2: ptr<function, f32>) -> f32 {\n"
+    "fn gsGeometrySchlickGGXf1f1_(NoV_2: ptr<function, f32>, roughness_2: ptr<function, f32>) -> f32 {\n"
     "    var k: f32;\n"
     "\n"
     "    let _e95 = (*roughness_2);\n"
@@ -15133,7 +19769,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e101 / ((_e102 * (1f - _e103)) + _e106));\n"
     "}\n"
     "\n"
-    "fn gsGeometrySmith_u0028_f1_u003b_f1_u003b_f1_u003b(NoV_3: ptr<function, f32>, NoL: ptr<function, f32>, roughness_3: ptr<function, f32>) -> f32 {\n"
+    "fn gsGeometrySmithf1f1f1_(NoV_3: ptr<function, f32>, NoL: ptr<function, f32>, roughness_3: ptr<function, f32>) -> f32 {\n"
     "    var param_6: f32;\n"
     "    var param_7: f32;\n"
     "    var param_8: f32;\n"
@@ -15143,16 +19779,16 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    param_6 = _e99;\n"
     "    let _e100 = (*roughness_3);\n"
     "    param_7 = _e100;\n"
-    "    let _e101 = gsGeometrySchlickGGX_u0028_f1_u003b_f1_u003b((&param_6), (&param_7));\n"
+    "    let _e101 = gsGeometrySchlickGGXf1f1_((&param_6), (&param_7));\n"
     "    let _e102 = (*NoL);\n"
     "    param_8 = _e102;\n"
     "    let _e103 = (*roughness_3);\n"
     "    param_9 = _e103;\n"
-    "    let _e104 = gsGeometrySchlickGGX_u0028_f1_u003b_f1_u003b((&param_8), (&param_9));\n"
+    "    let _e104 = gsGeometrySchlickGGXf1f1_((&param_8), (&param_9));\n"
     "    return (_e101 * _e104);\n"
     "}\n"
     "\n"
-    "fn gsDistributionGGX_u0028_f1_u003b_f1_u003b(NoH_1: ptr<function, f32>, roughness_4: ptr<function, f32>) -> f32 {\n"
+    "fn gsDistributionGGXf1f1_(NoH_1: ptr<function, f32>, roughness_4: ptr<function, f32>) -> f32 {\n"
     "    var a: f32;\n"
     "    var a2_: f32;\n"
     "    var d: f32;\n"
@@ -15174,7 +19810,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e111 / max(((3.1415927f * _e112) * _e114), 0.0000001f));\n"
     "}\n"
     "\n"
-    "fn gsDistributionBlinnPhong_u0028_f1_u003b_f1_u003b(NoH_2: ptr<function, f32>, roughness_5: ptr<function, f32>) -> f32 {\n"
+    "fn gsDistributionBlinnPhongf1f1_(NoH_2: ptr<function, f32>, roughness_5: ptr<function, f32>) -> f32 {\n"
     "    var a_1: f32;\n"
     "    var shininess: f32;\n"
     "    var norm_1: f32;\n"
@@ -15193,7 +19829,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (_e110 * pow(max(_e111, 0f), _e113));\n"
     "}\n"
     "\n"
-    "fn gsDistribution_u0028_f1_u003b_f1_u003b_i1_u003b(NoH_3: ptr<function, f32>, roughness_6: ptr<function, f32>, shading_mode: ptr<function, i32>) -> f32 {\n"
+    "fn gsDistributionf1f1i1_(NoH_3: ptr<function, f32>, roughness_6: ptr<function, f32>, shading_mode: ptr<function, i32>) -> f32 {\n"
     "    var param_10: f32;\n"
     "    var param_11: f32;\n"
     "    var param_12: f32;\n"
@@ -15205,18 +19841,18 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "        param_10 = _e101;\n"
     "        let _e102 = (*roughness_6);\n"
     "        param_11 = _e102;\n"
-    "        let _e103 = gsDistributionBlinnPhong_u0028_f1_u003b_f1_u003b((&param_10), (&param_11));\n"
+    "        let _e103 = gsDistributionBlinnPhongf1f1_((&param_10), (&param_11));\n"
     "        return _e103;\n"
     "    }\n"
     "    let _e104 = (*NoH_3);\n"
     "    param_12 = _e104;\n"
     "    let _e105 = (*roughness_6);\n"
     "    param_13 = _e105;\n"
-    "    let _e106 = gsDistributionGGX_u0028_f1_u003b_f1_u003b((&param_12), (&param_13));\n"
+    "    let _e106 = gsDistributionGGXf1f1_((&param_12), (&param_13));\n"
     "    return _e106;\n"
     "}\n"
     "\n"
-    "fn gsEvaluateDirectLight_u0028_struct_u002d_PbrSurface_u002d_vf3_u002d_vf3_u002d_vf3_u002d_f1_u002d_f1_u002d_f1_u002d_vf3_u002d_vf3_u002d_i11_u003b_vf3_u003b_vf3_u003b_vf4_u003b_vf4_u003b(s_1: ptr<function, PbrSurface>, L: ptr<function, vec3<f32>>, radiance: ptr<function, vec3<f32>>, ext: ptr<function, vec4<f32>>, lobe_color: ptr<function, vec4<f32>>) -> vec3<f32> {\n"
+    "fn gsEvaluateDirectLightstructPbrSurfacevf3vf3vf3f1f1f1vf3vf3i11vf3vf3vf4vf4_(s_1: ptr<function, PbrSurface>, L: ptr<function, vec3<f32>>, radiance: ptr<function, vec3<f32>>, ext: ptr<function, vec4<f32>>, lobe_color: ptr<function, vec4<f32>>) -> vec3<f32> {\n"
     "    var Lv: vec3<f32>;\n"
     "    var H: vec3<f32>;\n"
     "    var NoV_4: f32;\n"
@@ -15289,7 +19925,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    param_15 = _e178;\n"
     "    let _e179 = model;\n"
     "    param_16 = _e179;\n"
-    "    let _e180 = gsDistribution_u0028_f1_u003b_f1_u003b_i1_u003b((&param_14), (&param_15), (&param_16));\n"
+    "    let _e180 = gsDistributionf1f1i1_((&param_14), (&param_15), (&param_16));\n"
     "    D = _e180;\n"
     "    let _e181 = NoL_1;\n"
     "    let _e183 = NoV_4;\n"
@@ -15297,13 +19933,13 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    param_18 = max(_e181, 0.0001f);\n"
     "    let _e185 = (*s_1).roughness;\n"
     "    param_19 = _e185;\n"
-    "    let _e186 = gsGeometrySmith_u0028_f1_u003b_f1_u003b_f1_u003b((&param_17), (&param_18), (&param_19));\n"
+    "    let _e186 = gsGeometrySmithf1f1f1_((&param_17), (&param_18), (&param_19));\n"
     "    G = _e186;\n"
     "    let _e187 = VoH;\n"
     "    param_20 = _e187;\n"
     "    let _e189 = (*s_1).F0_;\n"
     "    param_21 = _e189;\n"
-    "    let _e190 = gsFresnelSchlick_u0028_f1_u003b_vf3_u003b((&param_20), (&param_21));\n"
+    "    let _e190 = gsFresnelSchlickf1vf3_((&param_20), (&param_21));\n"
     "    F_1 = _e190;\n"
     "    let _e191 = D;\n"
     "    let _e192 = G;\n"
@@ -15362,7 +19998,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "        param_22 = _e280;\n"
     "        let _e281 = sheen_rough;\n"
     "        param_23 = _e281;\n"
-    "        let _e282 = gsDistributionCharlie_u0028_f1_u003b_f1_u003b((&param_22), (&param_23));\n"
+    "        let _e282 = gsDistributionCharlief1f1_((&param_22), (&param_23));\n"
     "        Dc = _e282;\n"
     "        let _e283 = (*lobe_color);\n"
     "        let _e285 = NoH_4;\n"
@@ -15394,7 +20030,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return (((_e323 + _e324) * _e326) * _e328);\n"
     "}\n"
     "\n"
-    "fn gsSpotAttenuation_u0028_vf3_u003b_vf3_u003b_f1_u003b_f1_u003b(light_dir: ptr<function, vec3<f32>>, to_fragment: ptr<function, vec3<f32>>, cos_inner: ptr<function, f32>, cos_outer: ptr<function, f32>) -> f32 {\n"
+    "fn gsSpotAttenuationvf3vf3f1f1_(light_dir: ptr<function, vec3<f32>>, to_fragment: ptr<function, vec3<f32>>, cos_inner: ptr<function, f32>, cos_outer: ptr<function, f32>) -> f32 {\n"
     "    var cos_angle: f32;\n"
     "    var param_24: f32;\n"
     "    var param_25: f32;\n"
@@ -15407,7 +20043,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    if (_e106 >= _e107) {\n"
     "        let _e109 = cos_angle;\n"
     "        param_24 = _e109;\n"
-    "        let _e110 = gsSaturate_u0028_f1_u003b((&param_24));\n"
+    "        let _e110 = gsSaturatef1_((&param_24));\n"
     "        return _e110;\n"
     "    }\n"
     "    let _e111 = cos_angle;\n"
@@ -15415,11 +20051,11 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    let _e114 = (*cos_inner);\n"
     "    let _e115 = (*cos_outer);\n"
     "    param_25 = ((_e111 - _e112) / max((_e114 - _e115), 0.00001f));\n"
-    "    let _e119 = gsSaturate_u0028_f1_u003b((&param_25));\n"
+    "    let _e119 = gsSaturatef1_((&param_25));\n"
     "    return _e119;\n"
     "}\n"
     "\n"
-    "fn gsDistanceAttenuation_u0028_f1_u003b_f1_u003b(distance_: ptr<function, f32>, range: ptr<function, f32>) -> f32 {\n"
+    "fn gsDistanceAttenuationf1f1_(distance: ptr<function, f32>, range: ptr<function, f32>) -> f32 {\n"
     "    var d_1: f32;\n"
     "    var window: f32;\n"
     "    var param_26: f32;\n"
@@ -15428,12 +20064,12 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    if (_e97 <= 0f) {\n"
     "        return 1f;\n"
     "    }\n"
-    "    let _e99 = (*distance_);\n"
+    "    let _e99 = (*distance);\n"
     "    d_1 = max(_e99, 0.0001f);\n"
     "    let _e101 = d_1;\n"
     "    let _e102 = (*range);\n"
     "    param_26 = (1f - pow((_e101 / _e102), 4f));\n"
-    "    let _e106 = gsSaturate_u0028_f1_u003b((&param_26));\n"
+    "    let _e106 = gsSaturatef1_((&param_26));\n"
     "    window = _e106;\n"
     "    let _e107 = window;\n"
     "    let _e108 = window;\n"
@@ -15442,7 +20078,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return ((_e107 * _e108) / (_e110 * _e111));\n"
     "}\n"
     "\n"
-    "fn gsShadowFactor_u0028_vf3_u003b_vf3_u003b(world_pos: ptr<function, vec3<f32>>, N: ptr<function, vec3<f32>>) -> f32 {\n"
+    "fn gsShadowFactorvf3vf3_(world_pos: ptr<function, vec3<f32>>, N: ptr<function, vec3<f32>>) -> f32 {\n"
     "    var normal_bias: f32;\n"
     "    var biased_pos: vec3<f32>;\n"
     "    var lp: vec4<f32>;\n"
@@ -15585,7 +20221,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return mix(1f, mix(1f, _e245, _e246), _e248);\n"
     "}\n"
     "\n"
-    "fn gsMakeSurface_u0028_vf3_u003b_vf3_u003b_vf3_u003b_f1_u003b_f1_u003b_f1_u003b_vf3_u003b_i1_u003b(N_1: ptr<function, vec3<f32>>, V: ptr<function, vec3<f32>>, albedo: ptr<function, vec3<f32>>, metallic: ptr<function, f32>, roughness_7: ptr<function, f32>, ao: ptr<function, f32>, emissive: ptr<function, vec3<f32>>, shading_mode_1: ptr<function, i32>) -> PbrSurface {\n"
+    "fn gsMakeSurfacevf3vf3vf3f1f1f1vf3i1_(N_1: ptr<function, vec3<f32>>, V: ptr<function, vec3<f32>>, albedo: ptr<function, vec3<f32>>, metallic: ptr<function, f32>, roughness_7: ptr<function, f32>, ao: ptr<function, f32>, emissive: ptr<function, vec3<f32>>, shading_mode_1: ptr<function, i32>) -> PbrSurface {\n"
     "    var s_2: PbrSurface;\n"
     "    var param_27: f32;\n"
     "    var param_28: f32;\n"
@@ -15599,15 +20235,15 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    s_2.albedo = _e110;\n"
     "    let _e112 = (*metallic);\n"
     "    param_27 = _e112;\n"
-    "    let _e113 = gsSaturate_u0028_f1_u003b((&param_27));\n"
+    "    let _e113 = gsSaturatef1_((&param_27));\n"
     "    s_2.metallic = _e113;\n"
     "    let _e115 = (*roughness_7);\n"
     "    param_28 = _e115;\n"
-    "    let _e116 = gsSaturate_u0028_f1_u003b((&param_28));\n"
+    "    let _e116 = gsSaturatef1_((&param_28));\n"
     "    s_2.roughness = max(_e116, 0.045f);\n"
     "    let _e119 = (*ao);\n"
     "    param_29 = _e119;\n"
-    "    let _e120 = gsSaturate_u0028_f1_u003b((&param_29));\n"
+    "    let _e120 = gsSaturatef1_((&param_29));\n"
     "    s_2.ao = _e120;\n"
     "    let _e122 = (*emissive);\n"
     "    s_2.emissive = _e122;\n"
@@ -15820,7 +20456,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    param_36 = _e331;\n"
     "    let _e332 = shading_model;\n"
     "    param_37 = _e332;\n"
-    "    let _e333 = gsMakeSurface_u0028_vf3_u003b_vf3_u003b_vf3_u003b_f1_u003b_f1_u003b_f1_u003b_vf3_u003b_i1_u003b((&param_30), (&param_31), (&param_32), (&param_33), (&param_34), (&param_35), (&param_36), (&param_37));\n"
+    "    let _e333 = gsMakeSurfacevf3vf3vf3f1f1f1vf3i1_((&param_30), (&param_31), (&param_32), (&param_33), (&param_34), (&param_35), (&param_36), (&param_37));\n"
     "    surface = _e333;\n"
     "    color = vec3<f32>(0f, 0f, 0f);\n"
     "    let _e336 = unnamed_1.u_light_count_params[0u];\n"
@@ -15926,7 +20562,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "                param_38 = _e474;\n"
     "                let _e475 = N_2;\n"
     "                param_39 = _e475;\n"
-    "                let _e476 = gsShadowFactor_u0028_vf3_u003b_vf3_u003b((&param_38), (&param_39));\n"
+    "                let _e476 = gsShadowFactorvf3vf3_((&param_38), (&param_39));\n"
     "                shadow_factor = _e476;\n"
     "            } else {\n"
     "                let _e478 = light.position_range;\n"
@@ -15941,7 +20577,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "                param_40 = _e489;\n"
     "                let _e492 = light.position_range[3u];\n"
     "                param_41 = _e492;\n"
-    "                let _e493 = gsDistanceAttenuation_u0028_f1_u003b_f1_u003b((&param_40), (&param_41));\n"
+    "                let _e493 = gsDistanceAttenuationf1f1_((&param_40), (&param_41));\n"
     "                attenuation = _e493;\n"
     "                let _e494 = type_33;\n"
     "                if (_e494 == 2i) {\n"
@@ -15953,7 +20589,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "                    param_44 = _e502;\n"
     "                    let _e505 = light.type_params[2u];\n"
     "                    param_45 = _e505;\n"
-    "                    let _e506 = gsSpotAttenuation_u0028_vf3_u003b_vf3_u003b_f1_u003b_f1_u003b((&param_42), (&param_43), (&param_44), (&param_45));\n"
+    "                    let _e506 = gsSpotAttenuationvf3vf3f1f1_((&param_42), (&param_43), (&param_44), (&param_45));\n"
     "                    let _e507 = attenuation;\n"
     "                    attenuation = (_e507 * _e506);\n"
     "                }\n"
@@ -15974,7 +20610,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "            param_49 = _e519;\n"
     "            let _e521 = unnamed_3.u_material_color2_;\n"
     "            param_50 = _e521;\n"
-    "            let _e522 = gsEvaluateDirectLight_u0028_struct_u002d_PbrSurface_u002d_vf3_u002d_vf3_u002d_vf3_u002d_f1_u002d_f1_u002d_f1_u002d_vf3_u002d_vf3_u002d_i11_u003b_vf3_u003b_vf3_u003b_vf4_u003b_vf4_u003b((&param_46), (&param_47), (&param_48), (&param_49), (&param_50));\n"
+    "            let _e522 = gsEvaluateDirectLightstructPbrSurfacevf3vf3vf3f1f1f1vf3vf3i11vf3vf3vf4vf4_((&param_46), (&param_47), (&param_48), (&param_49), (&param_50));\n"
     "            let _e523 = color;\n"
     "            color = (_e523 + _e522);\n"
     "            continue;\n"
@@ -16021,17 +20657,17 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "        } else {\n"
     "            let _e580 = N_2;\n"
     "            param_51 = _e580;\n"
-    "            let _e581 = gsProceduralSky_u0028_vf3_u003b((&param_51));\n"
+    "            let _e581 = gsProceduralSkyvf3_((&param_51));\n"
     "            irradiance_1 = _e581;\n"
     "            let _e582 = R;\n"
     "            param_52 = _e582;\n"
-    "            let _e583 = gsProceduralSky_u0028_vf3_u003b((&param_52));\n"
+    "            let _e583 = gsProceduralSkyvf3_((&param_52));\n"
     "            prefiltered_1 = _e583;\n"
     "            let _e584 = NoV_5;\n"
     "            param_53 = _e584;\n"
     "            let _e586 = surface.roughness;\n"
     "            param_54 = _e586;\n"
-    "            let _e587 = gsEnvBRDFApprox_u0028_f1_u003b_f1_u003b((&param_53), (&param_54));\n"
+    "            let _e587 = gsEnvBRDFApproxf1f1_((&param_53), (&param_54));\n"
     "            brdf_1 = _e587;\n"
     "        }\n"
     "        let _e588 = surface;\n"
@@ -16042,7 +20678,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "        param_57 = _e590;\n"
     "        let _e591 = brdf_1;\n"
     "        param_58 = _e591;\n"
-    "        let _e592 = gsEvaluateIBL_u0028_struct_u002d_PbrSurface_u002d_vf3_u002d_vf3_u002d_vf3_u002d_f1_u002d_f1_u002d_f1_u002d_vf3_u002d_vf3_u002d_i11_u003b_vf3_u003b_vf3_u003b_vf2_u003b((&param_55), (&param_56), (&param_57), (&param_58));\n"
+    "        let _e592 = gsEvaluateIBLstructPbrSurfacevf3vf3vf3f1f1f1vf3vf3i11vf3vf3vf2_((&param_55), (&param_56), (&param_57), (&param_58));\n"
     "        let _e595 = unnamed.u_env_params[0u];\n"
     "        let _e597 = color;\n"
     "        color = (_e597 + (_e592 * _e595));\n"
@@ -16069,7 +20705,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return _e11;\n"
     "}\n"
     "";
-static const size_t scene_pbr_mesh_frag_wgsl_size = 40550;
+static const size_t scene_pbr_mesh_frag_wgsl_size = 39287;
 
 // ---- scene/pbr_mesh.vert (OpenGL 4.10 variant) ----
 static const char scene_pbr_mesh_vert_glsl[] =
@@ -16824,13 +21460,13 @@ static const char scene_pbr_mesh_vert_wgsl[] =
     "    a_joints_1 = a_joints;\n"
     "    a_weights_1 = a_weights;\n"
     "    main_1();\n"
-    "    let _e24 = v_world_position;\n"
-    "    let _e25 = v_normal;\n"
-    "    let _e26 = v_tangent;\n"
-    "    let _e27 = v_uv0_;\n"
-    "    let _e28 = v_uv1_;\n"
-    "    let _e29 = unnamed_2.gl_Position;\n"
-    "    return VertexOutput(_e24, _e25, _e26, _e27, _e28, _e29);\n"
+    "    let _e21 = v_world_position;\n"
+    "    let _e22 = v_normal;\n"
+    "    let _e23 = v_tangent;\n"
+    "    let _e24 = v_uv0_;\n"
+    "    let _e25 = v_uv1_;\n"
+    "    let _e26 = unnamed_2.gl_Position;\n"
+    "    return VertexOutput(_e21, _e22, _e23, _e24, _e25, _e26);\n"
     "}\n"
     "";
 static const size_t scene_pbr_mesh_vert_wgsl_size = 4458;
@@ -17420,8 +22056,8 @@ static const char scene_shadow_depth_vert_wgsl[] =
     "fn main(@location(0) a_position: vec3<f32>) -> @builtin(position) vec4<f32> {\n"
     "    a_position_1 = a_position;\n"
     "    main_1();\n"
-    "    let _e7 = unnamed.gl_Position;\n"
-    "    return _e7;\n"
+    "    let _e4 = unnamed.gl_Position;\n"
+    "    return _e4;\n"
     "}\n"
     "";
 static const size_t scene_shadow_depth_vert_wgsl_size = 937;
@@ -18547,12 +23183,12 @@ static const char scene_skybox_frag_wgsl[] =
     "@group(1) @binding(32) \n"
     "var global_1: sampler;\n"
     "\n"
-    "fn gsSaturate_u0028_f1_u003b(v: ptr<function, f32>) -> f32 {\n"
+    "fn gsSaturatef1_(v: ptr<function, f32>) -> f32 {\n"
     "    let _e47 = (*v);\n"
     "    return clamp(_e47, 0f, 1f);\n"
     "}\n"
     "\n"
-    "fn gsDirectionToEquirectUV_u0028_vf3_u003b(dir: ptr<function, vec3<f32>>) -> vec2<f32> {\n"
+    "fn gsDirectionToEquirectUVvf3_(dir: ptr<function, vec3<f32>>) -> vec2<f32> {\n"
     "    var d: vec3<f32>;\n"
     "    var u: f32;\n"
     "    var v_1: f32;\n"
@@ -18615,7 +23251,7 @@ static const char scene_skybox_frag_wgsl[] =
     "    if (_e126 == 1i) {\n"
     "        let _e128 = rotated;\n"
     "        param = _e128;\n"
-    "        let _e129 = gsDirectionToEquirectUV_u0028_vf3_u003b((&param));\n"
+    "        let _e129 = gsDirectionToEquirectUVvf3_((&param));\n"
     "        uv = _e129;\n"
     "        let _e130 = uv;\n"
     "        let _e131 = textureSample(u_sky_equirect, global_1, _e130);\n"
@@ -18629,7 +23265,7 @@ static const char scene_skybox_frag_wgsl[] =
     "        } else {\n"
     "            let _e139 = rotated[1u];\n"
     "            param_1 = ((_e139 * 0.5f) + 0.5f);\n"
-    "            let _e142 = gsSaturate_u0028_f1_u003b((&param_1));\n"
+    "            let _e142 = gsSaturatef1_((&param_1));\n"
     "            t = _e142;\n"
     "            let _e144 = unnamed_1.u_ground_tint;\n"
     "            let _e147 = unnamed_1.u_sky_tint;\n"
@@ -18639,12 +23275,12 @@ static const char scene_skybox_frag_wgsl[] =
     "            let _e152 = rotated;\n"
     "            let _e153 = sun_dir;\n"
     "            param_2 = dot(_e152, _e153);\n"
-    "            let _e155 = gsSaturate_u0028_f1_u003b((&param_2));\n"
+    "            let _e155 = gsSaturatef1_((&param_2));\n"
     "            sun = pow(_e155, 512f);\n"
     "            let _e157 = rotated;\n"
     "            let _e158 = sun_dir;\n"
     "            param_3 = dot(_e157, _e158);\n"
-    "            let _e160 = gsSaturate_u0028_f1_u003b((&param_3));\n"
+    "            let _e160 = gsSaturatef1_((&param_3));\n"
     "            glow = pow(_e160, 8f);\n"
     "            let _e162 = sun;\n"
     "            let _e165 = glow;\n"
@@ -18669,7 +23305,7 @@ static const char scene_skybox_frag_wgsl[] =
     "    return FragmentOutput(_e4, _e5);\n"
     "}\n"
     "";
-static const size_t scene_skybox_frag_wgsl_size = 5769;
+static const size_t scene_skybox_frag_wgsl_size = 5697;
 
 // ---- ui/batch.frag (OpenGL 4.10 variant) ----
 static const char ui_batch_frag_glsl[] =
@@ -19548,12 +24184,12 @@ static const char ui_batch_vert_wgsl[] =
     "    a_outline_1 = a_outline;\n"
     "    a_position_1 = a_position;\n"
     "    main_1();\n"
-    "    let _e19 = v_uv;\n"
-    "    let _e20 = v_color;\n"
-    "    let _e21 = v_params;\n"
-    "    let _e22 = v_outline;\n"
-    "    let _e23 = unnamed.gl_Position;\n"
-    "    return VertexOutput(_e19, _e20, _e21, _e22, _e23);\n"
+    "    let _e16 = v_uv;\n"
+    "    let _e17 = v_color;\n"
+    "    let _e18 = v_params;\n"
+    "    let _e19 = v_outline;\n"
+    "    let _e20 = unnamed.gl_Position;\n"
+    "    return VertexOutput(_e16, _e17, _e18, _e19, _e20);\n"
     "}\n"
     "";
 static const size_t ui_batch_vert_wgsl_size = 1925;
@@ -20190,10 +24826,10 @@ static const char ui_imgui_vert_wgsl[] =
     "    a_color_1 = a_color;\n"
     "    a_position_1 = a_position;\n"
     "    main_1();\n"
-    "    let _e13 = v_uv;\n"
-    "    let _e14 = v_color;\n"
-    "    let _e15 = unnamed.gl_Position;\n"
-    "    return VertexOutput(_e13, _e14, _e15);\n"
+    "    let _e10 = v_uv;\n"
+    "    let _e11 = v_color;\n"
+    "    let _e12 = unnamed.gl_Position;\n"
+    "    return VertexOutput(_e10, _e11, _e12);\n"
     "}\n"
     "";
 static const size_t ui_imgui_vert_wgsl_size = 1477;
@@ -20201,6 +24837,10 @@ static const size_t ui_imgui_vert_wgsl_size = 1477;
 static const ShaderBinary k_shaders[] = {
     ShaderBinary{"anim/vertex_anim.comp", anim_vertex_anim_comp_glsl, anim_vertex_anim_comp_glsl_size, anim_vertex_anim_comp_spirv, anim_vertex_anim_comp_spirv_words, anim_vertex_anim_comp_msl, anim_vertex_anim_comp_msl_size, anim_vertex_anim_comp_wgsl, anim_vertex_anim_comp_wgsl_size},
     ShaderBinary{"common/fullscreen.vert", common_fullscreen_vert_glsl, common_fullscreen_vert_glsl_size, common_fullscreen_vert_spirv, common_fullscreen_vert_spirv_words, common_fullscreen_vert_msl, common_fullscreen_vert_msl_size, common_fullscreen_vert_wgsl, common_fullscreen_vert_wgsl_size},
+    ShaderBinary{"hybrid/denoise.comp", hybrid_denoise_comp_glsl, hybrid_denoise_comp_glsl_size, hybrid_denoise_comp_spirv, hybrid_denoise_comp_spirv_words, hybrid_denoise_comp_msl, hybrid_denoise_comp_msl_size, hybrid_denoise_comp_wgsl, hybrid_denoise_comp_wgsl_size},
+    ShaderBinary{"hybrid/gbuffer.frag", hybrid_gbuffer_frag_glsl, hybrid_gbuffer_frag_glsl_size, hybrid_gbuffer_frag_spirv, hybrid_gbuffer_frag_spirv_words, hybrid_gbuffer_frag_msl, hybrid_gbuffer_frag_msl_size, hybrid_gbuffer_frag_wgsl, hybrid_gbuffer_frag_wgsl_size},
+    ShaderBinary{"hybrid/gbuffer.vert", hybrid_gbuffer_vert_glsl, hybrid_gbuffer_vert_glsl_size, hybrid_gbuffer_vert_spirv, hybrid_gbuffer_vert_spirv_words, hybrid_gbuffer_vert_msl, hybrid_gbuffer_vert_msl_size, hybrid_gbuffer_vert_wgsl, hybrid_gbuffer_vert_wgsl_size},
+    ShaderBinary{"hybrid/rayquery.comp", hybrid_rayquery_comp_glsl, hybrid_rayquery_comp_glsl_size, hybrid_rayquery_comp_spirv, hybrid_rayquery_comp_spirv_words, hybrid_rayquery_comp_msl, hybrid_rayquery_comp_msl_size, hybrid_rayquery_comp_wgsl, hybrid_rayquery_comp_wgsl_size},
     ShaderBinary{"ibl/brdf_lut.frag", ibl_brdf_lut_frag_glsl, ibl_brdf_lut_frag_glsl_size, ibl_brdf_lut_frag_spirv, ibl_brdf_lut_frag_spirv_words, ibl_brdf_lut_frag_msl, ibl_brdf_lut_frag_msl_size, ibl_brdf_lut_frag_wgsl, ibl_brdf_lut_frag_wgsl_size},
     ShaderBinary{"ibl/equirect_to_cube.frag", ibl_equirect_to_cube_frag_glsl, ibl_equirect_to_cube_frag_glsl_size, ibl_equirect_to_cube_frag_spirv, ibl_equirect_to_cube_frag_spirv_words, ibl_equirect_to_cube_frag_msl, ibl_equirect_to_cube_frag_msl_size, ibl_equirect_to_cube_frag_wgsl, ibl_equirect_to_cube_frag_wgsl_size},
     ShaderBinary{"ibl/irradiance.frag", ibl_irradiance_frag_glsl, ibl_irradiance_frag_glsl_size, ibl_irradiance_frag_spirv, ibl_irradiance_frag_spirv_words, ibl_irradiance_frag_msl, ibl_irradiance_frag_msl_size, ibl_irradiance_frag_wgsl, ibl_irradiance_frag_wgsl_size},

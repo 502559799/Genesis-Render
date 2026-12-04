@@ -2,6 +2,7 @@
  * Genesis Render - render scene implementation
  */
 #include "renderer/render_scene.hpp"
+#include "rhi/rhi_raytracing.hpp"
 #include "renderer/frame_resources.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -322,6 +323,12 @@ namespace Genesis
 
         void RenderScene::releaseAll()
         {
+            for (auto &m : meshes_)
+            {
+                if (m->blas && m->blas_owner) m->blas_owner->DestroyAccelerationStructure(m->blas);
+                m->blas = nullptr;
+                m->blas_owner = nullptr;
+            }
             for (auto &m : materials_)
             {
                 if (m->descriptor_set) device_->destroyDescriptorSet(m->descriptor_set);
@@ -356,6 +363,7 @@ namespace Genesis
             // Storage is required so compute kernels can animate the stream.
             vbd.usage = (uint32_t)RHI::BufferUsageFlagBits::Vertex |
                         (uint32_t)RHI::BufferUsageFlagBits::Storage |
+                        (uint32_t)RHI::BufferUsageFlagBits::AccelerationStructureInput |
                         (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             vbd.memory_usage = RHI::MemoryUsage::GpuOnly;
             vbd.initial_data = mesh.vertices.data();
@@ -370,14 +378,17 @@ namespace Genesis
             uint64_t index_bytes = (uint64_t)mesh.indices.size() * 4;
             if (!use_32bit)
             {
-                indices16.resize(mesh.indices.size());
+                indices16.resize((mesh.indices.size() + 1) & ~size_t(1));
                 for (size_t i = 0; i < mesh.indices.size(); ++i) indices16[i] = (uint16_t)mesh.indices[i];
                 index_data = indices16.data();
-                index_bytes = (uint64_t)indices16.size() * 2;
+                index_bytes = (uint64_t)indices16.size() * 2; // final word is readable by packed-index shaders
             }
             RHI::BufferDesc ibd;
             ibd.size = std::max<uint64_t>(index_bytes, 4);
-            ibd.usage = (uint32_t)RHI::BufferUsageFlagBits::Index | (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
+            ibd.usage = (uint32_t)RHI::BufferUsageFlagBits::Index |
+                        (uint32_t)RHI::BufferUsageFlagBits::Storage |
+                        (uint32_t)RHI::BufferUsageFlagBits::AccelerationStructureInput |
+                        (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             ibd.memory_usage = RHI::MemoryUsage::GpuOnly;
             ibd.initial_data = index_data;
             ibd.initial_data_size = index_bytes;
@@ -386,11 +397,64 @@ namespace Genesis
 
             if (!gpu->vertex_buffer || !gpu->index_buffer)
             {
+                if (gpu->vertex_buffer) device_->destroyBuffer(gpu->vertex_buffer);
+                if (gpu->index_buffer) device_->destroyBuffer(gpu->index_buffer);
                 GEN_LOG_ERROR("[RenderScene] failed to upload mesh '%s'", gpu->name.c_str());
                 return 0xFFFFFFFFu;
             }
             meshes_.push_back(std::move(gpu));
             return (uint32_t)meshes_.size() - 1;
+        }
+
+        uint32_t RenderScene::uploadHybridMesh(const MeshData &mesh, const std::string &name)
+        {
+            if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 ||
+                std::any_of(mesh.indices.begin(), mesh.indices.end(), [&](auto i){ return i >= mesh.vertices.size(); }))
+                return UINT32_MAX;
+            const uint32_t index = uploadMesh(mesh, name);
+            if (index == 0xFFFFFFFFu) return index;
+            meshes_[index]->hybrid_cpu_mesh = std::make_shared<MeshData>(mesh);
+            return index;
+        }
+
+        bool RenderScene::buildHybridBLAS(uint32_t mesh_index, bool portable)
+        {
+            RHI::IRHIRayTracing *rt = device_ ? (portable ? device_->portableRayTracing() : device_->rayTracing()) : nullptr;
+            if (!rt || mesh_index >= meshes_.size()) return false;
+            GpuMesh *mesh = meshes_[mesh_index].get();
+            if (!mesh || !mesh->hybrid_cpu_mesh || !mesh->vertex_buffer || !mesh->index_buffer) return false;
+            if (mesh->blas) return mesh->blas_owner == rt && mesh->blas->ready();
+
+            RHI::AccelerationStructureDesc desc;
+            desc.type = RHI::AccelerationStructureType::BottomLevel;
+            desc.flags = (uint32_t)RHI::AccelerationStructureBuildFlagBits::AllowUpdate |
+                         (uint32_t)RHI::AccelerationStructureBuildFlagBits::AllowCompaction |
+                         (uint32_t)RHI::AccelerationStructureBuildFlagBits::PreferFastTrace;
+            desc.name = mesh->name + ".blas";
+            desc.vertex_buffer = mesh->vertex_buffer;
+            desc.vertex_stride = sizeof(Vertex);
+            desc.vertex_count = mesh->vertex_count;
+            desc.index_buffer = mesh->index_buffer;
+            desc.index_count = mesh->index_count;
+            desc.index_type = mesh->index_type;
+            desc.cpu_positions = mesh->hybrid_cpu_mesh->vertices.data();
+            desc.cpu_indices = mesh->hybrid_cpu_mesh->indices.data();
+            mesh->blas = rt->CreateAccelerationStructure(desc);
+            if (!mesh->blas)
+            {
+                GEN_LOG_ERROR("[Hybrid] BLAS creation failed for '%s': %s", mesh->name.c_str(), rt->lastError());
+                return false;
+            }
+            mesh->blas_owner = rt;
+            if (!rt->BuildAccelStructure(nullptr, mesh->blas))
+            {
+                GEN_LOG_ERROR("[Hybrid] BLAS build failed for '%s': %s", mesh->name.c_str(), rt->lastError());
+                rt->DestroyAccelerationStructure(mesh->blas);
+                mesh->blas = nullptr;
+                mesh->blas_owner = nullptr;
+                return false;
+            }
+            return true;
         }
 
         int32_t RenderScene::addMaterial(const MaterialPtr &material)

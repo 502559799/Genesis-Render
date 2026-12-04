@@ -21,10 +21,13 @@
 #include "api/ray_tracing_api.hpp"
 #include "media/media_player.hpp"
 #include "model_viewer.hpp"
+#include "flappy_bird.hpp"
+#include "gomoku.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "renderer/command_buffer.hpp"
 #include "renderer/gaussian_splat.hpp"
+#include "renderer/hybrid_pipeline.hpp"
 #include "renderer/render_texture.hpp"
 #include "script/js_system.hpp"
 
@@ -51,6 +54,7 @@ namespace Demo
         Package,           // generic .gpkg scene loaded at runtime
         Animation,         // 2D sprite + 3D compute vertex animation
         RayTracing,        // GPU compute ray tracer page
+        HybridRT,          // shared mesh GBuffer + BVH ray query + denoise
         Media,             // libav* video + audio playback
         ResultGlb,         // single GLB target + four PBR reference spheres
         FrameGraph,        // Filament-style FrameGraph dynamic pipeline + PBR material models
@@ -58,6 +62,8 @@ namespace Demo
         Empty,
         Animation3D,       // keyframes, tree/state machine, skinning and ragdoll
         Particles,         // deterministic world-space 3D particle playground
+        FlappyBird,        // deterministic 2D CommandBuffer mini-game
+        Gomoku,            // human-vs-AI board game
         Count
     };
     const char *sceneName(SceneKind k);
@@ -77,6 +83,7 @@ namespace Demo
         std::string showcase_dir;
         std::string asset_dir = GENESIS_ASSET_DIR;
         SceneKind scene = SceneKind::ResultGlb;
+        Render::HybridRenderSettings hybrid_settings;
         std::string script; // extra script file attached as a script entity (.lua / .js)
         std::string package; // .gpkg loaded by --scene package / game
         std::string model;   // initial GLB/glTF for the PBR viewer
@@ -95,6 +102,7 @@ namespace Demo
         DemoOptions options;
 
         bool initialize();
+        void shutdown();
         void tick(float dt); // after Engine::tick: logic + command buffer recording
         void handleShortcuts();
         // Drives every scene, panel and interaction path for a few frames each
@@ -115,11 +123,16 @@ namespace Demo
         void buildPhysicsScene();
         void buildGaussianScene();
         void buildGameScene();
+        void buildFlappyBirdScene();
+        void updateFlappyBird(float dt);
+        void buildGomokuScene();
+        void updateGomoku(float dt);
         void buildAnimationScene();
         void buildAnimation3DScene();
         void buildParticleScene();
         void updateFeatureScenes(float dt);
         void buildRayTracingScene();
+        void buildHybridRTScene();
         void buildMediaScene();
         void buildResultGlbScene();
         void buildFrameGraphScene();
@@ -131,6 +144,7 @@ namespace Demo
         void recordPhysicsDebug();
         void recordGaussian();
         void recordRayTracing();
+        void recordHybridRT();
         void updateMedia(float dt);
         void refreshPackageList();
         ECS::Entity attachScript(const std::string &path, const std::string &entity_name);
@@ -311,6 +325,10 @@ namespace Demo
         std::string package_status_;
         bool package_scene_loaded_ = false;
         std::string game_status_;
+        FlappyBirdGame flappy_;
+        Render::CommandBufferPtr flappy_cb_;
+        GomokuGame gomoku_;
+        Render::CommandBufferPtr gomoku_cb_;
 
         // Animation lab
         ECS::Entity anim_sprite_ = ECS::nullEntity();
@@ -349,6 +367,11 @@ namespace Demo
         bool rt_trace_requested_ = true;
         std::string rt_status_;
         double rt_last_ms_ = 0.0;
+        Render::HybridSceneMesh hybrid_showcase_;
+        std::unique_ptr<Render::HybridPipeline> hybrid_pipeline_;
+        Render::HybridRenderSettings hybrid_settings_;
+        uint32_t hybrid_pending_width_ = 0;
+        uint32_t hybrid_pending_height_ = 0;
 
         // Media player lab
         std::unique_ptr<Media::MediaPlayer> media_player_;

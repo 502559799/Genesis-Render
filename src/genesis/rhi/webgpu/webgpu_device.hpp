@@ -252,6 +252,9 @@ namespace Genesis
             WGPURenderPassEncoder render_pass = nullptr;
             WGPUComputePassEncoder compute_pass = nullptr;
             WGPUCommandBuffer finished = nullptr;
+            // GPU row-repack buffers must remain alive while this encoder and
+            // its finished command buffer reference them.
+            std::vector<WebGPUBuffer *> temporary_buffers;
 
             WebGPUPipeline *current_pipeline = nullptr;
             bool inside_render_pass = false;
@@ -367,6 +370,7 @@ namespace Genesis
             void submitImmediate(void (*record_fn)(RHICommandBuffer *, void *), void *user_data) override;
             void submitAndWait(RHICommandBuffer *cmd) override;
             uint64_t frameNumber() const override { return frame_number_; }
+            IRHIRayTracing *rayTracing() override { return ray_tracing_; }
 
             // ---- Internal helpers used by command buffer / sets ----------
             WGPUInstance instance() const { return instance_; }
@@ -503,6 +507,7 @@ namespace Genesis
             bool has_float32_filterable_ = false;
 
             uint64_t frame_number_ = 0;
+            IRHIRayTracing *ray_tracing_ = nullptr;
             bool initialized_ = false;
 
             WebGPUCommandBuffer *frame_command_buffer_ = nullptr;
@@ -558,6 +563,12 @@ namespace Genesis
             WGPUTextureFormat sc_wgpu_format_ = WGPUTextureFormat_Undefined;
             WebGPURenderPass *sc_rp_ = nullptr;   // device-owned, not in render_passes_
             WebGPUFramebuffer *sc_fb_ = nullptr;  // device-owned, not in framebuffers_
+#if GS_WGPU_EMSCRIPTEN
+            // Canvas textures expire when Asyncify yields to the browser.
+            WGPUTexture present_color_ = nullptr;
+            WGPUTextureView present_color_view_ = nullptr;
+            bool present_dirty_ = false;
+#endif
             WGPUTexture sc_texture_ = nullptr;
             WGPUTextureView sc_view_ = nullptr;
             // Emscripten: image handed to the browser at the last rAF boundary,

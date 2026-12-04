@@ -79,7 +79,7 @@ namespace Genesis
         class GLTexture : public RHITexture
         {
         public:
-            GLTexture(GLuint id, const TextureDesc &desc);
+            GLTexture(GLuint id, const TextureDesc &desc, GLenum target = 0);
             ~GLTexture() override;
 
             const TextureDesc &desc() const override { return desc_; }
@@ -380,6 +380,7 @@ namespace Genesis
 
             RHIBuffer *createBuffer(const BufferDesc &desc) override;
             RHITexture *createTexture(const TextureDesc &desc) override;
+            RHITexture *createTexelBufferView(RHIBuffer *buffer, PixelFormat format) override;
             RHISampler *createSampler(const SamplerDesc &desc) override;
             RHIShader *createShader(const ShaderStageDesc &desc) override;
             RHIResourceLayout *createResourceLayout(const ResourceLayoutDesc &desc) override;
@@ -407,6 +408,7 @@ namespace Genesis
             void submitImmediate(void (*record_fn)(RHICommandBuffer *, void *), void *user_data) override;
             void submitAndWait(RHICommandBuffer *cmd) override;
             uint64_t frameNumber() const override { return frame_number_; }
+            IRHIRayTracing *rayTracing() override { return ray_tracing_; }
 
             void *sdlWindow() const { return window_; }
             bool headless() const { return desc_.headless; }
@@ -426,6 +428,7 @@ namespace Genesis
             GLFramebuffer *swapchain_framebuffer_ = nullptr;
             GLCommandBuffer *frame_command_buffer_ = nullptr;
             uint64_t frame_number_ = 0;
+            IRHIRayTracing *ray_tracing_ = nullptr;
             bool initialized_ = false;
             GLuint scratch_fbo_ = 0;
 

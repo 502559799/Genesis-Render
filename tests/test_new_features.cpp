@@ -448,11 +448,20 @@ TEST_GPU(raytracing, gpu_trace_to_texture)
     settings.samples = 1;
     CHECK(rt.trace(camera, settings));
     CHECK(rt.outputTexture() != nullptr);
+    if (rt.stats().gpu)
+    {
+        CHECK(rt.stats().zero_copy_output);
+        CHECK(rt.stats().cpu_readback_bytes == 0);
+    }
+    CHECK(rt.capturePixels());
+    CHECK(rt.stats().cpu_readback_bytes == (size_t)96 * 64 * 4);
     CHECK(rt.pixels().size() == (size_t)96 * 64 * 4);
     size_t non_black = 0;
     for (size_t i = 0; i + 3 < rt.pixels().size(); i += 4)
         if (rt.pixels()[i] + rt.pixels()[i + 1] + rt.pixels()[i + 2] > 30) ++non_black;
     CHECK(non_black > 200);
+    const size_t top_sky = ((size_t)2 * 96 + 48) * 4;
+    CHECK(rt.pixels()[top_sky + 2] > rt.pixels()[top_sky]);
     if (te.engine.compute().supportsHardwareCompute())
     {
         CHECK(rt.stats().gpu);
@@ -462,6 +471,7 @@ TEST_GPU(raytracing, gpu_trace_to_texture)
     settings.height = 32;
     CHECK(rt.trace(camera, settings));
     CHECK(rt.outputTexture() != nullptr);
+    CHECK(rt.capturePixels());
     CHECK(rt.pixels().size() == (size_t)48 * 32 * 4);
 }
 

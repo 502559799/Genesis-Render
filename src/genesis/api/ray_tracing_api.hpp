@@ -67,6 +67,10 @@ namespace Genesis
             uint32_t spheres = 0;
             bool gpu = false;
             bool hardware_ray_tracing = false;
+            // GPU tracing copies directly from its storage buffer to the output
+            // texture. CPU readback is only performed by capturePixels().
+            uint64_t cpu_readback_bytes = 0;
+            bool zero_copy_output = false;
         };
 
         class RayTracingAPI
@@ -88,6 +92,9 @@ namespace Genesis
             RHI::RHITexture *outputTexture() const { return output_texture_; }
             RHI::RHISampler *sampler() const { return sampler_; }
             const std::vector<uint8_t> &pixels() const { return pixels_; }
+            // Explicit diagnostic capture. Normal GPU tracing never reads the
+            // output back to the CPU or re-uploads it to the texture.
+            bool capturePixels();
             const RTStats &stats() const { return stats_; }
             bool hardwareRayTracing() const { return hardware_rt_; }
             std::string backendName() const;

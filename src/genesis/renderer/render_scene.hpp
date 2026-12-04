@@ -72,6 +72,12 @@ namespace Genesis
             std::string name;
             RHI::RHIBuffer *vertex_buffer = nullptr;
             RHI::RHIBuffer *index_buffer = nullptr;
+            // Lazily created for hybrid meshes; references the same two buffers.
+            RHI::RHIAccelerationStructure *blas = nullptr;
+            RHI::IRHIRayTracing *blas_owner = nullptr;
+            // CPU views are retained only by uploadHybridMesh for the portable
+            // BVH path. They do not imply a second GPU geometry allocation.
+            std::shared_ptr<MeshData> hybrid_cpu_mesh;
             // Optional compute-written vertex stream.  When non-null the mesh
             // pass binds this instead of `vertex_buffer` (rest pose).
             RHI::RHIBuffer *animated_vertex_buffer = nullptr;
@@ -160,6 +166,8 @@ namespace Genesis
             // into meshes(), in model order.
             std::vector<uint32_t> uploadModel(const ModelData &model, const std::string &name_hint = "");
             uint32_t uploadMesh(const MeshData &mesh, const std::string &name);
+            uint32_t uploadHybridMesh(const MeshData &mesh, const std::string &name);
+            bool buildHybridBLAS(uint32_t mesh_index, bool portable = false);
 
             GpuMesh *mesh(uint32_t index) { return index < meshes_.size() ? meshes_[index].get() : nullptr; }
             size_t meshCount() const { return meshes_.size(); }

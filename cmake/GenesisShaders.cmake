@@ -32,6 +32,7 @@ function(genesis_configure_shaders)
     else()
         find_program(_naga_executable NAMES naga
                      HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin"
+                           "${CMAKE_SOURCE_DIR}/../deps/naga/bin"
                            "${CMAKE_SOURCE_DIR}/../../toolchain/cargo/bin"
                            "${CMAKE_SOURCE_DIR}/../toolchain/cargo/bin")
     endif()
@@ -157,7 +158,7 @@ function(genesis_configure_shaders)
 
         file(GLOB_RECURSE GENESIS_SHADER_SOURCES CONFIGURE_DEPENDS
              ${GENESIS_SHADER_DIR}/*.vert ${GENESIS_SHADER_DIR}/*.frag
-             ${GENESIS_SHADER_DIR}/*.comp ${GENESIS_SHADER_DIR}/*.h)
+             ${GENESIS_SHADER_DIR}/*.comp ${GENESIS_SHADER_DIR}/*.glsl ${GENESIS_SHADER_DIR}/*.h)
         add_custom_target(GenesisShaders ALL
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/build_shaders.py
                     --shader-dir ${GENESIS_SHADER_DIR}
@@ -167,6 +168,14 @@ function(genesis_configure_shaders)
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
             COMMENT "Regenerating staged shader headers (GLSL + SPIR-V + MSL + WGSL)"
             VERBATIM)
+        if(SPIRV_CROSS_EXECUTABLE AND GLSLANG_VALIDATOR MATCHES "glslangValidator")
+            add_custom_target(GenesisInlineQueryShaders
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/build_inline_query.py
+                        ${GLSLANG_VALIDATOR} ${SPIRV_CROSS_EXECUTABLE}
+                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                VERBATIM)
+            add_dependencies(GenesisShaders GenesisInlineQueryShaders)
+        endif()
     else()
         message(STATUS "Shaders: using committed generated headers "
                        "(set -DGENESIS_REBUILD_SHADERS=ON to regenerate)")

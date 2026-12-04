@@ -1,0 +1,13 @@
+#pragma once
+namespace Genesis::Render::FragmentShader {
+inline constexpr char vertex[] = R"GLSL(#version 410 core
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)GLSL";
+inline constexpr char rayquery[] = R"GLSL(@rayquery_fragment@
+@rayquery_body@)GLSL";
+inline constexpr char denoise[] = R"GLSL(@denoise_fragment@
+@denoise_body@)GLSL";
+}

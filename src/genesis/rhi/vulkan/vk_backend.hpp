@@ -305,6 +305,10 @@ namespace Genesis
             void submitImmediate(void (*record_fn)(RHICommandBuffer *, void *), void *user_data) override;
             void submitAndWait(RHICommandBuffer *cmd) override;
             uint64_t frameNumber() const override { return frame_number_; }
+            IRHIRayTracing *rayTracing() override { return ray_tracing_; }
+            IRHIRayTracing *portableRayTracing() override { return software_ray_tracing_ ? software_ray_tracing_ : ray_tracing_; }
+            bool nativeInlineQueryEnabled() const { return native_inline_query_; }
+            bool nativeRayTracingEnabled() const { return native_rt_enabled_; }
 
             // Native accessors needed by the ImGui Vulkan backend and by the
             // RHI-internal command recording helpers.
@@ -382,6 +386,10 @@ namespace Genesis
             uint32_t current_frame_ = 0;
             uint32_t image_index_ = 0;
             uint64_t frame_number_ = 0;
+            IRHIRayTracing *ray_tracing_ = nullptr;
+            IRHIRayTracing *software_ray_tracing_ = nullptr;
+            bool native_rt_enabled_ = false;
+            bool native_inline_query_ = false;
             bool swapchain_valid_ = false;
             bool swapchain_minimized_ = false;
             bool in_frame_ = false;

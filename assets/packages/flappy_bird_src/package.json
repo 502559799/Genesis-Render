@@ -1,0 +1,9 @@
+{
+  "name": "Flappy Bird (packaged)",
+  "format": "genesis.builtin_game",
+  "version_format": 1,
+  "version": 1,
+  "game": "flappy_bird",
+  "entry": "config/game.json",
+  "capabilities": ["builtin_game", "command_buffer", "multi_backend"]
+}

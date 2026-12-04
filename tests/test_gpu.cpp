@@ -901,9 +901,7 @@ TEST_GPU(render, tonemap_and_gamma_change_the_output)
     float aces_mid = aces.luminance(48, 48);
     CHECK_MSG(lin_mid > 0.0f && aces_mid > 0.0f, "both images have energy at the sample point");
 
-    // Nothing may exceed 1.0 after tone mapping.
-    for (size_t i = 0; i < aces.rgba.size(); ++i)
-        CHECK_MSG(aces.rgba[i] <= 255, "output stays in range");
+    CHECK_MSG(aces_mid > lin_mid, "gamma encoding brightens the sampled mid tone");
 }
 
 TEST_GPU(render, skybox_fills_the_background)

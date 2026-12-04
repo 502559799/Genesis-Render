@@ -14,10 +14,13 @@
  * pair pixel by pixel.
  */
 #include "test_framework.hpp"
+#include "flappy_bird.hpp"
+#include "gomoku.hpp"
 
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "reflection/engine_bindings.hpp"
+#include "renderer/hybrid_pipeline.hpp"
 #include "renderer/render_internal.hpp"
 #include "renderer/render_system.hpp"
 #include "resource/procedural_mesh.hpp"
@@ -193,24 +196,129 @@ namespace
         return out;
     }
 
-    // Renders the reference scene on every available backend and compares
+    Capture renderHybridScene(RHI::BackendType backend)
+    {
+        Capture out;
+        Engine engine;
+        EngineConfig cfg;
+        cfg.app_name = "genesis-hybrid-cross-backend";
+        cfg.asset_dir = GENESIS_ASSET_DIR;
+        cfg.width = 96;
+        cfg.height = 64;
+        cfg.backend = backend;
+        cfg.headless = true;
+        cfg.enable_ui = false;
+        cfg.enable_script = false;
+        cfg.vsync = false;
+        if (!engine.initialize(cfg)) return out;
+        Render::HybridPipeline pipeline;
+        if (pipeline.initialize(engine.device(), 96, 64) &&
+            pipeline.render(Math::Vec3(4.2f, 3.0f, 6.2f), Math::Vec3(0.0f, 0.65f, -0.2f), 48.0f) &&
+            pipeline.capturePixels(out.rgba))
+        {
+            out.width = 96;
+            out.height = 64;
+            out.ok = true;
+        }
+        else
+        {
+            GEN_LOG_ERROR("[cross-backend] hybrid capture failed on %s: %s",
+                          RHI::backendTypeName(backend), pipeline.lastError());
+        }
+        pipeline.shutdown();
+        engine.shutdown();
+        return out;
+    }
+
+    Capture renderFlappyScene(RHI::BackendType backend)
+    {
+        Capture out;
+        Engine engine;
+        EngineConfig cfg;
+        cfg.app_name = "genesis-flappy-cross-backend";
+        cfg.asset_dir = GENESIS_ASSET_DIR;
+        cfg.width = 320;
+        cfg.height = 180;
+        cfg.backend = backend;
+        cfg.headless = true;
+        cfg.enable_ui = false;
+        cfg.enable_script = false;
+        cfg.vsync = false;
+        if (!engine.initialize(cfg)) return out;
+        auto commands = std::make_shared<Render::CommandBuffer>("flappy_reference");
+        engine.render().addCommandBuffer(Render::CameraEvent::Overlay, commands);
+        Demo::FlappyBirdGame game;
+        game.flap();
+        for (uint32_t i = 0; i < 120; ++i)
+        {
+            if (game.birdY() > 260.0f && game.birdVelocity() > 0.0f) game.flap();
+            game.update(game.config().fixed_step);
+        }
+        game.render(*commands, 320, 180, RHI::backendTypeName(backend));
+        out.ok = engine.captureFrame(out.rgba, out.width, out.height);
+        engine.shutdown();
+        return out;
+    }
+
+    Capture renderGomokuScene(RHI::BackendType backend)
+    {
+        Capture out;
+        Engine engine;
+        EngineConfig cfg;
+        cfg.app_name = "genesis-gomoku-cross-backend";
+        cfg.asset_dir = GENESIS_ASSET_DIR;
+        cfg.width = 320;
+        cfg.height = 180;
+        cfg.backend = backend;
+        cfg.headless = true;
+        cfg.enable_ui = false;
+        cfg.enable_script = false;
+        cfg.vsync = false;
+        if (!engine.initialize(cfg)) return out;
+        auto commands = std::make_shared<Render::CommandBuffer>("gomoku_reference");
+        engine.render().addCommandBuffer(Render::CameraEvent::Overlay, commands);
+        Demo::GomokuGame game;
+        const uint32_t human_moves[3][2] = {{7, 7}, {6, 6}, {8, 7}};
+        for (const auto &move : human_moves)
+        {
+            if (game.state() != Demo::GomokuGame::State::HumanTurn) break;
+            game.placeHuman(move[0], move[1]);
+            game.runAIImmediately();
+        }
+        game.setHover(3, 3);
+        game.render(*commands, 320, 180, RHI::backendTypeName(backend));
+        out.ok = engine.captureFrame(out.rgba, out.width, out.height);
+        engine.shutdown();
+        return out;
+    }
     // each pair pixel by pixel: the strongest guarantee that OpenGL, Vulkan
     // and Metal really implement the same renderer.
-    bool compareBackends(const std::vector<RHI::BackendType> &backends, bool features)
+    bool compareBackends(const std::vector<RHI::BackendType> &backends, bool features, bool hybrid = false,
+                         bool flappy = false, bool gomoku = false)
     {
-        const char *scene = features ? "features" : "pbr";
+        const char *scene = gomoku ? "gomoku" : (flappy ? "flappy" : (hybrid ? "hybrid" : (features ? "features" : "pbr")));
         GEN_LOG_INFO("=== cross backend comparison, %s scene (%zu backends) ===", scene, backends.size());
         std::vector<Capture> captures;
+        std::vector<RHI::BackendType> capture_backends;
         for (RHI::BackendType b : backends)
         {
-            captures.push_back(renderReferenceScene(b, features));
-            if (!captures.back().ok)
+            Capture capture = gomoku ? renderGomokuScene(b)
+                                     : (flappy ? renderFlappyScene(b)
+                                               : (hybrid ? renderHybridScene(b) : renderReferenceScene(b, features)));
+            if (!capture.ok)
             {
                 GEN_LOG_ERROR("[cross-backend] %s capture failed", RHI::backendTypeName(b));
                 return false;
             }
             std::string path = std::string("/tmp/genesis_cross_backend_") + scene + "_" + RHI::backendTypeName(b) + ".png";
-            ResourceIO::writeImagePNG(path, captures.back().width, captures.back().height, captures.back().rgba.data());
+            ResourceIO::writeImagePNG(path, capture.width, capture.height, capture.rgba.data());
+            captures.push_back(std::move(capture));
+            capture_backends.push_back(b);
+        }
+        if (captures.size() < 2)
+        {
+            GEN_LOG_INFO("[cross-backend] %s: fewer than two capable backends; comparison skipped", scene);
+            return true;
         }
         bool all_ok = true;
         for (size_t i = 0; i < captures.size(); ++i)
@@ -240,7 +348,7 @@ namespace
                 // wrong lighting) is orders of magnitude larger.
                 const bool ok = (mean < 3.0) && (ratio < 0.05);
                 GEN_LOG_INFO("[cross-backend] %s: %s vs %s: mean diff %.3f/255, worst %.0f, >4 off %.2f%% -> %s", scene,
-                             RHI::backendTypeName(backends[i]), RHI::backendTypeName(backends[j]), mean, worst, ratio * 100.0,
+                             RHI::backendTypeName(capture_backends[i]), RHI::backendTypeName(capture_backends[j]), mean, worst, ratio * 100.0,
                              ok ? "MATCH" : "MISMATCH");
                 all_ok = all_ok && ok;
             }
@@ -257,6 +365,7 @@ int main(int argc, char **argv)
     bool verbose = false;
     bool run_gpu = true;
     bool all_backends = true;
+    bool cross_only = false;
     std::string filter;
     RHI::BackendType forced_backend = RHI::BackendType::OpenGL;
     bool force_backend = false;
@@ -267,6 +376,7 @@ int main(int argc, char **argv)
         if (a == "--verbose" || a == "-v") verbose = true;
         else if (a == "--no-gpu" || a == "--no-window") run_gpu = false;
         else if (a == "--all-backends") all_backends = true;
+        else if (a == "--cross-only") cross_only = true;
         else if (a == "--single-backend") all_backends = false;
         else if (a == "--backend" && i + 1 < argc)
         {
@@ -283,7 +393,7 @@ int main(int argc, char **argv)
         else if (a == "--help" || a == "-h")
         {
             std::printf("usage: genesis_tests [--verbose] [--no-gpu] [--backend gl|vulkan|metal]\n"
-                        "                     [--all-backends|--single-backend] [--filter SUBSTR]\n");
+                        "                     [--all-backends|--single-backend] [--filter SUBSTR] [--cross-only]\n");
             return 0;
         }
     }
@@ -324,7 +434,7 @@ int main(int argc, char **argv)
         }
     }
 
-    int total_run = 0, total_failed_tests = 0;
+    int total_run = 0, total_failed_tests = 0, total_skipped = 0;
     auto runGroup = [&](bool gpu, RHI::BackendType backend)
     {
         gpu_test::g_backend = backend;
@@ -347,6 +457,7 @@ int main(int argc, char **argv)
             }
             int before = GenesisTest::Registry::instance().failures();
             GenesisTest::Registry::instance().setCurrentTest(test.group + "." + test.name);
+            GenesisTest::Registry::instance().resetSkip();
             std::printf("  - %-46s", test.name.c_str());
             std::fflush(stdout);
             test.fn();
@@ -357,6 +468,11 @@ int main(int argc, char **argv)
                 std::printf(" FAIL (%d)\n", after - before);
                 ++total_failed_tests;
             }
+            else if (GenesisTest::Registry::instance().skipped())
+            {
+                std::printf(" SKIP (%s)\n", GenesisTest::Registry::instance().skipReason().c_str());
+                ++total_skipped;
+            }
             else
             {
                 std::printf(" ok\n");
@@ -364,14 +480,20 @@ int main(int argc, char **argv)
         }
     };
 
-    runGroup(false, RHI::BackendType::OpenGL);
-    for (RHI::BackendType backend : backends) runGroup(true, backend);
+    if (!cross_only)
+    {
+        runGroup(false, RHI::BackendType::OpenGL);
+        for (RHI::BackendType backend : backends) runGroup(true, backend);
+    }
 
     bool cross_ok = true;
-    if (run_gpu && all_backends && backends.size() >= 2 && filter.empty())
+    if (run_gpu && all_backends && backends.size() >= 2 && (filter.empty() || cross_only))
     {
         cross_ok = compareBackends(backends, false);
         cross_ok = compareBackends(backends, true) && cross_ok;
+        cross_ok = compareBackends(backends, false, true) && cross_ok;
+        cross_ok = compareBackends(backends, false, false, true) && cross_ok;
+        cross_ok = compareBackends(backends, false, false, false, true) && cross_ok;
     }
 
     int failures = GenesisTest::Registry::instance().failures();
@@ -379,6 +501,7 @@ int main(int argc, char **argv)
     std::printf("\n----------------------------------------------------------\n");
     std::printf("tests run      : %d\n", total_run);
     std::printf("tests failed   : %d\n", total_failed_tests);
+    std::printf("tests skipped  : %d\n", total_skipped);
     std::printf("checks         : %d\n", checks);
     std::printf("check failures : %d\n", failures);
     std::printf("cross backend  : %s\n", (!run_gpu || backends.size() < 2) ? "skipped" : (cross_ok ? "MATCH" : "MISMATCH"));

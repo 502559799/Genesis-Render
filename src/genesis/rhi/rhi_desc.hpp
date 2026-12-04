@@ -84,6 +84,7 @@ namespace Genesis
             uint64_t code_size = 0;     // bytes
             std::string entry = "main";
             std::string name;
+            bool requires_inline_ray_query = false;
         };
 
         //------------------------------------------------------------------
@@ -275,6 +276,11 @@ namespace Genesis
             uint32_t layer_count = 1;
         };
 
+        struct DescriptorAccelerationStructureInfo
+        {
+            void *acceleration_structure = nullptr; // RHIAccelerationStructure*
+        };
+
         struct WriteDescriptorSet
         {
             uint32_t binding = 0;
@@ -283,6 +289,7 @@ namespace Genesis
             ResourceType type = ResourceType::UniformBuffer;
             const DescriptorBufferInfo *buffer_info = nullptr;
             const DescriptorImageInfo *image_info = nullptr;
+            const DescriptorAccelerationStructureInfo *acceleration_structure_info = nullptr;
         };
 
         //------------------------------------------------------------------
@@ -317,6 +324,10 @@ namespace Genesis
             bool supports_tessellation = false;
             bool supports_multisample = true;
             bool supports_srgb_framebuffer = true;
+            bool supports_mesh_shader = false;
+            bool supports_task_shader = false;
+            bool supports_vrs = false;
+            bool supports_virtual_textures = false;
 
             // Conventions the renderer must honour (never infer them from the
             // backend type):

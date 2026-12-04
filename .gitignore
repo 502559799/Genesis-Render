@@ -8,3 +8,5 @@ imgui.ini
 # Local host-side shader transform tool built by scripts/build_shaders.py
 src/genesis/renderer/shaders/generated/.host-tools/
 build-web/
+assets/.package_cache/
+__pycache__/

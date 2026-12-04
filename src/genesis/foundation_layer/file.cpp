@@ -16,6 +16,12 @@
 
 namespace Genesis
 {
+    FileService *FileService::instance()
+    {
+        static FileService service;
+        return &service;
+    }
+
     ////////////basic file operation
     void FileService::fileOpen(const char *path, FileHandle *handle, const char *mode)
     {
@@ -45,10 +51,15 @@ namespace Genesis
 
     long FileService::fileGetSize(FileHandle *handle)
     {
+        if (!handle || !*handle)
+            return -1;
+
         long pos = ftell(*handle);
-        fseek(*handle, 0, SEEK_END);
+        if (pos < 0 || fseek(*handle, 0, SEEK_END) != 0)
+            return -1;
         long size = ftell(*handle);
-        fseek(*handle, pos, SEEK_SET);
+        if (fseek(*handle, pos, SEEK_SET) != 0)
+            return -1;
         return size;
     }
 
@@ -56,78 +67,89 @@ namespace Genesis
     FileReadResult FileService::readBin(const char *path, Allocator *allocator)
     {
         FileReadResult result{0, nullptr};
-        FileHandle handle;
-
+        FileHandle handle = nullptr;
         fileOpen(path, &handle, "rb");
         if (!handle)
-        {
-            size_t file_size = fileGetSize(&handle);
-            result.size = file_size;
-            result.data = (char *)GenesisAlloc(file_size, allocator);
-            fread(result.data, file_size, 1, handle);
+            return result;
 
+        long file_size = fileGetSize(&handle);
+        if (file_size <= 0)
+        {
             fileClose(handle);
+            return result;
+        }
+
+        result.data = (char *)GenesisAlloc((size_t)file_size, allocator);
+        if (result.data)
+            result.size = (uint32_t)fread(result.data, 1, (size_t)file_size, handle);
+        fileClose(handle);
+        if (result.size == 0 && result.data)
+        {
+            GenesisDealloc(result.data, allocator);
+            result.data = nullptr;
         }
         return result;
     }
 
     char *FileService::readBin(const char *path, Allocator *allocator, uint32_t size)
     {
-        char *result = nullptr;
-
-        FileHandle handle;
+        FileHandle handle = nullptr;
         fileOpen(path, &handle, "rb");
         if (!handle)
+            return nullptr;
+
+        long file_size = fileGetSize(&handle);
+        if (file_size < 0 || (uint64_t)file_size < size)
         {
-            auto file_size = fileGetSize(&handle);
-            if (file_size < size)
-            {
-                fileClose(handle);
-                return nullptr;
-            }
-            result = (char *)GenesisAlloc(file_size + 1, allocator);
-            fread(result, size, 1, handle);
-            result[file_size] = '\0';
             fileClose(handle);
+            return nullptr;
         }
+
+        char *result = (char *)GenesisAlloc((size_t)size + 1, allocator);
+        if (result)
+        {
+            size_t bytes = fread(result, 1, size, handle);
+            if (bytes != size)
+            {
+                GenesisDealloc(result, allocator);
+                result = nullptr;
+            }
+            else
+            {
+                result[size] = '\0';
+            }
+        }
+        fileClose(handle);
         return result;
     }
 
     FileReadResult FileService::readText(const char *path, Allocator *allocator)
     {
         FileReadResult result{0, nullptr};
-        FileHandle handle;
+        FileHandle handle = nullptr;
         fileOpen(path, &handle, "r");
         if (!handle)
+            return result;
+
+        long file_size = fileGetSize(&handle);
+        if (file_size < 0)
         {
-            size_t file_size = fileGetSize(&handle);
-            result.data = (char *)GenesisAlloc(file_size + 1, allocator);
-            auto bytes = fread(result.data, file_size, 1, handle);
-            result.data[file_size] = '\0';
-            result.size = bytes;
             fileClose(handle);
+            return result;
         }
+
+        result.data = (char *)GenesisAlloc((size_t)file_size + 1, allocator);
+        if (result.data)
+        {
+            result.size = (uint32_t)fread(result.data, 1, (size_t)file_size, handle);
+            result.data[result.size] = '\0';
+        }
+        fileClose(handle);
         return result;
     }
 
     char *FileService::readText(const char *path, Allocator *allocator, uint32_t size)
     {
-        char *result = nullptr;
-        FileHandle handle;
-        fileOpen(path, &handle, "r");
-        if (!handle)
-        {
-            auto file_size = fileGetSize(&handle);
-            if (file_size < size)
-            {
-                fileClose(handle);
-                return nullptr;
-            }
-            result = (char *)GenesisAlloc(file_size + 1, allocator);
-            auto bytes = fread(result, file_size, 1, handle);
-            result[file_size] = '\0';
-            fileClose(handle);
-        }
-        return result;
+        return readBin(path, allocator, size);
     }
 }

@@ -250,6 +250,7 @@ def find_naga(explicit):
         os.path.join(REPO_ROOT, "..", "..", "toolchain", "cargo", "bin", exe),
         os.path.join(REPO_ROOT, "..", "toolchain", "cargo", "bin", exe),
         "/mnt/tos/workspace/toolchain/cargo/bin/" + exe,
+        os.path.join(REPO_ROOT, "..", "deps", "naga", "bin", exe),
         os.path.join(REPO_ROOT, "..", "deps", "naga", exe),
     ]
     for c in candidates:

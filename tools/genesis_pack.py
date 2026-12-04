@@ -11,6 +11,7 @@ A package is one file that carries everything a scene needs at run time:
     textures/**             PNG / JPG / HDR
     scripts/**              Lua 5.4 and JavaScript (V8) scripts
     config/**               gameplay / render configuration
+    config/game.json        genesis.builtin_game entry (Flappy Bird / Gomoku)
 
 Usage:
     python3 tools/genesis_pack.py build  SRC_DIR [-o OUT.gpkg] [--level 9]
@@ -42,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import struct
 import sys
@@ -87,11 +89,79 @@ def package_manifest(src: Path, files: list[Path]) -> dict:
     return manifest
 
 
+BUILTIN_GAME_FORMAT = "genesis.builtin_game"
+BUILTIN_GAMES = {
+    "flappy_bird": {"gravity", "flap_velocity", "max_fall_speed", "pipe_speed", "pipe_width",
+                    "pipe_spacing", "gap_height", "ground_height", "fixed_step", "random_seed"},
+    "gomoku": {"ai_delay_seconds"},
+}
+POSITIVE_GAME_VALUES = {"gravity", "max_fall_speed", "pipe_speed", "pipe_width", "pipe_spacing",
+                        "gap_height", "ground_height", "fixed_step"}
+
+
+def validate_builtin_game(meta: dict, entries: dict[str, bytes]) -> list[str]:
+    problems: list[str] = []
+    if meta.get("version_format") != 1 or meta.get("version") != 1:
+        problems.append("built-in game manifest version must be 1")
+    game = meta.get("game")
+    if game not in BUILTIN_GAMES:
+        problems.append(f"unsupported built-in game: {game}")
+        return problems
+    entry = meta.get("entry")
+    if not isinstance(entry, str) or not entry or entry.startswith(("/", "\\")) or ".." in entry:
+        problems.append("built-in game entry must be a safe relative path")
+        return problems
+    if entry not in entries:
+        problems.append(f"built-in game entry '{entry}' not found")
+        return problems
+    try:
+        definition = json.loads(entries[entry].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        problems.append(f"{entry}: invalid game entry JSON ({exc})")
+        return problems
+    if definition.get("format") != BUILTIN_GAME_FORMAT or definition.get("version") != 1:
+        problems.append(f"{entry}: format/version must be {BUILTIN_GAME_FORMAT}/1")
+    if definition.get("game") != game:
+        problems.append(f"{entry}: game name differs from package.json")
+    config = definition.get("config")
+    if not isinstance(config, dict):
+        problems.append(f"{entry}: missing config object")
+        return problems
+    for key, value in config.items():
+        if key not in BUILTIN_GAMES[game]:
+            problems.append(f"{entry}: unknown game config key '{key}'")
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            problems.append(f"{entry}: config '{key}' must be a finite number")
+        elif key in POSITIVE_GAME_VALUES and value <= 0:
+            problems.append(f"{entry}: config '{key}' must be positive")
+        elif key == "flap_velocity" and value == 0:
+            problems.append(f"{entry}: flap_velocity must be non-zero")
+        elif key == "ai_delay_seconds" and value < 0:
+            problems.append(f"{entry}: ai_delay_seconds must be non-negative")
+        elif key == "random_seed" and (value < 0 or value > 0xFFFFFFFF or int(value) != value):
+            problems.append(f"{entry}: random_seed must be a uint32 integer")
+    return problems
+
+
 def validate_source(src: Path, verbose: bool = True) -> list[str]:
     problems: list[str] = []
     files = [p.relative_to(src).as_posix() for p in collect_files(src)]
     if not files:
         return [f"{src}: no files"]
+    package_json = src / "package.json"
+    if package_json.is_file():
+        try:
+            meta = json.loads(package_json.read_text(encoding="utf-8"))
+            if meta.get("format") == BUILTIN_GAME_FORMAT:
+                entries = {path.relative_to(src).as_posix(): path.read_bytes() for path in collect_files(src)}
+                problems = validate_builtin_game(meta, entries)
+                if verbose:
+                    print(f"  built-in game: {meta.get('game')}")
+                    print(f"  total        : {len(files)} files")
+                return problems
+        except json.JSONDecodeError as exc:
+            return [f"package.json is not valid JSON: {exc}"]
     scenes = [f for f in files if f.startswith("scenes/") and f.endswith(".scene.json")]
     materials = [f for f in files if f.startswith("materials/") and f.endswith(".json")]
     textures = [f for f in files if f.startswith("textures/")]
@@ -232,6 +302,8 @@ def cmd_list(path: Path) -> None:
     print(f"package : {meta.get('name', path.name)}")
     print(f"version : {meta.get('version', '-')}")
     print(f"scene   : {meta.get('scene', '-')}")
+    if meta.get("format") == BUILTIN_GAME_FORMAT:
+        print(f"game    : {meta.get('game', '-')} -> {meta.get('entry', '-')}")
     print(f"files   : {len(entries)}")
     for name, offset, stored, raw_size, crc, compression in entries:
         print(f"  {name:<52} {raw_size:>9} B  {'zlib' if compression else 'raw '}  crc={crc:08x}")
@@ -260,17 +332,25 @@ def cmd_validate(arg: Path) -> int:
         manifest, entries, data = read_package(arg)
         problems = []
         names = [e[0] for e in entries]
-        for prefix, label in (("scenes/", "scene"), ("materials/", "materials"), ("shaders/", "shaders"),
-                              ("textures/", "textures"), ("scripts/", "scripts"), ("config/", "config")):
-            if not any(n.startswith(prefix) for n in names):
-                problems.append(f"missing {label}")
+        blobs: dict[str, bytes] = {}
         for name, offset, stored, raw_size, crc, compression in entries:
-            chunk = data[offset : offset + stored]
-            blob = zlib.decompress(chunk) if compression else chunk
-            if len(blob) != raw_size or (zlib.crc32(blob) & 0xFFFFFFFF) != crc:
-                problems.append(f"{name}: CRC / size mismatch")
+            try:
+                chunk = data[offset : offset + stored]
+                blob = zlib.decompress(chunk) if compression else chunk
+                if len(blob) != raw_size or (zlib.crc32(blob) & 0xFFFFFFFF) != crc:
+                    problems.append(f"{name}: CRC / size mismatch")
+                blobs[name] = blob
+            except zlib.error as exc:
+                problems.append(f"{name}: decompression failed ({exc})")
         try:
-            json.loads(manifest.decode("utf-8"))
+            meta = json.loads(manifest.decode("utf-8"))
+            if meta.get("format") == BUILTIN_GAME_FORMAT:
+                problems.extend(validate_builtin_game(meta, blobs))
+            else:
+                for prefix, label in (("scenes/", "scene"), ("materials/", "materials"), ("shaders/", "shaders"),
+                                      ("textures/", "textures"), ("scripts/", "scripts"), ("config/", "config")):
+                    if not any(n.startswith(prefix) for n in names):
+                        problems.append(f"missing {label}")
         except json.JSONDecodeError as exc:
             problems.append(f"manifest: {exc}")
     if problems:

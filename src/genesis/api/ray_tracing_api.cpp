@@ -205,13 +205,14 @@ namespace Genesis
                 desc.width = width;
                 desc.height = height;
                 desc.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled |
-                             (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+                             (uint32_t)RHI::TextureUsageFlagBits::TransferDst |
+                             (uint32_t)RHI::TextureUsageFlagBits::TransferSrc;
                 desc.name = "ray_tracing_output";
                 output_texture_ = device_->createTexture(desc);
                 if (can_gpu)
                     output_buffer_ = compute_->createBuffer((uint64_t)width * height * 4u,
-                                                            (uint32_t)RHI::BufferUsageFlagBits::TransferDst,
-                                                            RHI::MemoryUsage::GpuToCpu);
+                                                            (uint32_t)RHI::BufferUsageFlagBits::TransferSrc,
+                                                            RHI::MemoryUsage::GpuOnly);
                 width_ = width;
                 height_ = height;
                 pixels_.assign((size_t)width * height * 4u, 0);
@@ -276,6 +277,8 @@ namespace Genesis
             stats_.samples = std::max(1u, settings.samples);
             stats_.spheres = (uint32_t)spheres_.size();
             stats_.hardware_ray_tracing = hardware_rt_;
+            stats_.cpu_readback_bytes = 0;
+            stats_.zero_copy_output = false;
 
             // The CPU fallback still needs a presentation texture and sampler.
             // Allocate/resize these even on OpenGL 4.1 without compute support.
@@ -287,19 +290,29 @@ namespace Genesis
             {
                 traceCPU(camera, settings);
                 stats_.gpu = false;
+                if (output_texture_ && !pixels_.empty())
+                    device_->writeTexture(output_texture_, pixels_.data(), pixels_.size(), stats_.width, stats_.height);
             }
             else
             {
                 stats_.gpu = true;
-            }
-
-            if (output_texture_ && !pixels_.empty())
-            {
-                device_->writeTexture(output_texture_, pixels_.data(), pixels_.size(), stats_.width, stats_.height);
+                stats_.zero_copy_output = true;
             }
             stats_.trace_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             return true;
+        }
+
+        bool RayTracingAPI::capturePixels()
+        {
+            if (!device_ || !output_texture_ || width_ == 0 || height_ == 0) return false;
+            pixels_.resize((size_t)width_ * height_ * 4u);
+            RHI::RHICommandBuffer *cmd = device_->createCommandBuffer(RHI::CommandBufferUsage::OneTimeSubmit);
+            if (!cmd) return false;
+            const bool ok = cmd->readImagePixels(output_texture_, 0, 0, pixels_.data(), (uint32_t)pixels_.size());
+            device_->destroyCommandBuffer(cmd);
+            if (ok) stats_.cpu_readback_bytes = pixels_.size();
+            return ok;
         }
 
         bool RayTracingAPI::traceGPU(const RTCamera &camera, const RTSettings &settings)
@@ -334,8 +347,34 @@ namespace Genesis
 
             const uint32_t gx = (width + 7u) / 8u;
             const uint32_t gy = (height + 7u) / 8u;
-            if (!compute_->execute(*kernel_, gx, gy, 1, &output_buffer_, RHI::BufferAccess::HostRead)) return false;
-            if (!compute_->read(output_buffer_, pixels_.data(), pixels_.size())) return false;
+            struct Context
+            {
+                ComputeAPI *compute;
+                ComputeAPI::Kernel *kernel;
+                ComputeAPI::Buffer *output;
+                RHI::RHITexture *texture;
+                uint32_t gx, gy, width, height;
+            } context{compute_, kernel_.get(), &output_buffer_, output_texture_, gx, gy, width, height};
+            device_->submitImmediate(
+                [](RHI::RHICommandBuffer *cmd, void *user)
+                {
+                    Context *c = static_cast<Context *>(user);
+                    c->compute->dispatch(cmd, *c->kernel, c->gx, c->gy, 1, c->output, RHI::BufferAccess::TransferRead);
+                    RHI::TextureBarrier barriers[2]{};
+                    barriers[0].texture = c->texture;
+                    barriers[0].old_layout = c->texture->currentLayout();
+                    barriers[0].new_layout = RHI::TextureLayout::TransferDstOptimal;
+                    cmd->pipelineBarrier(barriers, 1);
+                    RHI::BufferImageCopy copy;
+                    copy.width = c->width;
+                    copy.height = c->height;
+                    cmd->copyBufferToImage(c->output->buffer, c->texture, copy);
+                    barriers[1].texture = c->texture;
+                    barriers[1].old_layout = RHI::TextureLayout::TransferDstOptimal;
+                    barriers[1].new_layout = RHI::TextureLayout::ShaderReadOnlyOptimal;
+                    cmd->pipelineBarrier(barriers + 1, 1);
+                },
+                &context);
             return true;
         }
 

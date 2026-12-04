@@ -49,7 +49,7 @@ namespace
 
 TEST_GPU(webgpu_rhi, cube_face_clear_and_layer_readback)
 {
-    if (gpu_test::g_backend != RHI::BackendType::WebGPU) return;
+    if (gpu_test::g_backend != RHI::BackendType::WebGPU) SKIP("WebGPU-only RHI test");
 
     RHI::DeviceDesc dd;
     dd.backend = RHI::BackendType::WebGPU;
@@ -193,7 +193,7 @@ TEST_GPU(webgpu_rhi, cube_face_clear_and_layer_readback)
 
 TEST_GPU(webgpu_rhi, ibl_cubemap_faces_have_content_after_bake)
 {
-    if (gpu_test::g_backend != RHI::BackendType::WebGPU) return;
+    if (gpu_test::g_backend != RHI::BackendType::WebGPU) SKIP("WebGPU-only RHI test");
 
     gpu_test::TestEngine te;
     if (!te.init(64, 64)) return;

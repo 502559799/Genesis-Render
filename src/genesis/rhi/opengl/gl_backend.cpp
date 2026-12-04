@@ -3,6 +3,7 @@
  */
 #include "rhi/opengl/gl_backend.hpp"
 #include "rhi/opengl/gl_convert.hpp"
+#include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #include <SDL2/SDL.h>
@@ -119,9 +120,9 @@ namespace Genesis
         //==================================================================
         // GLTexture
         //==================================================================
-        GLTexture::GLTexture(GLuint id, const TextureDesc &desc) : id_(id), desc_(desc)
+        GLTexture::GLTexture(GLuint id, const TextureDesc &desc, GLenum target) : id_(id), desc_(desc)
         {
-            target_ = glTextureTarget(desc_.type);
+            target_ = target ? target : glTextureTarget(desc_.type);
         }
 
         GLTexture::~GLTexture()
@@ -480,6 +481,7 @@ namespace Genesis
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 
             initialized_ = true;
+            ray_tracing_ = createSoftwareRayTracing(this);
 
             if (window_)
             {
@@ -494,6 +496,8 @@ namespace Genesis
         {
             if (!initialized_) return;
             waitIdle();
+            delete ray_tracing_;
+            ray_tracing_ = nullptr;
 
             for (auto *p : command_buffers_) delete p;
             command_buffers_.clear();
@@ -613,12 +617,38 @@ namespace Genesis
             GLuint id = 0;
             glGenBuffers(1, &id);
             glBindBuffer(GL_COPY_WRITE_BUFFER, id);
-            glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)std::max<uint64_t>(desc.size, 4), desc.initial_data,
+            const auto capacity = std::max<uint64_t>(desc.size, 4);
+            const auto bytes = std::min(desc.size, desc.initial_data_size ? desc.initial_data_size : desc.size);
+            const bool full_upload = desc.initial_data && bytes == capacity;
+            glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)capacity, full_upload ? desc.initial_data : nullptr,
                          glUsageHint(desc.memory_usage));
+            if (!full_upload && desc.initial_data && bytes)
+                glBufferSubData(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr)bytes, desc.initial_data);
             glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
             GLBuffer *b = new GLBuffer(id, desc);
             buffers_.push_back(b);
             return b;
+        }
+
+        RHITexture *GLDevice::createTexelBufferView(RHIBuffer *buffer, PixelFormat format)
+        {
+            if (!buffer) return nullptr;
+            GLint limit = 0;
+            glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &limit);
+            const uint32_t stride = pixelFormatBytesPerPixel(format);
+            if (!stride || buffer->size() / stride > static_cast<uint64_t>(limit)) return nullptr;
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_BUFFER, id);
+            glTexBuffer(GL_TEXTURE_BUFFER, glPixelFormatMapping(format).internal_format,
+                        static_cast<GLBuffer *>(buffer)->id());
+            glBindTexture(GL_TEXTURE_BUFFER, 0);
+            TextureDesc desc;
+            desc.format = format;
+            desc.width = static_cast<uint32_t>(buffer->size() / stride);
+            auto *view = new GLTexture(id, desc, GL_TEXTURE_BUFFER);
+            textures_.push_back(view);
+            return view;
         }
 
         RHITexture *GLDevice::createTexture(const TextureDesc &desc)
