@@ -183,6 +183,7 @@ namespace Demo
         void animationAction(const std::string &action);
         bool editAnimationKeyTime(int track_index, int key_index, float new_time);
         void particleAction(const std::string &action);
+        void drawHybridEditor();
         void drawRayTracingPanel();
         void drawCodecPanel();
         void drawApisPanel();
@@ -229,6 +230,7 @@ namespace Demo
         bool show_animation3d_ = false;
         bool show_particles_ = false;
         bool show_raytracing_ = false;
+        bool show_hybrid_editor_ = false;
         bool show_codec_ = false;
         bool show_apis_ = false;
         bool show_framegraph_ = false;

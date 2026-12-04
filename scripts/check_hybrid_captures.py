@@ -63,3 +63,11 @@ for backend in ("gl", "vulkan", "metal", "webgpu", "browser"):
         raise ValueError(f"{backend}: comparison changed the hybrid side")
     if image_change(base, moved, playfield) < 1:
         raise ValueError(f"{backend}: instance refit did not change the image")
+
+# Inspect the scene outside the editor. A click must reproduce the CLI comparison.
+region = (80, 145, 470, 465)
+for suffix in ("", "-compare"):
+    editor = root / f"browser-hybrid_rt-editor{suffix}.png"
+    reference = root / f"browser-hybrid_rt{suffix}.png"
+    if image_change(editor, reference, region) > 0.1:
+        raise ValueError(f"browser/hybrid_rt: editor did not produce expected lighting {suffix or 'on entry'}")

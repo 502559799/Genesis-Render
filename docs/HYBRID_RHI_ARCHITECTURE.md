@@ -42,7 +42,7 @@
 | macOS OpenGL 4.1 | 片元着色器通过 `glTexBuffer` 直接读取共享 VB/IB、节点和图元顺序，第二次全屏绘制完成降噪 | Apple M4 Max，离屏和窗口呈现 |
 | Vulkan | 满足原生 KHR RT 合约并启用 `VK_KHR_ray_query` 时使用原生 AS 与内联查询。其他设备走计算着色器遍历 BVH | 本机 MoltenVK 的计算路径，离屏和窗口呈现 |
 | Metal | `supportsRaytracing` 与系统版本满足时，使用 `MTLAccelerationStructure`、MSL 2.4 内联相交及计算降噪。其余支持计算的设备可使用软件 BVH | M4 Max 原生路径、AS 构建/压缩/更新、离屏和窗口呈现 |
-| WebGPU native | wgpu-native 计算着色器遍历 BVH，GPU 内处理行距，macOS 使用 Metal surface | 三个场景离屏通过。原生窗口被遮挡时暂停提交，恢复可见后重试获取 drawable |
+| WebGPU native | wgpu-native 计算着色器遍历 BVH，GPU 内处理行距，macOS 使用 Metal surface | 三个场景的离屏和窗口呈现通过。窗口被遮挡时暂停提交，恢复可见后重试获取 drawable |
 | WebGPU 浏览器 | WASM、emdawnwebgpu 和 WGSL。先绘制到持久的 GPU 纹理，在提交阶段获取 canvas 纹理并拷贝，避免 Asyncify 让 canvas 纹理提前失效 | Chrome 实际 canvas、两个包的输入前后截图、五个效果的独立开关 |
 
 原生 Vulkan 另提供 KHR RT PSO、shader group、SBT 池、`TraceRay` 与有条件的间接派发。M4 Max 上的 MoltenVK 无法验收这些扩展。Metal 使用内联相交。软件 BVH 的异步构建、压缩和 refit 实现由 CPU 与 GPU 资源测试覆盖。

@@ -188,11 +188,13 @@ namespace Demo
             show_game_ = true;
             show_material_ = false;
         }
-        if (options.scene == SceneKind::RayTracing || options.scene == SceneKind::HybridRT)
+        if (options.scene == SceneKind::RayTracing)
         {
             show_raytracing_ = true;
             show_material_ = false;
         }
+        if (options.scene == SceneKind::HybridRT && options.lab.empty())
+            show_engine_ = show_material_ = false;
         if (options.scene == SceneKind::Media) { show_media_ = true; show_material_ = false; }
 
         loadScene(options.scene);
@@ -1169,6 +1171,7 @@ namespace Demo
     //======================================================================
     void DemoApp::buildHybridRTScene()
     {
+        show_hybrid_editor_ = true;
         buildMinimalRig();
         if (auto *ctrl = engine.world().getComponent<ECS::CameraControllerComponent>(camera_))
         {
@@ -1718,10 +1721,13 @@ namespace Demo
             rt_cb_->drawText("Hybrid", middle + 16 * scale, top + h - 38 * scale, 18 * scale,
                              Math::Color::white(), Text::TextAlign::Left, 0.12f);
         }
-        rt_cb_->drawText("Hybrid lighting", left + 32 * scale, top + 24 * scale, 27 * scale,
+        float hud_top = top;
+        if (options.enable_ui && engine.ui().ui_visible)
+            hud_top = std::max(top, 24.f * height / std::max(1u, engine.window().height()));
+        rt_cb_->drawText("Hybrid lighting", left + 32 * scale, hud_top + 24 * scale, 27 * scale,
                          Math::Color::white(), Text::TextAlign::Left, 0.12f);
         rt_cb_->drawText(rt_status_ + "  |  " + std::to_string(stats.instances) + " instances / 1 BLAS",
-                         left + 32 * scale, top + 62 * scale, 16 * scale,
+                         left + 32 * scale, hud_top + 62 * scale, 16 * scale,
                          Math::Color(0.83f, 0.90f, 1), Text::TextAlign::Left, 0.1f);
     }
 
@@ -1956,9 +1962,9 @@ namespace Demo
     void DemoApp::handleShortcuts()
     {
         Platform::InputSystem &in = engine.input();
+        if (in.keyPressed(SDL_SCANCODE_F1)) engine.ui().ui_visible = !engine.ui().ui_visible;
         if (in.ui_wants_keyboard) return;
         Render::RenderSettings &s = engine.render().settings();
-        if (in.keyPressed(SDL_SCANCODE_F1)) engine.ui().ui_visible = !engine.ui().ui_visible;
         if (in.keyPressed(SDL_SCANCODE_F2))
             s.shading_mode = s.shading_mode == Render::ShadingMode::CookTorrance ? Render::ShadingMode::BlinnPhong
                                                                                  : Render::ShadingMode::CookTorrance;

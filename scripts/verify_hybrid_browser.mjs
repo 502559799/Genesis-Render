@@ -62,7 +62,8 @@ try {
     for (const effect of ['shadows', 'ao', 'reflections', 'gi', 'denoise'])
         cases.push({ scene: 'hybrid_rt', effect });
     cases.push({ scene: 'hybrid_rt', variant: 'compare', args: ' --hybrid-compare' },
-               { scene: 'hybrid_rt', variant: 'moved', args: ' --hybrid-center-x -0.7' });
+               { scene: 'hybrid_rt', variant: 'moved', args: ' --hybrid-center-x -0.7' },
+               { scene: 'hybrid_rt', variant: 'editor' });
     for (const {scene, effect, variant, args = ''} of cases) {
         const stem = 'browser-' + scene + (effect ? '-without-' + effect : variant ? '-' + variant : '');
         const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
@@ -77,7 +78,7 @@ try {
             await call('Runtime.enable'); await call('Log.enable');
             await call('Emulation.setDeviceMetricsOverride', { width: 960, height: 540, deviceScaleFactor: 1, mobile: false });
             const entry = scene === 'hybrid_rt' ? '--scene hybrid_rt' : '--package /assets/packages/' + scene + '.gpkg';
-            await call('Page.navigate', { url: url + '?args=' + encodeURIComponent(entry + args + ' --no-ui --width 960 --height 540' + (effect ? ' --disable-hybrid-effect ' + effect : '')) });
+            await call('Page.navigate', { url: url + '?args=' + encodeURIComponent(entry + args + (variant === 'editor' ? '' : ' --no-ui') + ' --width 960 --height 540' + (effect ? ' --disable-hybrid-effect ' + effect : '')) });
             const timeout = Date.now() + 60000;
             let frames = 0;
             while (frames < 5 && Date.now() < timeout) {
@@ -102,6 +103,12 @@ try {
                 await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...click });
                 await delay(80);
                 await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...click });
+            }
+            if (variant === 'editor') {
+                // The 960x540 default layout exposes Compare raster / hybrid here.
+                await clickAt(670, 111);
+                await delay(550);
+                await capture('-compare');
             }
             if (scene === 'gomoku') await clickAt(305, 269);
             if (scene !== 'hybrid_rt') { await delay(550); await capture('-play'); }

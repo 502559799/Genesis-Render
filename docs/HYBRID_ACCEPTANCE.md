@@ -27,7 +27,7 @@ build-macos/bin/genesis_demo --backend webgpu --scene hybrid_rt --disable-hybrid
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/bin
 ```
 
-浏览器访问 `http://127.0.0.1:8000/genesis_demo.html?scene=hybrid_rt`。游戏入口可使用 `?args=--package%20/assets/packages/gomoku.gpkg` 或将文件名改为 `flappy_bird.gpkg`。Flappy 用空格或左键拍翼，五子棋左键落子，AI 应对弈一手。RT 面板可独立切换效果、调整分辨率。桌面同一条命令可以替换 `--backend` 作窗口对照。
+浏览器访问 `http://127.0.0.1:8000/genesis_demo.html?scene=hybrid_rt`。游戏入口可使用 `?args=--package%20/assets/packages/gomoku.gpkg` 或将文件名改为 `flappy_bird.gpkg`。Flappy 用空格或左键拍翼，五子棋左键落子，AI 应对弈一手。Hybrid editor 可独立切换效果、调整分辨率。桌面同一条命令可以替换 `--backend` 作窗口对照。
 
 硬件与地域覆盖范围、原生加速结构及可移植路径见 [混合 RHI 架构](HYBRID_RHI_ARCHITECTURE.md)。
 
@@ -40,17 +40,17 @@ Apple M4 Max 上检查了 OpenGL 4.1、Vulkan/MoltenVK、Metal、桌面和浏览
 | Hybrid 默认画面 | 0.0192 |
 | Hybrid 左光栅、右混合 | 0.0171 |
 | Hybrid 左移中央实例 | 0.0195 |
-| Flappy Bird | 0.485 |
+| Flappy Bird | 0.50 |
 | 五子棋 | 0.0002 |
 
 两个游戏加载动态包，Metal 初始帧对 Areola 原版的全帧平均 RGB 差分别为 0.16 和 0.03。浏览器验证了拍翼、玩家落子、AI 回应和重开后棋盘恢复空盘。
 
 在 960×540 下，浏览器逐项关闭阴影、AO、反射、GI、降噪，中央区域平均 RGB 变化分别为 1.1344、0.8791、5.6162、1.0777、0.3207。桌面 GPU 测试还移动和非均匀缩放一个实例，确认 TLAS 修订号递增、BLAS 修订号和顶点缓冲保持稳定，并检查直接光照未变的像素中出现二次光线结果变化。本机 Metal 走硬件相交，MoltenVK 和两条 WebGPU 路径走 GPU 计算 BVH，OpenGL 4.1 走片元 BVH。
 
-    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --no-ui
-    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-compare --no-ui
-    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-center-x -0.7 --no-ui
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-compare
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-center-x -0.7
 
-打开 UI 的 Ray tracing 面板可以切换比较模式和独立效果，并横向拖动中央球观察影子和邻球倒影。浏览器同样支持上述参数，可通过页面查询参数 args 传入。
+交互启动或从 Scene 菜单切入 Hybrid 时，右侧会打开 **Hybrid editor**。关闭后可从 **Windows → Hybrid editor** 恢复。F1 可切换整套 UI 的可见性。验收脚本使用 `--no-ui` 拍摄纯场景图。浏览器验收还会点击对照开关，把面板外的照明结果与命令行对照图比较。编辑面板可以切换比较模式和独立效果，并横向拖动中央球观察影子和邻球倒影。浏览器同样支持上述参数，可通过页面查询参数 args 传入。
 
-原生窗口需要单独验收。OpenGL、Vulkan 和 Metal 已在本版通过三个场景的窗口内容对比。最后一次桌面 WebGPU 窗口验收遇到锁屏，wgpu-native 返回 Occluded。引擎暂停提交，期间记录 0 个完成帧；这三个窗口的可见帧仍待解锁后复验。
+四个桌面后端各自通过了三个实际窗口的内容对比，共 12 个。桌面 WebGPU 在锁屏时报告 Occluded 并暂停提交，解锁后重新启动的三个场景均通过窗口验收。

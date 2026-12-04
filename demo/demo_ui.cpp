@@ -124,7 +124,11 @@ namespace Demo
         if (show_animation_) drawAnimationPanel();
         if (show_animation3d_) drawAnimation3DPanel();
         if (show_particles_) drawParticlePanel();
-        if (show_raytracing_) drawRayTracingPanel();
+        if (scene_ == SceneKind::HybridRT)
+        {
+            if (show_hybrid_editor_) drawHybridEditor();
+        }
+        else if (show_raytracing_) drawRayTracingPanel();
         if (show_codec_) drawCodecPanel();
         if (show_apis_) drawApisPanel();
         if (show_framegraph_) drawFrameGraphPanel();
@@ -171,7 +175,10 @@ namespace Demo
             ImGui::MenuItem("Animation lab", nullptr, &show_animation_);
             ImGui::MenuItem("Animation3D / Skeleton / Ragdoll", nullptr, &show_animation3d_);
             ImGui::MenuItem("3D Particle editor", nullptr, &show_particles_);
-            ImGui::MenuItem("Ray tracing lab", nullptr, &show_raytracing_);
+            if (scene_ == SceneKind::HybridRT)
+                ImGui::MenuItem("Hybrid editor", nullptr, &show_hybrid_editor_);
+            else
+                ImGui::MenuItem("Ray tracing lab", nullptr, &show_raytracing_);
             ImGui::MenuItem("Encoder / Decoder lab", nullptr, &show_codec_);
             ImGui::MenuItem("Engine APIs (4)", nullptr, &show_apis_);
             ImGui::MenuItem("FrameGraph / PBR lab", nullptr, &show_framegraph_);
@@ -905,51 +912,56 @@ namespace Demo
     }
 
     //======================================================================
-    void DemoApp::drawRayTracingPanel()
+    void DemoApp::drawHybridEditor()
     {
-        leftColumn();
-        if (!ImGui::Begin("Ray tracing lab", &show_raytracing_)) { ImGui::End(); return; }
-        if (scene_ == SceneKind::HybridRT)
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float panel_width = std::min(300.f, std::max(160.f, display.x - 16.f));
+        ImGui::SetNextWindowPos(ImVec2(std::max(0.f, display.x - panel_width - 8.f), 28.f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(panel_width, std::min(409.f, std::max(120.f, display.y - 36.f))), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowCollapsed(false, ImGuiCond_Appearing);
+        if (!ImGui::Begin("Hybrid editor", &show_hybrid_editor_)) { ImGui::End(); return; }
+        if (!hybrid_pipeline_)
         {
-            ImGui::TextDisabled("unified RHI: raster GBuffer + shared geometry + ray queries + denoise");
-            if (!hybrid_pipeline_)
-            {
-                ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "hybrid pipeline unavailable");
-                ImGui::End();
-                return;
-            }
-            ImGui::Text("backend : %s", hybrid_pipeline_->backendName().c_str());
-            ImGui::Text("native hardware RT : %s", hybrid_pipeline_->stats().hardware_ray_tracing ? "active" : "inactive");
-            bool changed = false;
-            changed |= ImGui::Checkbox("auto trace", &rt_auto_trace_);
-            ImGui::SameLine();
-            if (ImGui::Button("Trace now")) rt_trace_requested_ = true;
-            changed |= ImGui::Checkbox("Compare raster / hybrid", &hybrid_settings_.compare_raster);
-            if (ImGui::SliderFloat("Center sphere X", &hybrid_center_x_, -0.8f, 0.8f))
-                hybrid_move_pending_ = true;
-            changed |= ImGui::Checkbox("RT shadows", &hybrid_settings_.shadows);
-            changed |= ImGui::Checkbox("Diffuse GI (one bounce)", &hybrid_settings_.diffuse_gi);
-            changed |= ImGui::Checkbox("RTAO", &hybrid_settings_.ambient_occlusion);
-            changed |= ImGui::Checkbox("RT reflections", &hybrid_settings_.reflections);
-            changed |= ImGui::Checkbox("edge-aware denoise", &hybrid_settings_.denoise);
-            changed |= ImGui::SliderFloat("AO radius", &hybrid_settings_.ao_radius, 0.1f, 2.0f);
-            changed |= ImGui::SliderFloat("reflection strength", &hybrid_settings_.reflection_strength, 0.0f, 1.0f);
-            int width = (int)hybrid_pipeline_->stats().width;
-            int height = (int)hybrid_pipeline_->stats().height;
-            ImGui::SetNextItemWidth(120);
-            bool resize = ImGui::DragInt("width", &width, 8.0f, 64, 1280);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(120);
-            resize |= ImGui::DragInt("height", &height, 8.0f, 36, 720);
-            if (resize)
-            {
-                hybrid_pending_width_ = (uint32_t)std::max(16, width) & ~7u;
-                hybrid_pending_height_ = (uint32_t)std::max(16, height) & ~7u;
-                rt_trace_requested_ = true;
-            }
-            if (changed) rt_trace_requested_ = true;
+            ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "hybrid pipeline unavailable");
+            ImGui::End();
+            return;
+        }
+        ImGui::TextWrapped("%s", hybrid_pipeline_->backendName().c_str());
+        bool changed = false;
+        changed |= ImGui::Checkbox("auto trace", &rt_auto_trace_);
+        ImGui::SameLine();
+        if (ImGui::Button("Trace now")) rt_trace_requested_ = true;
+        changed |= ImGui::Checkbox("Compare raster / hybrid", &hybrid_settings_.compare_raster);
+        ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - 142.f));
+        if (ImGui::SliderFloat("Center sphere X", &hybrid_center_x_, -0.8f, 0.8f))
+            hybrid_move_pending_ = true;
+        changed |= ImGui::Checkbox("RT shadows", &hybrid_settings_.shadows);
+        changed |= ImGui::Checkbox("Diffuse GI (one bounce)", &hybrid_settings_.diffuse_gi);
+        changed |= ImGui::Checkbox("RTAO", &hybrid_settings_.ambient_occlusion);
+        changed |= ImGui::Checkbox("RT reflections", &hybrid_settings_.reflections);
+        changed |= ImGui::Checkbox("edge-aware denoise", &hybrid_settings_.denoise);
+        changed |= ImGui::SliderFloat("AO radius", &hybrid_settings_.ao_radius, 0.1f, 2.0f);
+        changed |= ImGui::SliderFloat("reflection strength", &hybrid_settings_.reflection_strength, 0.0f, 1.0f);
+        ImGui::PopItemWidth();
+        int width = (int)hybrid_pipeline_->stats().width;
+        int height = (int)hybrid_pipeline_->stats().height;
+        ImGui::SetNextItemWidth(65);
+        bool resize = ImGui::DragInt("width", &width, 8.0f, 64, 1280);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(65);
+        resize |= ImGui::DragInt("height", &height, 8.0f, 36, 720);
+        if (resize)
+        {
+            hybrid_pending_width_ = (uint32_t)std::max(16, width) & ~7u;
+            hybrid_pending_height_ = (uint32_t)std::max(16, height) & ~7u;
+            rt_trace_requested_ = true;
+        }
+        if (changed) rt_trace_requested_ = true;
+        if (ImGui::Button("Reset hybrid scene")) pending_scene_ = SceneKind::HybridRT;
+        if (ImGui::CollapsingHeader("Pipeline details"))
+        {
             const auto &stats = hybrid_pipeline_->stats();
-            ImGui::Text("last    : %.2f ms (%s)", rt_last_ms_, rt_status_.c_str());
+            ImGui::TextWrapped("Last trace: %.2f ms (%s)", rt_last_ms_, rt_status_.c_str());
             ImGui::Text("passes  : %u draws, %u ray dispatch, %u denoise", stats.draw_calls,
                         stats.ray_dispatches, stats.denoise_dispatches);
             ImGui::Text("geometry: %u triangles, %llu KiB shared VB/IB", stats.triangles,
@@ -957,13 +969,14 @@ namespace Demo
             ImGui::Text("AS metadata: %llu KiB | CPU readback: %llu bytes",
                         (unsigned long long)(stats.acceleration_metadata_bytes / 1024),
                         (unsigned long long)stats.cpu_readback_bytes);
-            if (ImGui::Button("Reset hybrid scene")) pending_scene_ = SceneKind::HybridRT;
-            ImGui::TextWrapped("The raster draw and BLAS reference the exact same RHI vertex/index buffers. "
-                               "GBuffer textures are sampled directly by the ray query pass; only an explicit "
-                               "screenshot requests a CPU readback.");
-            ImGui::End();
-            return;
         }
+        ImGui::End();
+    }
+
+    void DemoApp::drawRayTracingPanel()
+    {
+        leftColumn();
+        if (!ImGui::Begin("Ray tracing lab", &show_raytracing_)) { ImGui::End(); return; }
         API::RayTracingAPI &rt = engine.rayTracing();
         ImGui::TextDisabled("portable GPU ray tracing via the Compute API (compute shader path)");
         ImGui::Text("backend : %s", rt.backendName().c_str());
