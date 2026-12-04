@@ -3,6 +3,7 @@
  */
 #include "renderer/hybrid_pipeline.hpp"
 #include "renderer/render_scene.hpp"
+#include "renderer/render_internal.hpp"
 #include "hybrid_fragment_shaders.hpp"
 #include "renderer/shaders/generated/hybrid_inline_query.hpp"
 
@@ -41,6 +42,33 @@ namespace Genesis
                 uint32_t sizes[4] = {0, 0, 0, 0};
                 float settings[4] = {2, 8, 16, 0};
             };
+            // std140 layout shared by the raster and query shaders.
+            struct InstanceData
+            {
+                Math::Mat4 world, inverse;
+                Math::Vec4 tint, material;
+            };
+            static_assert(sizeof(InstanceData) == 160);
+
+            bool invertibleAffine(const Math::Mat4 &m)
+            {
+                for (float value : m.m) if (!std::isfinite(value)) return false;
+                return m.m[3] == 0 && m.m[7] == 0 && m.m[11] == 0 && m.m[15] == 1 &&
+                    std::abs(Math::dot(m.xAxis(), Math::cross(m.yAxis(), m.zAxis()))) > 1e-12f;
+            }
+
+            RHI::AccelerationStructureInstance packInstance(const Math::Mat4 &world, uint32_t index,
+                                                            RHI::RHIAccelerationStructure *blas)
+            {
+                RHI::AccelerationStructureInstance result;
+                result.blas = blas;
+                result.instance_id = index;
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 4; ++col)
+                        result.transform[row * 4 + col] = world.m[col * 4 + row];
+                return result;
+            }
+
             struct MaterialPush
             {
                 float base_color[4] = {1, 1, 1, 1};
@@ -52,48 +80,6 @@ namespace Genesis
                 uint32_t index_count = 0;
                 MaterialPush material;
             };
-
-            RHI::ShaderStageDesc shaderStage(RHI::RHIDevice *device, const char *path,
-                                             RHI::ShaderStageFlagBits stage_flag)
-            {
-                RHI::ShaderStageDesc stage;
-                stage.stage = stage_flag;
-                stage.name = path;
-                const Shaders::ShaderBinary *binary = Shaders::findShader(path);
-                if (!binary) return stage;
-                if (device->backend() == RHI::BackendType::Vulkan)
-                {
-                    stage.code_type = RHI::ShaderCodeType::Spirv;
-                    stage.code = binary->spirv;
-                    stage.code_size = binary->spirv_words * sizeof(uint32_t);
-                }
-                else if (device->backend() == RHI::BackendType::Metal)
-                {
-                    stage.code_type = RHI::ShaderCodeType::MslSource;
-                    stage.code = binary->msl;
-                    stage.code_size = binary->msl_size;
-                    stage.entry = "main0";
-                }
-                else if (device->backend() == RHI::BackendType::WebGPU && binary->wgsl && binary->wgsl_size)
-                {
-                    stage.code_type = RHI::ShaderCodeType::WgslSource;
-                    stage.code = binary->wgsl;
-                    stage.code_size = binary->wgsl_size;
-                }
-                else if (device->backend() == RHI::BackendType::WebGPU)
-                {
-                    stage.code_type = RHI::ShaderCodeType::Spirv;
-                    stage.code = binary->spirv;
-                    stage.code_size = binary->spirv_words * sizeof(uint32_t);
-                }
-                else
-                {
-                    stage.code_type = RHI::ShaderCodeType::GlslSource;
-                    stage.code = binary->glsl;
-                    stage.code_size = binary->glsl_size;
-                }
-                return stage;
-            }
 
             RHI::ResourceBinding binding(uint32_t slot, RHI::ResourceType type, RHI::ShaderStageFlags stages,
                                          const char *name)
@@ -119,7 +105,7 @@ namespace Genesis
 
                 bool initialize(RHI::RHIDevice *device, const char *name, const char *source,
                                 RHI::PixelFormat format, const char *uniform,
-                                std::initializer_list<const char *> inputs)
+                                std::initializer_list<const char *> inputs, bool has_instances = false)
                 {
                     RHI::ResourceLayoutDesc resources;
                     const auto frag = (uint32_t)RHI::ShaderStageFlagBits::Fragment;
@@ -127,6 +113,8 @@ namespace Genesis
                     for (auto input : inputs)
                         resources.bindings.push_back(binding((uint32_t)resources.bindings.size(),
                             RHI::ResourceType::CombinedImageSampler, frag, input));
+                    if (has_instances)
+                        resources.bindings.push_back(binding(13, RHI::ResourceType::UniformBuffer, frag, "HybridInstances"));
                     layout = device->createResourceLayout(resources);
                     RHI::PipelineDesc desc;
                     desc.name = name;
@@ -151,7 +139,7 @@ namespace Genesis
                 }
 
                 bool bind(RHI::RHIDevice *device, RHI::RHITexture *target, RHI::RHIBuffer *uniform,
-                          std::initializer_list<RHI::RHITexture *> inputs)
+                          std::initializer_list<RHI::RHITexture *> inputs, RHI::RHIBuffer *instances = nullptr)
                 {
                     if (!target || !uniform) return false;
                     RHI::FramebufferDesc fb;
@@ -176,6 +164,15 @@ namespace Genesis
                         w.type = RHI::ResourceType::CombinedImageSampler;
                         w.buffer_info = nullptr;
                         w.image_info = &img;
+                        set->write(&w, 1);
+                    }
+                    if (instances)
+                    {
+                        buffer = {instances, 0, instances->size()};
+                        w.binding = 13;
+                        w.type = RHI::ResourceType::UniformBuffer;
+                        w.image_info = nullptr;
+                        w.buffer_info = &buffer;
                         set->write(&w, 1);
                     }
                     return true;
@@ -217,8 +214,9 @@ namespace Genesis
             uint32_t height = 0;
             std::string error;
             FragmentPass fragment_trace, fragment_denoise;
-            RHI::RHITexture *geometry_views[5]{};
+            RHI::RHITexture *geometry_views[7]{};
             RHI::RHITexture *raw_color = nullptr;
+            bool pipelines_ready = false;
             bool fragment_query = false;
             bool native_query = false;
             RHI::RHIPipeline *native_pipeline = nullptr;
@@ -230,6 +228,9 @@ namespace Genesis
             std::unique_ptr<RenderScene> local_scene;
             RenderScene *scene = nullptr;
             std::vector<DrawRange> ranges;
+            std::vector<InstanceData> instances;
+            std::vector<RHI::AccelerationStructureInstance> rt_instances;
+            RHI::RHIBuffer *instance_ubo = nullptr;
             RHI::IndexType index_type = RHI::IndexType::UInt32;
             RHI::RHIBuffer *vertex_buffer = nullptr;
             RHI::RHIBuffer *index_buffer = nullptr;
@@ -321,14 +322,32 @@ namespace Genesis
                 if (!vertex_buffer || !index_buffer || !primitive_material_buffer)
                     return fail("failed to create shared geometry buffers");
 
-                RHI::AccelerationStructureInstance instance;
-                instance.blas = bottom_level;
+                if (geometry.instances.size() > HybridPipeline::maxInstances)
+                    return fail("hybrid instance count exceeds the uniform table capacity");
+                const auto appendInstance = [&](const HybridInstance &instance) {
+                    if (!invertibleAffine(instance.transform)) return false;
+                    rt_instances.push_back(packInstance(instance.transform, uint32_t(instances.size()), bottom_level));
+                    instances.push_back({instance.transform, instance.transform.inversed(), instance.tint,
+                                         {instance.metallic, instance.roughness, instance.checker, 0}});
+                    return true;
+                };
+                if (geometry.instances.empty()) appendInstance(HybridInstance{});
+                for (const auto &instance : geometry.instances)
+                    if (!appendInstance(instance)) return fail("invalid hybrid instance transform");
+                RHI::BufferDesc table;
+                table.name = "hybrid.instances";
+                table.size = sizeof(InstanceData) * HybridPipeline::maxInstances;
+                table.usage = (uint32_t)RHI::BufferUsageFlagBits::Uniform;
+                table.memory_usage = RHI::MemoryUsage::CpuToGpu;
+                instance_ubo = device->createBuffer(table);
+                if (!instance_ubo) return fail("failed to allocate shared instance table");
+                device->writeBuffer(instance_ubo, instances.data(), instances.size() * sizeof(InstanceData));
                 RHI::AccelerationStructureDesc tlas_desc;
                 tlas_desc.type = RHI::AccelerationStructureType::TopLevel;
                 tlas_desc.flags = (uint32_t)RHI::AccelerationStructureBuildFlagBits::AllowUpdate;
                 tlas_desc.name = "hybrid.shared_tlas";
-                tlas_desc.instances = &instance;
-                tlas_desc.instance_count = 1;
+                tlas_desc.instances = rt_instances.data();
+                tlas_desc.instance_count = stats.instances = uint32_t(instances.size());
                 top_level = rt->CreateAccelerationStructure(tlas_desc);
                 if (!top_level || !rt->BuildAccelStructure(nullptr, top_level))
                     return fail(std::string("TLAS build failed: ") + rt->lastError());
@@ -347,6 +366,8 @@ namespace Genesis
                 frame_layout.name = "hybrid.gbuffer.layout";
                 frame_layout.bindings.push_back(binding(0, RHI::ResourceType::UniformBuffer,
                                                         (uint32_t)RHI::ShaderStageFlagBits::Vertex, "HybridFrame"));
+                frame_layout.bindings.push_back(binding(13, RHI::ResourceType::UniformBuffer,
+                                                        (uint32_t)RHI::ShaderStageFlagBits::Vertex, "HybridInstances"));
                 frame_layout.push_constant_size = sizeof(MaterialPush);
                 frame_layout.push_constant_stages = (uint32_t)RHI::ShaderStageFlagBits::Fragment;
                 gbuffer_layout = device->createResourceLayout(frame_layout);
@@ -362,19 +383,17 @@ namespace Genesis
                 frame_write.type = RHI::ResourceType::UniformBuffer;
                 frame_write.buffer_info = &frame_info;
                 frame_set->write(&frame_write, 1);
+                frame_info = {instance_ubo, 0, instance_ubo->size()};
+                frame_write.binding = 13;
+                frame_set->write(&frame_write, 1);
 
                 RHI::PipelineDesc gp;
                 gp.name = "hybrid.gbuffer.pipeline";
-                gp.shaders = {shaderStage(device, "hybrid/gbuffer.vert", RHI::ShaderStageFlagBits::Vertex),
-                              shaderStage(device, "hybrid/gbuffer.frag", RHI::ShaderStageFlagBits::Fragment)};
-                gp.vertex_layout.stride = sizeof(Vertex);
-                gp.vertex_layout.attributes = {{0, RHI::VertexFormat::Float3, 0},
-                                               {1, RHI::VertexFormat::Float3, 12},
-                                               {2, RHI::VertexFormat::Float4, 24},
-                                               {3, RHI::VertexFormat::Float2, 40},
-                                               {4, RHI::VertexFormat::Float2, 48},
-                                               {5, RHI::VertexFormat::Float4, 56},
-                                               {6, RHI::VertexFormat::Float4, 72}};
+                gp.shaders.resize(2);
+                if (!detail::fillShaderStage("hybrid/gbuffer.vert", device->backend(), RHI::ShaderStageFlagBits::Vertex, gp.shaders[0]) ||
+                    !detail::fillShaderStage("hybrid/gbuffer.frag", device->backend(), RHI::ShaderStageFlagBits::Fragment, gp.shaders[1]))
+                    return fail("missing hybrid GBuffer shader");
+                gp.vertex_layout = detail::meshVertexLayout();
                 gp.rasterizer.cull_mode = RHI::CullMode::None;
                 gp.depth_stencil.depth_test = true;
                 gp.depth_stencil.depth_write = true;
@@ -409,10 +428,12 @@ namespace Genesis
                     geometry_views[2] = device->createTexelBufferView(bottom_level->metadataBuffer(), PF::RGBA32_UINT);
                     geometry_views[3] = device->createTexelBufferView(bottom_level->primitiveBuffer(), PF::R32_UINT);
                     geometry_views[4] = device->createTexelBufferView(primitive_material_buffer, PF::RGBA32_SFLOAT);
+                    geometry_views[5] = device->createTexelBufferView(top_level->metadataBuffer(), PF::RGBA32_UINT);
+                    geometry_views[6] = device->createTexelBufferView(top_level->primitiveBuffer(), PF::R32_UINT);
                     return (fragment_trace.initialize(device, "hybrid.fragment_query", FragmentShader::rayquery,
                                 PF::RGBA16_SFLOAT, "HybridTraceParams", {"vertex_data", "index_words", "bvh_nodes",
                                 "primitive_ids", "primitive_colors", "u_gbuffer_position", "u_gbuffer_normal",
-                                "u_gbuffer_albedo", "u_gbuffer_material"}) &&
+                                "u_gbuffer_albedo", "u_gbuffer_material", "tlas_nodes", "instance_order"}, true) &&
                             fragment_denoise.initialize(device, "hybrid.fragment_denoise", FragmentShader::denoise,
                                 PF::RGBA8_UNORM, "HybridDenoiseParams",
                                 {"raw_color", "u_denoise_position", "u_denoise_normal"}))
@@ -432,7 +453,13 @@ namespace Genesis
                     binding(7, RHI::ResourceType::CombinedImageSampler, compute_stage, "u_gbuffer_normal"),
                     binding(8, RHI::ResourceType::CombinedImageSampler, compute_stage, "u_gbuffer_albedo"),
                     binding(9, RHI::ResourceType::CombinedImageSampler, compute_stage, "u_gbuffer_material"),
-                    binding(10, RHI::ResourceType::StorageBuffer, compute_stage, "HybridPrimitiveMaterials")};
+                    binding(10, RHI::ResourceType::StorageBuffer, compute_stage, "HybridPrimitiveMaterials"),
+                    binding(13, RHI::ResourceType::UniformBuffer, compute_stage, "HybridInstances")};
+                if (!native_query)
+                {
+                    trace_layout.bindings.push_back(binding(11, RHI::ResourceType::StorageBuffer, compute_stage, "HybridTLASNodes"));
+                    trace_layout.bindings.push_back(binding(12, RHI::ResourceType::StorageBuffer, compute_stage, "HybridInstanceOrder"));
+                }
 
                 RHI::RayTracingPipelineDesc rtp;
                 rtp.name = "hybrid.trace.pipeline";
@@ -442,7 +469,9 @@ namespace Genesis
                 rtp.fallback_compute.is_compute = true;
                 rtp.fallback_compute.compute_workgroup_x = 8;
                 rtp.fallback_compute.compute_workgroup_y = 8;
-                rtp.fallback_compute.shaders = {shaderStage(device, "hybrid/rayquery.comp", RHI::ShaderStageFlagBits::Compute)};
+                rtp.fallback_compute.shaders.resize(1);
+                if (!detail::fillShaderStage("hybrid/rayquery.comp", device->backend(), RHI::ShaderStageFlagBits::Compute, rtp.fallback_compute.shaders[0]))
+                    return fail("missing hybrid rayquery shader");
                 if (native_query)
                 {
                     auto &bindings = trace_layout.bindings;
@@ -495,7 +524,9 @@ namespace Genesis
                 dp.name = "hybrid.denoise.pipeline";
                 dp.is_compute = true;
                 dp.compute_workgroup_x = dp.compute_workgroup_y = 8;
-                dp.shaders = {shaderStage(device, "hybrid/denoise.comp", RHI::ShaderStageFlagBits::Compute)};
+                dp.shaders.resize(1);
+                if (!detail::fillShaderStage("hybrid/denoise.comp", device->backend(), RHI::ShaderStageFlagBits::Compute, dp.shaders[0]))
+                    return fail("missing hybrid denoise shader");
                 dp.resource_layout = denoise_layout_desc;
                 denoise_pipeline = device->createPipeline(dp);
                 denoise_set = device->createDescriptorSet(denoise_layout);
@@ -573,7 +604,8 @@ namespace Genesis
                 {
                     raw_color = texture(RHI::PixelFormat::RGBA16_SFLOAT, "hybrid.raw_color");
                     return (fragment_trace.bind(device, raw_color, trace_ubo, {geometry_views[0], geometry_views[1],
-                                geometry_views[2], geometry_views[3], geometry_views[4], position, normal, albedo, material}) &&
+                                geometry_views[2], geometry_views[3], geometry_views[4], position, normal, albedo, material,
+                                geometry_views[5], geometry_views[6]}, instance_ubo) &&
                             fragment_denoise.bind(device, output, denoise_ubo, {raw_color, position, normal}))
                            || fail("failed to bind hybrid fragment targets or geometry");
                 }
@@ -642,7 +674,10 @@ namespace Genesis
                 {
                     bindBuffer(3, bottom_level->metadataBuffer(), RHI::ResourceType::StorageBuffer);
                     bindBuffer(4, bottom_level->primitiveBuffer(), RHI::ResourceType::StorageBuffer);
+                    bindBuffer(11, top_level->metadataBuffer(), RHI::ResourceType::StorageBuffer);
+                    bindBuffer(12, top_level->primitiveBuffer(), RHI::ResourceType::StorageBuffer);
                 }
+                bindBuffer(13, instance_ubo, RHI::ResourceType::UniformBuffer);
                 bindBuffer(5, raw_buffer, RHI::ResourceType::StorageBuffer);
                 bindBuffer(10, primitive_material_buffer, RHI::ResourceType::StorageBuffer);
                 std::vector<RHI::DescriptorImageInfo> images;
@@ -708,7 +743,7 @@ namespace Genesis
                                                  (settings.ambient_occlusion ? 2 : 0) |
                                                  (settings.reflections ? 4 : 0) |
                                                  (settings.diffuse_gi ? 8 : 0));
-                trace_data.settings[3] = (float)stats.triangles;
+                trace_data.settings[3] = settings.compare_raster ? 1.f : 0.f;
                 denoise_data.settings[0] = settings.denoise ? 2.0f : 0.0f;
                 device->writeBuffer(frame_ubo, &frame_data, sizeof(frame_data));
                 device->writeBuffer(trace_ubo, &trace_data, sizeof(trace_data));
@@ -739,6 +774,8 @@ namespace Genesis
                                            {primitive_material_buffer, RHI::BufferAccess::ShaderRead}};
                 if (!native_query)
                 {
+                    trace_desc.read_buffers.push_back({top_level->metadataBuffer(), RHI::BufferAccess::ShaderRead});
+                    trace_desc.read_buffers.push_back({top_level->primitiveBuffer(), RHI::BufferAccess::ShaderRead});
                     trace_desc.read_buffers.push_back({bottom_level->metadataBuffer(), RHI::BufferAccess::ShaderRead});
                     trace_desc.read_buffers.push_back({bottom_level->primitiveBuffer(), RHI::BufferAccess::ShaderRead});
                 }
@@ -799,7 +836,7 @@ namespace Genesis
                 for (const DrawRange &range : ranges)
                 {
                     g->setPushConstants(&range.material, sizeof(range.material));
-                    g->drawIndexed(range.index_count, range.first_index);
+                    g->drawIndexed(range.index_count, range.first_index, 0, stats.instances);
                 }
                 g->endRenderPass();
                 g->end();
@@ -911,6 +948,7 @@ namespace Genesis
                 if (gbuffer_pipeline) device->destroyPipeline(gbuffer_pipeline);
                 if (gbuffer_layout) device->destroyResourceLayout(gbuffer_layout);
                 if (frame_ubo) device->destroyBuffer(frame_ubo);
+                if (instance_ubo) device->destroyBuffer(instance_ubo);
                 if (output_sampler) device->destroySampler(output_sampler);
                 if (rt && top_level) rt->DestroyAccelerationStructure(top_level);
 
@@ -934,7 +972,8 @@ namespace Genesis
         {
             shutdown();
             impl_ = std::make_unique<Impl>();
-            if (!device || !device->rayTracing() || width < 16 || height < 16)
+            if (!device || !device->rayTracing() || width < 16 || height < 16 ||
+                width > device->info().max_texture_size || height > device->info().max_texture_size)
                 return false;
             impl_->device = device;
             impl_->native_query = device->rayTracing()->capabilities().inline_ray_query;
@@ -954,7 +993,7 @@ namespace Genesis
                 sample = uploadHybridShowcase(*impl_->scene);
                 geometry = &sample;
             }
-            return impl_->ready = impl_->createGeometry(*geometry) && impl_->createPipelines() && impl_->createTargets();
+            return impl_->ready = (impl_->pipelines_ready = impl_->createGeometry(*geometry) && impl_->createPipelines()) && impl_->createTargets();
         }
 
         void HybridPipeline::shutdown()
@@ -962,15 +1001,43 @@ namespace Genesis
             if (impl_) impl_->shutdown();
         }
 
+        bool HybridPipeline::setInstanceTransform(uint32_t index, const Math::Mat4 &world)
+        {
+            if (!available() || index >= impl_->instances.size() || !invertibleAffine(world)) return false;
+            auto &entry = impl_->instances[index];
+            if (!std::memcmp(entry.world.m, world.m, sizeof(world.m))) return true;
+            auto next = impl_->rt_instances;
+            next[index] = packInstance(world, index, impl_->bottom_level);
+            impl_->device->waitIdle();
+            if (!impl_->rt->UpdateTLAS(nullptr, impl_->top_level, next.data(), uint32_t(next.size()),
+                                       RHI::AccelerationStructureBuildMode::Refit))
+                return impl_->fail(impl_->rt->lastError());
+            impl_->rt_instances.swap(next);
+            entry.world = world;
+            entry.inverse = world.inversed();
+            impl_->device->writeBuffer(impl_->instance_ubo, &entry, sizeof(entry), index * sizeof(entry));
+            return true;
+        }
+
         bool HybridPipeline::resize(uint32_t width, uint32_t height)
         {
-            if (!impl_ || !impl_->device || width < 16 || height < 16) return false;
+            if (!impl_ || !impl_->device || !impl_->pipelines_ready || width < 16 || height < 16 ||
+                width > impl_->device->info().max_texture_size || height > impl_->device->info().max_texture_size)
+                return false;
             if (impl_->ready && impl_->width == width && impl_->height == height && impl_->output) return true;
             impl_->device->waitIdle();
             impl_->destroyTargets();
+            const auto old_width = impl_->width, old_height = impl_->height;
             impl_->width = width;
             impl_->height = height;
-            return impl_->ready = impl_->createTargets();
+            if ((impl_->ready = impl_->createTargets())) return true;
+            const std::string failure = impl_->error;
+            impl_->destroyTargets();
+            impl_->width = old_width;
+            impl_->height = old_height;
+            impl_->ready = impl_->createTargets();
+            impl_->error = failure;
+            return false;
         }
 
         bool HybridPipeline::render(const Math::Vec3 &eye, const Math::Vec3 &target, float fov,

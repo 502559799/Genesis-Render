@@ -379,6 +379,37 @@ TEST_GPU(hybrid_rhi, gbuffer_zero_copy_effects_and_resize)
         CHECK(pixels != traced);
     }
 
+    // A TLAS refit must move secondary hits too. Only count pixels whose
+    // directly visible material and lighting stayed fixed when we moved the sphere.
+    const auto blas_revision = pipeline.blas()->buildRevision();
+    const auto tlas_revision = pipeline.tlas()->buildRevision();
+    const auto *vb = pipeline.sharedVertexBuffer();
+    CHECK(pipeline.stats().instances == 5);
+    CHECK(pipeline.stats().draw_calls == 1);
+    CHECK(!pipeline.setInstanceTransform(1, Math::Mat4::scale({1, 0, 1})));
+    CHECK(!pipeline.setInstanceTransform(99, Math::Mat4::identity()));
+    CHECK(pipeline.tlas()->buildRevision() == tlas_revision);
+    auto secondary = baseline;
+    secondary.reflections = secondary.shadows = true;
+    std::vector<uint8_t> lit_before, lit_after, direct_after;
+    CHECK(pipeline.render(eye, target, 48.f, secondary) && pipeline.capturePixels(lit_before));
+    const auto moved = Math::Mat4::translate({-0.7f, 1.2f, 0.2f}) * Math::Mat4::scale({0.8f, 1.2f, 0.75f});
+    CHECK(pipeline.setInstanceTransform(1, moved));
+    CHECK(pipeline.blas()->buildRevision() == blas_revision && pipeline.sharedVertexBuffer() == vb);
+    CHECK(pipeline.tlas()->buildRevision() > tlas_revision);
+    CHECK(pipeline.render(eye, target, 48.f, secondary) && pipeline.capturePixels(lit_after));
+    CHECK(pipeline.render(eye, target, 48.f, baseline) && pipeline.capturePixels(direct_after));
+    size_t secondary_changes = 0;
+    if (lit_before.size() == unassisted.size() && lit_after.size() == unassisted.size() &&
+        direct_after.size() == unassisted.size())
+    {
+        for (size_t i = 0; i < unassisted.size(); i += 4)
+            if (!std::memcmp(&unassisted[i], &direct_after[i], 3) &&
+                std::abs(int(lit_before[i]) - int(lit_after[i])) > 5) ++secondary_changes;
+    }
+    CHECK(secondary_changes > 3);
+    CHECK(!pipeline.resize(UINT32_MAX, 64));
+    CHECK(pipeline.available() && pipeline.stats().width == 96);
     CHECK(pipeline.resize(48, 32));
     CHECK(pipeline.render(eye, target, 48.0f, full));
     CHECK(pipeline.stats().cpu_readback_bytes == 0);

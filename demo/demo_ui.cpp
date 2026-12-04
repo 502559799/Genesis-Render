@@ -919,11 +919,14 @@ namespace Demo
                 return;
             }
             ImGui::Text("backend : %s", hybrid_pipeline_->backendName().c_str());
-            ImGui::Text("native hardware RT : %s", hybrid_pipeline_->stats().hardware_ray_tracing ? "active" : "not available (portable compute)");
+            ImGui::Text("native hardware RT : %s", hybrid_pipeline_->stats().hardware_ray_tracing ? "active" : "inactive");
             bool changed = false;
             changed |= ImGui::Checkbox("auto trace", &rt_auto_trace_);
             ImGui::SameLine();
             if (ImGui::Button("Trace now")) rt_trace_requested_ = true;
+            changed |= ImGui::Checkbox("Compare raster / hybrid", &hybrid_settings_.compare_raster);
+            if (ImGui::SliderFloat("Center sphere X", &hybrid_center_x_, -0.8f, 0.8f))
+                hybrid_move_pending_ = true;
             changed |= ImGui::Checkbox("RT shadows", &hybrid_settings_.shadows);
             changed |= ImGui::Checkbox("Diffuse GI (one bounce)", &hybrid_settings_.diffuse_gi);
             changed |= ImGui::Checkbox("RTAO", &hybrid_settings_.ambient_occlusion);

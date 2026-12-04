@@ -1172,10 +1172,10 @@ namespace Demo
         buildMinimalRig();
         if (auto *ctrl = engine.world().getComponent<ECS::CameraControllerComponent>(camera_))
         {
-            ctrl->orbit_target = Math::Vec3(0.0f, 0.85f, 0.0f);
-            ctrl->orbit_distance = 5.2f;
-            ctrl->orbit_yaw_degrees = 18.0f;
-            ctrl->orbit_pitch_degrees = 10.0f;
+            ctrl->orbit_target = Math::Vec3(0.0f, 0.80f, 0.0f);
+            ctrl->orbit_distance = 5.8f;
+            ctrl->orbit_yaw_degrees = 9.0f;
+            ctrl->orbit_pitch_degrees = 12.0f;
         }
         Render::RenderSettings &settings = engine.render().settings();
         settings.show_skybox = false;
@@ -1183,6 +1183,8 @@ namespace Demo
         settings.ambient_intensity = 0.0f;
         settings.ambient_color = Math::Color(0.0f, 0.0f, 0.0f, 0.0f);
         hybrid_settings_ = options.hybrid_settings;
+        hybrid_center_x_ = options.hybrid_center_x;
+        hybrid_move_pending_ = hybrid_center_x_ != 0;
         hybrid_pending_width_ = hybrid_pending_height_ = 0;
         hybrid_pipeline_ = std::make_unique<Render::HybridPipeline>();
         rt_settings_.width = 640;
@@ -1669,6 +1671,16 @@ namespace Demo
             hybrid_pending_width_ = hybrid_pending_height_ = 0;
             rt_trace_requested_ = true;
         }
+        if (hybrid_move_pending_)
+        {
+            const auto &authored = hybrid_showcase_.instances.at(1).transform;
+            auto transform = authored;
+            transform.m[12] += hybrid_center_x_;
+            if (!hybrid_pipeline_->setInstanceTransform(1, transform))
+                rt_status_ = hybrid_pipeline_->lastError();
+            else rt_trace_requested_ = true;
+            hybrid_move_pending_ = false;
+        }
         const Render::CameraState &camera = engine.render().camera();
         if (hybrid_pipeline_->available() && (rt_auto_trace_ || rt_trace_requested_))
         {
@@ -1697,23 +1709,20 @@ namespace Demo
                                Math::Vec2(0, 1), Math::Vec2(1, 0), Math::Color::white());
         };
         sprite(hybrid_pipeline_->outputTexture(), left, top, w, h);
-        const float pip_w = w * 0.22f, pip_h = pip_w / aspect;
-        const float px = left + w - pip_w - 24 * scale, py = top + h - pip_h - 24 * scale;
-        rt_cb_->drawRect(px - 4 * scale, py - 4 * scale, pip_w + 8 * scale, pip_h + 8 * scale,
-                         Math::Color(0, 0, 0, 0.72f));
-        sprite(hybrid_pipeline_->gbufferNormal(), px, py, pip_w, pip_h);
-
-        rt_cb_->drawRect(left + 16 * scale, top + 16 * scale, 680 * scale, 86 * scale, Math::Color(0, 0, 0, 0.68f));
-        rt_cb_->drawText("Hybrid RHI  |  raster GBuffer -> ray queries -> composite",
-                         left + 30 * scale, top + 25 * scale, 20 * scale, Math::Color(0.72f, 0.92f, 1),
-                         Text::TextAlign::Left, 0.15f);
-        rt_cb_->drawText("shared VB/IB + zero-copy GBuffer  |  " + std::to_string(stats.width) + "x" +
-                         std::to_string(stats.height) + "  |  " + std::to_string(rt_last_ms_).substr(0, 6) + " ms",
-                         left + 30 * scale, top + 53 * scale, 15 * scale, Math::Color(0.78f, 0.84f, 0.92f),
-                         Text::TextAlign::Left, 0.1f);
-        rt_cb_->drawText("normal GBuffer PiP  |  " + std::to_string(stats.triangles) + " triangles  |  " + rt_status_,
-                         left + 30 * scale, top + 74 * scale, 14 * scale, Math::Color(0.62f, 0.72f, 0.82f),
-                         Text::TextAlign::Left, 0.1f);
+        if (hybrid_settings_.compare_raster)
+        {
+            const float middle = left + w * 0.5f;
+            rt_cb_->drawRect(middle, top, std::max(1.f, scale), h, Math::Color(1, 1, 1, 0.68f));
+            rt_cb_->drawText("Raster", middle - 16 * scale, top + h - 38 * scale, 18 * scale,
+                             Math::Color::white(), Text::TextAlign::Right, 0.12f);
+            rt_cb_->drawText("Hybrid", middle + 16 * scale, top + h - 38 * scale, 18 * scale,
+                             Math::Color::white(), Text::TextAlign::Left, 0.12f);
+        }
+        rt_cb_->drawText("Hybrid lighting", left + 32 * scale, top + 24 * scale, 27 * scale,
+                         Math::Color::white(), Text::TextAlign::Left, 0.12f);
+        rt_cb_->drawText(rt_status_ + "  |  " + std::to_string(stats.instances) + " instances / 1 BLAS",
+                         left + 32 * scale, top + 62 * scale, 16 * scale,
+                         Math::Color(0.83f, 0.90f, 1), Text::TextAlign::Left, 0.1f);
     }
 
     void DemoApp::animate(float dt)

@@ -1,6 +1,8 @@
 /* Genesis Render - hybrid GBuffer vertex stage */
 #include "common/genesis_shader.h"
 
+#include "instances.glsl"
+
 GS_IN(0, vec3, a_position);
 GS_IN(1, vec3, a_normal);
 GS_IN(2, vec4, a_tangent);
@@ -13,9 +15,19 @@ GS_UBO(0, 0, HybridFrame) { mat4 view_projection; } frame;
 GS_OUT(0, vec3, v_world_position);
 GS_OUT(1, vec3, v_world_normal);
 
+GS_OUT(2, vec4, v_instance_tint);
+GS_OUT(3, vec3, v_instance_material);
 void main()
 {
-    v_world_position = a_position;
-    v_world_normal = a_normal;
-    gl_Position = frame.view_projection * vec4(a_position, 1.0);
+#ifdef GENESIS_GLSL
+    int index = gl_InstanceID;
+#else
+    int index = gl_InstanceIndex;
+#endif
+    HybridInstanceData instance = scene_instances.entries[index];
+    v_world_position = (instance.world * vec4(a_position, 1.0)).xyz;
+    v_instance_tint = instance.tint;
+    v_instance_material = instance.material.xyz;
+    v_world_normal = transpose(mat3(instance.inverse_world)) * a_normal;
+    gl_Position = frame.view_projection * vec4(v_world_position, 1.0);
 }

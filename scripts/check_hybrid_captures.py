@@ -5,7 +5,7 @@ from PIL import Image, ImageChops, ImageStat
 
 root = Path(sys.argv[1])
 playfield = (80, 110, 880, 490)
-for scene in ("hybrid_rt", "flappy_bird", "gomoku"):
+for scene in ("hybrid_rt", "hybrid_rt-compare", "hybrid_rt-moved", "flappy_bird", "gomoku"):
     def load(name):
         with Image.open(root / f"{name}-{scene}.png") as image:
             if image.size != (960, 540):
@@ -21,7 +21,7 @@ for scene in ("hybrid_rt", "flappy_bird", "gomoku"):
         print(f"{backend:8} {scene:12}  mean RGB difference {error:.4f}/255")
         if error > 3:
             raise ValueError(f"{backend}/{scene}: playfield differs from Metal")
-    if scene != "hybrid_rt":
+    if scene in ("flappy_bird", "gomoku"):
         before = load("browser")
         with Image.open(root / f"browser-{scene}-play.png") as shot:
             after = shot.convert("RGB").crop(playfield)
@@ -46,3 +46,20 @@ for effect in ("shadows", "ao", "reflections", "gi", "denoise"):
         print(f"browser  disable {effect:12} mean RGB change {mean:.4f}/255")
         if mean < 0.01:
             raise ValueError(f"browser/hybrid_rt: {effect} had no measurable effect")
+
+
+def image_change(a, b, region):
+    with Image.open(a) as first, Image.open(b) as second:
+        diff = ImageChops.difference(first.convert("RGB").crop(region), second.convert("RGB").crop(region))
+        return sum(ImageStat.Stat(diff).mean) / 3
+
+for backend in ("gl", "vulkan", "metal", "webgpu", "browser"):
+    base = root / f"{backend}-hybrid_rt.png"
+    split = root / f"{backend}-hybrid_rt-compare.png"
+    moved = root / f"{backend}-hybrid_rt-moved.png"
+    if image_change(base, split, (80, 145, 470, 465)) < 0.5:
+        raise ValueError(f"{backend}: raster comparison has no effect")
+    if image_change(base, split, (490, 145, 880, 465)) > 0.05:
+        raise ValueError(f"{backend}: comparison changed the hybrid side")
+    if image_change(base, moved, playfield) < 1:
+        raise ValueError(f"{backend}: instance refit did not change the image")

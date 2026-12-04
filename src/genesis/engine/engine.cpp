@@ -311,6 +311,13 @@ namespace Genesis
                     GS_FRAME_MARK;
                     return false;
                 }
+                if (device_->surfaceOccluded())
+                {
+                    frame_acquire_failures_ = 0;
+                    SDL_Delay(16);
+                    GS_FRAME_MARK;
+                    return true;
+                }
                 if (++frame_acquire_failures_ >= 120)
                 {
                     GEN_LOG_ERROR("[Engine] frame acquisition failed for 120 consecutive frames");

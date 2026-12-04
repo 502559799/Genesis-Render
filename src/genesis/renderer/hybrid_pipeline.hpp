@@ -29,10 +29,20 @@ namespace Genesis
             bool checker = false;
         };
 
+        struct HybridInstance
+        {
+            Math::Mat4 transform = Math::Mat4::identity();
+            Math::Vec4 tint{1, 1, 1, 1};
+            // Negative values inherit the corresponding mesh material parameter.
+            float metallic = -1, roughness = -1, checker = -1;
+        };
+
         struct HybridSceneMesh
         {
             uint32_t mesh_index = UINT32_MAX;
             std::vector<HybridMaterialRange> surfaces;
+            // An empty list draws one identity instance for existing callers.
+            std::vector<HybridInstance> instances;
         };
 
         // Upload once. The returned index may also be used by regular scene draws.
@@ -46,7 +56,8 @@ namespace Genesis
             bool denoise = true;
             bool diffuse_gi = true;
             float ao_radius = 0.8f;
-            float reflection_strength = 0.55f;
+            float reflection_strength = 0.90f;
+            bool compare_raster = false;
         };
 
         struct HybridRenderStats
@@ -54,7 +65,8 @@ namespace Genesis
             double render_ms = 0.0;
             uint32_t width = 0;
             uint32_t height = 0;
-            uint32_t triangles = 0;
+            uint32_t triangles = 0; // unique BLAS triangles
+            uint32_t instances = 0;
             uint32_t draw_calls = 0;
             uint32_t ray_dispatches = 0;
             uint32_t denoise_dispatches = 0;
@@ -77,6 +89,8 @@ namespace Genesis
             // When supplied, scene owns the shared mesh and must outlive the pipeline.
             bool initialize(RHI::RHIDevice *device, uint32_t width, uint32_t height, RenderScene *scene = nullptr,
                             const HybridSceneMesh *geometry = nullptr);
+            static constexpr uint32_t maxInstances = 64;
+            bool setInstanceTransform(uint32_t index, const Math::Mat4 &transform);
             void shutdown();
             bool resize(uint32_t width, uint32_t height);
 

@@ -8,10 +8,11 @@ export GENESIS_WGPU_ROOT=/path/to/wgpu-native
 bash scripts/verify_macos.sh build-macos build-macos/acceptance build-web
 ```
 
-在可访问 GPU 的 macOS 登录会话运行。默认 Chrome 路径为标准应用安装目录。其他 Chromium 浏览器可用 `CHROME` 指定可执行文件。浏览器测试运行短时本地 HTTP 服务，使用临时浏览器配置文件和 CDP 管道。
+在已解锁的 macOS 图形会话中运行，并允许终端截取窗口。默认 Chrome 路径为标准应用安装目录。其他 Chromium 浏览器可用 `CHROME` 指定可执行文件。浏览器测试运行短时本地 HTTP 服务，使用临时浏览器配置文件和 CDP 管道。
 
 - `all-tests.log` 包含 CPU、四后端 GPU 测试、逐项开关和 PBR、Features、Hybrid、Flappy、Gomoku 的跨后端像素比较。
-- 每个桌面后端执行引擎全场景 selftest，再输出三个 960×540 PNG。两个游戏经 `--package` 启动，检查日志中的游戏标识与配置入口。
+- 每个桌面后端执行引擎全场景 selftest，再输出三个场景的 960×540 PNG，同时额外输出 Hybrid 对照模式和移动实例的画面。两个游戏经 `--package` 启动，检查日志中的游戏标识与配置入口。
+- 最后实际打开四个桌面后端的三个窗口，只截取本次启动进程的窗口。去除标题栏后检查内容方差，并与相同场景的离屏图比较。窗口遮挡或无法截屏会使该项失败。单独复验可用 `python3 scripts/check_macos_windows.py build-macos/bin/genesis_demo build-macos/acceptance`。仅运行离屏与浏览器测试时可设 `GENESIS_SKIP_WINDOW_CAPTURE=1`。
 - 浏览器验收在实际 canvas 上运行同样三个场景，发送空格和落子输入，捕获输入前后，并对同一相机逐一关闭阴影、AO、反射、GI 和降噪。引擎错误、GPU validation error、场景加载失败或帧数不足都会令验收失败。
 - 像素检查将画面中部 `(80,110)–(880,490)` 与 Metal 参考图比较，排除后端名称、计时等 HUD 文字，并验证游戏输入与每个效果开关改变输出。人工复核应检查全帧方向、物体轮廓、阴影、文字和游戏布局。
 - `package-validation.log` 对应包配置与坏包测试，`bake.log` 对应真实 GLB 的 AS 烘焙往返验证。
@@ -30,18 +31,26 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/bin
 
 硬件与地域覆盖范围、原生加速结构及可移植路径见 [混合 RHI 架构](HYBRID_RHI_ARCHITECTURE.md)。
 
-## Areola 画面对照与本机结果
+## 最终方案的本机结果
 
-在 Apple M4 Max 上分别运行 Areola 原版和本版，按相同的 960×540 分辨率、Hybrid 初始相机、Flappy 待开始和五子棋空盘状态截取 Metal 画面。下表两列分别衡量美术还原程度与本版的后端一致性。误差均为 RGB 通道平均绝对差，量程为 0–255。
+Apple M4 Max 上检查了 OpenGL 4.1、Vulkan/MoltenVK、Metal、桌面和浏览器 WebGPU。三个场景共 15 组，另有 10 组 Hybrid 光照对照和实例移动。四个桌面后端的全场景 selftest 均通过。测试程序报告 315 项，6,449 个断言，0 失败，9 次平台条件跳过。
 
-| 场景 | 本版对 Areola 原版，Metal 全帧 | 本版五条路径对 Metal，中央区域最大值 |
-|---|---:|---:|
-| Hybrid | 1.54 | 0.0235 |
-| Flappy Bird | 0.16 | 0.483 |
-| 五子棋 | 0.03 | 0.0002 |
+| 场景或操作 | 本版五条路径对 Metal 的中央区域最大平均 RGB 绝对差（0–255，上界） |
+|---|---:|
+| Hybrid 默认画面 | 0.0192 |
+| Hybrid 左光栅、右混合 | 0.0171 |
+| Hybrid 左移中央实例 | 0.0195 |
+| Flappy Bird | 0.485 |
+| 五子棋 | 0.0002 |
 
-Hybrid 以银球为中心，左侧橙球、右侧蓝球和后方绿盒共用灰色地面。右下角直接采样当前帧的法线附件。额外开启的一次漫反射 GI 使地面略亮，降噪按亮度差保留投影边缘。Flappy 沿用原版的太阳、云层、城市和圆形小鸟，开局后管道从右边进入。五子棋沿用木色棋盘、棋子高光和深蓝色侧栏，右侧重开按钮可点击。
+两个游戏加载动态包，Metal 初始帧对 Areola 原版的全帧平均 RGB 差分别为 0.16 和 0.03。浏览器验证了拍翼、玩家落子、AI 回应和重开后棋盘恢复空盘。
 
-三场景 × 五条路径全部通过。四个桌面后端均完成全场景 selftest，各自三个真实窗口也已逐一截取。测试程序报告 315 项、6,393 个断言、0 失败、9 次平台条件跳过。PBR、Features、Hybrid 和两个游戏的跨后端比较均为 MATCH。
+在 960×540 下，浏览器逐项关闭阴影、AO、反射、GI、降噪，中央区域平均 RGB 变化分别为 1.1344、0.8791、5.6162、1.0777、0.3207。桌面 GPU 测试还移动和非均匀缩放一个实例，确认 TLAS 修订号递增、BLAS 修订号和顶点缓冲保持稳定，并检查直接光照未变的像素中出现二次光线结果变化。本机 Metal 走硬件相交，MoltenVK 和两条 WebGPU 路径走 GPU 计算 BVH，OpenGL 4.1 走片元 BVH。
 
-Chrome 的浏览器 WebGPU 运行两个动态游戏包，实测拍翼、玩家落子、AI 回应，以及点击重开后棋盘像素恢复到初始状态。在 Hybrid 中依次关闭阴影、AO、反射、GI 和降噪，中央区域平均 RGB 变化分别为 1.3966、0.4761、1.7762、1.1087 和 0.1482。本机 Vulkan 通过 MoltenVK 的计算路径，Metal 使用硬件相交。
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --no-ui
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-compare --no-ui
+    ./build/bin/genesis_demo --backend metal --scene hybrid_rt --hybrid-center-x -0.7 --no-ui
+
+打开 UI 的 Ray tracing 面板可以切换比较模式和独立效果，并横向拖动中央球观察影子和邻球倒影。浏览器同样支持上述参数，可通过页面查询参数 args 传入。
+
+原生窗口需要单独验收。OpenGL、Vulkan 和 Metal 已在本版通过三个场景的窗口内容对比。最后一次桌面 WebGPU 窗口验收遇到锁屏，wgpu-native 返回 Occluded。引擎暂停提交，期间记录 0 个完成帧；这三个窗口的可见帧仍待解锁后复验。

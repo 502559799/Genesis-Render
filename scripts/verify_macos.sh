@@ -18,10 +18,14 @@ python3 "$ROOT/tools/test_game_packages.py" > "$OUT/package-validation.log"
     "$OUT/DamagedHelmet.gshyb" > "$OUT/bake.log" 2>&1
 for backend in gl vulkan metal webgpu; do
     "$BUILD/bin/genesis_demo" --backend "$backend" --headless --selftest > "$OUT/$backend-selftest.log" 2>&1
-    for scene in hybrid_rt flappy_bird gomoku; do
+    for scene in hybrid_rt hybrid_rt-compare hybrid_rt-moved flappy_bird gomoku; do
         args=(--scene "$scene")
         marker="hybrid RT scene:"
-        if [[ "$scene" != hybrid_rt ]]; then
+        if [[ "$scene" == hybrid_rt-compare ]]; then
+            args=(--scene hybrid_rt --hybrid-compare)
+        elif [[ "$scene" == hybrid_rt-moved ]]; then
+            args=(--scene hybrid_rt --hybrid-center-x -0.7)
+        elif [[ "$scene" != hybrid_rt ]]; then
             args=(--package "$ROOT/assets/packages/$scene.gpkg")
             marker="dynamic game package loaded: game=$scene"
         fi
@@ -36,3 +40,6 @@ done
 BUILD_DIR="$WEB_BUILD" bash "$ROOT/scripts/build_web.sh" > "$OUT/web-build.log" 2>&1
 node "$ROOT/scripts/verify_hybrid_browser.mjs" "$WEB_BUILD/bin" "$OUT"
 python3 "$ROOT/scripts/check_hybrid_captures.py" "$OUT"
+if [[ "${GENESIS_SKIP_WINDOW_CAPTURE:-0}" != 1 ]]; then
+    python3 "$ROOT/scripts/check_macos_windows.py" "$BUILD/bin/genesis_demo" "$OUT"
+fi

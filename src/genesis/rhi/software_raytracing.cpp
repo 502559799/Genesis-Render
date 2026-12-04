@@ -405,11 +405,16 @@ namespace Genesis
                 if (!as || as->type() != AccelerationStructureType::TopLevel || !instances || !instance_count)
                     return fail("UpdateTLAS received invalid arguments");
                 if (as->future_.valid() && !WaitForBuild(as->last_ticket_)) return false;
-                as->instances_.assign(instances, instances + instance_count);
-                if (!waitForBLASDependencies(as)) return false;
-                if (mode != AccelerationStructureBuildMode::Build && as->ready())
-                    return refit(as, cmd);
-                return BuildAccelStructure(cmd, as, AccelerationStructureBuildMode::Build);
+                std::vector<AccelerationStructureInstance> previous(instances, instances + instance_count);
+                previous.swap(as->instances_);
+                if (waitForBLASDependencies(as))
+                {
+                    const bool update = mode != AccelerationStructureBuildMode::Build && as->ready();
+                    if (update ? refit(as, cmd) : BuildAccelStructure(cmd, as, AccelerationStructureBuildMode::Build))
+                        return true;
+                }
+                as->instances_.swap(previous);
+                return false;
             }
 
             RHIRayTracingPipeline *CreateRayTracingPipeline(const RayTracingPipelineDesc &desc) override
@@ -550,7 +555,9 @@ namespace Genesis
                 for (const auto &instance : as->instances_)
                 {
                     auto *blas = static_cast<SoftwareAccelerationStructure *>(instance.blas);
-                    if (!blas) return fail("TLAS contains a null BLAS instance");
+                    if (std::find(structures_.begin(), structures_.end(), instance.blas) == structures_.end() ||
+                        blas->type() != AccelerationStructureType::BottomLevel)
+                        return fail("TLAS instance references an unknown BLAS");
                     if (blas->future_.valid() && !WaitForBuild(blas->last_ticket_)) return false;
                 }
                 return true;
@@ -641,7 +648,7 @@ namespace Genesis
                         const RT::Instance &src = as->tlas_.instances()[i];
                         std::memcpy(gpu_instances[i].transform, src.transform.m, sizeof(float) * 16);
                         std::memcpy(gpu_instances[i].inverse_transform, src.inverseTransform.m, sizeof(float) * 16);
-                        gpu_instances[i].instance_id = (uint32_t)i;
+                        gpu_instances[i].instance_id = as->instances_[i].instance_id;
                         gpu_instances[i].mask = src.mask;
                         gpu_instances[i].flags = 0;
                     }

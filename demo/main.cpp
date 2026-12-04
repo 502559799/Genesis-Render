@@ -57,7 +57,7 @@ namespace
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
             "                    [--asset-dir DIR] [--selftest] [--tour] [--record DIR [--record-fps F]]\n"
-            "                    [--disable-hybrid-effect shadows|ao|reflections|gi|denoise] (repeatable)\n"
+            "                    [--hybrid-compare] [--hybrid-center-x OFFSET] [--disable-hybrid-effect shadows|ao|reflections|gi|denoise] (repeatable)\n"
             "                    [--fixed-dt SECONDS]  deterministic simulation/capture time step\n"
             "\n"
             "  scenes   showcase       C++ scene: models, material library, labels, monitor\n"
@@ -124,6 +124,19 @@ namespace
             else if (a == "--record") o.record_dir = next("");
             else if (a == "--record-fps") o.record_fps = (float)std::atof(next("15").c_str());
             else if (a == "--fixed-dt") o.fixed_delta_time = (float)std::atof(next("0").c_str());
+            else if (a == "--hybrid-center-x")
+            {
+                const auto value = next("");
+                char *end = nullptr;
+                o.hybrid_center_x = std::strtof(value.c_str(), &end);
+                if (end == value.c_str() || *end || !std::isfinite(o.hybrid_center_x) ||
+                    std::fabs(o.hybrid_center_x) > 0.8f)
+                {
+                    GEN_LOG_ERROR("hybrid center offset must be between -0.8 and 0.8");
+                    parse_error = exit_now = true;
+                }
+            }
+            else if (a == "--hybrid-compare") o.hybrid_settings.compare_raster = true;
             else if (a == "--disable-hybrid-effect")
             {
                 const auto name = next("");

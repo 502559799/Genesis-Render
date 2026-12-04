@@ -298,6 +298,8 @@ namespace Genesis
             // True after an unrecoverable backend/device failure. Backends
             // without device-lost reporting retain the default implementation.
             virtual bool deviceLost() const { return false; }
+            // A hidden window may legitimately have no drawable for an unlimited time.
+            virtual bool surfaceOccluded() const { return false; }
 
             // Window / swapchain.  `native_window` is an SDL_Window*.
             virtual bool createSwapchain(void *native_window, uint32_t width, uint32_t height) = 0;

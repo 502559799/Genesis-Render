@@ -438,7 +438,7 @@ endif()
 
 # GL 4.1 uses typed buffer views and fragment invocations of the common BVH kernels.
 set(hybrid_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/renderer/shaders/hybrid")
-foreach(part rayquery_fragment rayquery_body denoise_fragment denoise_body)
+foreach(part checker instances rayquery_fragment rayquery_body denoise_fragment denoise_body)
     set(shader_file "${hybrid_shader_dir}/${part}.glsl")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader_file}")
     file(READ "${shader_file}" ${part})

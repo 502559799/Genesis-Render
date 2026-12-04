@@ -332,10 +332,8 @@ namespace Genesis
             PixelFormat swapchainFormat() const override { return swapchain_format_; }
 
             bool beginFrame() override;
+            bool surfaceOccluded() const override { return surface_occluded_; }
             RHICommandBuffer *currentCommandBuffer() override;
-            // Real surface present loop on Dawn / Emscripten; the desktop
-            // wgpu-native build keeps the validated offscreen-capture path and
-            // returns null here (engine then targets its capture RT).
             RHIRenderPass *swapchainRenderPass() override;
             RHIFramebuffer *currentSwapchainFramebuffer() override;
             void endFrame() override;
@@ -559,6 +557,7 @@ namespace Genesis
 
             // ---- Acquired surface image / swapchain framebuffer -----------
             bool present_enabled_ = false; // surface configured + real FB returned
+            bool surface_occluded_ = false;
             bool sc_configured_ = false;
             WGPUTextureFormat sc_wgpu_format_ = WGPUTextureFormat_Undefined;
             WebGPURenderPass *sc_rp_ = nullptr;   // device-owned, not in render_passes_

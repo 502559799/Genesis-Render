@@ -2,6 +2,10 @@
 
 `hybrid_rt` 从三角网格生成 GBuffer，用同一份几何求阴影、环境遮蔽、镜面反射和一次漫反射间接光，最后执行边缘保持降噪。光照开关、材质、相机和输出约定在五条路径上相同。
 
+## 方案选择
+
+两款游戏复用 Areola 的画布和绘制。Hybrid 采用 Fovea 的网格 GBuffer、GPU BVH、原生 Vulkan RT 接口和共享调度作为起点，结合 Scoria、Ossicle 将几何归属放在 RenderScene 的做法。Areola 的 CPU 求交图适合离线对照。Ossicle 的屏幕空间 AO 可呈现遮蔽，原题的跨物体反射还需要追踪场景几何。Ocellus 单独派发 GI 的实现也说明，需要通过最终颜色的开关实验验收光照。当前管线将阴影、AO、反射和漫反射 GI 合成到主画面。
+
 ## 四层职责
 
 | 层 | 入口 | 职责 |
@@ -15,15 +19,21 @@
 
 ## 资源与时序
 
-1. 场景用 `RenderScene::uploadHybridMesh` 上传网格并取得稳定索引。`HybridSceneMesh` 引用该索引和按三角形划分的材质区间。引擎调用者可以将已有场景网格、所属场景和材质区间传给 `HybridPipeline::initialize`。示范场景缓存这份引用，切回时复用缓冲。
-2. `buildHybridBLAS` 使用同一个 `GpuMesh` 的 VB/IB。光栅与光追共享几何显存。软件构建保留 CPU 网格视图，GPU 上另外存储 BVH、图元顺序与材质。Metal/Vulkan 原生构建从 RHI 缓冲的原生对象读取几何。样例有 3,454 个三角形、197,692 字节共享 VB/IB。
+1. 场景用 `RenderScene::uploadHybridMesh` 上传网格并取得稳定索引。`HybridSceneMesh` 引用该索引和按三角形划分的材质区间。引擎调用者可以将已有场景网格、所属场景和材质区间传给 `HybridPipeline::initialize`。示范场景缓存这份引用，切回时复用缓冲。可为同一个网格提供多个仿射变换和材质覆盖。空实例表沿用单个单位变换。
+2. `buildHybridBLAS` 使用同一个 `GpuMesh` 的 VB/IB。光栅与光追共享几何显存。软件构建保留 CPU 网格视图，GPU 上另外存储 BVH、图元顺序与材质。Metal/Vulkan 原生构建从 RHI 缓冲的原生对象读取几何。样例的 5 个实例共享 1 个 BLAS、2,208 个独立三角形和 121,048 字节 VB/IB。光栅按材质区间发起索引实例化绘制，样例只需 1 次 draw。
 3. 光栅写入世界位置与法线（各 RGBA16F）、反照率与材质（各 RGBA8）以及深度。四张颜色附件通过浏览器 WebGPU 默认附件预算。查询着色器直接采样 GBuffer。
-4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中使用被击中三角形的颜色、粗糙度、金属度和棋格标记。各路径共享 `rayquery_body.glsl` 的光照代码。
+4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中组合三角形材质与命中实例的颜色、粗糙度和金属度。软件 GPU 路径读取 TLAS 节点和实例顺序，然后在实例局部空间遍历共享 BLAS。局部射线方向保留原始参数化，法线以逆转置变换。硬件查询从原生 TLAS 返回实例索引。各路径共享 `rayquery_body.glsl` 的光照代码。
 5. 降噪取 5×5 邻域，以世界位置、法线、辐射亮度差与像素距离加权，保留硬阴影边缘，再进行显示用 gamma 编码。计算路径将紧密排列的 RGBA8 输出通过 GPU 拷贝写入最终纹理，OpenGL 4.1 片元路径直接写附件。下一阶段通过同一 RHI 纹理显示结果。显式截图才将图像读回 CPU。
 
 计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass；GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。当前帧的 graphics / compute / RT 工作在同一物理队列上按序提交。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
 
 场景持有 BLAS 与 VB/IB，必须比引用它们的管线长寿。管线先释放 descriptor、framebuffer、缓冲视图及 TLAS，然后场景可释放 BLAS 和源缓冲。改变内部分辨率时等待在途工作、重建尺寸相关资源并重新绑定。
+
+## 运行时实例更新
+
+光栅和光追直接引用同一个 GPU 实例表，包含正变换、逆变换和材质覆盖。原生 AS 同时使用平台规定的实例描述。面板的 **Center sphere X** 调用 setInstanceTransform，验证索引与仿射矩阵后更新 TLAS，再更新共享实例表的一行。移动实例时保留 BLAS 和 VB/IB。交互式修改等待在途 GPU 工作完成，适合低频编辑。当前单条管线共享一种基础网格，实例表容量为 64。
+
+**Compare raster / hybrid** 在左半屏显示相同 GBuffer 的直接光照，右半屏保留完整效果。命令行可用 --hybrid-compare 固定相机复现，--hybrid-center-x -0.7 可重放一次 TLAS refit。默认显示全屏混合光照。
 
 ## 后端执行选择
 
@@ -32,7 +42,7 @@
 | macOS OpenGL 4.1 | 片元着色器通过 `glTexBuffer` 直接读取共享 VB/IB、节点和图元顺序，第二次全屏绘制完成降噪 | Apple M4 Max，离屏和窗口呈现 |
 | Vulkan | 满足原生 KHR RT 合约并启用 `VK_KHR_ray_query` 时使用原生 AS 与内联查询。其他设备走计算着色器遍历 BVH | 本机 MoltenVK 的计算路径，离屏和窗口呈现 |
 | Metal | `supportsRaytracing` 与系统版本满足时，使用 `MTLAccelerationStructure`、MSL 2.4 内联相交及计算降噪。其余支持计算的设备可使用软件 BVH | M4 Max 原生路径、AS 构建/压缩/更新、离屏和窗口呈现 |
-| WebGPU native | wgpu-native 计算着色器遍历 BVH，GPU 内处理行距，macOS 使用 Metal surface | 离屏和窗口呈现 |
+| WebGPU native | wgpu-native 计算着色器遍历 BVH，GPU 内处理行距，macOS 使用 Metal surface | 三个场景离屏通过。原生窗口被遮挡时暂停提交，恢复可见后重试获取 drawable |
 | WebGPU 浏览器 | WASM、emdawnwebgpu 和 WGSL。先绘制到持久的 GPU 纹理，在提交阶段获取 canvas 纹理并拷贝，避免 Asyncify 让 canvas 纹理提前失效 | Chrome 实际 canvas、两个包的输入前后截图、五个效果的独立开关 |
 
 原生 Vulkan 另提供 KHR RT PSO、shader group、SBT 池、`TraceRay` 与有条件的间接派发。M4 Max 上的 MoltenVK 无法验收这些扩展。Metal 使用内联相交。软件 BVH 的异步构建、压缩和 refit 实现由 CPU 与 GPU 资源测试覆盖。
@@ -41,7 +51,7 @@
 
 - OMM、SER、CLAS 预留了公共描述或能力位，尚无可执行的平台实现。
 - Mesh/Task Shader、VRS、虚拟纹理、ReSTIR 和物理多队列并发未纳入本次验收。当前几何 pass 使用索引绘制。
-- 混合演示的材质区间引用一个世界空间合并网格，TLAS 中为单位变换实例；可移植画面内核直接遍历该 BLAS。RHI 层另外支持实例变换、mask 和 TLAS 更新。完整 ECS 多实例动态混合渲染、动画网格自动 refit 仍需集成。
+- 当前示例覆盖同网格多实例、独立材质及非均匀缩放。异构多网格 ECS 自动同步、蒙皮顶点驱动的 BLAS refit、连续高频变换的帧间流水化仍待集成。
 - 光照基于一次反射和一次漫反射采样。画面通过不代表功耗、性能或所有显卡驱动均已验证。
 
 ## 开发与复测

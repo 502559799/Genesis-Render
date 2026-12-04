@@ -9,6 +9,9 @@ layout(set=0, binding=3) uniform accelerationStructureEXT scene_as;
 #endif
 #include "common/genesis_shader.h"
 
+#include "instances.glsl"
+#include "checker.glsl"
+
 layout(local_size_x = 8, local_size_y = 8) in;
 
 GS_UBO(0, 0, HybridTraceParams)
@@ -17,7 +20,7 @@ GS_UBO(0, 0, HybridTraceParams)
     vec4 camera_pos;
     vec4 sky_view;     // forward.y, up.y, tan(horizontal/2), tan(vertical/2)
     vec4 sun_direction;
-    vec4 settings;     // AO radius, reflection strength, effect mask, triangle count
+    vec4 settings;     // AO radius, reflection strength, effect mask, raster comparison
 } params;
 GS_SSBO_RO(0, 1, HybridVertices) { float data[]; } vertices;
 GS_SSBO_RO(0, 2, HybridIndices) { uint data[]; } indices;
@@ -25,6 +28,10 @@ GS_SSBO_RO(0, 2, HybridIndices) { uint data[]; } indices;
 struct BVHNode { vec3 bounds_min; uint left_first; vec3 bounds_max; uint count; };
 GS_SSBO_RO(0, 3, HybridBVHNodes) { BVHNode data[]; } nodes;
 GS_SSBO_RO(0, 4, HybridPrimitiveOrder) { uint data[]; } primitive_order;
+GS_SSBO_RO(0, 11, HybridTLASNodes) { BVHNode data[]; } top_nodes;
+GS_SSBO_RO(0, 12, HybridInstanceOrder) { uint data[]; } instance_order;
+#define TOP_NODE(i) top_nodes.data[i]
+#define INSTANCE_INDEX(i) instance_order.data[i]
 #endif
 GS_SSBO_WO(0, 5, HybridRawOutput) { vec4 data[]; } raw_output;
 GS_TEX2D(0, 6, u_gbuffer_position);

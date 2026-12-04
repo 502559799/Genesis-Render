@@ -84,6 +84,7 @@ namespace Demo
         std::string asset_dir = GENESIS_ASSET_DIR;
         SceneKind scene = SceneKind::ResultGlb;
         Render::HybridRenderSettings hybrid_settings;
+        float hybrid_center_x = 0.0f;
         std::string script; // extra script file attached as a script entity (.lua / .js)
         std::string package; // .gpkg loaded by --scene package / game
         std::string model;   // initial GLB/glTF for the PBR viewer
@@ -368,6 +369,8 @@ namespace Demo
         std::string rt_status_;
         double rt_last_ms_ = 0.0;
         Render::HybridSceneMesh hybrid_showcase_;
+        float hybrid_center_x_ = 0.0f;
+        bool hybrid_move_pending_ = false;
         std::unique_ptr<Render::HybridPipeline> hybrid_pipeline_;
         Render::HybridRenderSettings hybrid_settings_;
         uint32_t hybrid_pending_width_ = 0;

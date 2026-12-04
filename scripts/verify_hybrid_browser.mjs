@@ -61,8 +61,10 @@ try {
     const cases = ['hybrid_rt', 'flappy_bird', 'gomoku'].map(scene => ({ scene }));
     for (const effect of ['shadows', 'ao', 'reflections', 'gi', 'denoise'])
         cases.push({ scene: 'hybrid_rt', effect });
-    for (const {scene, effect} of cases) {
-        const stem = 'browser-' + scene + (effect ? '-without-' + effect : '');
+    cases.push({ scene: 'hybrid_rt', variant: 'compare', args: ' --hybrid-compare' },
+               { scene: 'hybrid_rt', variant: 'moved', args: ' --hybrid-center-x -0.7' });
+    for (const {scene, effect, variant, args = ''} of cases) {
+        const stem = 'browser-' + scene + (effect ? '-without-' + effect : variant ? '-' + variant : '');
         const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
         const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
         const call = (method, args) => send(method, args, sessionId);
@@ -75,7 +77,7 @@ try {
             await call('Runtime.enable'); await call('Log.enable');
             await call('Emulation.setDeviceMetricsOverride', { width: 960, height: 540, deviceScaleFactor: 1, mobile: false });
             const entry = scene === 'hybrid_rt' ? '--scene hybrid_rt' : '--package /assets/packages/' + scene + '.gpkg';
-            await call('Page.navigate', { url: url + '?args=' + encodeURIComponent(entry + ' --no-ui --width 960 --height 540' + (effect ? ' --disable-hybrid-effect ' + effect : '')) });
+            await call('Page.navigate', { url: url + '?args=' + encodeURIComponent(entry + args + ' --no-ui --width 960 --height 540' + (effect ? ' --disable-hybrid-effect ' + effect : '')) });
             const timeout = Date.now() + 60000;
             let frames = 0;
             while (frames < 5 && Date.now() < timeout) {

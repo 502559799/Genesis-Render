@@ -4,6 +4,7 @@ struct Hit
     vec3 normal;
     vec3 bary;
     uint primitive;
+    uint instance_id;
 };
 
 uint readIndex(uint index)
@@ -35,13 +36,24 @@ bool traceClosest(vec3 ro, vec3 rd, float t_max, out Hit hit)
         return false;
     hit.t = rayQueryGetIntersectionTEXT(q, true);
     hit.primitive = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+    hit.instance_id = uint(rayQueryGetIntersectionInstanceIdEXT(q, true));
     vec2 uv = rayQueryGetIntersectionBarycentricsEXT(q, true);
     hit.bary = vec3(1.0 - uv.x - uv.y, uv);
     uint base = 3u * hit.primitive;
     hit.normal = normalize(vertexNormal(readIndex(base)) * hit.bary.x +
                            vertexNormal(readIndex(base + 1u)) * uv.x +
                            vertexNormal(readIndex(base + 2u)) * uv.y);
+    hit.normal = normalize(transpose(mat3(scene_instances.entries[hit.instance_id].inverse_world)) * hit.normal);
     return true;
+}
+
+bool traceAny(vec3 ro, vec3 rd, float t_max)
+{
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene_as, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+                          255u, ro, 0.001, rd, t_max);
+    while (rayQueryProceedEXT(q)) {}
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
 }
 #else
 bool slabIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, float t_max)
@@ -88,45 +100,79 @@ bool triangleIntersect(vec3 ro, vec3 rd, uint primitive, inout Hit hit)
     return true;
 }
 
-bool traceClosest(vec3 ro, vec3 rd, float t_max, out Hit hit)
+bool traceBLAS(vec3 ro, vec3 rd, bool any_hit, inout Hit hit)
 {
-    hit.t = t_max;
-    hit.normal = vec3(0.0, 1.0, 0.0);
-    hit.bary = vec3(0.0);
-    hit.primitive = 0xffffffffu;
-    uint stack[64];
-    uint stack_size = 0u;
-    stack[stack_size++] = 0u;
-    uint iterations = 0u;
-    while (stack_size > 0u && iterations++ < 4096u)
+    // CPU construction/validation limits depth to 63. Transformed directions
+    // stay unnormalized so t is comparable across non-uniformly scaled instances.
+    uint stack[65];
+    uint count = 1u;
+    stack[0] = 0u;
+    bool found = false;
+    while (count != 0u)
     {
-        uint node_index = stack[--stack_size];
-        BVHNode node = NODE(node_index);
+        BVHNode node = NODE(stack[--count]);
         if (!slabIntersect(ro, rd, node.bounds_min, node.bounds_max, hit.t)) continue;
         if (node.count != 0u)
         {
             for (uint i = 0u; i < node.count; ++i)
-            {
-                uint primitive = PRIMITIVE(node.left_first + i);
-                triangleIntersect(ro, rd, primitive, hit);
-            }
+                if (triangleIntersect(ro, rd, PRIMITIVE(node.left_first + i), hit))
+                {
+                    if (any_hit) return true;
+                    found = true;
+                }
         }
-        else if (stack_size < 62u)
+        else
         {
-            stack[stack_size++] = node.left_first + 1u;
-            stack[stack_size++] = node.left_first;
+            stack[count++] = node.left_first + 1u;
+            stack[count++] = node.left_first;
+        }
+    }
+    return found;
+}
+
+bool traverseScene(vec3 ro, vec3 rd, float t_max, bool any_hit, out Hit hit)
+{
+    hit.t = t_max;
+    hit.primitive = 0xffffffffu;
+    uint stack[65];
+    uint count = 1u;
+    stack[0] = 0u;
+    while (count != 0u)
+    {
+        BVHNode node = TOP_NODE(stack[--count]);
+        if (!slabIntersect(ro, rd, node.bounds_min, node.bounds_max, hit.t)) continue;
+        if (node.count == 0u)
+        {
+            stack[count++] = node.left_first + 1u;
+            stack[count++] = node.left_first;
+            continue;
+        }
+        for (uint i = 0u; i < node.count; ++i)
+        {
+            uint index = INSTANCE_INDEX(node.left_first + i);
+            mat4 inv = scene_instances.entries[index].inverse_world;
+            if (traceBLAS((inv * vec4(ro, 1)).xyz, mat3(inv) * rd, any_hit, hit))
+            {
+                if (any_hit) return true;
+                hit.instance_id = index;
+                hit.normal = normalize(transpose(mat3(inv)) * hit.normal);
+            }
         }
     }
     return hit.primitive != 0xffffffffu;
 }
 
-#endif
+bool traceClosest(vec3 ro, vec3 rd, float t_max, out Hit hit)
+{
+    return traverseScene(ro, rd, t_max, false, hit);
+}
 
 bool traceAny(vec3 ro, vec3 rd, float t_max)
 {
     Hit hit;
-    return traceClosest(ro, rd, t_max, hit);
+    return traverseScene(ro, rd, t_max, true, hit);
 }
+#endif
 
 float hash12(vec2 p)
 {
@@ -137,33 +183,38 @@ float hash12(vec2 p)
 
 vec3 sky(float direction_y)
 {
-    return mix(vec3(0.025, 0.03, 0.05), vec3(0.16, 0.32, 0.62), clamp(direction_y * 0.5 + 0.5, 0.0, 1.0));
+    vec3 horizon = vec3(0.41, 0.48, 0.55);
+    return mix(horizon, vec3(0.055, 0.13, 0.28), smoothstep(-0.12, 0.60, direction_y));
 }
 
-vec3 directLight(vec3 p, vec3 n, vec3 albedo, float metallic, float roughness, float shadow)
+vec3 directLight(vec3 view, vec3 n, vec3 albedo, float metallic, float roughness, float shadow)
 {
-    const vec3 sunlight = vec3(1.0, 0.96, 0.88);
+    const vec3 sunlight = vec3(1.0, 0.93, 0.79);
     vec3 sun = normalize(params.sun_direction.xyz);
     float ndl = max(dot(n, sun), 0.0);
-    vec3 half_dir = normalize(sun + normalize(params.camera_pos.xyz - p));
-    float spec = pow(max(dot(n, half_dir), 0.0), max(4.0, 96.0 * (1.0 - roughness)));
-    return albedo * (vec3(0.12, 0.14, 0.18) + sunlight * ndl * shadow)
-         + sunlight * spec * (0.15 + metallic * 0.8) * shadow;
+    float ndh = max(dot(n, normalize(sun + view)), 0.0);
+    float gloss = mix(180.0, 7.0, roughness * roughness);
+    vec3 f0 = mix(vec3(0.045), albedo, metallic);
+    vec3 spec = f0 * pow(ndh, gloss) * mix(1.6, 0.35, roughness);
+    return albedo * (vec3(0.105, 0.14, 0.20) + sunlight * ndl * shadow) * (1.0 - 0.65 * metallic)
+         + sunlight * spec * shadow;
 }
 
 vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)
 {
     vec3 p = origin + direction * hit.t;
     vec4 m = MATERIAL(hit.primitive);
-    if (m.a < 0.0)
-    {
-        m.a = -m.a - 1.0;
-        m.rgb *= mix(0.35, 1.0, mod(floor(p.x) + floor(p.z), 2.0));
-    }
+    HybridInstanceData instance = scene_instances.entries[hit.instance_id];
+    bool checker = m.a < 0.0;
+    if (checker) m.a = -m.a - 1.0;
+    vec3 material = vec3(mod(m.a, 256.0) / 255.0, floor(m.a / 256.0) / 255.0, float(checker));
+    material = mix(material, instance.material.xyz, greaterThanEqual(instance.material.xyz, vec3(0)));
+    m.rgb *= instance.tint.rgb;
+    if (material.z > 0.5) m.rgb *= checkerFactor(p.xz, vec2(hit.t * 2.0 * params.sky_view.w / float(params.sizes.y)));
     float visibility = 1.0;
     if (shadows && traceAny(p + hit.normal * 0.012, normalize(params.sun_direction.xyz), 100.0))
         visibility = 0.18;
-    return directLight(p, hit.normal, m.rgb, mod(m.a, 256.0) / 255.0, floor(m.a / 256.0) / 255.0, visibility);
+    return directLight(-direction, hit.normal, m.rgb, material.x, material.y, visibility);
 }
 
 void main()
@@ -188,6 +239,7 @@ void main()
     vec3 n = normalize(texelFetch(u_gbuffer_normal, pixel, 0).xyz);
     vec4 material = texelFetch(u_gbuffer_material, pixel, 0);
     uint effects = uint(params.settings.z + 0.5);
+    if (params.settings.w > 0.5 && x < width / 2u) effects = 0u;
     vec3 sun = normalize(params.sun_direction.xyz);
     float shadow = 1.0;
     if ((effects & 1u) != 0u && traceAny(p + n * 0.01, sun, 100.0)) shadow = 0.18;
@@ -208,10 +260,10 @@ void main()
             vec3 dir = normalize(tangent * (cos(angle) * radius) + bitangent * (sin(angle) * radius) + n * z);
             if (!traceAny(p + n * 0.012, dir, params.settings.x)) visibility += 1.0;
         }
-        ao = mix(0.8, 1.0, visibility / float(sample_count));
+        ao = mix(0.5, 1.0, visibility / float(sample_count));
     }
 
-    vec3 color = directLight(p, n, albedo.rgb, material.x, material.y, shadow) * ao;
+    vec3 color = directLight(normalize(params.camera_pos.xyz - p), n, albedo.rgb, material.x, material.y, shadow) * ao;
     // Diffuse one-bounce radiance from nearby surfaces plus sky on a miss.
     if ((effects & 8u) != 0u && material.x < 1.0)
     {
@@ -230,7 +282,7 @@ void main()
                 indirect += shadeHit(origin, dir, bounced, (effects & 1u) != 0u);
             else indirect += sky(dir.y) * 0.5;
         }
-        color += albedo.rgb * (1.0 - material.x) * indirect * 0.035;
+        color += albedo.rgb * (1.0 - material.x) * indirect * 0.075;
     }
     if ((effects & 4u) != 0u && material.x > 0.05)
     {
@@ -238,6 +290,10 @@ void main()
         vec3 reflected_dir = reflect(incoming, n);
         Hit reflected;
         vec3 reflected_color = sky(reflected_dir.y);
+        // Broad studio lights are visible in the environment on ray misses.
+        float gloss = mix(48.0, 4.0, material.y);
+        reflected_color += vec3(1.6, 1.35, 1.06) * pow(max(dot(reflected_dir, normalize(vec3(-0.8, 0.7, 0.2))), 0.0), gloss);
+        reflected_color += vec3(0.64, 0.82, 1.25) * pow(max(dot(reflected_dir, normalize(vec3(0.7, 0.32, -0.6))), 0.0), gloss);
         if (traceClosest(p + n * 0.015, reflected_dir, 100.0, reflected))
         {
             reflected_color = shadeHit(p + n * 0.015, reflected_dir, reflected, (effects & 1u) != 0u);

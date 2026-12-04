@@ -23,27 +23,32 @@ struct main0_in
 {
     float3 v_world_position [[user(locn0)]];
     float3 v_world_normal [[user(locn1)]];
+    float4 v_instance_tint [[user(locn2)]];
+    float3 v_instance_material [[user(locn3)]];
 };
 
-// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
-template<typename Tx, typename Ty>
-inline Tx mod(Tx x, Ty y)
+static inline __attribute__((always_inline))
+float checkerFactor(thread const float2& position, thread const float2& footprint)
 {
-    return x - y * floor(x / y);
+    float2 w = fast::max(footprint, float2(0.001000000047497451305389404296875));
+    float2 a = abs((fract((position - (w * 0.5)) * 0.5) * 2.0) - float2(1.0));
+    float2 b = abs((fract((position + (w * 0.5)) * 0.5) * 2.0) - float2(1.0));
+    float2 average = fast::clamp((b - a) / w, float2(-1.0), float2(1.0));
+    return 0.839999973773956298828125 - ((0.1599999964237213134765625 * average.x) * average.y);
 }
 
 fragment main0_out main0(main0_in in [[stage_in]], constant PushConstants& push_constants [[buffer(24)]])
 {
     main0_out out = {};
-    float3 albedo = push_constants.base_color.xyz;
-    if (push_constants.material.z > 0.5)
-    {
-        float checker = mod(floor(in.v_world_position.x) + floor(in.v_world_position.z), 2.0);
-        albedo = mix(albedo * 0.3499999940395355224609375, albedo, float3(checker));
-    }
+    float3 albedo = push_constants.base_color.xyz * in.v_instance_tint.xyz;
+    float3 surface = select(push_constants.material.xyz, in.v_instance_material, in.v_instance_material >= float3(0.0));
+    float2 param = in.v_world_position.xz;
+    float2 param_1 = fwidth(in.v_world_position.xz);
+    float checker = checkerFactor(param, param_1);
+    albedo *= mix(1.0, checker, step(0.5, surface.z));
     out.out_position = float4(in.v_world_position, 1.0);
-    out.out_normal = float4(normalize(in.v_world_normal), 1.0);
+    out.out_normal = float4(fast::normalize(in.v_world_normal), 1.0);
     out.out_albedo = float4(albedo, 1.0);
-    out.out_material = float4(push_constants.material.x, push_constants.material.y, 0.0, 1.0);
+    out.out_material = float4(surface.xy, 0.0, 1.0);
     return out;
 }

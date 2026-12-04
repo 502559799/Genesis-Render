@@ -489,6 +489,9 @@ namespace Genesis
         bool WebGPUDevice::beginFrame()
         {
             if (!initialized_) return false;
+#if !GS_WGPU_EMSCRIPTEN
+            if (present_enabled_ && !acquireSwapchainImage()) return false;
+#endif
             ++frame_number_;
             if (!frame_command_buffer_)
                 frame_command_buffer_ = static_cast<WebGPUCommandBuffer *>(createCommandBuffer(CommandBufferUsage::RenderFrame));
@@ -540,9 +543,6 @@ namespace Genesis
             // end() transferred encoder ownership into `finished`; drop the
             // stale handle so the next begin() starts from a clean state.
             frame_command_buffer_->finished = nullptr;
-            // Dawn / Emscripten: present the acquired surface image now that
-            // the frame's command buffer has been submitted.  No-op on the
-            // desktop wgpu-native capture path (present_enabled_ == false).
             if (present_enabled_)
                 finishPresent();
             // wgpu-native manages its own frame pacing; no explicit wait.
@@ -569,13 +569,6 @@ namespace Genesis
 
         //==================================================================
         // Swapchain / surface
-        //
-        // Dawn / Emscripten run a real configure -> getCurrentTexture -> present
-        // loop and expose a one-view swapchain framebuffer to the renderer.
-        // The desktop wgpu-native backend keeps its historically validated
-        // offscreen-capture presentation: it may create the X11 surface but
-        // leaves present_enabled_ false, so swapchainRenderPass/Framebuffer
-        // return null and the engine targets its capture RT.
         //==================================================================
         RHIRenderPass *WebGPUDevice::swapchainRenderPass()
         {
@@ -592,7 +585,7 @@ namespace Genesis
             }
             present_dirty_ = true;
 #else
-            if (!acquireSwapchainImage()) return nullptr;
+            if (!sc_acquired_) return nullptr;
 #endif
             return static_cast<RHIFramebuffer *>(sc_fb_);
         }
@@ -757,15 +750,19 @@ namespace Genesis
 
             WGPUSurfaceTexture st{};
             wgpuSurfaceGetCurrentTexture(surface_, &st);
+#if GS_WGPU_NATIVE
+            const bool occluded = static_cast<uint32_t>(st.status) == WGPUSurfaceGetCurrentTextureStatus_Occluded;
+            if (occluded != surface_occluded_)
+                GEN_LOG_INFO("[WebGPU] presentation %s", occluded ? "paused (window occluded)" : "resuming");
+            surface_occluded_ = occluded;
+#endif
             const bool optimal = st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
             const bool suboptimal = st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
             if (!optimal && !suboptimal)
             {
-                // Outdated / timeout / lost: reconfigure once with the current
-                // dimensions and retry on the next frame rather than spinning.
+                // A timeout or an occluded window does not invalidate the configuration.
                 if (st.texture) wgpuTextureRelease(st.texture);
-                if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
-                    st.status == WGPUSurfaceGetCurrentTextureStatus_Timeout)
+                if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated)
                 {
                     sc_configured_ = false;
                     if (surface_) wgpuSurfaceUnconfigure(surface_);
@@ -822,7 +819,7 @@ namespace Genesis
             // Dawn native: explicit present, then drop our references.  Queue
             // submission internally refs the texture until the work completes.
             if (surface_)
-                wgpuSurfacePresent(surface_); // new headers return WGPUStatus; ignored portably
+                wgpuSurfacePresent(surface_);
             if (sc_view_)
             {
                 wgpuTextureViewRelease(sc_view_);
@@ -867,6 +864,7 @@ namespace Genesis
                 sc_configured_ = false;
             }
             present_enabled_ = false;
+            surface_occluded_ = false;
         }
 
         bool WebGPUDevice::createSwapchain(void *native_window, uint32_t width, uint32_t height)
