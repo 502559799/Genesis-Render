@@ -2,7 +2,7 @@
 layout(location=0) out vec4 frag_color;
 #define PIXEL_X uint(gl_FragCoord.x)
 #define PIXEL_Y uint(gl_FragCoord.y)
-layout(std140) uniform HybridTraceParams { uvec4 sizes; vec4 camera_pos; vec4 sun_direction; vec4 settings; } params;
+layout(std140) uniform HybridTraceParams { uvec4 sizes; vec4 camera_pos; vec4 sky_view; vec4 sun_direction; vec4 settings; } params;
 uniform samplerBuffer vertex_data, primitive_colors;
 uniform usamplerBuffer index_words, bvh_nodes, primitive_ids;
 uniform sampler2D u_gbuffer_position, u_gbuffer_normal, u_gbuffer_albedo, u_gbuffer_material;

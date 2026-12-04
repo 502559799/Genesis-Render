@@ -135,20 +135,20 @@ float hash12(vec2 p)
     return fract((p3.x + p3.y) * p3.z);
 }
 
-vec3 sky(vec2 uv)
+vec3 sky(float direction_y)
 {
-    return mix(vec3(0.10, 0.16, 0.25), vec3(0.32, 0.48, 0.70), uv.y);
+    return mix(vec3(0.025, 0.03, 0.05), vec3(0.16, 0.32, 0.62), clamp(direction_y * 0.5 + 0.5, 0.0, 1.0));
 }
 
-vec3 directLight(vec3 p, vec3 n, vec3 albedo, float metallic, float shadow)
+vec3 directLight(vec3 p, vec3 n, vec3 albedo, float metallic, float roughness, float shadow)
 {
+    const vec3 sunlight = vec3(1.0, 0.96, 0.88);
     vec3 sun = normalize(params.sun_direction.xyz);
     float ndl = max(dot(n, sun), 0.0);
-    vec3 view_dir = normalize(params.camera_pos.xyz - p);
-    vec3 half_dir = normalize(sun + view_dir);
-    float spec_power = mix(96.0, 8.0, clamp(1.0 - metallic, 0.0, 1.0));
-    float spec = pow(max(dot(n, half_dir), 0.0), spec_power) * mix(0.12, 0.8, metallic);
-    return albedo * (0.12 + ndl * shadow * params.sun_direction.w) + vec3(spec * shadow);
+    vec3 half_dir = normalize(sun + normalize(params.camera_pos.xyz - p));
+    float spec = pow(max(dot(n, half_dir), 0.0), max(4.0, 96.0 * (1.0 - roughness)));
+    return albedo * (vec3(0.12, 0.14, 0.18) + sunlight * ndl * shadow)
+         + sunlight * spec * (0.15 + metallic * 0.8) * shadow;
 }
 
 vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)
@@ -163,7 +163,7 @@ vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)
     float visibility = 1.0;
     if (shadows && traceAny(p + hit.normal * 0.012, normalize(params.sun_direction.xyz), 100.0))
         visibility = 0.18;
-    return directLight(p, hit.normal, m.rgb, m.a, visibility);
+    return directLight(p, hit.normal, m.rgb, mod(m.a, 256.0) / 255.0, floor(m.a / 256.0) / 255.0, visibility);
 }
 
 void main()
@@ -178,7 +178,9 @@ void main()
     vec2 uv = (vec2(x, y) + 0.5) / vec2(width, height);
     if (albedo.a < 0.5 || params.sizes.z == 0u)
     {
-        WRITE_COLOR(y * width + x, vec4(sky(uv), 1.0));
+        vec2 ray_xy = (uv * 2.0 - 1.0) * params.sky_view.zw;
+        float ray_y = (params.sky_view.x + params.sky_view.y * ray_xy.y) * inversesqrt(1.0 + dot(ray_xy, ray_xy));
+        WRITE_COLOR(y * width + x, vec4(sky(ray_y), 1.0));
         return;
     }
 
@@ -206,10 +208,10 @@ void main()
             vec3 dir = normalize(tangent * (cos(angle) * radius) + bitangent * (sin(angle) * radius) + n * z);
             if (!traceAny(p + n * 0.012, dir, params.settings.x)) visibility += 1.0;
         }
-        ao = mix(0.35, 1.0, visibility / float(sample_count));
+        ao = mix(0.8, 1.0, visibility / float(sample_count));
     }
 
-    vec3 color = directLight(p, n, albedo.rgb, material.x, shadow) * ao;
+    vec3 color = directLight(p, n, albedo.rgb, material.x, material.y, shadow) * ao;
     // Diffuse one-bounce radiance from nearby surfaces plus sky on a miss.
     if ((effects & 8u) != 0u && material.x < 1.0)
     {
@@ -226,21 +228,21 @@ void main()
             Hit bounced;
             if (traceClosest(origin, dir, 10.0, bounced))
                 indirect += shadeHit(origin, dir, bounced, (effects & 1u) != 0u);
-            else indirect += sky(vec2(0.0, clamp(dir.y, 0.0, 1.0))) * 0.5;
+            else indirect += sky(dir.y) * 0.5;
         }
-        color += albedo.rgb * (1.0 - material.x) * indirect * 0.125;
+        color += albedo.rgb * (1.0 - material.x) * indirect * 0.035;
     }
     if ((effects & 4u) != 0u && material.x > 0.05)
     {
         vec3 incoming = normalize(p - params.camera_pos.xyz);
         vec3 reflected_dir = reflect(incoming, n);
         Hit reflected;
-        vec3 reflected_color = sky(uv);
+        vec3 reflected_color = sky(reflected_dir.y);
         if (traceClosest(p + n * 0.015, reflected_dir, 100.0, reflected))
         {
             reflected_color = shadeHit(p + n * 0.015, reflected_dir, reflected, (effects & 1u) != 0u);
         }
-        color = mix(color, reflected_color * albedo.rgb * 1.35,
+        color = mix(color, reflected_color * albedo.rgb,
                     clamp(material.x * params.settings.y, 0.0, 0.85));
     }
     WRITE_COLOR(y * width + x, vec4(max(color, vec3(0.0)), 1.0));

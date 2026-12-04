@@ -26,7 +26,7 @@ xvfb-run -a ./build/bin/genesis_demo --backend vulkan \
 - 任意方向连续五子或以上获胜；满盘无胜者为平局；
 - `U` 悔棋一轮（优先移除 AI 和对应玩家落子），`R` 重开；
 - 会话统计玩家胜、AI 胜、平局；重开不清空比分；
-- UI 支持 Undo、Restart 和 AI move now。
+- 棋盘右侧的 Restart 按钮支持鼠标重开。引擎 UI 也支持 Undo、Restart 和 AI move now。
 
 ## AI
 
@@ -41,7 +41,7 @@ AI 不依赖设备、后端、线程调度或随机数。`evaluatedMoves/evaluat
 
 ## 多后端渲染
 
-- 固定 960×540 逻辑布局，等比缩放并居中；
+- Areola 的木色渐变棋盘和深蓝侧栏采用 1280×720 逻辑布局，等比缩放并居中；
 - 棋盘、网格、星位、圆形棋子、悬停与状态面板全部生成公共 CommandBuffer；
 - 输入从窗口坐标转换为 drawable 坐标，支持 HiDPI；
 - 不包含 OpenGL/Vulkan/Metal/WebGPU 原生类型；

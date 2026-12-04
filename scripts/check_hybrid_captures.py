@@ -28,6 +28,17 @@ for scene in ("hybrid_rt", "flappy_bird", "gomoku"):
         if ImageChops.difference(before, after).getbbox() is None:
             raise ValueError(f"browser/{scene}: no visible response to input")
 
+# Check the board alone so button hover or changing HUD text cannot mask a broken hit test.
+board = (75, 45, 535, 495)
+def board_image(suffix):
+    with Image.open(root / f"browser-gomoku{suffix}.png") as shot:
+        return shot.convert("RGB").crop(board)
+empty = board_image("")
+if ImageChops.difference(empty, board_image("-play")).getbbox() is None:
+    raise ValueError("browser/gomoku: placing a stone did not change the board")
+if ImageChops.difference(empty, board_image("-restart")).getbbox() is not None:
+    raise ValueError("browser/gomoku: restart did not restore the empty board")
+
 for effect in ("shadows", "ao", "reflections", "gi", "denoise"):
     with Image.open(root / "browser-hybrid_rt.png") as ref, Image.open(root / f"browser-hybrid_rt-without-{effect}.png") as changed:
         diff = ImageChops.difference(ref.convert("RGB").crop(playfield), changed.convert("RGB").crop(playfield))

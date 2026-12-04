@@ -72,7 +72,7 @@ TEST(game_package, flappy_descriptor_configures_actual_runtime)
     CHECK_NEAR(game.config().gravity, 1500.0, 1e-5);
     CHECK_NEAR(game.config().flap_velocity, -460.0, 1e-5);
     CHECK_NEAR(game.config().pipe_speed, 234.0, 1e-5);
-    CHECK_NEAR(game.config().pipe_width, 96.0, 1e-5);
+    CHECK_NEAR(game.config().pipe_width, 66.0, 1e-5);
     CHECK_NEAR(game.config().pipe_spacing, 336.0, 1e-5);
     CHECK_NEAR(game.config().gap_height, 176.0, 1e-5);
     CHECK(game.config().random_seed == 123456789);

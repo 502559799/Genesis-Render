@@ -17,8 +17,8 @@ namespace Demo
     {
     public:
         static constexpr uint32_t kBoardSize = 15;
-        static constexpr float kWorldWidth = 960.0f;
-        static constexpr float kWorldHeight = 540.0f;
+        static constexpr float kWorldWidth = 1280.0f;
+        static constexpr float kWorldHeight = 720.0f;
 
         enum class Cell : uint8_t
         {
@@ -57,6 +57,7 @@ namespace Demo
         bool undo();
         void update(float delta_seconds);
         bool runAIImmediately(); // Also used by deterministic tests/replays.
+        bool hoverRestart(float x, float y, uint32_t width, uint32_t height);
         void setHover(int row, int column);
         bool screenToBoard(float x, float y, uint32_t width, uint32_t height,
                            uint32_t &row, uint32_t &column) const;
@@ -98,6 +99,7 @@ namespace Demo
         State state_ = State::HumanTurn;
         Move last_move_{};
         bool last_move_valid_ = false;
+        bool restart_hover_ = false;
         int hover_row_ = -1;
         int hover_column_ = -1;
         float ai_timer_ = 0.0f;

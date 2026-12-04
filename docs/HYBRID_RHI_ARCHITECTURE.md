@@ -16,10 +16,10 @@
 ## 资源与时序
 
 1. 场景用 `RenderScene::uploadHybridMesh` 上传网格并取得稳定索引。`HybridSceneMesh` 引用该索引和按三角形划分的材质区间。引擎调用者可以将已有场景网格、所属场景和材质区间传给 `HybridPipeline::initialize`。示范场景缓存这份引用，切回时复用缓冲。
-2. `buildHybridBLAS` 使用同一个 `GpuMesh` 的 VB/IB。光栅与光追共享几何显存。软件构建保留 CPU 网格视图，GPU 上另外存储 BVH、图元顺序与材质。Metal/Vulkan 原生构建从 RHI 缓冲的原生对象读取几何。样例有 1,502 个三角形、89,444 字节共享 VB/IB。
+2. `buildHybridBLAS` 使用同一个 `GpuMesh` 的 VB/IB。光栅与光追共享几何显存。软件构建保留 CPU 网格视图，GPU 上另外存储 BVH、图元顺序与材质。Metal/Vulkan 原生构建从 RHI 缓冲的原生对象读取几何。样例有 3,454 个三角形、197,692 字节共享 VB/IB。
 3. 光栅写入世界位置与法线（各 RGBA16F）、反照率与材质（各 RGBA8）以及深度。四张颜色附件通过浏览器 WebGPU 默认附件预算。查询着色器直接采样 GBuffer。
-4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中使用被击中三角形的颜色、金属度和棋格地面参数。各路径共享 `rayquery_body.glsl` 的光照代码。
-5. 降噪取 5×5 邻域，以世界位置、法线与像素距离加权，完成色调映射。计算路径将紧密排列的 RGBA8 输出通过 GPU 拷贝写入最终纹理，OpenGL 4.1 片元路径直接写附件。下一阶段通过同一 RHI 纹理显示结果。显式截图才将图像读回 CPU。
+4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中使用被击中三角形的颜色、粗糙度、金属度和棋格标记。各路径共享 `rayquery_body.glsl` 的光照代码。
+5. 降噪取 5×5 邻域，以世界位置、法线、辐射亮度差与像素距离加权，保留硬阴影边缘，再进行显示用 gamma 编码。计算路径将紧密排列的 RGBA8 输出通过 GPU 拷贝写入最终纹理，OpenGL 4.1 片元路径直接写附件。下一阶段通过同一 RHI 纹理显示结果。显式截图才将图像读回 CPU。
 
 计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass；GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。当前帧的 graphics / compute / RT 工作在同一物理队列上按序提交。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
 

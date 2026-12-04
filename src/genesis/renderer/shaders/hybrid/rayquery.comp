@@ -15,6 +15,7 @@ GS_UBO(0, 0, HybridTraceParams)
 {
     uvec4 sizes;       // width, height, node count, index type (0=u16, 1=u32)
     vec4 camera_pos;
+    vec4 sky_view;     // forward.y, up.y, tan(horizontal/2), tan(vertical/2)
     vec4 sun_direction;
     vec4 settings;     // AO radius, reflection strength, effect mask, triangle count
 } params;

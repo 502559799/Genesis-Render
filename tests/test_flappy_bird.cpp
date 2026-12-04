@@ -18,14 +18,14 @@ TEST(flappy, flap_gravity_pause_and_restart)
     CHECK(game.state() == FlappyBirdGame::State::Ready);
     CHECK(game.score() == 0);
     CHECK(game.pipes().size() == 4);
-    CHECK(game.pipes()[0].x > 0 && game.pipes()[0].x < FlappyBirdGame::kWorldWidth);
+    CHECK(game.pipes()[0].x > FlappyBirdGame::kWorldWidth);
     game.flap();
     CHECK(game.state() == FlappyBirdGame::State::Playing);
     CHECK(game.flapCount() == 1);
     CHECK_NEAR(game.birdVelocity(), game.config().flap_velocity, 1e-5);
     game.update(game.config().fixed_step);
     CHECK_NEAR(game.birdVelocity(), game.config().flap_velocity + game.config().gravity * game.config().fixed_step, 1e-4);
-    CHECK(game.birdY() < 240.0f);
+    CHECK(game.birdY() < 247.5f);
 
     game.togglePause();
     CHECK(game.paused());

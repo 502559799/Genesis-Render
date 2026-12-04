@@ -94,14 +94,20 @@ try {
                 await delay(80);
                 await call('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
             }
-            if (scene === 'gomoku') {
-                const click = { x: 270, y: 270, button: 'left', clickCount: 1 };
-                await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 270, y: 270 });
+            async function clickAt(x, y) {
+                const click = { x, y, button: 'left', clickCount: 1 };
+                await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
                 await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...click });
                 await delay(80);
                 await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...click });
             }
+            if (scene === 'gomoku') await clickAt(305, 269);
             if (scene !== 'hybrid_rt') { await delay(550); await capture('-play'); }
+            if (scene === 'gomoku') {
+                await clickAt(745, 451);
+                await delay(200);
+                await capture('-restart');
+            }
             if (lines.some(s => gpuError.test(s))) throw Error(lines.find(s => gpuError.test(s)));
             console.log(stem, frames, 'frames;', marker);
         } finally {

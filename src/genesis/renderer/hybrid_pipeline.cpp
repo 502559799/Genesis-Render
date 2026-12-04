@@ -32,6 +32,7 @@ namespace Genesis
             {
                 uint32_t sizes[4] = {0, 0, 0, 0};
                 float camera[4] = {0, 0, 0, 1};
+                float sky_view[4] = {};
                 float sun[4] = {0, 1, 0, 1};
                 float settings[4] = {0.8f, 0.9f, 7.0f, 0.0f};
             };
@@ -295,7 +296,10 @@ namespace Genesis
                     ranges.push_back(range);
                     next += surface.index_count;
                     Math::Vec4 color = surface.base_color;
-                    color.w = surface.checker ? -(1.0f + surface.metallic) : surface.metallic;
+                    // Keep secondary-hit material parameters in one RGBA texel on every backend.
+                    auto unorm8 = [](float value) { return std::lround(std::clamp(value, 0.f, 1.f) * 255.f); };
+                    color.w = float(unorm8(surface.metallic) + 256 * unorm8(surface.roughness));
+                    if (surface.checker) color.w = -(1.0f + color.w);
                     primitive_materials.insert(primitive_materials.end(), surface.index_count / 3, color);
                 }
                 if (next != mesh.indices.size()) return fail("hybrid material ranges leave unused primitives");
@@ -689,6 +693,12 @@ namespace Genesis
                 trace_data.sizes[2] = 1; // non-empty BVH
                 trace_data.sizes[3] = index_type == RHI::IndexType::UInt32 ? 1 : 0;
                 trace_data.camera[0] = eye.x; trace_data.camera[1] = eye.y; trace_data.camera[2] = eye.z;
+                const auto forward = Math::normalize(target - eye);
+                const float tan_half_fov = std::tan(Math::toRadians(fov) * 0.5f);
+                trace_data.sky_view[0] = forward.y;
+                trace_data.sky_view[1] = std::sqrt(std::max(0.0f, 1.0f - forward.y * forward.y));
+                trace_data.sky_view[2] = tan_half_fov * float(width) / height;
+                trace_data.sky_view[3] = tan_half_fov;
                 Math::Vec3 sun = Math::normalize(Math::Vec3(0.45f, 0.8f, 0.35f));
                 trace_data.sun[0] = sun.x; trace_data.sun[1] = sun.y; trace_data.sun[2] = sun.z;
                 trace_data.sun[3] = 1.05f;

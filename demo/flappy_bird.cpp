@@ -2,6 +2,7 @@
  * Genesis Render - deterministic Flappy Bird simulation and RHI command drawing
  */
 #include "flappy_bird.hpp"
+#include "game_canvas.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -32,10 +33,10 @@ namespace Demo
                                     ? -std::fabs(config.flap_velocity) : -450.0f;
         config_.max_fall_speed = positive(config.max_fall_speed, 720.0f);
         config_.pipe_speed = positive(config.pipe_speed, 210.0f);
-        config_.pipe_width = positive(config.pipe_width, 92.0f);
+        config_.pipe_width = positive(config.pipe_width, 66.0f);
         config_.pipe_spacing = std::max(config.pipe_width + 80.0f, positive(config.pipe_spacing, 320.0f));
         config_.gap_height = std::max(32.0f, positive(config.gap_height, 168.0f));
-        config_.ground_height = std::clamp(positive(config.ground_height, 64.0f), 24.0f, kWorldHeight * 0.4f);
+        config_.ground_height = std::clamp(positive(config.ground_height, 72.0f), 24.0f, kWorldHeight * 0.4f);
         config_.fixed_step = std::clamp(positive(config.fixed_step, 1.0f / 120.0f), 1.0f / 1000.0f, 1.0f / 20.0f);
         restart();
     }
@@ -43,7 +44,7 @@ namespace Demo
     void FlappyBirdGame::restart()
     {
         state_ = State::Ready;
-        bird_y_ = 240.0f;
+        bird_y_ = 247.5f;
         bird_velocity_ = 0.0f;
         accumulator_ = 0.0f;
         elapsed_ = 0.0f;
@@ -54,7 +55,7 @@ namespace Demo
         random_state_ = config_.random_seed ? config_.random_seed : 0xF1A9B17Du;
         pipes_.clear();
         for (uint32_t i = 0; i < 4; ++i)
-            spawnPipe(kWorldWidth * 0.78f + (float)i * config_.pipe_spacing);
+            spawnPipe(kWorldWidth + 30.0f + (float)i * config_.pipe_spacing);
     }
 
     void FlappyBirdGame::flap()
@@ -117,7 +118,7 @@ namespace Demo
     {
         if (state_ == State::Ready)
         {
-            bird_y_ = 240.0f + std::sin(elapsed_ * 3.0f) * 8.0f;
+            bird_y_ = 247.5f + std::sin(elapsed_ * 3.0f) * 8.0f;
             return;
         }
         if (state_ != State::Playing) return;
@@ -192,158 +193,159 @@ namespace Demo
         return "UNKNOWN";
     }
 
-    void FlappyBirdGame::render(Genesis::Render::CommandBuffer &commands, uint32_t width, uint32_t height,
-                                const std::string &backend) const
+    void FlappyBirdGame::render(Genesis::Render::CommandBuffer &cb, uint32_t width, uint32_t height,
+                                const std::string &) const
     {
-        using Genesis::Math::Color;
-        using Genesis::Text::TextAlign;
+        using namespace Genesis;
         if (!width || !height) return;
-        const float scale = std::min((float)width / kWorldWidth, (float)height / kWorldHeight);
-        const float offset_x = ((float)width - kWorldWidth * scale) * 0.5f;
-        const float offset_y = ((float)height - kWorldHeight * scale) * 0.5f;
-
-        auto rect = [&](float x, float y, float w, float h, const Color &color)
+        const GameCanvas canvas(cb, width, height);
+        auto circle = [&](float x, float y, float radius, const Math::Color &color)
         {
-            if (w > 0 && h > 0) commands.drawRect(offset_x + x * scale, offset_y + y * scale, w * scale, h * scale, color);
-        };
-        auto outline = [&](float x, float y, float w, float h, const Color &color, float thickness = 2.0f)
-        {
-            commands.drawRectOutline(offset_x + x * scale, offset_y + y * scale, w * scale, h * scale,
-                                     color, std::max(1.0f, thickness * scale));
-        };
-        auto text = [&](const std::string &value, float x, float y, float size, const Color &color,
-                        TextAlign align = TextAlign::Left, float outline_size = 0.08f)
-        {
-            commands.drawText(value, offset_x + x * scale, offset_y + y * scale, size * scale, color, align,
-                              outline_size, Color(0.025f, 0.035f, 0.05f, 1.0f));
-        };
-        auto line = [&](float x0, float y0, float x1, float y1, const Color &color, float thickness)
-        {
-            commands.drawLine2D(Genesis::Math::Vec2(offset_x + x0 * scale, offset_y + y0 * scale),
-                                Genesis::Math::Vec2(offset_x + x1 * scale, offset_y + y1 * scale),
-                                color, std::max(1.0f, thickness * scale));
+            canvas.circle(x, y, radius, color, 4.0f);
         };
 
-        commands.drawRect(0, 0, (float)width, (float)height, Color(0.018f, 0.025f, 0.045f, 1.0f));
-        rect(0, 0, kWorldWidth, kWorldHeight, Color(0.28f, 0.62f, 0.82f, 1.0f));
-        rect(0, 180, kWorldWidth, 160, Color(0.36f, 0.69f, 0.86f, 1.0f));
-        rect(0, 340, kWorldWidth, groundY() - 340.0f, Color(0.56f, 0.78f, 0.88f, 1.0f));
+        constexpr float kLogicalWidth = 1280.0f, kLogicalHeight = 720.0f;
+        constexpr float units = kLogicalWidth / kWorldWidth;
+        const float ground = groundY() * units;
+        const float pipeWidth = config_.pipe_width * units;
+        const float bx = birdX() * units, by = bird_y_ * units;
+        const float scroll = play_time_ * config_.pipe_speed * units;
+        // Letterbox / full-target clear.
+        cb.drawRect(0, 0, width, height, Math::Color(0.015f, 0.02f, 0.035f, 1.0f));
 
-        // Slow cloud parallax and a blocky distant skyline.
-        const float cloud_span = kWorldWidth + 240.0f;
-        const float cloud_y[4] = {62, 124, 84, 154};
-        for (uint32_t i = 0; i < 4; ++i)
+        // Sky gradient (banded rectangles keep the scene identical on all APIs).
+        const Math::Color sky_top(0.16f, 0.43f, 0.72f, 1.0f);
+        const Math::Color sky_bottom(0.62f, 0.83f, 0.94f, 1.0f);
+        constexpr int kSkyBands = 22;
+        for (int i = 0; i < kSkyBands; ++i)
         {
-            float x = std::fmod(140.0f + (float)i * 280.0f - play_time_ * 12.0f, cloud_span);
-            if (x < 0.0f) x += cloud_span;
-            x -= 120.0f;
-            const float y = cloud_y[i];
-            rect(x, y + 12, 112, 24, Color(0.92f, 0.96f, 0.98f, 0.82f));
-            rect(x + 20, y, 42, 36, Color(0.92f, 0.96f, 0.98f, 0.82f));
-            rect(x + 58, y + 5, 34, 31, Color(0.92f, 0.96f, 0.98f, 0.82f));
-        }
-        const float skyline_span = kWorldWidth + 120.0f;
-        for (uint32_t i = 0; i < 18; ++i)
-        {
-            float x = std::fmod((float)i * 66.0f - play_time_ * 34.0f, skyline_span);
-            if (x < 0.0f) x += skyline_span;
-            x -= 60.0f;
-            const float building_height = 36.0f + (float)((i * 37) % 72);
-            rect(x, groundY() - building_height, 54, building_height, Color(0.28f, 0.48f, 0.58f, 1.0f));
-            for (uint32_t wy = 0; wy < 3; ++wy)
-                rect(x + 10, groundY() - building_height + 12 + (float)wy * 16, 8, 5,
-                     Color(0.80f, 0.83f, 0.65f, 0.65f));
+            const float t = (float)i / (float)(kSkyBands - 1);
+            canvas.rect(0, ground * i / kSkyBands, kLogicalWidth,
+                 ground / kSkyBands + 1.0f, lerpColor(sky_top, sky_bottom, t));
         }
 
-        // Pipes are drawn from the exact same rectangles used by collision.
+        // Sun and parallax clouds.
+        circle(1060, 128, 58, Math::Color(1.0f, 0.93f, 0.62f, 0.85f));
+        for (int i = 0; i < 6; ++i)
+        {
+            const float span = kLogicalWidth + 360.0f;
+            float cx = std::fmod((float)i * 285.0f + 90.0f - (elapsed_ * 10.0f), span);
+            if (cx < 0) cx += span;
+            cx -= 180.0f;
+            const float cy = 110.0f + (float)(i % 3) * 72.0f;
+            circle(cx, cy, 28, Math::Color(1, 1, 1, 0.72f));
+            circle(cx + 30, cy + 6, 22, Math::Color(1, 1, 1, 0.72f));
+            circle(cx - 30, cy + 8, 19, Math::Color(1, 1, 1, 0.72f));
+            canvas.rect(cx - 48, cy + 4, 96, 18, Math::Color(1, 1, 1, 0.72f));
+        }
+
+        // Distant city silhouette.
+        for (int i = 0; i < 18; ++i)
+        {
+            const float spacing = 92.0f;
+            const float span = spacing * 18.0f;
+            float bx = std::fmod((float)i * spacing - scroll * 0.16f, span);
+            if (bx < 0) bx += span;
+            bx -= spacing;
+            const float bh = 55.0f + (float)((i * 47) % 115);
+            canvas.rect(bx, ground - bh, 66.0f, bh, Math::Color(0.25f, 0.43f, 0.52f, 0.42f));
+            canvas.rect(bx + 10, ground - bh + 14, 8, 10, Math::Color(0.85f, 0.92f, 0.75f, 0.25f));
+            canvas.rect(bx + 30, ground - bh + 14, 8, 10, Math::Color(0.85f, 0.92f, 0.75f, 0.22f));
+        }
+
+        // Pipes.
+        const float gap = config_.gap_height * units;
         for (const Pipe &pipe : pipes_)
         {
-            const float gap_top = pipe.gap_center - config_.gap_height * 0.5f;
-            const float gap_bottom = pipe.gap_center + config_.gap_height * 0.5f;
-            const Color body(0.16f, 0.58f, 0.22f, 1.0f);
-            const Color highlight(0.36f, 0.78f, 0.32f, 1.0f);
-            const Color dark(0.045f, 0.22f, 0.08f, 1.0f);
-            if (gap_top > 0.0f)
+            const float px = pipe.x * units;
+            const float gap_top = pipe.gap_center * units - gap * 0.5f;
+            const float gap_bottom = pipe.gap_center * units + gap * 0.5f;
+            auto draw_pipe = [&](float py, float ph, bool top)
             {
-                rect(pipe.x, 0, config_.pipe_width, gap_top, body);
-                rect(pipe.x + 10, 0, 13, gap_top, highlight);
-                outline(pipe.x, -2, config_.pipe_width, gap_top + 2, dark);
-                if (gap_top > 20.0f)
-                {
-                    rect(pipe.x - 7, gap_top - 26, config_.pipe_width + 14, 26, body);
-                    rect(pipe.x - 7, gap_top - 26, 12, 26, highlight);
-                    outline(pipe.x - 7, gap_top - 26, config_.pipe_width + 14, 26, dark);
-                }
-            }
-            if (gap_bottom < groundY())
-            {
-                rect(pipe.x, gap_bottom, config_.pipe_width, groundY() - gap_bottom, body);
-                rect(pipe.x + 10, gap_bottom, 13, groundY() - gap_bottom, highlight);
-                outline(pipe.x, gap_bottom, config_.pipe_width, groundY() - gap_bottom, dark);
-                rect(pipe.x - 7, gap_bottom, config_.pipe_width + 14, 26, body);
-                rect(pipe.x - 7, gap_bottom, 12, 26, highlight);
-                outline(pipe.x - 7, gap_bottom, config_.pipe_width + 14, 26, dark);
-            }
+                if (ph <= 0) return;
+                const Math::Color outline(0.045f, 0.20f, 0.075f, 1.0f);
+                const Math::Color body(0.18f, 0.66f, 0.27f, 1.0f);
+                const Math::Color light(0.43f, 0.84f, 0.42f, 1.0f);
+                const Math::Color dark(0.10f, 0.43f, 0.18f, 1.0f);
+                canvas.rect(px - 3, py, pipeWidth + 6, ph, outline);
+                canvas.rect(px, py, pipeWidth, ph, body);
+                canvas.rect(px + 10, py, 13, ph, light);
+                canvas.rect(px + pipeWidth - 18, py, 10, ph, dark);
+
+                const float cap_h = 30.0f;
+                const float cap_y = top ? gap_top - cap_h : gap_bottom;
+                canvas.rect(px - 9, cap_y, pipeWidth + 18, cap_h, outline);
+                canvas.rect(px - 6, cap_y + 3, pipeWidth + 12, cap_h - 6, body);
+                canvas.rect(px + 2, cap_y + 5, 12, cap_h - 10, light);
+            };
+            draw_pipe(0, gap_top, true);
+            draw_pipe(gap_bottom, ground - gap_bottom, false);
         }
 
-        // Ground and deterministic moving stripes.
-        rect(0, groundY(), kWorldWidth, config_.ground_height, Color(0.48f, 0.35f, 0.18f, 1.0f));
-        rect(0, groundY(), kWorldWidth, 13, Color(0.38f, 0.72f, 0.24f, 1.0f));
-        rect(0, groundY() + 13, kWorldWidth, 6, Color(0.20f, 0.42f, 0.13f, 1.0f));
-        for (uint32_t i = 0; i < 24; ++i)
+        // Ground with moving stripes.
+        canvas.rect(0, ground, kLogicalWidth, kLogicalHeight - ground, Math::Color(0.55f, 0.36f, 0.20f, 1.0f));
+        canvas.rect(0, ground, kLogicalWidth, 20, Math::Color(0.30f, 0.72f, 0.25f, 1.0f));
+        canvas.rect(0, ground + 18, kLogicalWidth, 7, Math::Color(0.16f, 0.46f, 0.16f, 1.0f));
+        for (int i = -1; i < 16; ++i)
         {
-            float x = std::fmod((float)i * 52.0f - play_time_ * config_.pipe_speed, kWorldWidth + 60.0f);
-            if (x < 0.0f) x += kWorldWidth + 60.0f;
-            line(x - 24, kWorldHeight, x + 12, groundY() + 20, Color(0.62f, 0.46f, 0.24f, 1.0f), 5.0f);
+            float sx = std::fmod((float)i * 92.0f - scroll, kLogicalWidth + 120.0f);
+            if (sx < -100) sx += kLogicalWidth + 120;
+            canvas.rect(sx, ground + 38, 46, 10, Math::Color(0.42f, 0.27f, 0.15f, 0.65f));
+            canvas.rect(sx + 20, ground + 62, 58, 8, Math::Color(0.68f, 0.47f, 0.27f, 0.55f));
         }
 
-        // Pixel-art bird; wing animation is simulation-time based.
-        const float bx = birdX();
-        const float by = bird_y_;
-        const float wing = std::sin(elapsed_ * 18.0f) * 7.0f;
-        rect(bx - 24, by - 14, 49, 31, Color(0.96f, 0.72f, 0.12f, 1.0f));
-        outline(bx - 24, by - 14, 49, 31, Color(0.18f, 0.14f, 0.05f, 1.0f), 2.0f);
-        rect(bx + 4, by - 22, 27, 24, Color(1.0f, 0.80f, 0.20f, 1.0f));
-        rect(bx + 13, by - 18, 10, 10, Color(1.0f, 1.0f, 0.95f, 1.0f));
-        rect(bx + 19, by - 16, 5, 6, Color(0.03f, 0.04f, 0.05f, 1.0f));
-        rect(bx + 29, by - 7, 20, 10, Color(0.98f, 0.35f, 0.08f, 1.0f));
-        rect(bx - 32, by - 6, 12, 14, Color(0.88f, 0.52f, 0.08f, 1.0f));
-        rect(bx - 12, by + wing - 2, 28, 15, Color(0.92f, 0.48f, 0.08f, 1.0f));
-        outline(bx - 12, by + wing - 2, 28, 15, Color(0.28f, 0.18f, 0.04f, 1.0f), 1.5f);
+        // Bird: layered circles and rectangles, no texture dependency.
+        const float wing = std::sin(elapsed_ * (state_ == State::Playing ? 18.0f : 8.0f)) * 5.0f;
+        circle(bx, by + 2, 27, Math::Color(0.72f, 0.43f, 0.05f, 1.0f));
+        circle(bx, by, 25, Math::Color(1.0f, 0.78f, 0.16f, 1.0f));
+        circle(bx - 5, by + 7, 15, Math::Color(1.0f, 0.91f, 0.48f, 1.0f));
+        circle(bx - 10, by + wing, 11, Math::Color(0.96f, 0.66f, 0.12f, 1.0f));
+        circle(bx + 13, by - 9, 9, Math::Color(1, 1, 1, 1));
+        circle(bx + 16, by - 9, 4, Math::Color(0.05f, 0.06f, 0.09f, 1.0f));
+        canvas.rect(bx + 20, by - 2, 18, 10, Math::Color(0.95f, 0.36f, 0.08f, 1.0f));
+        canvas.rect(bx + 20, by + 5, 15, 4, Math::Color(0.72f, 0.22f, 0.04f, 1.0f));
 
-        text(std::to_string(score_), kWorldWidth * 0.5f, 18, 46, Color(1, 1, 1, 1), TextAlign::Center, 0.15f);
-        text("BEST " + std::to_string(best_score_), 890, 24, 17, Color(0.96f, 0.90f, 0.55f, 1.0f), TextAlign::Right);
-        text(stateName(), 24, 25, 17, Color(0.93f, 0.98f, 1.0f, 1.0f));
-        if (!backend.empty())
-            text(backend + "  |  shared CommandBuffer / RHI", 18, kWorldHeight - 19, 13,
-                 Color(0.90f, 0.94f, 1.0f, 1.0f));
-        text("SPACE / CLICK: FLAP    P: PAUSE    R: RESTART", 940, kWorldHeight - 19, 13,
-             Color(0.90f, 0.94f, 1.0f, 1.0f), TextAlign::Right);
+        // Score and HUD.
+        char score_text[32];
+        std::snprintf(score_text, sizeof(score_text), "%u", score_);
+        canvas.text(score_text, kLogicalWidth * 0.5f, 42, 66, Math::Color(1, 1, 1, 1),
+             Text::TextAlign::Center, 0.32f);
+        canvas.text("BEST " + std::to_string(best_score_), kLogicalWidth - 34, 34, 20,
+             Math::Color(1, 1, 1, 0.92f), Text::TextAlign::Right, 0.12f);
+        if (paused_)
+            canvas.text("PAUSED", 34, 34, 18, Math::Color(0.95f, 0.98f, 1.0f, 0.85f),
+                 Text::TextAlign::Left, 0.1f);
 
         if (state_ == State::Ready)
         {
-            rect(285, 150, 390, 152, Color(0.035f, 0.07f, 0.11f, 0.88f));
-            outline(285, 150, 390, 152, Color(0.92f, 0.78f, 0.26f, 1.0f), 2.0f);
-            text("FLAPPY BIRD", kWorldWidth * 0.5f, 172, 34, Color(1.0f, 0.82f, 0.22f, 1.0f), TextAlign::Center, 0.14f);
-            text("SPACE / W / UP / LEFT CLICK", kWorldWidth * 0.5f, 224, 18,
-                 Color(0.95f, 0.97f, 1.0f, 1.0f), TextAlign::Center);
-            text("Fly through the gaps. Every pipe is one point.", kWorldWidth * 0.5f, 258, 15,
-                 Color(0.75f, 0.88f, 0.96f, 1.0f), TextAlign::Center);
+            canvas.rect(0, 0, kLogicalWidth, kLogicalHeight, Math::Color(0.02f, 0.06f, 0.12f, 0.18f));
+            canvas.text("FLAPPY GENESIS", kLogicalWidth * 0.5f, 168, 62,
+                 Math::Color(1.0f, 0.94f, 0.55f, 1.0f), Text::TextAlign::Center, 0.38f);
+            canvas.text("SPACE / CLICK TO FLAP", kLogicalWidth * 0.5f, 258, 27,
+                 Math::Color(1, 1, 1, 0.96f), Text::TextAlign::Center, 0.18f);
+            canvas.text("Fly through the pipes.  Every gap is one point.", kLogicalWidth * 0.5f, 302, 19,
+                 Math::Color(0.92f, 0.96f, 1.0f, 0.9f), Text::TextAlign::Center, 0.08f);
         }
         else if (state_ == State::GameOver)
         {
-            rect(300, 158, 360, 172, Color(0.08f, 0.045f, 0.055f, 0.92f));
-            outline(300, 158, 360, 172, Color(0.96f, 0.34f, 0.22f, 1.0f), 2.0f);
-            text("GAME OVER", kWorldWidth * 0.5f, 180, 34, Color(1.0f, 0.38f, 0.25f, 1.0f), TextAlign::Center, 0.14f);
-            text("SCORE  " + std::to_string(score_) + "    BEST  " + std::to_string(best_score_),
-                 kWorldWidth * 0.5f, 232, 20, Color(1.0f, 0.94f, 0.72f, 1.0f), TextAlign::Center);
-            text("SPACE / CLICK TO RETRY", kWorldWidth * 0.5f, 280, 17,
-                 Color(0.95f, 0.96f, 1.0f, 1.0f), TextAlign::Center);
+            canvas.rect(0, 0, kLogicalWidth, kLogicalHeight, Math::Color(0.02f, 0.03f, 0.06f, 0.48f));
+            const float panel_w = 540;
+            const float panel_h = 330;
+            const float px = (kLogicalWidth - panel_w) * 0.5f;
+            const float py = 180;
+            canvas.rect(px - 6, py - 6, panel_w + 12, panel_h + 12, Math::Color(0.04f, 0.08f, 0.12f, 0.95f));
+            canvas.rect(px, py, panel_w, panel_h, Math::Color(0.12f, 0.20f, 0.27f, 0.96f));
+            canvas.text("GAME OVER", kLogicalWidth * 0.5f, py + 34, 48,
+                 Math::Color(1.0f, 0.62f, 0.38f, 1.0f), Text::TextAlign::Center, 0.25f);
+            canvas.text("SCORE  " + std::to_string(score_), kLogicalWidth * 0.5f, py + 126, 32,
+                 Math::Color(1, 1, 1, 1), Text::TextAlign::Center, 0.12f);
+            canvas.text("BEST   " + std::to_string(best_score_), kLogicalWidth * 0.5f, py + 174, 26,
+                 Math::Color(0.95f, 0.88f, 0.55f, 1), Text::TextAlign::Center, 0.1f);
+            canvas.text("SPACE / CLICK TO RESTART", kLogicalWidth * 0.5f, py + 246, 22,
+                 Math::Color(0.78f, 0.92f, 1.0f, 0.95f), Text::TextAlign::Center, 0.1f);
         }
-        else if (paused_)
-        {
-            rect(370, 190, 220, 82, Color(0.03f, 0.05f, 0.09f, 0.9f));
-            text("PAUSED", kWorldWidth * 0.5f, 214, 30, Color(1.0f, 0.90f, 0.35f, 1.0f), TextAlign::Center);
-        }
+
+        canvas.text("SPACE / LEFT CLICK  flap     P  pause     R  restart", 34, ground + 30, 18,
+             Math::Color(1.0f, 0.96f, 0.86f, 0.92f), Text::TextAlign::Left, 0.1f);
     }
-}
+} // namespace Demo

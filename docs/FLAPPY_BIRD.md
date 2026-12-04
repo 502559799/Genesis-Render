@@ -40,8 +40,8 @@ xvfb-run -a ./build/bin/genesis_demo --backend vulkan \
 
 `demo/flappy_bird.cpp` 只生成平台无关的 `Render::CommandBuffer`：
 
-- 固定 960×540 逻辑坐标，按窗口等比缩放并居中；
-- 多层天空、云层和远景视差、管道、地面、像素风小鸟和文字；
+- 模拟空间为 960×540，按比例映射到 Areola 的 1280×720 画布，窗口等比缩放并居中；
+- 分层蓝天、日轮、云和城市视差、绿色管道、草地、圆形小鸟和描边文字；
 - 不使用 OpenGL/Vulkan/Metal/WebGPU 原生类型；
 - 由既有 Overlay 批次和 SDF 字体通过当前 RHI 后端绘制；
 - 与窗口 resize、离屏截图、UI、Forward/FrameGraph 共存。

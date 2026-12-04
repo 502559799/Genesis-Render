@@ -1,6 +1,5 @@
 uint packRGBA(vec3 color)
 {
-    color = color / (vec3(1.0) + color);
     color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
     uvec3 c = uvec3(clamp(color, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
     return c.x | (c.y << 8u) | (c.z << 16u) | (255u << 24u);
@@ -38,8 +37,11 @@ void main()
             float spatial = exp(-float(dx * dx + dy * dy) * 0.35);
             float position_weight = exp(-length(sample_position - center_position) * params.settings.y);
             float normal_weight = pow(max(dot(sample_normal, center_normal), 0.0), params.settings.z);
-            float weight = spatial * position_weight * normal_weight;
-            sum += INPUT(p, sample_index) * weight;
+            // Reject samples across a hard shadow boundary on the same surface.
+            vec4 sample_color = INPUT(p, sample_index);
+            float radiance_weight = exp(-length(sample_color.rgb - center.rgb) * 14.0);
+            float weight = spatial * position_weight * normal_weight * radiance_weight;
+            sum += sample_color * weight;
             weight_sum += weight;
         }
     }

@@ -127,11 +127,13 @@ TEST(gomoku, mouse_mapping_and_invalid_positions)
 {
     GomokuGame game;
     uint32_t row = 99, column = 99;
-    CHECK(game.screenToBoard(46, 46, 960, 540, row, column));
+    CHECK(game.screenToBoard(105, 69, 960, 540, row, column));
     CHECK(row == 0 && column == 0);
-    CHECK(game.screenToBoard(494, 494, 960, 540, row, column));
+    CHECK(game.screenToBoard(504, 468, 960, 540, row, column));
     CHECK(row == 14 && column == 14);
     CHECK(!game.screenToBoard(0, 0, 960, 540, row, column));
+    CHECK(game.hoverRestart(720, 454, 960, 540));
+    CHECK(!game.hoverRestart(720, 454, 1280, 540));
     Board invalid(3, GomokuGame::Cell::Empty);
     CHECK(!game.loadPosition(invalid, GomokuGame::State::HumanTurn));
     CHECK(!game.loadPosition(emptyBoard(), GomokuGame::State::Draw));
@@ -176,8 +178,8 @@ TEST_GPU(gomoku, human_and_ai_moves_change_rendered_pixels)
     CHECK(te.capture(played));
     CHECK(played.valid());
     CHECK(initial.meanAbsDifference(played) > 0.00001f);
-    // Non-star intersection (6,6) is logical (238,238), or (79,79) at 320x180.
-    const size_t probe = ((size_t)79 * 320 + 79) * 4;
+    // Sample inside the black stone, clear of the grid line and highlight.
+    const size_t probe = ((size_t)82 * 320 + 93) * 4;
     CHECK(played.rgba[probe] < 40 && played.rgba[probe + 1] < 40 && played.rgba[probe + 2] < 40);
     CHECK(initial.rgba[probe] > played.rgba[probe] + 20);
 }

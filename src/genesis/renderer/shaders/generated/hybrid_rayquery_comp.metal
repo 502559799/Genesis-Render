@@ -63,6 +63,7 @@ struct HybridTraceParams
 {
     uint4 sizes;
     float4 camera_pos;
+    float4 sky_view;
     float4 sun_direction;
     float4 settings;
 };
@@ -116,9 +117,9 @@ struct HybridRawOutput
 constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);
 
 static inline __attribute__((always_inline))
-float3 sky(thread const float2& uv)
+float3 sky(thread const float& direction_y)
 {
-    return mix(float3(0.100000001490116119384765625, 0.1599999964237213134765625, 0.25), float3(0.319999992847442626953125, 0.4799999892711639404296875, 0.699999988079071044921875), float3(uv.y));
+    return mix(float3(0.02500000037252902984619140625, 0.02999999932944774627685546875, 0.0500000007450580596923828125), float3(0.1599999964237213134765625, 0.319999992847442626953125, 0.62000000476837158203125), float3(fast::clamp((direction_y * 0.5) + 0.5, 0.0, 1.0)));
 }
 
 static inline __attribute__((always_inline))
@@ -143,16 +144,16 @@ uint readIndex(thread const uint& index, constant HybridTraceParams& params, con
         return indices.data[index];
     }
     uint packed_indices = indices.data[index >> 1u];
-    uint _113;
+    uint _114;
     if ((index & 1u) != 0u)
     {
-        _113 = packed_indices >> 16u;
+        _114 = packed_indices >> 16u;
     }
     else
     {
-        _113 = packed_indices & 65535u;
+        _114 = packed_indices & 65535u;
     }
-    return _113;
+    return _114;
 }
 
 static inline __attribute__((always_inline))
@@ -202,32 +203,32 @@ bool triangleIntersect(thread const float3& ro, thread const float3& rd, thread 
     }
     float3 q = cross(tv, e1);
     float v = dot(rd, q) * inv_det;
-    bool _318 = v < 0.0;
-    bool _326;
-    if (!_318)
+    bool _319 = v < 0.0;
+    bool _327;
+    if (!_319)
     {
-        _326 = (u + v) > 1.0;
+        _327 = (u + v) > 1.0;
     }
     else
     {
-        _326 = _318;
+        _327 = _319;
     }
-    if (_326)
+    if (_327)
     {
         return false;
     }
     float t = dot(e2, q) * inv_det;
-    bool _337 = t <= 0.001000000047497451305389404296875;
-    bool _345;
-    if (!_337)
+    bool _338 = t <= 0.001000000047497451305389404296875;
+    bool _346;
+    if (!_338)
     {
-        _345 = t >= hit.t;
+        _346 = t >= hit.t;
     }
     else
     {
-        _345 = _337;
+        _346 = _338;
     }
-    if (_345)
+    if (_346)
     {
         return false;
     }
@@ -249,32 +250,32 @@ bool traceClosest(thread const float3& ro, thread const float3& rd, thread const
     hit.bary = float3(0.0);
     hit.primitive = 4294967295u;
     uint stack_size = 0u;
-    uint _401 = stack_size;
-    stack_size = _401 + uint(1);
+    uint _402 = stack_size;
+    stack_size = _402 + uint(1);
     spvUnsafeArray<uint, 64> stack;
-    stack[_401] = 0u;
+    stack[_402] = 0u;
     uint iterations = 0u;
     BVHNode node;
     for (;;)
     {
-        bool _411 = stack_size > 0u;
-        bool _418;
-        if (_411)
+        bool _412 = stack_size > 0u;
+        bool _419;
+        if (_412)
         {
-            uint _414 = iterations;
-            iterations = _414 + uint(1);
-            _418 = _414 < 4096u;
+            uint _415 = iterations;
+            iterations = _415 + uint(1);
+            _419 = _415 < 4096u;
         }
         else
         {
-            _418 = _411;
+            _419 = _412;
         }
-        if (_418)
+        if (_419)
         {
-            uint _420 = stack_size;
-            uint _421 = _420 - uint(1);
-            stack_size = _421;
-            uint node_index = stack[_421];
+            uint _421 = stack_size;
+            uint _422 = _421 - uint(1);
+            stack_size = _422;
+            uint node_index = stack[_422];
             node.bounds_min = float3(nodes.data[node_index].bounds_min);
             node.left_first = nodes.data[node_index].left_first;
             node.bounds_max = float3(nodes.data[node_index].bounds_max);
@@ -297,7 +298,7 @@ bool traceClosest(thread const float3& ro, thread const float3& rd, thread const
                     float3 param_6 = rd;
                     uint param_7 = primitive;
                     Hit param_8 = hit;
-                    bool _496 = triangleIntersect(param_5, param_6, param_7, param_8, params, indices, vertices);
+                    bool _497 = triangleIntersect(param_5, param_6, param_7, param_8, params, indices, vertices);
                     hit = param_8;
                 }
             }
@@ -305,12 +306,12 @@ bool traceClosest(thread const float3& ro, thread const float3& rd, thread const
             {
                 if (stack_size < 62u)
                 {
-                    uint _506 = stack_size;
-                    stack_size = _506 + uint(1);
-                    stack[_506] = node.left_first + 1u;
-                    uint _512 = stack_size;
-                    stack_size = _512 + uint(1);
-                    stack[_512] = node.left_first;
+                    uint _507 = stack_size;
+                    stack_size = _507 + uint(1);
+                    stack[_507] = node.left_first + 1u;
+                    uint _513 = stack_size;
+                    stack_size = _513 + uint(1);
+                    stack[_513] = node.left_first;
                 }
             }
             continue;
@@ -330,9 +331,9 @@ bool traceAny(thread const float3& ro, thread const float3& rd, thread const flo
     float3 param_1 = rd;
     float param_2 = t_max;
     Hit param_3;
-    bool _530 = traceClosest(param, param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);
+    bool _531 = traceClosest(param, param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);
     Hit hit = param_3;
-    return _530;
+    return _531;
 }
 
 static inline __attribute__((always_inline))
@@ -344,15 +345,13 @@ float hash12(thread const float2& p)
 }
 
 static inline __attribute__((always_inline))
-float3 directLight(thread const float3& p, thread const float3& n, thread const float3& albedo, thread const float& metallic, thread const float& shadow, constant HybridTraceParams& params)
+float3 directLight(thread const float3& p, thread const float3& n, thread const float3& albedo, thread const float& metallic, thread const float& roughness, thread const float& shadow, constant HybridTraceParams& params)
 {
     float3 sun = fast::normalize(params.sun_direction.xyz);
     float ndl = fast::max(dot(n, sun), 0.0);
-    float3 view_dir = fast::normalize(params.camera_pos.xyz - p);
-    float3 half_dir = fast::normalize(sun + view_dir);
-    float spec_power = mix(96.0, 8.0, fast::clamp(1.0 - metallic, 0.0, 1.0));
-    float spec = powr(fast::max(dot(n, half_dir), 0.0), spec_power) * mix(0.119999997317790985107421875, 0.800000011920928955078125, metallic);
-    return (albedo * (0.119999997317790985107421875 + ((ndl * shadow) * params.sun_direction.w))) + float3(spec * shadow);
+    float3 half_dir = fast::normalize(sun + fast::normalize(params.camera_pos.xyz - p));
+    float spec = powr(fast::max(dot(n, half_dir), 0.0), fast::max(4.0, 96.0 * (1.0 - roughness)));
+    return (albedo * (float3(0.119999997317790985107421875, 0.14000000059604644775390625, 0.180000007152557373046875) + ((float3(1.0, 0.959999978542327880859375, 0.87999999523162841796875) * ndl) * shadow))) + (((float3(1.0, 0.959999978542327880859375, 0.87999999523162841796875) * spec) * (0.1500000059604644775390625 + (metallic * 0.800000011920928955078125))) * shadow);
 }
 
 static inline __attribute__((always_inline))
@@ -363,35 +362,36 @@ float3 shadeHit(thread const float3& origin, thread const float3& direction, thr
     if (m.w < 0.0)
     {
         m.w = (-m.w) - 1.0;
-        float4 _673 = m;
-        float3 _675 = _673.xyz * mix(0.3499999940395355224609375, 1.0, mod(floor(p.x) + floor(p.z), 2.0));
-        m.x = _675.x;
-        m.y = _675.y;
-        m.z = _675.z;
+        float4 _678 = m;
+        float3 _680 = _678.xyz * mix(0.3499999940395355224609375, 1.0, mod(floor(p.x) + floor(p.z), 2.0));
+        m.x = _680.x;
+        m.y = _680.y;
+        m.z = _680.z;
     }
     float visibility = 1.0;
-    bool _701;
+    bool _706;
     if (shadows)
     {
         float3 param = p + (hit.normal * 0.01200000010430812835693359375);
         float3 param_1 = fast::normalize(params.sun_direction.xyz);
         float param_2 = 100.0;
-        _701 = traceAny(param, param_1, param_2, params, indices, vertices, nodes, primitive_order);
+        _706 = traceAny(param, param_1, param_2, params, indices, vertices, nodes, primitive_order);
     }
     else
     {
-        _701 = shadows;
+        _706 = shadows;
     }
-    if (_701)
+    if (_706)
     {
         visibility = 0.180000007152557373046875;
     }
     float3 param_3 = p;
     float3 param_4 = hit.normal;
     float3 param_5 = m.xyz;
-    float param_6 = m.w;
-    float param_7 = visibility;
-    return directLight(param_3, param_4, param_5, param_6, param_7, params);
+    float param_6 = mod(m.w, 256.0) / 255.0;
+    float param_7 = floor(m.w / 256.0) / 255.0;
+    float param_8 = visibility;
+    return directLight(param_3, param_4, param_5, param_6, param_7, param_8, params);
 }
 
 kernel void main0(constant HybridTraceParams& params [[buffer(0)]], const device HybridVertices& vertices [[buffer(1)]], const device HybridIndices& indices [[buffer(2)]], const device HybridBVHNodes& nodes [[buffer(3)]], const device HybridPrimitiveOrder& primitive_order [[buffer(4)]], device HybridRawOutput& raw_output [[buffer(5)]], const device HybridPrimitiveMaterials& primitive_materials [[buffer(10)]], texture2d<float> u_gbuffer_position [[texture(6)]], texture2d<float> u_gbuffer_normal [[texture(7)]], texture2d<float> u_gbuffer_albedo [[texture(8)]], texture2d<float> u_gbuffer_material [[texture(9)]], sampler u_gbuffer_positionSmplr [[sampler(6)]], sampler u_gbuffer_normalSmplr [[sampler(7)]], sampler u_gbuffer_albedoSmplr [[sampler(8)]], sampler u_gbuffer_materialSmplr [[sampler(9)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
@@ -407,19 +407,21 @@ kernel void main0(constant HybridTraceParams& params [[buffer(0)]], const device
     int2 pixel = int2(int(x), int(y));
     float4 albedo = u_gbuffer_albedo.read(uint2(pixel), 0);
     float2 uv = (float2(float(x), float(y)) + float2(0.5)) / float2(float(width), float(height));
-    bool _781 = albedo.w < 0.5;
-    bool _788;
-    if (!_781)
+    bool _794 = albedo.w < 0.5;
+    bool _801;
+    if (!_794)
     {
-        _788 = params.sizes.z == 0u;
+        _801 = params.sizes.z == 0u;
     }
     else
     {
-        _788 = _781;
+        _801 = _794;
     }
-    if (_788)
+    if (_801)
     {
-        float2 param = uv;
+        float2 ray_xy = ((uv * 2.0) - float2(1.0)) * params.sky_view.zw;
+        float ray_y = (params.sky_view.x + (params.sky_view.y * ray_xy.y)) * rsqrt(1.0 + dot(ray_xy, ray_xy));
+        float param = ray_y;
         raw_output.data[(y * width) + x] = float4(sky(param), 1.0);
         return;
     }
@@ -429,36 +431,36 @@ kernel void main0(constant HybridTraceParams& params [[buffer(0)]], const device
     uint effects = uint(params.settings.z + 0.5);
     float3 sun = fast::normalize(params.sun_direction.xyz);
     float shadow = 1.0;
-    bool _843 = (effects & 1u) != 0u;
-    bool _856;
-    if (_843)
+    bool _882 = (effects & 1u) != 0u;
+    bool _895;
+    if (_882)
     {
         float3 param_1 = p + (n * 0.00999999977648258209228515625);
         float3 param_2 = sun;
         float param_3 = 100.0;
-        _856 = traceAny(param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);
+        _895 = traceAny(param_1, param_2, param_3, params, indices, vertices, nodes, primitive_order);
     }
     else
     {
-        _856 = _843;
+        _895 = _882;
     }
-    if (_856)
+    if (_895)
     {
         shadow = 0.180000007152557373046875;
     }
     float ao = 1.0;
     if ((effects & 2u) != 0u)
     {
-        float3 _871;
+        float3 _910;
         if (abs(n.y) < 0.9900000095367431640625)
         {
-            _871 = cross(float3(0.0, 1.0, 0.0), n);
+            _910 = cross(float3(0.0, 1.0, 0.0), n);
         }
         else
         {
-            _871 = float3(1.0, 0.0, 0.0);
+            _910 = float3(1.0, 0.0, 0.0);
         }
-        float3 tangent = fast::normalize(_871);
+        float3 tangent = fast::normalize(_910);
         float3 bitangent = cross(n, tangent);
         float visibility = 0.0;
         float2 param_4 = float2(float(x), float(y));
@@ -477,99 +479,100 @@ kernel void main0(constant HybridTraceParams& params [[buffer(0)]], const device
                 visibility += 1.0;
             }
         }
-        ao = mix(0.3499999940395355224609375, 1.0, visibility / 6.0);
+        ao = mix(0.800000011920928955078125, 1.0, visibility / 6.0);
     }
     float3 param_8 = p;
     float3 param_9 = n;
     float3 param_10 = albedo.xyz;
     float param_11 = material.x;
-    float param_12 = shadow;
-    float3 color = directLight(param_8, param_9, param_10, param_11, param_12, params) * ao;
-    bool _986 = (effects & 8u) != 0u;
-    bool _992;
-    if (_986)
+    float param_12 = material.y;
+    float param_13 = shadow;
+    float3 color = directLight(param_8, param_9, param_10, param_11, param_12, param_13, params) * ao;
+    bool _1029 = (effects & 8u) != 0u;
+    bool _1035;
+    if (_1029)
     {
-        _992 = material.x < 1.0;
+        _1035 = material.x < 1.0;
     }
     else
     {
-        _992 = _986;
+        _1035 = _1029;
     }
-    if (_992)
+    if (_1035)
     {
-        float3 _1000;
+        float3 _1043;
         if (abs(n.y) < 0.9900000095367431640625)
         {
-            _1000 = cross(float3(0.0, 1.0, 0.0), n);
+            _1043 = cross(float3(0.0, 1.0, 0.0), n);
         }
         else
         {
-            _1000 = float3(1.0, 0.0, 0.0);
+            _1043 = float3(1.0, 0.0, 0.0);
         }
-        float3 tangent_1 = fast::normalize(_1000);
+        float3 tangent_1 = fast::normalize(_1043);
         float3 bitangent_1 = cross(n, tangent_1);
         float3 origin = p + (n * 0.014999999664723873138427734375);
         float3 indirect = float3(0.0);
-        float2 param_13 = float2(float(x), float(y));
-        float phase = 6.283185482025146484375 * hash12(param_13);
-        Hit param_17;
+        float2 param_14 = float2(float(x), float(y));
+        float phase = 6.283185482025146484375 * hash12(param_14);
+        Hit param_18;
         for (uint i = 0u; i < 4u; i++)
         {
             float r = sqrt((float(i) + 0.5) / 4.0);
             float a = phase + (float(i) * 2.399962902069091796875);
             float3 dir_1 = ((tangent_1 * (r * cos(a))) + (bitangent_1 * (r * sin(a)))) + (n * sqrt(1.0 - (r * r)));
-            float3 param_14 = origin;
-            float3 param_15 = dir_1;
-            float param_16 = 10.0;
-            bool _1079 = traceClosest(param_14, param_15, param_16, param_17, params, indices, vertices, nodes, primitive_order);
-            Hit bounced = param_17;
-            if (_1079)
+            float3 param_15 = origin;
+            float3 param_16 = dir_1;
+            float param_17 = 10.0;
+            bool _1121 = traceClosest(param_15, param_16, param_17, param_18, params, indices, vertices, nodes, primitive_order);
+            Hit bounced = param_18;
+            if (_1121)
             {
-                float3 param_18 = origin;
-                float3 param_19 = dir_1;
-                Hit param_20 = bounced;
-                bool param_21 = (effects & 1u) != 0u;
-                indirect += shadeHit(param_18, param_19, param_20, param_21, params, indices, vertices, nodes, primitive_order, primitive_materials);
+                float3 param_19 = origin;
+                float3 param_20 = dir_1;
+                Hit param_21 = bounced;
+                bool param_22 = (effects & 1u) != 0u;
+                indirect += shadeHit(param_19, param_20, param_21, param_22, params, indices, vertices, nodes, primitive_order, primitive_materials);
             }
             else
             {
-                float2 param_22 = float2(0.0, fast::clamp(dir_1.y, 0.0, 1.0));
-                indirect += (sky(param_22) * 0.5);
+                float param_23 = dir_1.y;
+                indirect += (sky(param_23) * 0.5);
             }
         }
-        color += (((albedo.xyz * (1.0 - material.x)) * indirect) * 0.125);
+        color += (((albedo.xyz * (1.0 - material.x)) * indirect) * 0.0350000001490116119384765625);
     }
-    bool _1122 = (effects & 4u) != 0u;
-    bool _1129;
-    if (_1122)
+    bool _1162 = (effects & 4u) != 0u;
+    bool _1168;
+    if (_1162)
     {
-        _1129 = material.x > 0.0500000007450580596923828125;
+        _1168 = material.x > 0.0500000007450580596923828125;
     }
     else
     {
-        _1129 = _1122;
+        _1168 = _1162;
     }
-    if (_1129)
+    if (_1168)
     {
         float3 incoming = fast::normalize(p - params.camera_pos.xyz);
         float3 reflected_dir = reflect(incoming, n);
-        float2 param_23 = uv;
-        float3 reflected_color = sky(param_23);
-        float3 param_24 = p + (n * 0.014999999664723873138427734375);
-        float3 param_25 = reflected_dir;
-        float param_26 = 100.0;
-        Hit param_27;
-        bool _1157 = traceClosest(param_24, param_25, param_26, param_27, params, indices, vertices, nodes, primitive_order);
-        Hit reflected = param_27;
-        if (_1157)
+        float param_24 = reflected_dir.y;
+        float3 reflected_color = sky(param_24);
+        float3 param_25 = p + (n * 0.014999999664723873138427734375);
+        float3 param_26 = reflected_dir;
+        float param_27 = 100.0;
+        Hit param_28;
+        bool _1197 = traceClosest(param_25, param_26, param_27, param_28, params, indices, vertices, nodes, primitive_order);
+        Hit reflected = param_28;
+        if (_1197)
         {
-            float3 param_28 = p + (n * 0.014999999664723873138427734375);
-            float3 param_29 = reflected_dir;
-            Hit param_30 = reflected;
-            bool param_31 = (effects & 1u) != 0u;
-            reflected_color = shadeHit(param_28, param_29, param_30, param_31, params, indices, vertices, nodes, primitive_order, primitive_materials);
+            float3 param_29 = p + (n * 0.014999999664723873138427734375);
+            float3 param_30 = reflected_dir;
+            Hit param_31 = reflected;
+            bool param_32 = (effects & 1u) != 0u;
+            reflected_color = shadeHit(param_29, param_30, param_31, param_32, params, indices, vertices, nodes, primitive_order, primitive_materials);
         }
-        color = mix(color, (reflected_color * albedo.xyz) * 1.35000002384185791015625, float3(fast::clamp(material.x * params.settings.y, 0.0, 0.85000002384185791015625)));
+        color = mix(color, reflected_color * albedo.xyz, float3(fast::clamp(material.x * params.settings.y, 0.0, 0.85000002384185791015625)));
     }
     raw_output.data[(y * width) + x] = float4(fast::max(color, float3(0.0)), 1.0);
 }

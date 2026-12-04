@@ -32,10 +32,10 @@ namespace Demo
             float flap_velocity = -450.0f;
             float max_fall_speed = 720.0f;
             float pipe_speed = 210.0f;
-            float pipe_width = 92.0f;
+            float pipe_width = 66.0f;
             float pipe_spacing = 320.0f;
             float gap_height = 168.0f;
-            float ground_height = 64.0f;
+            float ground_height = 72.0f;
             float fixed_step = 1.0f / 120.0f;
             uint32_t random_seed = 0xF1A9B17Du;
         };
@@ -63,7 +63,7 @@ namespace Demo
         bool paused() const { return paused_; }
         float birdY() const { return bird_y_; }
         float birdVelocity() const { return bird_velocity_; }
-        float birdX() const { return 230.0f; }
+        float birdX() const { return 247.5f; }
         float groundY() const { return kWorldHeight - config_.ground_height; }
         uint32_t score() const { return score_; }
         uint32_t bestScore() const { return best_score_; }
@@ -83,7 +83,7 @@ namespace Demo
         Config config_;
         State state_ = State::Ready;
         std::vector<Pipe> pipes_;
-        float bird_y_ = 240.0f;
+        float bird_y_ = 247.5f;
         float bird_velocity_ = 0.0f;
         float accumulator_ = 0.0f;
         float elapsed_ = 0.0f;

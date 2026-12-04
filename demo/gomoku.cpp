@@ -2,6 +2,7 @@
  * Genesis Render - Gomoku rules, deterministic AI and RHI command drawing
  */
 #include "gomoku.hpp"
+#include "game_canvas.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,11 +13,21 @@ namespace Demo
 {
     namespace
     {
-        constexpr float kBoardX = 18.0f;
-        constexpr float kBoardY = 18.0f;
-        constexpr float kBoardPixels = 504.0f;
-        constexpr float kGridOrigin = 46.0f;
-        constexpr float kGridSpacing = 32.0f;
+        constexpr float kBoardX = 92.0f;
+        constexpr float kBoardY = 44.0f;
+        constexpr float kBoardW = 628.0f;
+        constexpr float kBoardH = 632.0f;
+        constexpr float kGridX = 140.0f;
+        constexpr float kGridY = 92.0f;
+        constexpr float kCell = 38.0f;
+        constexpr float kPanelX = 760.0f;
+        constexpr float kPanelY = 58.0f;
+        constexpr float kPanelW = 468.0f;
+        constexpr float kPanelH = 604.0f;
+        constexpr float kRestartX = 820.0f;
+        constexpr float kRestartY = 574.0f;
+        constexpr float kRestartW = 348.0f;
+        constexpr float kRestartH = 54.0f;
         constexpr int kDirections[4][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}};
 
         bool validCell(uint32_t row, uint32_t column)
@@ -217,18 +228,16 @@ namespace Demo
                                    uint32_t &row, uint32_t &column) const
     {
         if (!width || !height) return false;
-        const float scale = std::min((float)width / kWorldWidth, (float)height / kWorldHeight);
-        const float offset_x = ((float)width - kWorldWidth * scale) * 0.5f;
-        const float offset_y = ((float)height - kWorldHeight * scale) * 0.5f;
-        const float logical_x = (x - offset_x) / scale;
-        const float logical_y = (y - offset_y) / scale;
-        const int c = (int)std::lround((logical_x - kGridOrigin) / kGridSpacing);
-        const int r = (int)std::lround((logical_y - kGridOrigin) / kGridSpacing);
+        const GameViewport view(width, height);
+        const float logical_x = (x - view.left) / view.scale;
+        const float logical_y = (y - view.top) / view.scale;
+        const int c = (int)std::lround((logical_x - kGridX) / kCell);
+        const int r = (int)std::lround((logical_y - kGridY) / kCell);
         if (!validCell((uint32_t)r, (uint32_t)c)) return false;
-        const float center_x = kGridOrigin + (float)c * kGridSpacing;
-        const float center_y = kGridOrigin + (float)r * kGridSpacing;
-        if (std::fabs(logical_x - center_x) > kGridSpacing * 0.45f ||
-            std::fabs(logical_y - center_y) > kGridSpacing * 0.45f) return false;
+        const float center_x = kGridX + (float)c * kCell;
+        const float center_y = kGridY + (float)r * kCell;
+        if (std::fabs(logical_x - center_x) > kCell * 0.45f ||
+            std::fabs(logical_y - center_y) > kCell * 0.45f) return false;
         row = (uint32_t)r;
         column = (uint32_t)c;
         return true;
@@ -332,109 +341,217 @@ namespace Demo
         return place(move.row, move.column, Cell::AI);
     }
 
-    void GomokuGame::render(Genesis::Render::CommandBuffer &commands, uint32_t width, uint32_t height,
-                            const std::string &backend) const
+    bool GomokuGame::hoverRestart(float x, float y, uint32_t width, uint32_t height)
     {
-        using Genesis::Math::Color;
-        using Genesis::Text::TextAlign;
+        const GameViewport view(width, height);
+        restart_hover_ = width && height && x >= view.left + kRestartX * view.scale &&
+            x < view.left + (kRestartX + kRestartW) * view.scale &&
+            y >= view.top + kRestartY * view.scale && y < view.top + (kRestartY + kRestartH) * view.scale;
+        return restart_hover_;
+    }
+
+    void GomokuGame::render(Genesis::Render::CommandBuffer &cb, uint32_t width, uint32_t height,
+                                const std::string &) const
+    {
+        using namespace Genesis;
         if (!width || !height) return;
-        const float scale = std::min((float)width / kWorldWidth, (float)height / kWorldHeight);
-        const float offset_x = ((float)width - kWorldWidth * scale) * 0.5f;
-        const float offset_y = ((float)height - kWorldHeight * scale) * 0.5f;
-        auto rect = [&](float x, float y, float w, float h, const Color &color)
+        const GameCanvas canvas(cb, width, height);
+        auto circle = [&](float x, float y, float radius, const Math::Color &color)
         {
-            if (w > 0 && h > 0) commands.drawRect(offset_x + x * scale, offset_y + y * scale, w * scale, h * scale, color);
-        };
-        auto text = [&](const std::string &value, float x, float y, float size, const Color &color,
-                        TextAlign align = TextAlign::Left, float outline = 0.06f)
-        {
-            commands.drawText(value, offset_x + x * scale, offset_y + y * scale, size * scale, color, align,
-                              outline, Color(0.02f, 0.025f, 0.035f, 1.0f));
-        };
-        auto line = [&](float x0, float y0, float x1, float y1, float thickness = 1.0f)
-        {
-            commands.drawLine2D(Genesis::Math::Vec2(offset_x + x0 * scale, offset_y + y0 * scale),
-                                Genesis::Math::Vec2(offset_x + x1 * scale, offset_y + y1 * scale),
-                                Color(0.20f, 0.12f, 0.065f, 1.0f), std::max(1.0f, thickness * scale));
-        };
-        auto disc = [&](float cx, float cy, float radius, const Color &base, const Color &edge)
-        {
-            const int r = std::max(2, (int)std::ceil(radius));
-            for (int y = -r; y <= r; ++y)
-            {
-                const float half = std::sqrt(std::max(0.0f, radius * radius - (float)(y * y)));
-                rect(cx - half, cy + (float)y, half * 2.0f, 1.15f, edge);
-            }
-            const float inner = std::max(1.0f, radius - 2.0f);
-            for (int y = -(int)inner; y <= (int)inner; ++y)
-            {
-                const float half = std::sqrt(std::max(0.0f, inner * inner - (float)(y * y)));
-                rect(cx - half, cy + (float)y, half * 2.0f, 1.15f, base);
-            }
-            rect(cx - radius * 0.35f, cy - radius * 0.42f, radius * 0.32f, radius * 0.18f,
-                 Color(1.0f, 1.0f, 1.0f, base.a * 0.32f));
+            canvas.circle(x, y, radius, color, 3.0f);
         };
 
-        commands.drawRect(0, 0, (float)width, (float)height, Color(0.035f, 0.055f, 0.08f, 1.0f));
-        rect(0, 0, kWorldWidth, kWorldHeight, Color(0.055f, 0.085f, 0.115f, 1.0f));
-        rect(kBoardX, kBoardY, kBoardPixels, kBoardPixels, Color(0.72f, 0.52f, 0.29f, 1.0f));
-        commands.drawRectOutline(offset_x + kBoardX * scale, offset_y + kBoardY * scale,
-                                 kBoardPixels * scale, kBoardPixels * scale, Color(0.94f, 0.75f, 0.40f, 1.0f),
-                                 std::max(1.0f, 3.0f * scale));
-        for (uint32_t i = 0; i < kBoardSize; ++i)
+        cb.drawRect(0, 0, width, height, Math::Color(0.025f, 0.035f, 0.055f, 1.0f));
+
+        // Subtle background bands.
+        for (int i = 0; i < 14; ++i)
         {
-            const float p = kGridOrigin + (float)i * kGridSpacing;
-            line(kGridOrigin, p, kGridOrigin + 448.0f, p);
-            line(p, kGridOrigin, p, kGridOrigin + 448.0f);
+            const float t = i / 13.0f;
+            canvas.rect(0, 720.0f * i / 14.0f, 1280, 720.0f / 14.0f + 1,
+                 lerpColor(Math::Color(0.055f, 0.085f, 0.13f, 1),
+                           Math::Color(0.025f, 0.04f, 0.065f, 1), t));
         }
-        for (uint32_t r : {3u, 7u, 11u})
-            for (uint32_t c : {3u, 7u, 11u})
-                disc(kGridOrigin + c * kGridSpacing, kGridOrigin + r * kGridSpacing, 4.0f,
-                     Color(0.16f, 0.09f, 0.04f, 1.0f), Color(0.16f, 0.09f, 0.04f, 1.0f));
 
-        for (uint32_t row = 0; row < kBoardSize; ++row)
+        // Board shadow and wood.
+        canvas.rect(kBoardX + 8, kBoardY + 10, kBoardW, kBoardH, Math::Color(0, 0, 0, 0.35f));
+        canvas.rect(kBoardX, kBoardY, kBoardW, kBoardH, Math::Color(0.36f, 0.20f, 0.09f, 1));
+        constexpr int kWoodBands = 16;
+        for (int i = 0; i < kWoodBands; ++i)
         {
-            for (uint32_t column = 0; column < kBoardSize; ++column)
+            const float t = (float)i / (kWoodBands - 1);
+            canvas.rect(kBoardX + 5, kBoardY + 5 + (kBoardH - 10) * i / kWoodBands,
+                 kBoardW - 10, (kBoardH - 10) / kWoodBands + 1,
+                 lerpColor(Math::Color(0.76f, 0.53f, 0.27f, 1),
+                           Math::Color(0.66f, 0.43f, 0.20f, 1), t));
+        }
+        canvas.rect(kBoardX + 5, kBoardY + 5, kBoardW - 10, 4, Math::Color(0.91f, 0.70f, 0.40f, 0.75f));
+
+        // Grid.
+        const float grid_end_x = kGridX + 14 * kCell;
+        const float grid_end_y = kGridY + 14 * kCell;
+        const Math::Color line(0.16f, 0.09f, 0.035f, 0.92f);
+        const float stroke = std::max(1.4f, 1.0f / canvas.scale);
+        for (int i = 0; i < kBoardSize; ++i)
+        {
+            const float px = kGridX + i * kCell;
+            const float py = kGridY + i * kCell;
+            canvas.rect(px - stroke * 0.5f, kGridY, stroke, grid_end_y - kGridY, line);
+            canvas.rect(kGridX, py - stroke * 0.5f, grid_end_x - kGridX, stroke, line);
+        }
+        for (const auto &star : {Move{3, 3}, Move{3, 11}, Move{11, 3}, Move{11, 11}, Move{7, 7}})
+            circle(kGridX + star.column * kCell, kGridY + star.row * kCell, 4.2f, line);
+
+        // Coordinates (columns skip I, as in standard Go notation).
+        const char *letters = "ABCDEFGHJKLMNOPQ";
+        for (int i = 0; i < kBoardSize; ++i)
+        {
+            char col_label[2] = {letters[i], '\0'};
+            canvas.text(col_label, kGridX + i * kCell, grid_end_y + 16, 13,
+                 Math::Color(0.20f, 0.11f, 0.045f, 0.9f), Text::TextAlign::Center, 0.0f);
+            char row_label[8];
+            std::snprintf(row_label, sizeof(row_label), "%d", i + 1);
+            canvas.text(row_label, kGridX - 22, kGridY + i * kCell - 7, 13,
+                 Math::Color(0.20f, 0.11f, 0.045f, 0.9f), Text::TextAlign::Center, 0.0f);
+        }
+
+        // Winning-line highlight behind stones.
+        if (last_move_valid_ && (state_ == State::AIWon || state_ == State::HumanWon))
+        {
+            for (const auto &direction : kDirections)
             {
-                const Cell cell = at(row, column);
-                if (cell == Cell::Empty) continue;
-                const float x = kGridOrigin + column * kGridSpacing;
-                const float y = kGridOrigin + row * kGridSpacing;
-                if (cell == Cell::Human)
-                    disc(x, y, 13.5f, Color(0.055f, 0.065f, 0.08f, 1.0f), Color(0.01f, 0.015f, 0.02f, 1.0f));
+                const int dr = direction[0], dc = direction[1];
+                int first = 0, last = 0;
+                auto sameStone = [&](int offset) {
+                    return at(int(last_move_.row) + dr * offset, int(last_move_.column) + dc * offset) == last_move_.player;
+                };
+                while (sameStone(first - 1)) --first;
+                while (sameStone(last + 1)) ++last;
+                if (last - first + 1 < 5) continue;
+                for (int i = first; i <= last; ++i)
+                    circle(kGridX + (int(last_move_.column) + dc * i) * kCell,
+                           kGridY + (int(last_move_.row) + dr * i) * kCell, 21,
+                           Math::Color(0.95f, 0.22f, 0.12f, 0.38f));
+            }
+        }
+
+        // Stones.
+        for (int r = 0; r < kBoardSize; ++r)
+        {
+            for (int c = 0; c < kBoardSize; ++c)
+            {
+                const Cell value = at(r, c);
+                if (value == Cell::Empty) continue;
+                const float cx = kGridX + c * kCell;
+                const float cy = kGridY + r * kCell;
+                circle(cx + 2.5f, cy + 3.5f, 17, Math::Color(0, 0, 0, 0.28f));
+                if (value == Cell::Human)
+                {
+                    circle(cx, cy, 17, Math::Color(0.025f, 0.03f, 0.04f, 1));
+                    circle(cx - 2, cy - 3, 12, Math::Color(0.10f, 0.12f, 0.15f, 1));
+                    circle(cx - 6, cy - 7, 4, Math::Color(0.42f, 0.46f, 0.52f, 0.75f));
+                }
                 else
-                    disc(x, y, 13.5f, Color(0.92f, 0.94f, 0.95f, 1.0f), Color(0.28f, 0.31f, 0.35f, 1.0f));
+                {
+                    circle(cx, cy, 17, Math::Color(0.42f, 0.43f, 0.45f, 1));
+                    circle(cx, cy - 1, 15, Math::Color(0.94f, 0.94f, 0.91f, 1));
+                    circle(cx - 4, cy - 6, 6, Math::Color(1, 1, 1, 0.95f));
+                }
             }
         }
+
+        // Last-move marker.
         if (last_move_valid_)
         {
-            rect(kGridOrigin + last_move_.column * kGridSpacing - 3,
-                 kGridOrigin + last_move_.row * kGridSpacing - 3, 6, 6, Color(0.96f, 0.24f, 0.16f, 1.0f));
+            const float cx = kGridX + last_move_.column * kCell;
+            const float cy = kGridY + last_move_.row * kCell;
+            circle(cx, cy, 4.2f, Math::Color(0.92f, 0.16f, 0.10f, 1));
         }
-        if (hover_row_ >= 0 && hover_column_ >= 0)
-            disc(kGridOrigin + hover_column_ * kGridSpacing, kGridOrigin + hover_row_ * kGridSpacing, 13.5f,
-                 Color(0.20f, 0.85f, 0.55f, 0.48f), Color(0.10f, 0.45f, 0.28f, 0.65f));
 
-        text("GOMOKU", 548, 30, 42, Color(0.96f, 0.80f, 0.36f, 1.0f));
-        text("HUMAN vs AI", 550, 83, 19, Color(0.74f, 0.84f, 0.94f, 1.0f));
-        text(stateName(), 548, 124, 28,
-             state_ == State::HumanWon ? Color(0.35f, 1.0f, 0.58f, 1.0f)
-                                       : (state_ == State::AIWon ? Color(1.0f, 0.42f, 0.32f, 1.0f)
-                                                                 : Color(0.95f, 0.95f, 0.90f, 1.0f)));
-        text("YOU: BLACK", 550, 178, 18, Color(0.78f, 0.84f, 0.90f, 1.0f));
-        text("AI: WHITE", 550, 207, 18, Color(0.92f, 0.94f, 0.96f, 1.0f));
-        text("SCORE  " + std::to_string(human_wins_) + " : " + std::to_string(ai_wins_) +
-             "    DRAWS " + std::to_string(draws_), 550, 248, 17, Color(0.96f, 0.82f, 0.43f, 1.0f));
-        text("MOVES " + std::to_string(moveCount()), 550, 282, 16, Color(0.68f, 0.80f, 0.90f, 1.0f));
-        text("AI EVALUATIONS " + std::to_string(evaluated_moves_) + " / " + std::to_string(evaluated_nodes_),
-             550, 308, 14, Color(0.60f, 0.73f, 0.84f, 1.0f));
-        if (state_ == State::AITurn)
-            text("Thinking " + std::to_string(std::max(0.0f, ai_timer_)).substr(0, 4) + " s", 550, 342, 16,
-                 Color(0.62f, 0.85f, 1.0f, 1.0f));
-        text("Click an intersection to place BLACK", 550, 382, 16, Color(0.85f, 0.91f, 0.98f, 1.0f));
-        text("R: restart    U: undo one round", 550, 411, 16, Color(0.85f, 0.91f, 0.98f, 1.0f));
-        text("Five in any direction wins", 550, 440, 15, Color(0.68f, 0.78f, 0.88f, 1.0f));
-        if (!backend.empty())
-            text(backend + "  |  shared CommandBuffer / RHI", 550, 492, 13, Color(0.63f, 0.76f, 0.88f, 1.0f));
+        // Hover ghost.
+        if (hover_row_ >= 0 && hover_column_ >= 0 && state_ == State::HumanTurn && at(hover_row_, hover_column_) == Cell::Empty)
+        {
+            circle(kGridX + hover_column_ * kCell, kGridY + hover_row_ * kCell, 16,
+                   Math::Color(0.05f, 0.06f, 0.08f, 0.32f));
+        }
+
+        // Side panel.
+        canvas.rect(kPanelX + 6, kPanelY + 8, kPanelW, kPanelH, Math::Color(0, 0, 0, 0.32f));
+        canvas.rect(kPanelX, kPanelY, kPanelW, kPanelH, Math::Color(0.075f, 0.105f, 0.145f, 0.97f));
+        canvas.rect(kPanelX, kPanelY, kPanelW, 4, Math::Color(0.36f, 0.68f, 0.92f, 0.9f));
+
+        canvas.text("GOMOKU", kPanelX + 34, kPanelY + 34, 46, Math::Color(0.94f, 0.97f, 1.0f, 1),
+             Text::TextAlign::Left, 0.18f);
+        canvas.text("FIVE IN A ROW", kPanelX + 36, kPanelY + 92, 17,
+             Math::Color(0.48f, 0.72f, 0.90f, 1));
+
+        std::string status;
+        Math::Color status_color(1, 1, 1, 1);
+        if (state_ == State::HumanWon)
+        {
+            status = "YOU WIN!";
+            status_color = Math::Color(0.48f, 0.95f, 0.62f, 1);
+        }
+        else if (state_ == State::AIWon)
+        {
+            status = "AI WINS";
+            status_color = Math::Color(1.0f, 0.55f, 0.42f, 1);
+        }
+        else if (state_ == State::Draw)
+        {
+            status = "DRAW";
+            status_color = Math::Color(0.95f, 0.82f, 0.45f, 1);
+        }
+        else if (state_ == State::AITurn)
+        {
+            const int dots = 1 + ((int)((config_.ai_delay_seconds - ai_timer_) * 3.0f) % 3);
+            status = "AI THINKING";
+            status.append(dots, '.');
+            status_color = Math::Color(0.72f, 0.82f, 0.94f, 1);
+        }
+        else
+        {
+            status = "YOUR TURN";
+            status_color = Math::Color(0.55f, 0.88f, 1.0f, 1);
+        }
+        canvas.text(status, kPanelX + 36, kPanelY + 146, 28, status_color,
+             Text::TextAlign::Left, 0.12f);
+
+        // Turn stones.
+        circle(kPanelX + 52, kPanelY + 205, 15, Math::Color(0.02f, 0.025f, 0.035f, 1));
+        canvas.text("YOU (BLACK)", kPanelX + 80, kPanelY + 193, 19,
+             Math::Color(0.86f, 0.90f, 0.95f, 1));
+        circle(kPanelX + 52, kPanelY + 245, 15, Math::Color(0.94f, 0.94f, 0.91f, 1));
+        canvas.text("AI (WHITE)", kPanelX + 80, kPanelY + 233, 19,
+             Math::Color(0.86f, 0.90f, 0.95f, 1));
+
+        char score[128];
+        std::snprintf(score, sizeof(score), "YOU %u    AI %u    DRAW %u",
+                      human_wins_, ai_wins_, draws_);
+        canvas.text(score, kPanelX + 36, kPanelY + 292, 21,
+             Math::Color(0.95f, 0.86f, 0.58f, 1));
+        char moves[64];
+        std::snprintf(moves, sizeof(moves), "moves: %u / 225", moveCount());
+        canvas.text(moves, kPanelX + 36, kPanelY + 330, 17,
+             Math::Color(0.62f, 0.72f, 0.82f, 1));
+
+        canvas.text("RULES", kPanelX + 36, kPanelY + 382, 16,
+             Math::Color(0.48f, 0.72f, 0.90f, 1));
+        canvas.text("Click an intersection to place a stone.", kPanelX + 36, kPanelY + 410, 16,
+             Math::Color(0.78f, 0.84f, 0.90f, 1));
+        canvas.text("Connect five horizontally, vertically", kPanelX + 36, kPanelY + 436, 16,
+             Math::Color(0.78f, 0.84f, 0.90f, 1));
+        canvas.text("or diagonally before the AI does.", kPanelX + 36, kPanelY + 462, 16,
+             Math::Color(0.78f, 0.84f, 0.90f, 1));
+        canvas.text("R: restart match   U: undo", kPanelX + 36, kPanelY + 486, 14,
+             Math::Color(0.58f, 0.68f, 0.78f, 1));
+
+        // Restart button.
+        const Math::Color button = restart_hover_
+                                       ? Math::Color(0.24f, 0.52f, 0.74f, 1)
+                                       : Math::Color(0.16f, 0.34f, 0.50f, 1);
+        canvas.rect(kRestartX, kRestartY, kRestartW, kRestartH, Math::Color(0.03f, 0.07f, 0.11f, 1));
+        canvas.rect(kRestartX + 3, kRestartY + 3, kRestartW - 6, kRestartH - 6, button);
+        canvas.text("RESTART  (R)", kRestartX + kRestartW * 0.5f, kRestartY + 16, 22,
+             Math::Color(1, 1, 1, 1), Text::TextAlign::Center, 0.08f);
     }
-}
+} // namespace Demo

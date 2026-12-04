@@ -1034,7 +1034,10 @@ namespace Demo
         const bool on_board = gomoku_.screenToBoard(mouse_x, mouse_y, width, height, row, column);
         if (on_board && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse) gomoku_.setHover((int)row, (int)column);
         else gomoku_.setHover(-1, -1);
-        if (on_board && input.mousePressed(0) && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse)
+        const bool restart_hover = gomoku_.hoverRestart(mouse_x, mouse_y, width, height);
+        if (restart_hover && input.mousePressed(0) && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse)
+            gomoku_.restart();
+        else if (on_board && input.mousePressed(0) && !input.ui_captured_mouse_this_frame && !input.ui_wants_mouse)
             gomoku_.placeHuman(row, column);
         gomoku_.update(dt);
 
@@ -1169,10 +1172,10 @@ namespace Demo
         buildMinimalRig();
         if (auto *ctrl = engine.world().getComponent<ECS::CameraControllerComponent>(camera_))
         {
-            ctrl->orbit_target = Math::Vec3(0.0f, 0.65f, -0.2f);
-            ctrl->orbit_distance = 7.8f;
-            ctrl->orbit_yaw_degrees = 34.0f;
-            ctrl->orbit_pitch_degrees = 20.0f;
+            ctrl->orbit_target = Math::Vec3(0.0f, 0.85f, 0.0f);
+            ctrl->orbit_distance = 5.2f;
+            ctrl->orbit_yaw_degrees = 18.0f;
+            ctrl->orbit_pitch_degrees = 10.0f;
         }
         Render::RenderSettings &settings = engine.render().settings();
         settings.show_skybox = false;
@@ -1182,8 +1185,8 @@ namespace Demo
         hybrid_settings_ = options.hybrid_settings;
         hybrid_pending_width_ = hybrid_pending_height_ = 0;
         hybrid_pipeline_ = std::make_unique<Render::HybridPipeline>();
-        rt_settings_.width = 480;
-        rt_settings_.height = 270;
+        rt_settings_.width = 640;
+        rt_settings_.height = 360;
         if (hybrid_showcase_.mesh_index == UINT32_MAX)
             hybrid_showcase_ = Render::uploadHybridShowcase(engine.render().scene());
         if (!hybrid_pipeline_->initialize(engine.device(), rt_settings_.width, rt_settings_.height,
@@ -1678,31 +1681,39 @@ namespace Demo
         const float width = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->width() : 1280);
         const float height = (float)(engine.render().hdrTarget() ? engine.render().hdrTarget()->height() : 720);
         rt_cb_->drawRect(0, 0, width, height, Math::Color(0.008f, 0.012f, 0.02f, 1.0f));
-        if (hybrid_pipeline_->outputTexture())
-        {
-            const auto &stats = hybrid_pipeline_->stats();
-            const float aspect = (float)stats.width / std::max(1u, stats.height);
-            float w = width * 0.90f;
-            float h = w / aspect;
-            if (h > height * 0.84f) { h = height * 0.84f; w = h * aspect; }
-            const float x = (width - w) * 0.5f;
-            const float y = (height - h) * 0.52f;
-            rt_cb_->drawSprite(hybrid_pipeline_->outputTexture(), hybrid_pipeline_->sampler(), x, y, w, h,
-                               Math::Vec2(0, 1), Math::Vec2(1, 0), Math::Color(1, 1, 1, 1));
-        }
+        const float scale = std::min(width / 1280.0f, height / 720.0f);
         const auto &stats = hybrid_pipeline_->stats();
-        const float s = height / 720.0f;
-        rt_cb_->drawRect(16 * s, 16 * s, 850 * s, 82 * s, Math::Color(0, 0, 0, 0.68f));
-        rt_cb_->drawText("Hybrid RHI  |  " + hybrid_pipeline_->backendName() + "  |  " +
-                             std::to_string(stats.width) + "x" + std::to_string(stats.height) + "  " +
-                             std::to_string(rt_last_ms_).substr(0, 6) + " ms",
-                         30 * s, 24 * s, 19 * s, Math::Color(0.65f, 0.95f, 1.0f), Text::TextAlign::Left, 0.15f);
-        rt_cb_->drawText("GBuffer -> shared BLAS/TLAS -> shadows + GI + RTAO + reflection -> denoise (zero CPU image copy)",
-                         30 * s, 49 * s, 15 * s, Math::Color(0.75f, 0.85f, 0.95f), Text::TextAlign::Left, 0.1f);
-        rt_cb_->drawText(std::to_string(stats.triangles) + " triangles  |  geometry " +
-                             std::to_string(stats.shared_geometry_bytes / 1024) + " KiB  |  AS metadata " +
-                             std::to_string(stats.acceleration_metadata_bytes / 1024) + " KiB  |  " + rt_status_,
-                         30 * s, 72 * s, 14 * s, Math::Color(0.65f, 0.75f, 0.85f), Text::TextAlign::Left, 0.1f);
+        if (!hybrid_pipeline_->available() || !hybrid_pipeline_->outputTexture())
+        {
+            rt_cb_->drawText(rt_status_, 30 * scale, 25 * scale, 20 * scale, Math::Color::white());
+            return;
+        }
+        const float aspect = float(stats.width) / std::max(1u, stats.height);
+        const float w = std::min(width, height * aspect), h = w / aspect;
+        const float left = (width - w) * 0.5f, top = (height - h) * 0.5f;
+        auto sprite = [&](RHI::RHITexture *texture, float x, float y, float sw, float sh)
+        {
+            rt_cb_->drawSprite(texture, hybrid_pipeline_->sampler(), x, y, sw, sh,
+                               Math::Vec2(0, 1), Math::Vec2(1, 0), Math::Color::white());
+        };
+        sprite(hybrid_pipeline_->outputTexture(), left, top, w, h);
+        const float pip_w = w * 0.22f, pip_h = pip_w / aspect;
+        const float px = left + w - pip_w - 24 * scale, py = top + h - pip_h - 24 * scale;
+        rt_cb_->drawRect(px - 4 * scale, py - 4 * scale, pip_w + 8 * scale, pip_h + 8 * scale,
+                         Math::Color(0, 0, 0, 0.72f));
+        sprite(hybrid_pipeline_->gbufferNormal(), px, py, pip_w, pip_h);
+
+        rt_cb_->drawRect(left + 16 * scale, top + 16 * scale, 680 * scale, 86 * scale, Math::Color(0, 0, 0, 0.68f));
+        rt_cb_->drawText("Hybrid RHI  |  raster GBuffer -> ray queries -> composite",
+                         left + 30 * scale, top + 25 * scale, 20 * scale, Math::Color(0.72f, 0.92f, 1),
+                         Text::TextAlign::Left, 0.15f);
+        rt_cb_->drawText("shared VB/IB + zero-copy GBuffer  |  " + std::to_string(stats.width) + "x" +
+                         std::to_string(stats.height) + "  |  " + std::to_string(rt_last_ms_).substr(0, 6) + " ms",
+                         left + 30 * scale, top + 53 * scale, 15 * scale, Math::Color(0.78f, 0.84f, 0.92f),
+                         Text::TextAlign::Left, 0.1f);
+        rt_cb_->drawText("normal GBuffer PiP  |  " + std::to_string(stats.triangles) + " triangles  |  " + rt_status_,
+                         left + 30 * scale, top + 74 * scale, 14 * scale, Math::Color(0.62f, 0.72f, 0.82f),
+                         Text::TextAlign::Left, 0.1f);
     }
 
     void DemoApp::animate(float dt)

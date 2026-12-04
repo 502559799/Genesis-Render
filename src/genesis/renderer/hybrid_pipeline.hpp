@@ -46,7 +46,7 @@ namespace Genesis
             bool denoise = true;
             bool diffuse_gi = true;
             float ao_radius = 0.8f;
-            float reflection_strength = 0.9f;
+            float reflection_strength = 0.55f;
         };
 
         struct HybridRenderStats
