@@ -23,6 +23,7 @@
 #include "model_viewer.hpp"
 #include "flappy_bird.hpp"
 #include "gomoku.hpp"
+#include "vision_fx_studio.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "renderer/command_buffer.hpp"
@@ -64,6 +65,7 @@ namespace Demo
         Particles,         // deterministic world-space 3D particle playground
         FlappyBird,        // deterministic 2D CommandBuffer mini-game
         Gomoku,            // human-vs-AI board game
+        Vision,            // macOS camera + MediaPipe 7-model vision + gesture/expression particles
         Count
     };
     const char *sceneName(SceneKind k);
@@ -94,6 +96,7 @@ namespace Demo
         std::string record_dir;   // save every frame as DIR/frame_NNNN.png (fixed time step)
         float record_fps = 15.0f;
         float fixed_delta_time = 0.0f;
+        VisionLaunchOptions vision_options;
     };
 
     class DemoApp
@@ -128,6 +131,8 @@ namespace Demo
         void updateFlappyBird(float dt);
         void buildGomokuScene();
         void updateGomoku(float dt);
+        void buildVisionScene();
+        void updateVisionScene(float dt);
         void buildAnimationScene();
         void buildAnimation3DScene();
         void buildParticleScene();
@@ -236,6 +241,7 @@ namespace Demo
         bool show_framegraph_ = false;
         bool show_profiler_ = false;
         bool show_media_ = false;
+        bool show_vision_ = false;
         int capture_frames_left_ = 0;
         std::string capture_dir_ = "capture";
         bool show_console_ = false;
@@ -332,6 +338,7 @@ namespace Demo
         Render::CommandBufferPtr flappy_cb_;
         GomokuGame gomoku_;
         Render::CommandBufferPtr gomoku_cb_;
+        VisionFXStudio vision_studio_;
 
         // Animation lab
         ECS::Entity anim_sprite_ = ECS::nullEntity();

@@ -599,7 +599,7 @@ namespace Genesis
                 const Math::Vec3 right = view_.right * (cs * half) + view_.up * (sn * half);
                 const Math::Vec3 up = view_.up * (cs * half) - view_.right * (sn * half);
                 const Math::Vec3 &o = particle.position;
-                const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o + right - up};
+                const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o - right - up};
                 const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
                 pushQuad(p, uv, particle.color, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
                 ++rs_.stats_.particles;
@@ -918,10 +918,21 @@ namespace Genesis
                 ++rs_.stats_.batched_quads;
             }
 
-            void rect2D(float x, float y, float w, float h, const Math::Color &c, RHI::RHITexture *tex = nullptr,
-                        RHI::RHISampler *samp = nullptr, bool flip_v = false)
+            static BlendPreset toBlendPreset(Blend2D blend)
             {
-                beginSegment(tex, samp, false);
+                switch (blend)
+                {
+                case Blend2D::Additive: return BlendPreset::Additive;
+                case Blend2D::Premultiplied: return BlendPreset::Premultiplied;
+                case Blend2D::Alpha:
+                default: return BlendPreset::Alpha;
+                }
+            }
+
+            void rect2D(float x, float y, float w, float h, const Math::Color &c, RHI::RHITexture *tex = nullptr,
+                        RHI::RHISampler *samp = nullptr, bool flip_v = false, BlendPreset blend = BlendPreset::Alpha)
+            {
+                beginSegment(tex, samp, false, blend);
                 const Math::Vec3 p[4] = {{x, y, 0}, {x + w, y, 0}, {x + w, y + h, 0}, {x, y + h, 0}};
                 const float v0 = flip_v ? 1.0f : 0.0f, v1 = flip_v ? 0.0f : 1.0f;
                 const float uv[4][2] = {{0, v0}, {1, v0}, {1, v1}, {0, v1}};
@@ -929,10 +940,32 @@ namespace Genesis
             }
 
             void rect2DUV(float x, float y, float w, float h, const Math::Vec2 &uv0, const Math::Vec2 &uv1,
-                          const Math::Color &c, RHI::RHITexture *tex, RHI::RHISampler *samp)
+                          const Math::Color &c, RHI::RHITexture *tex, RHI::RHISampler *samp,
+                          BlendPreset blend = BlendPreset::Alpha, float rotation_deg = 0.0f)
             {
-                beginSegment(tex, samp, false);
-                const Math::Vec3 p[4] = {{x, y, 0}, {x + w, y, 0}, {x + w, y + h, 0}, {x, y + h, 0}};
+                beginSegment(tex, samp, false, blend);
+                Math::Vec3 p[4];
+                if (std::abs(rotation_deg) > 1e-4f)
+                {
+                    const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+                    const float hw = w * 0.5f, hh = h * 0.5f;
+                    const float r = rotation_deg * (3.14159265358979323846f / 180.0f);
+                    const float cs = std::cos(r), sn = std::sin(r);
+                    auto rot = [&](float lx, float ly) {
+                        return Math::Vec3(cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, 0.0f);
+                    };
+                    p[0] = rot(-hw, -hh);
+                    p[1] = rot(hw, -hh);
+                    p[2] = rot(hw, hh);
+                    p[3] = rot(-hw, hh);
+                }
+                else
+                {
+                    p[0] = {x, y, 0};
+                    p[1] = {x + w, y, 0};
+                    p[2] = {x + w, y + h, 0};
+                    p[3] = {x, y + h, 0};
+                }
                 const float uv[4][2] = {{uv0.x, uv0.y}, {uv1.x, uv0.y}, {uv1.x, uv1.y}, {uv0.x, uv1.y}};
                 pushQuad(p, uv, c, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
             }
@@ -1168,23 +1201,25 @@ namespace Genesis
                 case T::DrawLine2D: line2D(Math::Vec2(c.v0.x, c.v0.y), Math::Vec2(c.v0.z, c.v0.w), c.c0, c.f0); break;
                 case T::DrawImage:
                 {
+                    const BlendPreset blend = toBlendPreset(static_cast<Blend2D>(c.u0));
                     if (c.raw_texture)
                     {
                         rect2D(c.v0.x, c.v0.y, c.v0.z, c.v0.w, c.c0, c.raw_texture,
-                               c.raw_sampler ? c.raw_sampler : rs_.linear_clamp_, c.flip_v);
+                               c.raw_sampler ? c.raw_sampler : rs_.linear_clamp_, c.flip_v, blend);
                         break;
                     }
                     TargetRef src = resolve(c.source);
                     if (!src.color) return;
                     RHI::RHISampler *samp = c.source.texture ? c.source.texture->sampler() : rs_.linear_clamp_;
-                    rect2D(c.v0.x, c.v0.y, c.v0.z, c.v0.w, c.c0, src.color, samp, !src.row0_top);
+                    rect2D(c.v0.x, c.v0.y, c.v0.z, c.v0.w, c.c0, src.color, samp, !src.row0_top, blend);
                     break;
                 }
                 case T::DrawSprite:
                     if (c.raw_texture)
                         rect2DUV(c.v0.x, c.v0.y, c.v0.z, c.v0.w, Math::Vec2(c.v1.x, c.v1.y),
                                  Math::Vec2(c.v1.z, c.v1.w), c.c0, c.raw_texture,
-                                 c.raw_sampler ? c.raw_sampler : rs_.linear_clamp_);
+                                 c.raw_sampler ? c.raw_sampler : rs_.linear_clamp_,
+                                 toBlendPreset(static_cast<Blend2D>(c.u0)), c.f0);
                     break;
                 case T::DrawText:
                     text2D(c.text, c.v0.x, c.v0.y, c.f0, c.c0, (Text::TextAlign)c.u0, c.f1, c.c1);

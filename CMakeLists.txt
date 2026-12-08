@@ -414,6 +414,11 @@ if(GENESIS_BACKEND_METAL)
          ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_ray_query.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm)
 endif()
+if(GENESIS_PLATFORM_MACOS)
+    list(APPEND GENESIS_ENGINE_ALL_SOURCES
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/camera_capture_macos.mm
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/vision_apple_backend.mm)
+endif()
 
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 
@@ -433,6 +438,12 @@ if(GENESIS_BACKEND_METAL)
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_ray_query.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/metal/metal_backend.mm
+        PROPERTIES COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+endif()
+if(GENESIS_PLATFORM_MACOS)
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/camera_capture_macos.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/vision_apple_backend.mm
         PROPERTIES COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
 endif()
 
@@ -513,7 +524,7 @@ target_compile_definitions(GenesisEngine PRIVATE
 if(GENESIS_PLATFORM_LINUX AND NOT EMSCRIPTEN)
     target_compile_definitions(GenesisEngine PRIVATE LUA_USE_LINUX)
 elseif(GENESIS_PLATFORM_MACOS)
-    target_compile_definitions(GenesisEngine PRIVATE LUA_USE_MACOSX GL_SILENCE_DEPRECATION)
+    target_compile_definitions(GenesisEngine PRIVATE LUA_USE_MACOSX GL_SILENCE_DEPRECATION ACCELERATE_NEW_LAPACK)
 endif()
 
 # Dawn-native vendor macro (Emscripten defines __EMSCRIPTEN__ itself; wgpu-native
@@ -561,7 +572,12 @@ if(GENESIS_PLATFORM_MACOS)
         "-framework QuartzCore"
         "-framework IOKit"
         "-framework CoreVideo"
-        "-framework CoreFoundation")
+        "-framework CoreMedia"
+        "-framework CoreGraphics"
+        "-framework CoreFoundation"
+        "-framework AVFoundation"
+        "-framework Vision"
+        "-framework Accelerate")
     if(GENESIS_BACKEND_OPENGL)
         list(APPEND GENESIS_MACOS_FRAMEWORKS "-framework OpenGL")
     endif()
@@ -606,6 +622,25 @@ if(GENESIS_BUILD_DEMO)
             GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}"
             GENESIS_VULKAN_VALIDATION_DEFAULT=$<BOOL:${GENESIS_VULKAN_VALIDATION}>)
         set_target_properties(GenesisDemo PROPERTIES OUTPUT_NAME "genesis_demo")
+
+        if(GENESIS_PLATFORM_MACOS AND NOT EMSCRIPTEN)
+            set(GENESIS_MACOS_BUNDLE_ID "com.genesis.render.demo" CACHE STRING "macOS bundle identifier")
+            set(_genesis_plist "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
+            configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/Info.plist.in" "${_genesis_plist}" @ONLY)
+            target_link_options(GenesisDemo PRIVATE
+                "-Wl,-sectcreate,__TEXT,__info_plist,${_genesis_plist}")
+            set_property(TARGET GenesisDemo APPEND PROPERTY LINK_DEPENDS "${_genesis_plist}")
+
+            set(_genesis_app_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Genesis Render.app")
+            add_custom_command(TARGET GenesisDemo POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${_genesis_app_dir}/Contents/MacOS"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_genesis_plist}" "${_genesis_app_dir}/Contents/Info.plist"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:GenesisDemo>" "${_genesis_app_dir}/Contents/MacOS/genesis_demo"
+                COMMAND ${CMAKE_COMMAND} -DGENESIS_APP_DIR="${_genesis_app_dir}"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/sign_app.cmake"
+                COMMENT "Packaging macOS camera-ready app bundle: Genesis Render.app"
+                VERBATIM)
+        endif()
 
         if(EMSCRIPTEN)
             # Emit genesis_demo.html (+ .js/.wasm and the preloaded .data).

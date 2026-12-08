@@ -51,6 +51,7 @@ namespace Demo
         case SceneKind::Particles: return "particles";
         case SceneKind::FlappyBird: return "flappy_bird";
         case SceneKind::Gomoku: return "gomoku";
+        case SceneKind::Vision: return "vision";
         default: return "?";
         }
     }
@@ -90,6 +91,11 @@ namespace Demo
         if (name == "wgpu" || name == "webgpu_showcase" || name == "webgpu-showcase" || name == "backend")
         {
             out = SceneKind::WebGPUShowcase;
+            return true;
+        }
+        if (name == "vision_fx" || name == "visionfx" || name == "camera" || name == "mediapipe" || name == "ar")
+        {
+            out = SceneKind::Vision;
             return true;
         }
         return false;
@@ -175,6 +181,7 @@ namespace Demo
         else if (options.lab == "framegraph" || options.lab == "fg") show_framegraph_ = true;
         else if (options.lab == "profiler" || options.lab == "tracy") show_profiler_ = true;
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;
+        else if (options.lab == "vision" || options.lab == "camera") show_vision_ = true;
 
         if (options.scene == SceneKind::Physics) { show_physics_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Gaussian) { show_gaussian_ = true; show_material_ = false; }
@@ -196,6 +203,12 @@ namespace Demo
         if (options.scene == SceneKind::HybridRT && options.lab.empty())
             show_engine_ = show_material_ = false;
         if (options.scene == SceneKind::Media) { show_media_ = true; show_material_ = false; }
+        if (options.scene == SceneKind::Vision)
+        {
+            show_vision_ = true;
+            show_material_ = false;
+            show_engine_ = false;
+        }
 
         loadScene(options.scene);
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
@@ -207,6 +220,7 @@ namespace Demo
     {
         // External RHI resources must be released before Engine destroys the
         // device. This ordering is also required by the explicit selftest path.
+        vision_studio_.deactivate(engine);
         if (engine.device()) engine.device()->waitIdle();
         hybrid_pipeline_.reset();
         hybrid_showcase_ = {};
@@ -247,6 +261,7 @@ namespace Demo
             if (world.isAlive(e)) world.destroyEntity(e);
 
         Render::RenderSystem &rs = engine.render();
+        vision_studio_.deactivate(engine);
         rs.clearCommandBuffers();
         hybrid_pipeline_.reset();
         rs.clearDebugLines();
@@ -257,6 +272,7 @@ namespace Demo
         // scene opts back into the dynamic graph and its effect chain.
         s.framegraph = false;
         s.shadows_enabled = false;
+        s.draw_text_components = true;
         camera_ = sun_ = warm_ = cool_ = selected_ = monitor_screen_ = ECS::nullEntity();
         material_index_ = -1;
         custom_pipeline_ = options.lab == "custom";
@@ -305,6 +321,7 @@ namespace Demo
         case SceneKind::Game: buildGameScene(); break;
         case SceneKind::FlappyBird: buildFlappyBirdScene(); break;
         case SceneKind::Gomoku: buildGomokuScene(); break;
+        case SceneKind::Vision: buildVisionScene(); break;
         case SceneKind::Animation: buildAnimationScene(); break;
         case SceneKind::Animation3D: buildAnimation3DScene(); break;
         case SceneKind::Particles: buildParticleScene(); break;
@@ -343,6 +360,8 @@ namespace Demo
         if (media_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, media_cb_);
         if (flappy_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, flappy_cb_);
         if (gomoku_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, gomoku_cb_);
+        if (scene_ == SceneKind::Vision && vision_studio_.commandBuffer())
+            rs.addCommandBuffer(Render::CameraEvent::Overlay, vision_studio_.commandBuffer());
         rs.addCustomCommandBuffer(custom_cb_);
     }
 
@@ -1048,6 +1067,44 @@ namespace Demo
     }
 
     //======================================================================
+    // Vision FX Studio: macOS Camera + MediaPipe 7-Model Vision + Particles
+    //======================================================================
+    void DemoApp::buildVisionScene()
+    {
+        buildMinimalRig();
+        Render::RenderSettings &settings = engine.render().settings();
+        settings.show_skybox = false;
+        settings.use_ibl = false;
+        settings.ambient_intensity = 0.0f;
+        settings.ambient_color = Math::Color(0.0f, 0.0f, 0.0f, 0.0f);
+
+        VisionLaunchOptions launch = options.vision_options;
+        launch.deterministic_sync = options.headless || !options.screenshot.empty() ||
+                                    !options.record_dir.empty() || options.selftest ||
+                                    (options.fixed_delta_time > 0.0f);
+        vision_studio_.activate(engine, options.asset_dir, launch);
+        vision_studio_.recordCommands(engine);
+        show_vision_ = true;
+    }
+
+    void DemoApp::updateVisionScene(float dt)
+    {
+        if (scene_ != SceneKind::Vision || !vision_studio_.isActive()) return;
+        Platform::InputSystem &input = engine.input();
+        if (!input.ui_wants_keyboard)
+        {
+            if (input.keyPressed(SDL_SCANCODE_1))
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Gesture);
+            if (input.keyPressed(SDL_SCANCODE_2))
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Face);
+            if (input.keyPressed(SDL_SCANCODE_3))
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Both);
+        }
+        vision_studio_.update(engine, dt);
+        vision_studio_.recordCommands(engine);
+    }
+
+    //======================================================================
     // Animation scene (2D sprite sheet + 3D compute vertex animation)
     //======================================================================
     void DemoApp::buildAnimationScene()
@@ -1511,6 +1568,7 @@ namespace Demo
         updateFeatureScenes(dt);
         updateFlappyBird(dt);
         updateGomoku(dt);
+        updateVisionScene(dt);
         if (scene_ == SceneKind::Gaussian && gaussian_auto_orbit_)
             engine.world().each<ECS::CameraControllerComponent>(
                 [dt](ECS::Entity, ECS::CameraControllerComponent &c) { c.orbit_yaw_degrees += dt * 9.0f; });

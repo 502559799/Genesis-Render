@@ -78,7 +78,13 @@ namespace
             "           result         GLB PBR viewer + four reference spheres (default)\n"
             "           framegraph     dynamic FrameGraph pipeline: shadows/SSAO/Bloom + Lit/SSS/Cloth/Unlit\n"
             "           webgpu         backend-parity validation scene (GLB + all material models)\n"
+            "           vision         macOS camera + MediaPipe 7-model vision + gesture/face particle FX\n"
             "           empty          camera, sun and sky only\n"
+            "  --vision-effect gesture|face|both           select particle effect mode for --scene vision\n"
+            "  --vision-source auto|camera|photo|synthetic select video input source for --scene vision\n"
+            "  --vision-photo  fist|palm|four|victory|pointing|thumb_up|portrait|lenna|FILE\n"
+            "  --vision-pose   auto|fist|palm|fire|blink   select synthetic studio actor pose\n"
+            "  --vision-backend mediapipe|apple            select vision inference backend\n"
             "  --showcase DIR  headless: render labelled PNGs that each isolate one capability\n");
     }
 
@@ -157,7 +163,57 @@ namespace
                 scene_explicit = true;
                 std::string v = next("result");
                 if (!Demo::sceneFromName(v, o.scene))
-                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | empty)", v.c_str());
+                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | empty)", v.c_str());
+            }
+            else if (a == "--vision-effect" || a == "--vision-mode")
+            {
+                std::string v = next("both");
+                if (v == "gesture" || v == "hand" || v == "hands")
+                    o.vision_options.effect = Vision::VisionEffectMode::Gesture;
+                else if (v == "face" || v == "expression" || v == "expressions")
+                    o.vision_options.effect = Vision::VisionEffectMode::Face;
+                else
+                    o.vision_options.effect = Vision::VisionEffectMode::Both;
+            }
+            else if (a == "--vision-source")
+            {
+                std::string v = next("auto");
+                if (v == "camera" || v == "webcam" || v == "live")
+                    o.vision_options.source = Demo::VisionInputMode::LiveCamera;
+                else if (v == "photo" || v == "image" || v == "sample")
+                    o.vision_options.source = Demo::VisionInputMode::PhotoBenchmark;
+                else if (v == "synthetic" || v == "actor" || v == "pattern")
+                    o.vision_options.source = Demo::VisionInputMode::SyntheticActor;
+                else
+                    o.vision_options.source = Demo::VisionInputMode::Auto;
+            }
+            else if (a == "--vision-photo")
+            {
+                o.vision_options.photo_preset = next("fist");
+                o.vision_options.source = Demo::VisionInputMode::PhotoBenchmark;
+            }
+            else if (a == "--vision-pose")
+            {
+                std::string v = next("auto");
+                o.vision_options.source = Demo::VisionInputMode::SyntheticActor;
+                if (v == "fist" || v == "gather")
+                    o.vision_options.pose = Vision::SyntheticPoseMode::ClosedFist;
+                else if (v == "palm" || v == "open" || v == "spread")
+                    o.vision_options.pose = Vision::SyntheticPoseMode::OpenPalm;
+                else if (v == "fire" || v == "mouth")
+                    o.vision_options.pose = Vision::SyntheticPoseMode::MouthFire;
+                else if (v == "blink" || v == "notes" || v == "wink")
+                    o.vision_options.pose = Vision::SyntheticPoseMode::EyeBlinkNotes;
+                else
+                    o.vision_options.pose = Vision::SyntheticPoseMode::AutoChoreography;
+            }
+            else if (a == "--vision-backend")
+            {
+                std::string v = next("mediapipe");
+                if (v == "apple" || v == "native")
+                    o.vision_options.backend = Vision::VisionBackend::AppleVision;
+                else
+                    o.vision_options.backend = Vision::VisionBackend::MediaPipeTFLite;
             }
             else if (a == "--help" || a == "-h")
             {

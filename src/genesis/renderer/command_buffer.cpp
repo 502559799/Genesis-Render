@@ -169,7 +169,8 @@ namespace Genesis
         }
 
         void CommandBuffer::drawImageTexture(RHI::RHITexture *texture, RHI::RHISampler *sampler, float x, float y,
-                                             float width, float height, const Math::Color &tint, bool flip_v)
+                                             float width, float height, const Math::Color &tint, bool flip_v,
+                                             Blend2D blend)
         {
             DrawCommand &c = push(DrawCommand::Type::DrawImage);
             c.raw_texture = texture;
@@ -177,11 +178,12 @@ namespace Genesis
             c.v0 = Math::Vec4(x, y, width, height);
             c.c0 = tint;
             c.flip_v = flip_v;
+            c.u0 = static_cast<uint32_t>(blend);
         }
 
         void CommandBuffer::drawSprite(RHI::RHITexture *texture, RHI::RHISampler *sampler, float x, float y,
                                        float width, float height, const Math::Vec2 &uv0, const Math::Vec2 &uv1,
-                                       const Math::Color &tint)
+                                       const Math::Color &tint, Blend2D blend, float rotation_degrees)
         {
             DrawCommand &c = push(DrawCommand::Type::DrawSprite);
             c.raw_texture = texture;
@@ -189,6 +191,8 @@ namespace Genesis
             c.v0 = Math::Vec4(x, y, width, height);
             c.v1 = Math::Vec4(uv0.x, uv0.y, uv1.x, uv1.y);
             c.c0 = tint;
+            c.u0 = static_cast<uint32_t>(blend);
+            c.f0 = rotation_degrees;
         }
 
         void CommandBuffer::drawText(const std::string &text, float x, float y, float size, const Math::Color &color,

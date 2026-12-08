@@ -134,6 +134,8 @@ namespace Demo
         if (show_framegraph_) drawFrameGraphPanel();
         if (show_profiler_) drawProfilerPanel();
         if (show_media_) drawMediaPanel();
+        if (show_vision_ && scene_ == SceneKind::Vision)
+            vision_studio_.drawControlPanel(engine, &show_vision_);
         if (show_console_) drawConsolePanel();
         if (show_log_) drawLogPanel();
         if (show_help_) drawHelpPanel();
@@ -149,7 +151,8 @@ namespace Demo
                                     "Package scene (.gpkg)", "Animation lab (2D sprite + 3D compute)",
                                     "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)", "Media player (libavcodec)",
                                     "GLB PBR viewer", "FrameGraph + PBR models",
-                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)"};
+                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
+                                    "Vision FX Studio (Camera + MediaPipe + Particles)"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
@@ -184,6 +187,8 @@ namespace Demo
             ImGui::MenuItem("FrameGraph / PBR lab", nullptr, &show_framegraph_);
             ImGui::MenuItem("Profiler / Tracy", nullptr, &show_profiler_);
             ImGui::MenuItem("Media player", nullptr, &show_media_);
+            if (scene_ == SceneKind::Vision)
+                ImGui::MenuItem("Vision FX Studio", nullptr, &show_vision_);
             ImGui::MenuItem("Lua / JS console", nullptr, &show_console_);
             ImGui::MenuItem("Log", nullptr, &show_log_);
             ImGui::MenuItem("Controls", nullptr, &show_help_);
@@ -232,7 +237,8 @@ namespace Demo
                                 "Cascade mini-game (package)", "Gaussian splat viewer", "Package scene (.gpkg)",
                                 "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)",
                                 "Media player (libavcodec)", "Result GLB PBR (result.glb)",
-                                "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)"};
+                                "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
+                                "Vision FX Studio (Camera + MediaPipe)"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");
         int sc = (int)scene_;
@@ -1581,6 +1587,26 @@ namespace Demo
                 gomoku_.undo();
                 gomoku_.restart();
             }
+            if (scene_ == SceneKind::Vision)
+            {
+                show_vision_ = true;
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Gesture);
+                vision_studio_.setSyntheticPose(Vision::SyntheticPoseMode::ClosedFist);
+                frames(3);
+                vision_studio_.setSyntheticPose(Vision::SyntheticPoseMode::OpenPalm);
+                frames(3);
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Face);
+                vision_studio_.setSyntheticPose(Vision::SyntheticPoseMode::MouthFire);
+                frames(3);
+                vision_studio_.setSyntheticPose(Vision::SyntheticPoseMode::EyeBlinkNotes);
+                vision_studio_.effects().triggerManualBlink(true, true);
+                frames(3);
+                vision_studio_.setEffectMode(Vision::VisionEffectMode::Both);
+                vision_studio_.selectPhotoPreset(0);
+                frames(2);
+                vision_studio_.selectPhotoPreset(6);
+                frames(2);
+            }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");
             material_index_ = m->index;
@@ -1643,6 +1669,14 @@ namespace Demo
             frames(2);
         }
         int errors = (int)(Logger::instance().errorCount() - errors_before);
+        // Verify Vision -> Showcase round-trip restores 3D text component rendering cleanly (J2 regression check).
+        pending_scene_ = SceneKind::Showcase;
+        frames(2);
+        if (!engine.render().settings().draw_text_components)
+        {
+            GEN_LOG_ERROR("[selftest] draw_text_components was not restored after leaving Vision scene");
+            ++errors;
+        }
         if (engine.hasScript()) errors += (int)engine.script().errorCount();
         if (engine.hasJS()) errors += (int)engine.js().errorCount();
         GEN_LOG_INFO("[selftest] done: %d error(s)", errors);

@@ -535,17 +535,26 @@ namespace Genesis
             else if (encoder_name == "h264_videotoolbox")
             {
                 context->bit_rate = 3 * 1000 * 1000;
+                av_opt_set_int(context->priv_data, "allow_sw", 1, 0);
+                av_opt_set_int(context->priv_data, "realtime", 1, 0);
             }
 
             ret = avcodec_open2(context, codec, nullptr);
             if (ret < 0)
             {
-                if (error) *error = "cannot open encoder " + encoder_name + ": " + avErrorString(ret);
                 if (context->hw_frames_ctx) av_buffer_unref(&context->hw_frames_ctx);
                 if (hw_frames) av_buffer_unref(&hw_frames);
                 if (hw_device) av_buffer_unref(&hw_device);
                 avcodec_free_context(&context);
                 avformat_free_context(format);
+                if (options.hardware == HardwarePreference::Auto && options.prefer_hardware && encoder_name != "libx264")
+                {
+                    CodecOptions sw_opts = options;
+                    sw_opts.prefer_hardware = false;
+                    sw_opts.hardware = HardwarePreference::Disabled;
+                    return encodeH264(frames, path, sw_opts, error);
+                }
+                if (error) *error = "cannot open encoder " + encoder_name + ": " + avErrorString(ret);
                 return false;
             }
             avcodec_parameters_from_context(stream->codecpar, context);
@@ -639,6 +648,13 @@ namespace Genesis
             avformat_free_context(format);
             if (!ok)
             {
+                if (options.hardware == HardwarePreference::Auto && options.prefer_hardware && encoder_name != "libx264")
+                {
+                    CodecOptions sw_opts = options;
+                    sw_opts.prefer_hardware = false;
+                    sw_opts.hardware = HardwarePreference::Disabled;
+                    return encodeH264(frames, path, sw_opts, error);
+                }
                 if (error) *error = "H.264 encode failed (" + encoder_name + ")";
                 return false;
             }

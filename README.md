@@ -82,6 +82,25 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     - **FrameGraph / RenderTexture / WebGPU 缩放与呈现修复**：缩放销毁旧纹理时同步清理描述符集与 Framebuffer 缓存防止悬空指针，支持 macOS 原生 `CAMetalLayer` WebGPU 窗口呈现与缩放重配，消除 WGSL 双重 Y 翻转。
   - 详见 [`docs/ANIMATION.md`](docs/ANIMATION.md)、[`docs/PARTICLES.md`](docs/PARTICLES.md)、[`docs/METAL_VALIDATION.md`](docs/METAL_VALIDATION.md)。
 
+- **v8 新增能力：MediaPipe 视觉感知算法子系统 / macOS 实时摄像头 / 双交互粒子动效（四后端对齐）**
+  - **进程内双核 AI 视觉引擎（`src/genesis/vision/` + `assets/vision/`）**：参考 `google-ai-edge/mediapipe`（`master`）最新 Tasks 计算图拓扑，内置零外部 Python/动态库依赖的**自研轻量级 TFLite 解释器（Apple Accelerate `cblas` 加速）**，进程内直接推理 **7 个官方 MediaPipe 模型**：人脸检测（BlazeFace 128×128）→ **478 点 3D 人脸网格 + 虹膜** → **52 路 ARKit 神经表情系数（Blendshapes）**；手掌检测（BlazePalm 192×192）→ **21 点 2D/3D 手部骨骼 + 左右手判别** → **8 类预设手势分类**（`Closed_Fist`、`Open_Palm`、`Victory`、`Pointing_Up`、`Thumb_Up`、`ILoveYou` 等）；同时在 macOS 上支持一键切换原生 `Apple Vision.framework` 后端。
+  - **宽屏零失真与防误触状态机**：像素空间 `square_long` 仿射 ROI 对齐（解决 16:9 宽屏拉伸与跟丢闪烁，1280×720 连续帧 24/24 锁定）、各向同性像素几何不变量（4:3 == 1:1 == 16:9），以及带单眼观测门控、双阈值迟滞与独立冷却帧的 `ExpressionStateMachine`。
+  - **macOS 摄像头与多源输入层**：基于 `AVFoundation` 采集实时摄像头（内嵌 `NSCameraUsageDescription` 至二进制 `__TEXT,__info_plist` 并生成签名 `Genesis Render.app`），跨重连单调帧序号，无摄像头/无头模式自动回退 `1280×720` 实时合成演员，并内置 8 张真实测试照片集。
+  - **两大交互粒子特效与 `Vision FX Studio` 场景（`--scene vision`）**：
+    1. **手势粒子动效**：握拳（`Closed_Fist`）触发高刚度向心漩涡坍缩为白炽金核，摊掌（`Open_Palm`）释放冲击波扩散为青紫星云；
+    2. **人脸表情粒子动效**：张嘴自双唇向上升腾喷射黑体色温渐变烈焰与火星，左/右眼眨眼边沿触发 `256×256` 高清 SDF 音符精灵（`♪♫♬✦`）旋转飘飞；
+    3. **四后端严格对齐 + 交互诊断 UI**：基于 `CommandBuffer`（扩展 `Blend2D` 与旋转子图集 `drawSprite`）同时支持 **OpenGL / Vulkan / Metal / WebGPU**（舞台视口均差 `0.0000/255`），配套完整 ImGui 控制与 52 路 Blendshape 遥测面板。详见 [`docs/VISION.md`](docs/VISION.md)。
+
+### Vision FX Studio 实机效果（v8）
+
+| 握拳粒子聚拢 (`Closed_Fist`) | 摊掌粒子扩散 (`Open_Palm`) |
+|---|---|
+| ![fist gather](docs/images/vision_photo_fist_gather.png) | ![palm scatter](docs/images/vision_photo_palm_scatter.png) |
+| **张嘴向上喷火 (`Mouth Fire`)** | **眨眼飘出音符 (`Blink Notes`)** |
+| ![mouth fire](docs/images/vision_face_fire_breath.png) | ![blink notes](docs/images/vision_face_blink_notes.png) |
+| **真实人像 478 面部网格 + 21 手骨 + 表情火焰** | **四后端对齐（WebGPU 双效同开舞台）** |
+| ![portrait](docs/images/vision_photo_portrait_landmarks.png) | ![webgpu combo](docs/images/vision_studio_combo_wgpu.png) |
+
 ## 效果展示
 
 **同一场景在三个后端上的渲染结果**（自动化测试中三端逐像素比对，差异 0/255）：
@@ -206,12 +225,18 @@ scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原�
 ./build/bin/genesis_demo --script my_scene.lua                 # 挂载任意 Lua 脚本（start/tick）
 ./build/bin/genesis_demo --scene animation3d --lab animation3d  # 关键帧/骨架/状态机/ragdoll
 ./build/bin/genesis_demo --scene particles --lab particles      # 独立 3D 粒子验证场景
+./build/bin/genesis_demo --backend metal --scene vision         # macOS 摄像头 + MediaPipe 手势/表情粒子特效工作台
+./build/bin/genesis_demo --backend webgpu --scene vision --vision-effect both --vision-photo portrait
 ```
 
 | 参数 | 说明 |
 |---|---|
 | `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；macOS 默认同时启用 OpenGL / Vulkan / Metal / WebGPU 四后端） |
-| `--scene result\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`animation3d` 为关键帧/骨架/状态机/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
+| `--scene result\|vision\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`vision` 为摄像头 + MediaPipe 视觉粒子动效工作台，`animation3d` 为关键帧/骨架/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
+| `--vision-effect gesture\|face\|both` | `--scene vision` 的特效模式：手势握拳聚拢/摊掌扩散、人脸张嘴喷火/眨眼飘音符、或双效同开 |
+| `--vision-source auto\|camera\|photo\|synthetic` | `--scene vision` 的输入源：自动（优先 Mac 摄像头并支持无阻塞回退）、强制摄像头、真实照片集、实时合成演员 |
+| `--vision-photo fist\|palm\|four\|victory\|pointing\|thumb_up\|portrait\|lenna\|FILE` | 选择内置真实照片预设或任意本地图片路径进行神经网络推理验证 |
+| `--vision-backend mediapipe\|apple` | 切换进程内 7 模型 MediaPipe TFLite 引擎或 macOS 原生 `Apple Vision` 后端 |
 | `--model FILE.glb\|FILE.gltf` | result 场景的初始模型；支持含空格的路径 |
 | `--lab model\|material\|commandbuffer\|custom\|text\|inspector\|physics\|gaussian\|package\|game\|animation\|animation3d\|particles\|raytracing\|media\|codec\|apis\|framegraph\|profiler` | 启动时打开的功能面板 |
 | `--package FILE.gpkg` | 指定 `--scene package` / `game` 使用的资源包 |
@@ -318,6 +343,7 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/BACKEND_COMPATIBILITY.md`](docs/BACKEND_COMPATIBILITY.md) | 新增能力的三后端兼容矩阵与验证方法 |
 | [`docs/ANIMATION.md`](docs/ANIMATION.md) | 关键帧/轨道、Player/Tree/状态机、glTF 蒙皮、根运动、ragdoll、编辑器与测试 |
 | [`docs/PARTICLES.md`](docs/PARTICLES.md) | 3D 粒子模拟、local/world 坐标、碰撞、透明排序批处理、编辑器与测试 |
+| [`docs/VISION.md`](docs/VISION.md) | **v8** MediaPipe 7 模型进程内推理引擎、macOS 摄像头采集、手势/表情双粒子特效与四后端验证 |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |
 | [`docs/RAY_TRACING.md`](docs/RAY_TRACING.md) | 跨后端 GPU 光线追踪实现与扩展点 |
 | [`docs/ENCODER_DECODER.md`](docs/ENCODER_DECODER.md) | 硬件编解码能力探测、软件回退与 API |
@@ -352,6 +378,8 @@ src/genesis/ui                      ImGui RHI 渲染器 + 反射 Inspector
 src/genesis/api                      Rendering / Compute / RayTracing / EncoderDecoder API
 src/genesis/animation                关键帧/Player/Tree/状态机、骨架蒙皮、ragdoll + 旧 sprite/compute
 src/genesis/particles                固定步长 3D CPU 粒子模拟、配置序列化
+src/genesis/vision                   MediaPipe 7模型 TFLite 进程内推理、Apple Vision 后端、macOS 摄像头与手势/表情粒子动效
+assets/vision/                       7 个官方 MediaPipe .tflite 模型 + testdata/ 真实测试图集
 src/genesis/{ecs,engine,platform_layer,foundation_layer}
 demo/                               main.cpp · demo_app.{hpp,cpp} · demo_ui.cpp
 tests/                              CPU + GPU(三后端) + 跨后端比对

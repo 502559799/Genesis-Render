@@ -64,6 +64,13 @@ namespace Genesis
             Custom = 1,  // the frame is built only by the custom command buffers
         };
 
+        enum class Blend2D : uint32_t
+        {
+            Alpha = 0,
+            Additive = 1,
+            Premultiplied = 2,
+        };
+
         // Destination / source of a pass.
         struct RenderTargetId
         {
@@ -184,11 +191,13 @@ namespace Genesis
             // Draws an arbitrary sampled texture (the caller keeps it alive),
             // e.g. the procedural gaussian falloff used by the splat renderer.
             void drawImageTexture(RHI::RHITexture *texture, RHI::RHISampler *sampler, float x, float y, float width,
-                                  float height, const Math::Color &tint = Math::Color::white(), bool flip_v = false);
-            // Textured quad with an explicit UV rect (sprite sheets).
+                                  float height, const Math::Color &tint = Math::Color::white(), bool flip_v = false,
+                                  Blend2D blend = Blend2D::Alpha);
+            // Textured quad with an explicit UV rect (sprite sheets) and optional blend/rotation.
             void drawSprite(RHI::RHITexture *texture, RHI::RHISampler *sampler, float x, float y, float width,
                             float height, const Math::Vec2 &uv0, const Math::Vec2 &uv1,
-                            const Math::Color &tint = Math::Color::white());
+                            const Math::Color &tint = Math::Color::white(),
+                            Blend2D blend = Blend2D::Alpha, float rotation_degrees = 0.0f);
             void drawText(const std::string &text, float x, float y, float size, const Math::Color &color,
                           Text::TextAlign align = Text::TextAlign::Left, float outline = 0.0f,
                           const Math::Color &outline_color = Math::Color::black());
