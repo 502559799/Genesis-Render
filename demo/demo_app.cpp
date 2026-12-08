@@ -52,6 +52,7 @@ namespace Demo
         case SceneKind::FlappyBird: return "flappy_bird";
         case SceneKind::Gomoku: return "gomoku";
         case SceneKind::Vision: return "vision";
+        case SceneKind::Audio: return "audio";
         default: return "?";
         }
     }
@@ -96,6 +97,12 @@ namespace Demo
         if (name == "vision_fx" || name == "visionfx" || name == "camera" || name == "mediapipe" || name == "ar")
         {
             out = SceneKind::Vision;
+            return true;
+        }
+        if (name == "audio_studio" || name == "audio_fx" || name == "audiofx" || name == "sound" ||
+            name == "music" || name == "daw" || name == "mixer")
+        {
+            out = SceneKind::Audio;
             return true;
         }
         return false;
@@ -182,6 +189,7 @@ namespace Demo
         else if (options.lab == "profiler" || options.lab == "tracy") show_profiler_ = true;
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;
         else if (options.lab == "vision" || options.lab == "camera") show_vision_ = true;
+        else if (options.lab == "audio" || options.lab == "mixer" || options.lab == "daw") show_audio_ = true;
 
         if (options.scene == SceneKind::Physics) { show_physics_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Gaussian) { show_gaussian_ = true; show_material_ = false; }
@@ -209,6 +217,12 @@ namespace Demo
             show_material_ = false;
             show_engine_ = false;
         }
+        if (options.scene == SceneKind::Audio)
+        {
+            show_audio_ = true;
+            show_material_ = false;
+            show_engine_ = false;
+        }
 
         loadScene(options.scene);
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
@@ -221,6 +235,7 @@ namespace Demo
         // External RHI resources must be released before Engine destroys the
         // device. This ordering is also required by the explicit selftest path.
         vision_studio_.deactivate(engine);
+        audio_studio_.deactivate(engine);
         if (engine.device()) engine.device()->waitIdle();
         hybrid_pipeline_.reset();
         hybrid_showcase_ = {};
@@ -262,6 +277,7 @@ namespace Demo
 
         Render::RenderSystem &rs = engine.render();
         vision_studio_.deactivate(engine);
+        audio_studio_.deactivate(engine);
         rs.clearCommandBuffers();
         hybrid_pipeline_.reset();
         rs.clearDebugLines();
@@ -322,6 +338,7 @@ namespace Demo
         case SceneKind::FlappyBird: buildFlappyBirdScene(); break;
         case SceneKind::Gomoku: buildGomokuScene(); break;
         case SceneKind::Vision: buildVisionScene(); break;
+        case SceneKind::Audio: buildAudioScene(); break;
         case SceneKind::Animation: buildAnimationScene(); break;
         case SceneKind::Animation3D: buildAnimation3DScene(); break;
         case SceneKind::Particles: buildParticleScene(); break;
@@ -362,6 +379,8 @@ namespace Demo
         if (gomoku_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, gomoku_cb_);
         if (scene_ == SceneKind::Vision && vision_studio_.commandBuffer())
             rs.addCommandBuffer(Render::CameraEvent::Overlay, vision_studio_.commandBuffer());
+        if (scene_ == SceneKind::Audio && audio_studio_.commandBuffer())
+            rs.addCommandBuffer(Render::CameraEvent::Overlay, audio_studio_.commandBuffer());
         rs.addCustomCommandBuffer(custom_cb_);
     }
 
@@ -1105,6 +1124,33 @@ namespace Demo
     }
 
     //======================================================================
+    // Audio Reactive Studio: Godot-style AudioServer + DSP + Particles
+    //======================================================================
+    void DemoApp::buildAudioScene()
+    {
+        buildMinimalRig();
+        audio_studio_.activate(engine, options.asset_dir, options.audio_options);
+        audio_studio_.recordCommands(engine);
+        show_audio_ = true;
+    }
+
+    void DemoApp::updateAudioScene(float dt)
+    {
+        if (scene_ != SceneKind::Audio || !audio_studio_.isActive()) return;
+        Platform::InputSystem &input = engine.input();
+        if (!input.ui_wants_keyboard)
+        {
+            if (input.keyPressed(SDL_SCANCODE_1)) audio_studio_.selectTrackPreset(engine, 0);
+            if (input.keyPressed(SDL_SCANCODE_2)) audio_studio_.selectTrackPreset(engine, 1);
+            if (input.keyPressed(SDL_SCANCODE_3)) audio_studio_.selectTrackPreset(engine, 2);
+            if (input.keyPressed(SDL_SCANCODE_4)) audio_studio_.applyDspShowcasePreset(engine, 1);
+            if (input.keyPressed(SDL_SCANCODE_5)) audio_studio_.applyDspShowcasePreset(engine, 2);
+        }
+        audio_studio_.update(engine, dt);
+        audio_studio_.recordCommands(engine);
+    }
+
+    //======================================================================
     // Animation scene (2D sprite sheet + 3D compute vertex animation)
     //======================================================================
     void DemoApp::buildAnimationScene()
@@ -1569,6 +1615,7 @@ namespace Demo
         updateFlappyBird(dt);
         updateGomoku(dt);
         updateVisionScene(dt);
+        updateAudioScene(dt);
         if (scene_ == SceneKind::Gaussian && gaussian_auto_orbit_)
             engine.world().each<ECS::CameraControllerComponent>(
                 [dt](ECS::Entity, ECS::CameraControllerComponent &c) { c.orbit_yaw_degrees += dt * 9.0f; });

@@ -4,6 +4,7 @@
 #include "scene/scene_loader.hpp"
 
 #include "engine/engine.hpp"
+#include "audio/audio.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -347,6 +348,55 @@ namespace Genesis
                         sc.enabled = b(j, "enabled", true);
                         world.addComponent<ECS::ScriptComponent>(entity, sc);
                         ++result.scripts;
+                    }
+                    if (c.contains("audio_listener_3d") && c["audio_listener_3d"].is_object())
+                    {
+                        const Json &j = c["audio_listener_3d"];
+                        ECS::AudioListener3DComponent l3;
+                        l3.current = b(j, "current", true);
+                        world.addComponent<ECS::AudioListener3DComponent>(entity, l3);
+                    }
+                    if (c.contains("audio_player") && c["audio_player"].is_object())
+                    {
+                        const Json &j = c["audio_player"];
+                        ECS::AudioStreamPlayerComponent ap;
+                        const std::string sp = s(j, "stream");
+                        if (!sp.empty()) ap.stream_path = resolve(root, sp);
+                        ap.bus = s(j, "bus", "Master");
+                        ap.volume_db = f(j, "volume_db", 0.0f);
+                        ap.pitch_scale = f(j, "pitch_scale", 1.0f);
+                        ap.pan = f(j, "pan", 0.0f);
+                        ap.autoplay = b(j, "autoplay", false);
+                        ap.loop = b(j, "loop", false);
+                        world.addComponent<ECS::AudioStreamPlayerComponent>(entity, ap);
+                    }
+                    if (c.contains("audio_player_3d") && c["audio_player_3d"].is_object())
+                    {
+                        const Json &j = c["audio_player_3d"];
+                        ECS::AudioStreamPlayer3DComponent ap3;
+                        const std::string sp = s(j, "stream");
+                        if (!sp.empty()) ap3.stream_path = resolve(root, sp);
+                        ap3.bus = s(j, "bus", "SFX");
+                        ap3.volume_db = f(j, "volume_db", 0.0f);
+                        ap3.pitch_scale = f(j, "pitch_scale", 1.0f);
+                        ap3.unit_size = f(j, "unit_size", 4.5f);
+                        ap3.max_distance = f(j, "max_distance", 0.0f);
+                        ap3.autoplay = b(j, "autoplay", false);
+                        ap3.loop = b(j, "loop", false);
+                        world.addComponent<ECS::AudioStreamPlayer3DComponent>(entity, ap3);
+                    }
+                    if (c.contains("audio_reactive") && c["audio_reactive"].is_object())
+                    {
+                        const Json &j = c["audio_reactive"];
+                        ECS::AudioReactiveComponent ar;
+                        ar.enabled = b(j, "enabled", true);
+                        ar.bus = s(j, "bus", "Master");
+                        ar.gain = f(j, "gain", 1.0f);
+                        ar.smoothing = f(j, "smoothing", 0.25f);
+                        ar.drive_particles = b(j, "drive_particles", true);
+                        ar.burst_on_beat = b(j, "burst_on_beat", true);
+                        ar.beat_burst_count = (uint32_t)std::max(0.0f, f(j, "beat_burst_count", 36.0f));
+                        world.addComponent<ECS::AudioReactiveComponent>(entity, ar);
                     }
                 }
 

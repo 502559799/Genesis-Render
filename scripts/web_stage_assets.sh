@@ -45,6 +45,12 @@ if [[ -d "$ROOT/assets/scripts" ]]; then
   cp -a "$ROOT/assets/scripts/." "$DEST/assets/scripts/"
 fi
 
+# Built-in MP3 / WAV tracks and default audio bus layout.
+if [[ -d "$ROOT/assets/audio" ]]; then
+  mkdir -p "$DEST/assets/audio"
+  cp -a "$ROOT/assets/audio/." "$DEST/assets/audio/"
+fi
+
 mkdir -p "$DEST/assets/packages"
 for game in flappy_bird gomoku; do
   cp "$ROOT/assets/packages/$game.gpkg" "$DEST/assets/packages/"

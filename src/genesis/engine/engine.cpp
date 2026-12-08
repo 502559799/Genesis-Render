@@ -5,6 +5,7 @@
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
 #include "animation/ragdoll.hpp"
+#include "audio/audio.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
@@ -39,6 +40,11 @@ namespace Genesis
     Engine::~Engine()
     {
         shutdown();
+    }
+
+    bool Engine::hasAudio() const
+    {
+        return audio_server_ != nullptr && audio_server_->isInitialized();
     }
 
     bool Engine::initialize(const EngineConfig &config)
@@ -140,6 +146,23 @@ namespace Genesis
         particles_ = world_->scheduler().addSystem<Particles::ParticleSystem>();
         particles_->initialize(physics_);
 
+        audio_server_ = std::make_unique<Audio::AudioServer>();
+        if (config_.enable_audio)
+        {
+            Audio::AudioServerConfig aconf;
+            aconf.sample_rate = Audio::kDefaultSampleRate;
+            aconf.buffer_frames = Audio::kDefaultMixBlockFrames;
+            // Headless runs and fixed-dt video recordings advance audio in deterministic lockstep!
+            aconf.deterministic = config_.headless || (config_.fixed_delta_time > 0.0f);
+            aconf.open_output_device = !aconf.deterministic;
+            std::string layout_candidate = ResourceIO::joinPath(config_.asset_dir, "audio/default_bus_layout.json");
+            if (ResourceIO::fileExists(layout_candidate)) aconf.default_bus_layout_path = std::move(layout_candidate);
+            audio_server_->initialize(aconf);
+
+            audio_system_ = world_->scheduler().addSystem<Audio::AudioSystem>();
+            audio_system_->initialize(audio_server_.get(), particles_, world_.get());
+        }
+
         if (config_.enable_script)
         {
             script_ = world_->scheduler().addSystem<Script::ScriptSystem>();
@@ -200,6 +223,7 @@ namespace Genesis
         if (script_) script_->shutdown();
         if (js_) js_->shutdown();
         if (animation_) animation_->shutdown();
+        if (audio_system_) audio_system_->shutdown();
         if (particles_) particles_->shutdown();
         if (physics_) physics_->shutdown();
         if (ray_tracing_) ray_tracing_->shutdown();
@@ -212,6 +236,7 @@ namespace Genesis
         ragdoll_activation_system_ = nullptr;
         ragdoll_pose_system_ = nullptr;
         particles_ = nullptr;
+        audio_system_ = nullptr;
         transform_system_ = nullptr;
         camera_controller_system_ = nullptr;
 
@@ -219,6 +244,12 @@ namespace Genesis
         {
             world_->clear();
             world_.reset();
+        }
+
+        if (audio_server_)
+        {
+            audio_server_->shutdown();
+            audio_server_.reset();
         }
 
         ray_tracing_.reset();

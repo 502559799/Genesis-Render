@@ -1,0 +1,1700 @@
+/*
+ * Genesis Render - AudioServer implementation
+ */
+#include "audio/audio_server.hpp"
+#include "external/json.hpp"
+#include "foundation_layer/genesis_log.hpp"
+#include "resource/resource_types.hpp"
+
+#include <SDL2/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <numeric>
+
+namespace Genesis
+{
+    namespace Audio
+    {
+        AudioServer::AudioServer() = default;
+
+        AudioServer::~AudioServer()
+        {
+            shutdown();
+        }
+
+        bool AudioServer::initialize(const AudioServerConfig &config)
+        {
+            shutdown();
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                sample_rate_ = std::max<uint32_t>(8000, config.sample_rate);
+                buffer_frames_ = std::clamp<uint32_t>(config.buffer_frames, 64, 4096);
+                deterministic_ = config.deterministic;
+                playback_speed_scale_ = 1.0f;
+                deterministic_frame_accum_ = 0.0;
+                total_mixed_frames_ = 0;
+                callback_count_ = 0;
+                voice_scratch_.resize(buffer_frames_);
+                driver_name_ = deterministic_ ? "deterministic" : "offline";
+            }
+
+            resetDefaultBusLayout();
+            if (!config.default_bus_layout_path.empty() && ResourceIO::fileExists(config.default_bus_layout_path))
+            {
+                std::string err;
+                if (!loadBusLayoutFile(config.default_bus_layout_path, &err))
+                {
+                    GEN_LOG_WARN("[AudioServer] failed to load bus layout '%s': %s (using built-in default)",
+                                 config.default_bus_layout_path.c_str(), err.c_str());
+                }
+            }
+
+            if (!config.deterministic && config.open_output_device)
+            {
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+                {
+                    sdl_audio_inited_ = true;
+                    SDL_AudioSpec want{};
+                    want.freq = static_cast<int>(sample_rate_);
+                    want.format = AUDIO_F32SYS;
+                    want.channels = 2;
+                    want.samples = static_cast<Uint16>(buffer_frames_);
+                    want.callback = &AudioServer::sdlAudioCallback;
+                    want.userdata = this;
+
+                    SDL_AudioSpec have{};
+                    const SDL_AudioDeviceID dev = SDL_OpenAudioDevice(
+                        nullptr, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+                    if (dev != 0)
+                    {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            sdl_device_id_ = static_cast<uint32_t>(dev);
+                            if (have.freq > 0) sample_rate_ = static_cast<uint32_t>(have.freq);
+                            if (have.samples > 0) buffer_frames_ = static_cast<uint32_t>(have.samples);
+                            voice_scratch_.resize(buffer_frames_);
+                            for (auto &b : buses_)
+                            {
+                                b.analyzer.reset(sample_rate_);
+                                for (auto &fx : b.effects)
+                                    if (fx) fx->prepare(sample_rate_);
+                            }
+                            const char *drv = SDL_GetCurrentAudioDriver();
+                            driver_name_ = drv ? drv : "sdl2";
+                        }
+                        SDL_PauseAudioDevice(dev, 0);
+                        GEN_LOG_INFO("[AudioServer] opened hardware callback audio (%s, %u Hz, %u frames)",
+                                     driver_name_.c_str(), sample_rate_, buffer_frames_);
+                    }
+                    else
+                    {
+                        GEN_LOG_WARN("[AudioServer] SDL_OpenAudioDevice unavailable (%s) - falling back to deterministic mixer",
+                                     SDL_GetError());
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        deterministic_ = true;
+                        driver_name_ = "deterministic-fallback";
+                    }
+                }
+                else
+                {
+                    GEN_LOG_WARN("[AudioServer] SDL_InitSubSystem(SDL_INIT_AUDIO) failed (%s) - falling back to deterministic mixer",
+                                 SDL_GetError());
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    deterministic_ = true;
+                    driver_name_ = "deterministic-fallback";
+                }
+            }
+
+            initialized_ = true;
+            return true;
+        }
+
+        void AudioServer::shutdown()
+        {
+            if (sdl_device_id_ != 0)
+            {
+                SDL_PauseAudioDevice(static_cast<SDL_AudioDeviceID>(sdl_device_id_), 1);
+                SDL_CloseAudioDevice(static_cast<SDL_AudioDeviceID>(sdl_device_id_));
+                sdl_device_id_ = 0;
+            }
+            if (sdl_audio_inited_)
+            {
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                sdl_audio_inited_ = false;
+            }
+
+            std::lock_guard<std::mutex> lock(mutex_);
+            voices_.clear();
+            buses_.clear();
+            stream_cache_.clear();
+            remap_callbacks_.clear();
+            initialized_ = false;
+        }
+
+        void AudioServer::setDeterministic(bool deterministic)
+        {
+            if (sdl_device_id_ != 0)
+            {
+                SDL_PauseAudioDevice(static_cast<SDL_AudioDeviceID>(sdl_device_id_), deterministic ? 1 : 0);
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            deterministic_ = deterministic;
+            deterministic_frame_accum_ = 0.0;
+        }
+
+        float AudioServer::playbackSpeedScale() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return playback_speed_scale_;
+        }
+
+        void AudioServer::setPlaybackSpeedScale(float scale)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            playback_speed_scale_ = Math::clampf(scale, 0.1f, 4.0f);
+        }
+
+        //======================================================================
+        // Stream Cache
+        //======================================================================
+        AudioStreamPtr AudioServer::loadStream(const std::string &path, bool cache, std::string *error)
+        {
+            if (path.empty())
+            {
+                if (error) *error = "Empty audio path";
+                return nullptr;
+            }
+
+            if (cache)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                auto it = stream_cache_.find(path);
+                if (it != stream_cache_.end() && it->second) return it->second;
+            }
+
+            AudioStreamPtr stream = loadAudioStream(path, error);
+            if (stream && cache)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stream_cache_[path] = stream;
+            }
+            return stream;
+        }
+
+        void AudioServer::clearStreamCache()
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stream_cache_.clear();
+        }
+
+        //======================================================================
+        // Bus Graph Management
+        //======================================================================
+        int AudioServer::findBusIndexLocked(const std::string &name) const
+        {
+            for (size_t i = 0; i < buses_.size(); ++i)
+            {
+                if (buses_[i].name == name) return static_cast<int>(i);
+            }
+            return -1;
+        }
+
+        std::string AudioServer::makeUniqueBusNameLocked(const std::string &desired, int ignore_idx) const
+        {
+            std::string base = desired.empty() ? "Bus" : desired;
+            auto exists = [&](const std::string &candidate) -> bool
+            {
+                for (size_t i = 0; i < buses_.size(); ++i)
+                {
+                    if (static_cast<int>(i) == ignore_idx) continue;
+                    if (buses_[i].name == candidate) return true;
+                }
+                return false;
+            };
+
+            if (!exists(base)) return base;
+            for (int n = 2; n < 1000; ++n)
+            {
+                std::string candidate = base + " " + std::to_string(n);
+                if (!exists(candidate)) return candidate;
+            }
+            return base + "_x";
+        }
+
+        bool AudioServer::wouldCreateCycleLocked(int src_idx, int dst_idx) const
+        {
+            if (src_idx <= 0 || src_idx >= static_cast<int>(buses_.size())) return true;
+            if (dst_idx < 0 || dst_idx >= static_cast<int>(buses_.size())) return true;
+            if (src_idx == dst_idx) return true;
+
+            int cur = dst_idx;
+            for (size_t step = 0; step <= buses_.size(); ++step)
+            {
+                if (cur == src_idx) return true;
+                if (cur == 0) return false; // Reached Master safely!
+                const int next = findBusIndexLocked(buses_[static_cast<size_t>(cur)].send);
+                if (next < 0) return false; // Fallback to Master
+                cur = next;
+            }
+            return true;
+        }
+
+        int AudioServer::busCount() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return static_cast<int>(buses_.size());
+        }
+
+        int AudioServer::getBusIndex(const std::string &name) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return findBusIndexLocked(name);
+        }
+
+        std::string AudioServer::getBusName(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return {};
+            return buses_[static_cast<size_t>(bus_idx)].name;
+        }
+
+        int AudioServer::addBus(const std::string &name, int at_position)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (buses_.empty())
+            {
+                BusState master;
+                master.name = "Master";
+                master.send = "";
+                master.analyzer.reset(sample_rate_);
+                buses_.push_back(std::move(master));
+            }
+
+            BusState bus;
+            bus.name = makeUniqueBusNameLocked(name.empty() ? ("Bus " + std::to_string(buses_.size())) : name);
+            bus.send = "Master";
+            bus.analyzer.reset(sample_rate_);
+
+            int pos = at_position;
+            if (pos <= 0 || pos > static_cast<int>(buses_.size()))
+            {
+                pos = static_cast<int>(buses_.size());
+            }
+            buses_.insert(buses_.begin() + pos, std::move(bus));
+            return pos;
+        }
+
+        bool AudioServer::removeBus(int bus_idx)
+        {
+            std::string removed_name;
+            std::string fallback_send;
+            std::vector<BusRemapCallback> cbs;
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                // Bus 0 ("Master") is permanent and cannot be deleted
+                if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+
+                removed_name = buses_[static_cast<size_t>(bus_idx)].name;
+                fallback_send = buses_[static_cast<size_t>(bus_idx)].send;
+                if (fallback_send.empty() || fallback_send == removed_name) fallback_send = "Master";
+
+                buses_.erase(buses_.begin() + bus_idx);
+                if (findBusIndexLocked(fallback_send) < 0) fallback_send = "Master";
+
+                // Re-target upstream buses and active voices seamlessly to the parent send bus
+                for (size_t i = 1; i < buses_.size(); ++i)
+                {
+                    if (buses_[i].send == removed_name)
+                    {
+                        const int dst = findBusIndexLocked(fallback_send);
+                        buses_[i].send = (dst >= 0 && !wouldCreateCycleLocked(static_cast<int>(i), dst))
+                                             ? fallback_send
+                                             : "Master";
+                    }
+                }
+                for (auto &v : voices_)
+                {
+                    if (v.params.bus == removed_name) v.params.bus = fallback_send;
+                }
+                cbs = remap_callbacks_;
+            }
+
+            notifyBusRemapUnlocked(cbs, removed_name, fallback_send);
+            return true;
+        }
+
+        bool AudioServer::moveBus(int bus_idx, int to_idx)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            to_idx = std::clamp(to_idx, 1, static_cast<int>(buses_.size()) - 1);
+            if (bus_idx == to_idx) return true;
+
+            BusState moved = std::move(buses_[static_cast<size_t>(bus_idx)]);
+            buses_.erase(buses_.begin() + bus_idx);
+            buses_.insert(buses_.begin() + to_idx, std::move(moved));
+            return true;
+        }
+
+        bool AudioServer::renameBus(int bus_idx, const std::string &new_name)
+        {
+            std::string old_name;
+            std::string final_name;
+            std::vector<BusRemapCallback> cbs;
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size()) || new_name.empty()) return false;
+
+                old_name = buses_[static_cast<size_t>(bus_idx)].name;
+                final_name = makeUniqueBusNameLocked(new_name, bus_idx);
+                if (old_name == final_name) return true;
+
+                buses_[static_cast<size_t>(bus_idx)].name = final_name;
+                for (size_t i = 1; i < buses_.size(); ++i)
+                {
+                    if (buses_[i].send == old_name) buses_[i].send = final_name;
+                }
+                for (auto &v : voices_)
+                {
+                    if (v.params.bus == old_name) v.params.bus = final_name;
+                }
+                cbs = remap_callbacks_;
+            }
+
+            notifyBusRemapUnlocked(cbs, old_name, final_name);
+            return true;
+        }
+
+        std::string AudioServer::getBusSend(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size())) return {};
+            return buses_[static_cast<size_t>(bus_idx)].send;
+        }
+
+        bool AudioServer::canBusSendTo(int bus_idx, const std::string &send_bus_name) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            const int dst = findBusIndexLocked(send_bus_name);
+            if (dst < 0) return false;
+            return !wouldCreateCycleLocked(bus_idx, dst);
+        }
+
+        bool AudioServer::setBusSend(int bus_idx, const std::string &send_bus_name)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx <= 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            const int dst = findBusIndexLocked(send_bus_name);
+            if (dst < 0 || wouldCreateCycleLocked(bus_idx, dst)) return false;
+            buses_[static_cast<size_t>(bus_idx)].send = buses_[static_cast<size_t>(dst)].name;
+            return true;
+        }
+
+        float AudioServer::getBusVolumeDb(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return 0.0f;
+            return buses_[static_cast<size_t>(bus_idx)].volume_db;
+        }
+
+        void AudioServer::setBusVolumeDb(int bus_idx, float volume_db)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            buses_[static_cast<size_t>(bus_idx)].volume_db = Math::clampf(volume_db, -80.0f, 24.0f);
+        }
+
+        bool AudioServer::isBusMute(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            return buses_[static_cast<size_t>(bus_idx)].mute;
+        }
+
+        void AudioServer::setBusMute(int bus_idx, bool mute)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            buses_[static_cast<size_t>(bus_idx)].mute = mute;
+        }
+
+        bool AudioServer::isBusSolo(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            return buses_[static_cast<size_t>(bus_idx)].solo;
+        }
+
+        void AudioServer::setBusSolo(int bus_idx, bool solo)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            buses_[static_cast<size_t>(bus_idx)].solo = solo;
+        }
+
+        bool AudioServer::isBusBypassingEffects(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            return buses_[static_cast<size_t>(bus_idx)].bypass_effects;
+        }
+
+        void AudioServer::setBusBypassEffects(int bus_idx, bool bypass)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            buses_[static_cast<size_t>(bus_idx)].bypass_effects = bypass;
+        }
+
+        BusMeterSnapshot AudioServer::getBusMeter(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            BusMeterSnapshot snap{};
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return snap;
+            const BusState &b = buses_[static_cast<size_t>(bus_idx)];
+            snap.name = b.name;
+            snap.send = b.send;
+            snap.volume_db = b.volume_db;
+            snap.mute = b.mute;
+            snap.solo = b.solo;
+            snap.bypass_effects = b.bypass_effects;
+            snap.peak_left_db = linearToDb(b.peak_l_lin);
+            snap.peak_right_db = linearToDb(b.peak_r_lin);
+            snap.rms_left_db = linearToDb(b.rms_l_lin);
+            snap.rms_right_db = linearToDb(b.rms_r_lin);
+            snap.active = (b.peak_l_lin > 1e-4f || b.peak_r_lin > 1e-4f);
+            return snap;
+        }
+
+        std::vector<BusMeterSnapshot> AudioServer::getAllBusMeters() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::vector<BusMeterSnapshot> out;
+            out.reserve(buses_.size());
+            for (const auto &b : buses_)
+            {
+                BusMeterSnapshot s{};
+                s.name = b.name;
+                s.send = b.send;
+                s.volume_db = b.volume_db;
+                s.mute = b.mute;
+                s.solo = b.solo;
+                s.bypass_effects = b.bypass_effects;
+                s.peak_left_db = linearToDb(b.peak_l_lin);
+                s.peak_right_db = linearToDb(b.peak_r_lin);
+                s.rms_left_db = linearToDb(b.rms_l_lin);
+                s.rms_right_db = linearToDb(b.rms_r_lin);
+                s.active = (b.peak_l_lin > 1e-4f || b.peak_r_lin > 1e-4f);
+                out.push_back(std::move(s));
+            }
+            return out;
+        }
+
+        //======================================================================
+        // Bus Effects Chain
+        //======================================================================
+        int AudioServer::getBusEffectCount(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return 0;
+            return static_cast<int>(buses_[static_cast<size_t>(bus_idx)].effects.size());
+        }
+
+        AudioEffectType AudioServer::getBusEffectType(int bus_idx, int effect_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return AudioEffectType::Amplify;
+            const auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return AudioEffectType::Amplify;
+            return fx[static_cast<size_t>(effect_idx)]->type();
+        }
+
+        std::string AudioServer::getBusEffectName(int bus_idx, int effect_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return {};
+            const auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return {};
+            return fx[static_cast<size_t>(effect_idx)]->typeName();
+        }
+
+        bool AudioServer::isBusEffectEnabled(int bus_idx, int effect_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            const auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return false;
+            return fx[static_cast<size_t>(effect_idx)]->enabled();
+        }
+
+        void AudioServer::setBusEffectEnabled(int bus_idx, int effect_idx, bool enabled)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return;
+            fx[static_cast<size_t>(effect_idx)]->setEnabled(enabled);
+        }
+
+        int AudioServer::addBusEffect(int bus_idx, AudioEffectPtr effect, int at_position)
+        {
+            if (!effect) return -1;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return -1;
+
+            effect->prepare(sample_rate_);
+            auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            int pos = at_position;
+            if (pos < 0 || pos > static_cast<int>(fx.size())) pos = static_cast<int>(fx.size());
+            fx.insert(fx.begin() + pos, std::move(effect));
+            return pos;
+        }
+
+        int AudioServer::addBusEffectByType(int bus_idx, AudioEffectType type, int at_position)
+        {
+            return addBusEffect(bus_idx, createAudioEffect(type), at_position);
+        }
+
+        bool AudioServer::removeBusEffect(int bus_idx, int effect_idx)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size())) return false;
+            fx.erase(fx.begin() + effect_idx);
+            return true;
+        }
+
+        bool AudioServer::moveBusEffect(int bus_idx, int effect_idx, int to_idx)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size())) return false;
+            to_idx = std::clamp(to_idx, 0, static_cast<int>(fx.size()) - 1);
+            if (effect_idx == to_idx) return true;
+
+            AudioEffectPtr moved = std::move(fx[static_cast<size_t>(effect_idx)]);
+            fx.erase(fx.begin() + effect_idx);
+            fx.insert(fx.begin() + to_idx, std::move(moved));
+            return true;
+        }
+
+        void AudioServer::clearBusEffects(int bus_idx)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            buses_[static_cast<size_t>(bus_idx)].effects.clear();
+        }
+
+        std::vector<EffectParamDesc> AudioServer::getBusEffectParamDescriptors(int bus_idx, int effect_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return {};
+            const auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return {};
+            return fx[static_cast<size_t>(effect_idx)]->paramDescriptors();
+        }
+
+        float AudioServer::getBusEffectParam(int bus_idx, int effect_idx, const std::string &key) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return 0.0f;
+            const auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return 0.0f;
+            return fx[static_cast<size_t>(effect_idx)]->getParam(key);
+        }
+
+        bool AudioServer::setBusEffectParam(int bus_idx, int effect_idx, const std::string &key, float value)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            auto &fx = buses_[static_cast<size_t>(bus_idx)].effects;
+            if (effect_idx < 0 || effect_idx >= static_cast<int>(fx.size()) || !fx[static_cast<size_t>(effect_idx)])
+                return false;
+            return fx[static_cast<size_t>(effect_idx)]->setParam(key, value);
+        }
+
+        //======================================================================
+        // Two-Phase Bus Layout JSON Persistence
+        //======================================================================
+        void AudioServer::resetDefaultBusLayout()
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            buses_.clear();
+
+            auto appendBus = [&](const char *name, const char *send, float vol_db) -> BusState &
+            {
+                BusState b;
+                b.name = name;
+                b.send = send;
+                b.volume_db = vol_db;
+                b.analyzer.reset(sample_rate_);
+                buses_.push_back(std::move(b));
+                return buses_.back();
+            };
+
+            BusState &master = appendBus("Master", "", 0.0f);
+            {
+                auto lim = createAudioEffect(AudioEffectType::Limiter);
+                lim->setParam("ceiling_db", -0.4f);
+                lim->setParam("threshold_db", -2.0f);
+                lim->prepare(sample_rate_);
+                master.effects.push_back(std::move(lim));
+            }
+
+            BusState &music = appendBus("Music", "Master", -1.5f);
+            {
+                auto eq = createAudioEffect(AudioEffectType::EQ);
+                eq->setParam("low_db", 1.5f);
+                eq->setParam("high_db", 1.0f);
+                eq->prepare(sample_rate_);
+                music.effects.push_back(std::move(eq));
+            }
+
+            BusState &sfx = appendBus("SFX", "Master", -2.0f);
+            {
+                auto dly = createAudioEffect(AudioEffectType::Delay);
+                dly->setParam("delay_ms", 240.0f);
+                dly->setParam("feedback_db", -11.0f);
+                dly->setParam("pan", 0.35f);
+                dly->setParam("wet", 0.22f);
+                dly->prepare(sample_rate_);
+                sfx.effects.push_back(std::move(dly));
+            }
+
+            BusState &ambient = appendBus("Ambient", "Master", -3.5f);
+            {
+                auto rev = createAudioEffect(AudioEffectType::Reverb);
+                rev->setParam("room_size", 0.76f);
+                rev->setParam("wet", 0.35f);
+                rev->setParam("dry", 0.85f);
+                rev->prepare(sample_rate_);
+                ambient.effects.push_back(std::move(rev));
+            }
+
+            appendBus("UI", "Master", -2.5f);
+        }
+
+        std::string AudioServer::saveBusLayoutJson(int indent) const
+        {
+            using json = nlohmann::json;
+            std::lock_guard<std::mutex> lock(mutex_);
+
+            json root;
+            root["version"] = 1;
+            json bus_arr = json::array();
+
+            for (size_t i = 0; i < buses_.size(); ++i)
+            {
+                const BusState &b = buses_[i];
+                json jb;
+                jb["name"] = b.name;
+                jb["send"] = (i == 0) ? "" : b.send;
+                jb["volume_db"] = b.volume_db;
+                jb["mute"] = b.mute;
+                jb["solo"] = b.solo;
+                jb["bypass_effects"] = b.bypass_effects;
+
+                json fx_arr = json::array();
+                for (const auto &fx : b.effects)
+                {
+                    if (!fx) continue;
+                    json jfx;
+                    jfx["type"] = fx->typeName();
+                    jfx["enabled"] = fx->enabled();
+                    json jparams = json::object();
+                    for (const auto &desc : fx->paramDescriptors())
+                    {
+                        jparams[desc.key] = fx->getParam(desc.key);
+                    }
+                    jfx["params"] = std::move(jparams);
+                    fx_arr.push_back(std::move(jfx));
+                }
+                jb["effects"] = std::move(fx_arr);
+                bus_arr.push_back(std::move(jb));
+            }
+
+            root["buses"] = std::move(bus_arr);
+            return root.dump(indent);
+        }
+
+        bool AudioServer::loadBusLayoutJson(const std::string &json_text, std::string *error)
+        {
+            using json = nlohmann::json;
+            json root;
+            try
+            {
+                root = json::parse(json_text);
+            }
+            catch (const std::exception &ex)
+            {
+                if (error) *error = std::string("Invalid bus layout JSON: ") + ex.what();
+                return false;
+            }
+
+            if (!root.is_object() || !root.contains("buses") || !root["buses"].is_array() || root["buses"].empty())
+            {
+                if (error) *error = "Bus layout JSON must contain a non-empty 'buses' array";
+                return false;
+            }
+
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::vector<BusState> new_buses;
+            std::vector<std::string> desired_sends;
+
+            //------------------------------------------------------------------
+            // Phase 1: Instantiate every bus & its effect chain first (ignoring
+            //          send order so forward references like Music -> SFX work!)
+            //------------------------------------------------------------------
+            auto buildBusFromJson = [&](const json &jb, bool force_master)
+            {
+                BusState b;
+                b.name = force_master ? "Master" : jb.value("name", std::string("Bus"));
+                // Ensure unique names across new_buses
+                for (int suffix = 2;; ++suffix)
+                {
+                    bool dup = false;
+                    for (const auto &existing : new_buses)
+                    {
+                        if (existing.name == b.name) { dup = true; break; }
+                    }
+                    if (!dup) break;
+                    b.name = jb.value("name", std::string("Bus")) + " " + std::to_string(suffix);
+                }
+
+                b.send = force_master ? "" : "Master";
+                b.volume_db = Math::clampf(jb.value("volume_db", 0.0f), -80.0f, 24.0f);
+                b.mute = jb.value("mute", false);
+                b.solo = jb.value("solo", false);
+                b.bypass_effects = jb.value("bypass_effects", false);
+                b.analyzer.reset(sample_rate_);
+
+                if (jb.contains("effects") && jb["effects"].is_array())
+                {
+                    for (const auto &jfx : jb["effects"])
+                    {
+                        if (!jfx.is_object()) continue;
+                        const std::string type_name = jfx.value("type", std::string());
+                        AudioEffectPtr fx = createAudioEffectByName(type_name);
+                        if (!fx) continue;
+                        fx->setEnabled(jfx.value("enabled", true));
+                        if (jfx.contains("params") && jfx["params"].is_object())
+                        {
+                            for (auto it = jfx["params"].begin(); it != jfx["params"].end(); ++it)
+                            {
+                                if (it.value().is_number())
+                                {
+                                    fx->setParam(it.key(), it.value().get<float>());
+                                }
+                            }
+                        }
+                        fx->prepare(sample_rate_);
+                        b.effects.push_back(std::move(fx));
+                    }
+                }
+
+                desired_sends.push_back(force_master ? "" : jb.value("send", std::string("Master")));
+                new_buses.push_back(std::move(b));
+            };
+
+            const auto &jbus_arr = root["buses"];
+            // Locate Master first if present, otherwise synthesize Master at index 0
+            int master_src_idx = -1;
+            for (size_t i = 0; i < jbus_arr.size(); ++i)
+            {
+                if (jbus_arr[i].is_object() && jbus_arr[i].value("name", std::string()) == "Master")
+                {
+                    master_src_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+
+            if (master_src_idx >= 0)
+            {
+                buildBusFromJson(jbus_arr[static_cast<size_t>(master_src_idx)], true);
+            }
+            else
+            {
+                BusState master;
+                master.name = "Master";
+                master.send = "";
+                master.analyzer.reset(sample_rate_);
+                new_buses.push_back(std::move(master));
+                desired_sends.push_back("");
+            }
+
+            for (size_t i = 0; i < jbus_arr.size(); ++i)
+            {
+                if (static_cast<int>(i) == master_src_idx || !jbus_arr[i].is_object()) continue;
+                buildBusFromJson(jbus_arr[i], false);
+            }
+
+            buses_ = std::move(new_buses);
+
+            //------------------------------------------------------------------
+            // Phase 2: Resolve all `send` targets now that every bus exists,
+            //          enforcing strict DAG cycle rejection!
+            //------------------------------------------------------------------
+            for (size_t i = 1; i < buses_.size(); ++i)
+            {
+                const std::string &target = desired_sends[i];
+                const int dst = findBusIndexLocked(target);
+                if (dst >= 0 && !wouldCreateCycleLocked(static_cast<int>(i), dst))
+                {
+                    buses_[i].send = buses_[static_cast<size_t>(dst)].name;
+                }
+                else
+                {
+                    buses_[i].send = "Master";
+                }
+            }
+
+            // Ensure active voices point to valid buses (fallback to Master if removed)
+            for (auto &v : voices_)
+            {
+                if (findBusIndexLocked(v.params.bus) < 0) v.params.bus = "Master";
+            }
+
+            return true;
+        }
+
+        bool AudioServer::saveBusLayoutFile(const std::string &path, std::string *error) const
+        {
+            std::ofstream ofs(path, std::ios::binary);
+            if (!ofs)
+            {
+                if (error) *error = "Failed to open bus layout file for writing: " + path;
+                return false;
+            }
+            const std::string text = saveBusLayoutJson(2);
+            ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+            return ofs.good();
+        }
+
+        bool AudioServer::loadBusLayoutFile(const std::string &path, std::string *error)
+        {
+            std::string text;
+            if (!ResourceIO::readFileText(path, text))
+            {
+                if (error) *error = "Failed to read bus layout file: " + path;
+                return false;
+            }
+            return loadBusLayoutJson(text, error);
+        }
+
+        void AudioServer::addBusRemapCallback(BusRemapCallback cb)
+        {
+            if (!cb) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            remap_callbacks_.push_back(std::move(cb));
+        }
+
+        void AudioServer::clearBusRemapCallbacks()
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            remap_callbacks_.clear();
+        }
+
+        void AudioServer::notifyBusRemapUnlocked(const std::vector<BusRemapCallback> &cbs,
+                                                 const std::string &old_name,
+                                                 const std::string &new_name)
+        {
+            for (const auto &cb : cbs)
+            {
+                if (cb) cb(old_name, new_name);
+            }
+        }
+
+        //======================================================================
+        // Listeners
+        //======================================================================
+        void AudioServer::setListener2D(const Listener2DState &state)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            listener_2d_ = state;
+        }
+
+        Listener2DState AudioServer::listener2D() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return listener_2d_;
+        }
+
+        void AudioServer::setListener3D(const Listener3DState &state)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            listener_3d_ = state;
+            if (Math::lengthSquared(listener_3d_.forward) > 1e-6f)
+                listener_3d_.forward = Math::normalize(listener_3d_.forward);
+            else
+                listener_3d_.forward = Math::Vec3(0.0f, 0.0f, -1.0f);
+
+            if (Math::lengthSquared(listener_3d_.up) > 1e-6f)
+                listener_3d_.up = Math::normalize(listener_3d_.up);
+            else
+                listener_3d_.up = Math::Vec3(0.0f, 1.0f, 0.0f);
+
+            Math::Vec3 right = Math::cross(listener_3d_.forward, listener_3d_.up);
+            if (Math::lengthSquared(right) > 1e-6f)
+                listener_3d_.right = Math::normalize(right);
+            else if (Math::lengthSquared(state.right) > 1e-6f)
+                listener_3d_.right = Math::normalize(state.right);
+            else
+                listener_3d_.right = Math::Vec3(1.0f, 0.0f, 0.0f);
+        }
+
+        Listener3DState AudioServer::listener3D() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return listener_3d_;
+        }
+
+        //======================================================================
+        // Voice Control
+        //======================================================================
+        VoiceId AudioServer::play(const AudioStreamPtr &stream, const VoiceParams &params)
+        {
+            if (!stream) return kInvalidVoiceId;
+            AudioStreamPlaybackPtr pb = stream->instantiatePlayback();
+            if (!pb) return kInvalidVoiceId;
+
+            pb->setLoop(params.loop);
+            pb->start(params.start_offset_sec);
+
+            std::lock_guard<std::mutex> lock(mutex_);
+            VoiceState v;
+            v.id = next_voice_id_++;
+            v.stream = stream;
+            v.playback = std::move(pb);
+            v.params = params;
+            if (findBusIndexLocked(v.params.bus) < 0) v.params.bus = "Master";
+            const VoiceId id = v.id;
+            voices_.push_back(std::move(v));
+            return id;
+        }
+
+        void AudioServer::stop(VoiceId voice_id)
+        {
+            if (voice_id == kInvalidVoiceId) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            voices_.erase(std::remove_if(voices_.begin(), voices_.end(),
+                                         [voice_id](const VoiceState &v) { return v.id == voice_id; }),
+                          voices_.end());
+        }
+
+        void AudioServer::stopAll()
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            voices_.clear();
+        }
+
+        bool AudioServer::isPlaying(VoiceId voice_id) const
+        {
+            if (voice_id == kInvalidVoiceId) return false;
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &v : voices_)
+            {
+                if (v.id == voice_id) return v.playback && v.playback->isPlaying();
+            }
+            return false;
+        }
+
+        void AudioServer::setPaused(VoiceId voice_id, bool paused)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id) { v.params.paused = paused; return; }
+            }
+        }
+
+        bool AudioServer::isPaused(VoiceId voice_id) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &v : voices_)
+            {
+                if (v.id == voice_id) return v.params.paused;
+            }
+            return false;
+        }
+
+        void AudioServer::seek(VoiceId voice_id, double position_sec)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id && v.playback)
+                {
+                    v.playback->seek(position_sec);
+                    return;
+                }
+            }
+        }
+
+        double AudioServer::playbackPosition(VoiceId voice_id) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &v : voices_)
+            {
+                if (v.id == voice_id && v.playback) return v.playback->playbackPosition();
+            }
+            return 0.0;
+        }
+
+        uint64_t AudioServer::voiceLoopCount(VoiceId voice_id) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &v : voices_)
+            {
+                if (v.id == voice_id && v.playback) return v.playback->loopCount();
+            }
+            return 0;
+        }
+
+        void AudioServer::updateVoiceParams(VoiceId voice_id, const VoiceParams &params)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id)
+                {
+                    v.params = params;
+                    if (findBusIndexLocked(v.params.bus) < 0) v.params.bus = "Master";
+                    if (v.playback) v.playback->setLoop(params.loop);
+                    return;
+                }
+            }
+        }
+
+        bool AudioServer::getVoiceParams(VoiceId voice_id, VoiceParams &out_params) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &v : voices_)
+            {
+                if (v.id == voice_id)
+                {
+                    out_params = v.params;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void AudioServer::setVoiceBus(VoiceId voice_id, const std::string &bus_name)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const int idx = findBusIndexLocked(bus_name);
+            const std::string resolved = (idx >= 0) ? buses_[static_cast<size_t>(idx)].name : "Master";
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id) { v.params.bus = resolved; return; }
+            }
+        }
+
+        void AudioServer::setVoiceVolumeDb(VoiceId voice_id, float volume_db)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id) { v.params.volume_db = volume_db; return; }
+            }
+        }
+
+        void AudioServer::setVoicePitchScale(VoiceId voice_id, float pitch_scale)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id) { v.params.pitch_scale = Math::clampf(pitch_scale, 0.05f, 8.0f); return; }
+            }
+        }
+
+        void AudioServer::setVoiceLoop(VoiceId voice_id, bool loop)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id)
+                {
+                    v.params.loop = loop;
+                    if (v.playback) v.playback->setLoop(loop);
+                    return;
+                }
+            }
+        }
+
+        void AudioServer::setVoicePosition3D(VoiceId voice_id, const Math::Vec3 &pos, const Math::Vec3 &vel)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id)
+                {
+                    v.params.position_3d = pos;
+                    v.params.velocity_3d = vel;
+                    return;
+                }
+            }
+        }
+
+        void AudioServer::setVoicePosition2D(VoiceId voice_id, const Math::Vec2 &pos)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &v : voices_)
+            {
+                if (v.id == voice_id)
+                {
+                    v.params.position_2d = pos;
+                    return;
+                }
+            }
+        }
+
+        uint32_t AudioServer::activeVoiceCount() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            uint32_t n = 0;
+            for (const auto &v : voices_)
+            {
+                if (v.playback && v.playback->isPlaying() && !v.params.paused) ++n;
+            }
+            return n;
+        }
+
+        //======================================================================
+        // Spectrum Queries
+        //======================================================================
+        SpectrumSnapshot AudioServer::busSpectrum(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return SpectrumSnapshot{};
+            return buses_[static_cast<size_t>(bus_idx)].analyzer.snapshot();
+        }
+
+        SpectrumSnapshot AudioServer::busSpectrumByName(const std::string &bus_name) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            int idx = findBusIndexLocked(bus_name);
+            if (idx < 0) idx = 0;
+            if (buses_.empty()) return SpectrumSnapshot{};
+            return buses_[static_cast<size_t>(idx)].analyzer.snapshot();
+        }
+
+        float AudioServer::busMagnitudeForFrequencyRange(int bus_idx, float hz_begin, float hz_end, int mode) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return 0.0f;
+            return buses_[static_cast<size_t>(bus_idx)].analyzer.magnitudeForFrequencyRange(hz_begin, hz_end, mode);
+        }
+
+        //======================================================================
+        // Mixing Core (Topological Bus DAG + Strict Solo + 1D/2D/3D Spatial)
+        //======================================================================
+        bool AudioServer::isDirectVoiceAudibleLocked(int bus_idx, bool any_solo) const
+        {
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return false;
+            bool hit_solo = false;
+            int cur = bus_idx;
+            for (size_t guard = 0; guard <= buses_.size(); ++guard)
+            {
+                const BusState &b = buses_[static_cast<size_t>(cur)];
+                if (b.mute) return false;
+                if (b.solo) hit_solo = true;
+                if (cur == 0) break;
+                const int next = findBusIndexLocked(b.send);
+                cur = (next >= 0) ? next : 0;
+            }
+            return any_solo ? hit_solo : true;
+        }
+
+        void AudioServer::computeVoiceSpatialLocked(const VoiceState &v,
+                                                    float &out_gain_l,
+                                                    float &out_gain_r,
+                                                    float &out_pitch_mult,
+                                                    float &out_lpf_alpha) const
+        {
+            const VoiceParams &p = v.params;
+            const float base_gain = dbToLinear(p.volume_db);
+            out_pitch_mult = 1.0f;
+            out_lpf_alpha = 1.0f; // 1.0 == all-pass (no HF roll-off)
+
+            if (p.spatial_mode == VoiceSpatialMode::Global)
+            {
+                float pl = 1.0f, pr = 1.0f;
+                equalPowerPanGains(p.pan, pl, pr);
+                // Normalise centre (pan==0) to unity per channel for stereo music streams!
+                constexpr float kInvCenter = 1.41421356237f;
+                out_gain_l = base_gain * pl * kInvCenter;
+                out_gain_r = base_gain * pr * kInvCenter;
+                return;
+            }
+
+            if (p.spatial_mode == VoiceSpatialMode::Spatial2D)
+            {
+                const Math::Vec2 delta = p.position_2d - listener_2d_.position;
+                const float dist = Math::length(delta);
+                const float max_d = std::max(1.0f, p.max_distance_2d);
+                if (dist >= max_d)
+                {
+                    out_gain_l = out_gain_r = 0.0f;
+                    return;
+                }
+                const float norm = Math::clampf(1.0f - dist / max_d, 0.0f, 1.0f);
+                const float att = std::pow(norm, std::max(0.05f, p.attenuation_2d));
+                const float pan_range = std::max(1.0f, listener_2d_.pan_range);
+                const float pan = Math::clampf((delta.x / pan_range) * p.panning_strength_2d, -1.0f, 1.0f);
+                float pl = 0.7071f, pr = 0.7071f;
+                equalPowerPanGains(pan, pl, pr);
+                out_gain_l = base_gain * att * pl * 1.41421356237f;
+                out_gain_r = base_gain * att * pr * 1.41421356237f;
+                return;
+            }
+
+            //------------------------------------------------------------------
+            // Spatial3D (Godot AudioStreamPlayer3D model)
+            //------------------------------------------------------------------
+            const Math::Vec3 rel = p.position_3d - listener_3d_.position;
+            const float dist = Math::length(rel);
+            if (p.max_distance_3d > 0.0f && dist >= p.max_distance_3d)
+            {
+                out_gain_l = out_gain_r = 0.0f;
+                return;
+            }
+
+            const float unit = std::max(0.05f, p.unit_size);
+            float dist_gain = 1.0f;
+            switch (p.attenuation_model)
+            {
+            case AttenuationModel::InverseDistance:
+                dist_gain = unit / std::max(unit * 0.1f, dist);
+                break;
+            case AttenuationModel::InverseSquareDistance:
+            {
+                const float u2 = unit * unit;
+                dist_gain = u2 / std::max(u2 * 0.01f, dist * dist);
+                break;
+            }
+            case AttenuationModel::Logarithmic:
+            {
+                const float ratio = std::max(1.0f, dist / unit);
+                dist_gain = dbToLinear(-20.0f * std::max(0.05f, p.attenuation_exponent) * std::log10(ratio));
+                break;
+            }
+            case AttenuationModel::Disabled:
+                dist_gain = 1.0f;
+                break;
+            }
+
+            // Smooth cosine fade near explicit max_distance_3d boundary
+            if (p.max_distance_3d > 0.0f)
+            {
+                const float edge = Math::clampf(1.0f - dist / p.max_distance_3d, 0.0f, 1.0f);
+                dist_gain *= std::sqrt(edge);
+            }
+
+            const float max_lin = dbToLinear(p.max_db);
+            dist_gain = std::min(dist_gain, max_lin);
+
+            // Azimuthal equal-power stereo panning
+            float pan = 0.0f;
+            Math::Vec3 dir_from_listener(0.0f, 0.0f, -1.0f);
+            if (dist > 1e-4f)
+            {
+                dir_from_listener = rel * (1.0f / dist);
+                const float azimuth = Math::dot(dir_from_listener, listener_3d_.right);
+                pan = Math::clampf(azimuth * p.panning_strength_3d, -1.0f, 1.0f);
+            }
+            float pl = 0.70710678f, pr = 0.70710678f;
+            equalPowerPanGains(pan, pl, pr);
+
+            // Optional directional emission cone
+            float cone_gain = 1.0f;
+            if (p.emission_angle_enabled && dist > 1e-4f && Math::lengthSquared(p.forward_3d) > 1e-6f)
+            {
+                const Math::Vec3 src_fwd = Math::normalize(p.forward_3d);
+                const Math::Vec3 to_listener = -dir_from_listener;
+                const float cos_ang = Math::clampf(Math::dot(src_fwd, to_listener), -1.0f, 1.0f);
+                const float ang_deg = Math::toDegrees(std::acos(cos_ang));
+                if (ang_deg > p.emission_angle_degrees)
+                {
+                    const float t = Math::clampf((ang_deg - p.emission_angle_degrees) /
+                                                     std::max(5.0f, 180.0f - p.emission_angle_degrees),
+                                                 0.0f, 1.0f);
+                    cone_gain = 1.0f + (dbToLinear(p.emission_angle_filter_attenuation_db) - 1.0f) * t;
+                }
+            }
+
+            // Distance-dependent high-frequency air absorption one-pole cutoff
+            if (dist > unit && p.attenuation_filter_db < -0.5f)
+            {
+                const float dist_t = Math::clampf((dist - unit) / (unit * 6.0f), 0.0f, 1.0f);
+                const float nyq = 0.45f * static_cast<float>(sample_rate_);
+                const float cutoff = nyq + (Math::clampf(p.attenuation_filter_cutoff_hz, 400.0f, nyq) - nyq) * dist_t;
+                const float rc = 1.0f / (2.0f * Math::PI * std::max(100.0f, cutoff));
+                const float dt = 1.0f / static_cast<float>(sample_rate_);
+                out_lpf_alpha = Math::clampf(dt / (rc + dt), 0.05f, 1.0f);
+            }
+
+            // Radial Doppler frequency shift
+            if (p.doppler_tracking != DopplerTracking::Disabled && dist > 1e-3f)
+            {
+                const Math::Vec3 to_listener = -dir_from_listener;
+                const float scale = Math::clampf(p.doppler_scale, 0.0f, 4.0f);
+                const float v_src_approach = Math::dot(p.velocity_3d, to_listener) * scale;
+                const float v_lis_approach = Math::dot(listener_3d_.velocity, dir_from_listener) * scale;
+                const float c = kSpeedOfSoundMetersPerSec;
+                const float num = std::clamp(c + v_lis_approach, c * 0.25f, c * 2.5f);
+                const float den = std::clamp(c - v_src_approach, c * 0.25f, c * 2.5f);
+                out_pitch_mult = Math::clampf(num / den, 0.5f, 2.0f);
+            }
+
+            const float total = base_gain * dist_gain * cone_gain;
+            out_gain_l = total * pl;
+            out_gain_r = total * pr;
+        }
+
+        void AudioServer::mixBlockLocked(StereoFrame *out_frames, uint32_t frame_count)
+        {
+            if (!out_frames || frame_count == 0) return;
+
+            if (buses_.empty())
+            {
+                std::memset(out_frames, 0, sizeof(StereoFrame) * frame_count);
+                return;
+            }
+
+            if (voice_scratch_.size() < frame_count)
+            {
+                voice_scratch_.resize(frame_count);
+            }
+
+            const size_t bus_count = buses_.size();
+            bool any_solo = false;
+            for (size_t b = 0; b < bus_count; ++b)
+            {
+                if (buses_[b].solo) any_solo = true;
+                buses_[b].mix_buffer.assign(frame_count, StereoFrame{});
+            }
+
+            //------------------------------------------------------------------
+            // Step 1: Render active voices into their target bus direct buffers
+            //------------------------------------------------------------------
+            for (size_t vi = 0; vi < voices_.size();)
+            {
+                VoiceState &v = voices_[vi];
+                if (!v.playback || !v.playback->isPlaying())
+                {
+                    voices_.erase(voices_.begin() + static_cast<ptrdiff_t>(vi));
+                    continue;
+                }
+                if (v.params.paused)
+                {
+                    ++vi;
+                    continue;
+                }
+
+                int bus_idx = findBusIndexLocked(v.params.bus);
+                if (bus_idx < 0) bus_idx = 0;
+
+                float target_l = 0.0f, target_r = 0.0f, doppler_pitch = 1.0f, lpf_alpha = 1.0f;
+                computeVoiceSpatialLocked(v, target_l, target_r, doppler_pitch, lpf_alpha);
+                if (!isDirectVoiceAudibleLocked(bus_idx, any_solo))
+                {
+                    target_l = 0.0f;
+                    target_r = 0.0f;
+                }
+
+                // Fresh voices start immediately at target gain so ultra-short SFX (e.g. 8ms)
+                // retain 100% energy regardless of callback block size (64..2048 frames)!
+                if (!v.gain_initialized)
+                {
+                    v.prev_gain_l = target_l;
+                    v.prev_gain_r = target_r;
+                    v.gain_initialized = true;
+                }
+
+                const float effective_pitch =
+                    Math::clampf(v.params.pitch_scale * doppler_pitch * playback_speed_scale_, 0.05f, 8.0f);
+                const uint32_t got = v.playback->mix(voice_scratch_.data(), frame_count, sample_rate_, effective_pitch);
+
+                if (got > 0 && (target_l > 1e-7f || target_r > 1e-7f ||
+                                v.prev_gain_l > 1e-7f || v.prev_gain_r > 1e-7f))
+                {
+                    auto &dst = buses_[static_cast<size_t>(bus_idx)].mix_buffer;
+                    const uint32_t ramp_len = std::min<uint32_t>(got, 64u);
+                    const float inv_ramp = (ramp_len > 0) ? (1.0f / static_cast<float>(ramp_len)) : 1.0f;
+                    const bool is_3d = (v.params.spatial_mode == VoiceSpatialMode::Spatial3D);
+                    const bool use_lpf = (is_3d && lpf_alpha < 0.995f);
+
+                    for (uint32_t i = 0; i < got; ++i)
+                    {
+                        const float t = (i < ramp_len) ? (static_cast<float>(i + 1) * inv_ramp) : 1.0f;
+                        const float gl = v.prev_gain_l + (target_l - v.prev_gain_l) * t;
+                        const float gr = v.prev_gain_r + (target_r - v.prev_gain_r) * t;
+
+                        StereoFrame s = voice_scratch_[i];
+                        if (is_3d)
+                        {
+                            // Downmix stereo source to point-source scalar before 3D azimuthal panning
+                            // so single-sided stereo clips pan symmetrically from left ear to right ear!
+                            const float mono = 0.5f * (s.left + s.right);
+                            s = {mono, mono};
+                        }
+                        if (use_lpf)
+                        {
+                            v.lpf_state_l += lpf_alpha * (s.left - v.lpf_state_l);
+                            v.lpf_state_r += lpf_alpha * (s.right - v.lpf_state_r);
+                            s = {v.lpf_state_l, v.lpf_state_r};
+                        }
+
+                        dst[i].left += s.left * gl;
+                        dst[i].right += s.right * gr;
+                    }
+                }
+
+                v.prev_gain_l = target_l;
+                v.prev_gain_r = target_r;
+
+                if (!v.playback->isPlaying())
+                {
+                    voices_.erase(voices_.begin() + static_cast<ptrdiff_t>(vi));
+                }
+                else
+                {
+                    ++vi;
+                }
+            }
+
+            //------------------------------------------------------------------
+            // Step 2: Topological sort of bus DAG (deepest leaf buses -> Master)
+            //------------------------------------------------------------------
+            std::vector<int> send_idx(bus_count, -1);
+            std::vector<int> depth(bus_count, 0);
+            for (size_t i = 1; i < bus_count; ++i)
+            {
+                int dst = findBusIndexLocked(buses_[i].send);
+                if (dst < 0 || dst == static_cast<int>(i)) dst = 0;
+                send_idx[i] = dst;
+            }
+
+            for (size_t i = 1; i < bus_count; ++i)
+            {
+                int d = 0;
+                int cur = static_cast<int>(i);
+                while (cur > 0 && d <= static_cast<int>(bus_count))
+                {
+                    cur = send_idx[static_cast<size_t>(cur)];
+                    ++d;
+                }
+                depth[i] = d;
+            }
+
+            std::vector<size_t> topo_order(bus_count);
+            std::iota(topo_order.begin(), topo_order.end(), 0);
+            std::stable_sort(topo_order.begin(), topo_order.end(),
+                             [&](size_t a, size_t b) { return depth[a] > depth[b]; });
+
+            // Mark which buses carry soloed signal (either self/ancestor solo or downstream of a solo bus)
+            std::vector<bool> bus_passes_solo(bus_count, true);
+            if (any_solo)
+            {
+                std::fill(bus_passes_solo.begin(), bus_passes_solo.end(), false);
+                for (size_t idx : topo_order)
+                {
+                    if (isDirectVoiceAudibleLocked(static_cast<int>(idx), true))
+                    {
+                        bus_passes_solo[idx] = true;
+                    }
+                    if (bus_passes_solo[idx] && idx > 0 && !buses_[idx].mute)
+                    {
+                        const int dst = send_idx[idx];
+                        if (dst >= 0) bus_passes_solo[static_cast<size_t>(dst)] = true;
+                    }
+                }
+            }
+
+            //------------------------------------------------------------------
+            // Step 3: Process effects, volume, metering, FFT, and cascade Send!
+            //------------------------------------------------------------------
+            for (size_t idx : topo_order)
+            {
+                BusState &b = buses_[idx];
+                auto &buf = b.mix_buffer;
+
+                if (b.mute || (any_solo && !bus_passes_solo[idx]))
+                {
+                    std::fill(buf.begin(), buf.end(), StereoFrame{});
+                    b.peak_l_lin *= 0.7f;
+                    b.peak_r_lin *= 0.7f;
+                    b.rms_l_lin = 0.0f;
+                    b.rms_r_lin = 0.0f;
+                    b.analyzer.pushFrames(buf.data(), frame_count, sample_rate_);
+                    continue;
+                }
+
+                if (!b.bypass_effects)
+                {
+                    for (auto &fx : b.effects)
+                    {
+                        if (fx && fx->enabled())
+                        {
+                            fx->process(buf.data(), frame_count, sample_rate_);
+                        }
+                    }
+                }
+
+                const float bus_gain = dbToLinear(b.volume_db);
+                float peak_l = 0.0f, peak_r = 0.0f;
+                double sum_sq_l = 0.0, sum_sq_r = 0.0;
+
+                for (uint32_t i = 0; i < frame_count; ++i)
+                {
+                    const float sl = sanitizeSample(buf[i].left * bus_gain);
+                    const float sr = sanitizeSample(buf[i].right * bus_gain);
+                    buf[i] = {sl, sr};
+                    peak_l = std::max(peak_l, std::abs(sl));
+                    peak_r = std::max(peak_r, std::abs(sr));
+                    sum_sq_l += static_cast<double>(sl) * sl;
+                    sum_sq_r += static_cast<double>(sr) * sr;
+                }
+
+                b.peak_l_lin = std::max(peak_l, b.peak_l_lin * 0.85f);
+                b.peak_r_lin = std::max(peak_r, b.peak_r_lin * 0.85f);
+                b.rms_l_lin = static_cast<float>(std::sqrt(sum_sq_l / static_cast<double>(frame_count)));
+                b.rms_r_lin = static_cast<float>(std::sqrt(sum_sq_r / static_cast<double>(frame_count)));
+
+                b.analyzer.pushFrames(buf.data(), frame_count, sample_rate_);
+
+                // Cascade into downstream Send bus (always processed AFTER `idx` in topo_order!)
+                if (idx > 0)
+                {
+                    const int dst = send_idx[idx];
+                    if (dst >= 0 && dst < static_cast<int>(bus_count))
+                    {
+                        auto &dst_buf = buses_[static_cast<size_t>(dst)].mix_buffer;
+                        for (uint32_t i = 0; i < frame_count; ++i)
+                        {
+                            dst_buf[i] += buf[i];
+                        }
+                    }
+                }
+            }
+
+            //------------------------------------------------------------------
+            // Step 4: Output Master bus with hard safety clamp [-1.0, +1.0]
+            //------------------------------------------------------------------
+            const auto &master_buf = buses_[0].mix_buffer;
+            for (uint32_t i = 0; i < frame_count; ++i)
+            {
+                out_frames[i].left = Math::clampf(sanitizeSample(master_buf[i].left), -1.0f, 1.0f);
+                out_frames[i].right = Math::clampf(sanitizeSample(master_buf[i].right), -1.0f, 1.0f);
+            }
+
+            total_mixed_frames_ += frame_count;
+        }
+
+        void AudioServer::sdlAudioCallback(void *userdata, uint8_t *stream, int len)
+        {
+            if (!stream || len <= 0) return;
+            AudioServer *self = static_cast<AudioServer *>(userdata);
+            const uint32_t frames = static_cast<uint32_t>(len) / static_cast<uint32_t>(sizeof(StereoFrame));
+            if (!self || frames == 0)
+            {
+                std::memset(stream, 0, static_cast<size_t>(len));
+                return;
+            }
+
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            if (self->deterministic_)
+            {
+                std::memset(stream, 0, static_cast<size_t>(len));
+                return;
+            }
+            ++self->callback_count_;
+            self->mixBlockLocked(reinterpret_cast<StereoFrame *>(stream), frames);
+        }
+
+        void AudioServer::stepDeterministic(double dt_seconds, std::vector<StereoFrame> *captured_out)
+        {
+            if (dt_seconds <= 0.0) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!deterministic_) return;
+
+            deterministic_frame_accum_ += dt_seconds * static_cast<double>(sample_rate_);
+            const uint32_t total_frames = static_cast<uint32_t>(std::floor(deterministic_frame_accum_));
+            deterministic_frame_accum_ -= static_cast<double>(total_frames);
+            if (total_frames == 0) return;
+
+            if (captured_out) captured_out->resize(total_frames);
+            std::vector<StereoFrame> temp;
+            StereoFrame *dst = captured_out ? captured_out->data() : nullptr;
+
+            uint32_t remaining = total_frames;
+            uint32_t offset = 0;
+            while (remaining > 0)
+            {
+                const uint32_t chunk = std::min<uint32_t>(remaining, buffer_frames_);
+                if (dst)
+                {
+                    mixBlockLocked(dst + offset, chunk);
+                }
+                else
+                {
+                    temp.resize(chunk);
+                    mixBlockLocked(temp.data(), chunk);
+                }
+                offset += chunk;
+                remaining -= chunk;
+            }
+        }
+
+        void AudioServer::mixFrames(StereoFrame *out_frames, uint32_t frame_count)
+        {
+            if (!out_frames || frame_count == 0) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            uint32_t remaining = frame_count;
+            uint32_t offset = 0;
+            while (remaining > 0)
+            {
+                const uint32_t chunk = std::min<uint32_t>(remaining, std::max<uint32_t>(64u, buffer_frames_));
+                mixBlockLocked(out_frames + offset, chunk);
+                offset += chunk;
+                remaining -= chunk;
+            }
+        }
+
+        std::vector<StereoFrame> AudioServer::mixFramesToVector(uint32_t frame_count)
+        {
+            std::vector<StereoFrame> out(frame_count);
+            if (frame_count > 0) mixFrames(out.data(), frame_count);
+            return out;
+        }
+
+        uint64_t AudioServer::totalMixedFrames() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return total_mixed_frames_;
+        }
+
+        uint64_t AudioServer::callbackCount() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return callback_count_;
+        }
+
+    } // namespace Audio
+} // namespace Genesis

@@ -90,6 +90,10 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     1. **手势粒子动效**：握拳（`Closed_Fist`）触发高刚度向心漩涡坍缩为白炽金核，摊掌（`Open_Palm`）释放冲击波扩散为青紫星云；
     2. **人脸表情粒子动效**：张嘴自双唇向上升腾喷射黑体色温渐变烈焰与火星，左/右眼眨眼边沿触发 `256×256` 高清 SDF 音符精灵（`♪♫♬✦`）旋转飘飞；
     3. **四后端严格对齐 + 交互诊断 UI**：基于 `CommandBuffer`（扩展 `Blend2D` 与旋转子图集 `drawSprite`）同时支持 **OpenGL / Vulkan / Metal / WebGPU**（舞台视口均差 `0.0000/255`），配套完整 ImGui 控制与 52 路 Blendshape 遥测面板。详见 [`docs/VISION.md`](docs/VISION.md)。
+  - **引擎级音频子系统与音画同步 3D 粒子工作台（`src/genesis/audio/` + `assets/audio/` + `--scene audio`）**：
+    1. **Godot `master` 架构音频核心**：实现 `AudioServer` 多级拓扑 DAG 总线路由（防环检测 + **严格 DAW Solo 隔离** + 两阶段前向引用 JSON 布局持久化）、**17 种数学标定立体声 DSP 效果器**（`Amplify`、RBJ `LowPass`/`HighPass`/`BandPass`/`Notch`、`EQ`/`EQ6`、`Compressor`、砖墙 `Limiter`、Freeverb `Reverb`、`Delay`、`Chorus`、`Distortion`、颗粒 `PitchShift`、`Panner`、`StereoEnhance`、`SpectrumAnalyzer`）以及 `AudioStreamWAV` / `AudioStreamMP3`（`minimp3_ex` 无缝循环解码）/ `AudioStreamGenerator`；
+    2. **1D/2D/3D 空间声学与双模式混音**：支持 `AudioStreamPlayer` / `2D` / `3D` 与 `AudioListener2D/3D` ECS 组件（4 种距离衰减、指向性声锥、空气吸收低通、径向多普勒频移、RTTI/Lua/JS 反射与 JSON 场景加载），兼具 SDL2 实时硬件输出与确定性锁步混音（无头测试/截图/`--record` 100% 驱动频谱）；
+    3. **音画同步 3D 粒子舞台与完整 DAW 工作台**：双声道正交功率谱 FFT（反相立体声能量不抵消）+ 自适应节拍检测通过 `AudioSystem (105)` 同帧零滞后驱动 **6 组 3D 柔光粒子系统**、32 根环形发光频谱柱与节拍冲击波；配套 4-Tab ImGui DAW 面板支持内置/外部 MP3 选择与窗口拖拽加载、多轨混音台、17 种 DSP 特效实时增删排序调参，并在 **OpenGL / Vulkan / Metal / WebGPU** 四后端对齐运行。详见 [`docs/AUDIO.md`](docs/AUDIO.md)。
 
 ## 效果展示
 
@@ -173,6 +177,12 @@ GL / Vulkan 的同组截图见 [`docs/images/features/`](docs/images/features)�
 | **真实人像 478 面部网格 + 21 手骨 + 表情火焰 (Metal)** | **四后端严格对齐双效舞台 (WebGPU)** |
 | ![portrait](docs/images/vision_photo_portrait_landmarks.png) | ![webgpu combo](docs/images/vision_studio_combo_wgpu.png) |
 | 像素空间 `square_long` 零失真对齐，单图同步检出 478 点面部网格、52 路 Blendshapes 与手骨 | OpenGL / Vulkan / Metal / WebGPU 四后端共享同一套 `CommandBuffer` 粒子管线（舞台均差 `0.0000/255`） |
+| **Audio Reactive Studio & DAW 混音工作台 (Metal)** | **四后端音画同步 3D 粒子与频谱舞台 (WebGPU)** |
+| ![audio metal](docs/images/audio_studio_mtl.png) | ![audio webgpu](docs/images/audio_studio_wgpu.png) |
+| Godot 风格 5 总线 DAG + 17 种 DSP 特效 + 内置/外部 MP3 拖拽加载，同帧驱动 1,400+ 颗 3D 粒子 | OpenGL / Vulkan / Metal / WebGPU 四后端一致呈现 32 段 3D 环形发光频谱柱、峰值帽与多普勒声源轨道 |
+| **纯享 3D 音画同步等离子粒子喷泉与冲击环 (`--no-ui`)** | **Sub-Bass 重低音瞬态爆发舞台 (`Deep Bass Reactor`)** |
+| ![audio stage](docs/images/audio_stage_particles.png) | ![audio bass](docs/images/audio_studio_bass_groove.png) |
+| 双声道正交 FFT 六频段包络与谱通量节拍检测驱动中央等离子喷泉、地面冲击环与穹顶星芒 | 切换内置重低音 MP3 预设实时激发高频次节拍冲击环与 1,650+ 颗柔光粒子脉冲爆发 |
 
 ## 快速开始
 
@@ -230,12 +240,16 @@ scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原�
 ./build/bin/genesis_demo --scene particles --lab particles      # 独立 3D 粒子验证场景
 ./build/bin/genesis_demo --backend metal --scene vision         # macOS 摄像头 + MediaPipe 手势/表情粒子特效工作台
 ./build/bin/genesis_demo --backend webgpu --scene vision --vision-effect both --vision-photo portrait
+./build/bin/genesis_demo --backend metal --scene audio          # Godot 风格音频系统 + DAW 混音台 + 3D 音画同步粒子舞台
+./build/bin/genesis_demo --backend vulkan --scene audio --audio assets/audio/neon_pulse.mp3
 ```
 
 | 参数 | 说明 |
 |---|---|
 | `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；macOS 默认同时启用 OpenGL / Vulkan / Metal / WebGPU 四后端） |
-| `--scene result\|vision\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`vision` 为摄像头 + MediaPipe 视觉粒子动效工作台，`animation3d` 为关键帧/骨架/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
+| `--scene result\|audio\|vision\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|empty` | 初始场景（默认 result；`audio` 为引擎音频系统 + DAW 混音器 + 3D 音画同步粒子工作台，`vision` 为摄像头 + MediaPipe 视觉粒子动效工作台，`animation3d` 为关键帧/骨架/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
+| `--audio FILE.mp3\|FILE.wav` | `--scene audio` 启动时直接加载指定的外部或内置 MP3/WAV 音频文件 |
+| `--audio-preset 0..6` | `--scene audio` 选择内置音源预设（电子合成波 MP3 / 水晶环境 MP3 / 重低音 MP3 / 3D 风铃 MP3 / WAV / 程序化合成器） |
 | `--vision-effect gesture\|face\|both` | `--scene vision` 的特效模式：手势握拳聚拢/摊掌扩散、人脸张嘴喷火/眨眼飘音符、或双效同开 |
 | `--vision-source auto\|camera\|photo\|synthetic` | `--scene vision` 的输入源：自动（优先 Mac 摄像头并支持无阻塞回退）、强制摄像头、真实照片集、实时合成演员 |
 | `--vision-photo fist\|palm\|four\|victory\|pointing\|thumb_up\|portrait\|lenna\|FILE` | 选择内置真实照片预设或任意本地图片路径进行神经网络推理验证 |
@@ -347,6 +361,7 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/ANIMATION.md`](docs/ANIMATION.md) | 关键帧/轨道、Player/Tree/状态机、glTF 蒙皮、根运动、ragdoll、编辑器与测试 |
 | [`docs/PARTICLES.md`](docs/PARTICLES.md) | 3D 粒子模拟、local/world 坐标、碰撞、透明排序批处理、编辑器与测试 |
 | [`docs/VISION.md`](docs/VISION.md) | **v8** MediaPipe 7 模型进程内推理引擎、macOS 摄像头采集、手势/表情双粒子特效与四后端验证 |
+| [`docs/AUDIO.md`](docs/AUDIO.md) | **v8** Godot 风格音频子系统（多级拓扑总线 DAG、严格 Solo、17 种 DSP 特效、WAV/MP3/合成流、1D/2D/3D 多普勒声学、FFT 与音画同步 3D 粒子工作台） |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |
 | [`docs/RAY_TRACING.md`](docs/RAY_TRACING.md) | 跨后端 GPU 光线追踪实现与扩展点 |
 | [`docs/ENCODER_DECODER.md`](docs/ENCODER_DECODER.md) | 硬件编解码能力探测、软件回退与 API |
@@ -382,7 +397,9 @@ src/genesis/api                      Rendering / Compute / RayTracing / EncoderD
 src/genesis/animation                关键帧/Player/Tree/状态机、骨架蒙皮、ragdoll + 旧 sprite/compute
 src/genesis/particles                固定步长 3D CPU 粒子模拟、配置序列化
 src/genesis/vision                   MediaPipe 7模型 TFLite 进程内推理、Apple Vision 后端、macOS 摄像头与手势/表情粒子动效
+src/genesis/audio                    Godot 风格 AudioServer、拓扑总线 DAG、17 种 DSP 特效、WAV/MP3/合成音频流、2D/3D 多普勒与音画同步系统
 assets/vision/                       7 个官方 MediaPipe .tflite 模型 + testdata/ 真实测试图集
+assets/audio/                        内置无缝循环 MP3 / WAV 音源资产与 default_bus_layout.json 默认混音台布局
 src/genesis/{ecs,engine,platform_layer,foundation_layer}
 demo/                               main.cpp · demo_app.{hpp,cpp} · demo_ui.cpp
 tests/                              CPU + GPU(三后端) + 跨后端比对

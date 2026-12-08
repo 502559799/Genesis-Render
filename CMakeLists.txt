@@ -37,7 +37,8 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 # Local dependency prefix produced by scripts/fetch_deps.sh (SDL2 / Vulkan
 # headers, V8).  Keeping it outside the source tree lets a checkout build
 # without system packages while still preferring normal system installs.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix")
+# Guard against Linux ELF ../deps/prefix accidentally polluting macOS builds.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix" AND NOT APPLE)
     list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix")
 endif()
 
@@ -463,6 +464,7 @@ target_include_directories(GenesisEngine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/external
     ${CMAKE_CURRENT_SOURCE_DIR}/src/external/imgui
     ${CMAKE_CURRENT_SOURCE_DIR}/src/external/lua
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/external/minimp3
     ${CMAKE_BINARY_DIR}/generated
 )
 

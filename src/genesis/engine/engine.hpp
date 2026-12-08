@@ -53,6 +53,11 @@ namespace Genesis
         class RagdollPoseSystem;
     }
     namespace Particles { class ParticleSystem; }
+    namespace Audio
+    {
+        class AudioServer;
+        class AudioSystem;
+    }
     using AssetPackagePtr = std::shared_ptr<AssetPackage>;
 
     struct EngineConfig
@@ -69,6 +74,7 @@ namespace Genesis
         bool enable_ui = true;
         bool enable_script = true;
         bool enable_js = true;
+        bool enable_audio = true;
         float max_delta_time = 0.1f;    // clamp huge frame steps (e.g. after a stall)
         float fixed_delta_time = 0.0f;  // > 0: every frame advances by exactly this (recording)
         uint32_t max_frames = 0;        // 0 == run until the window closes
@@ -114,6 +120,10 @@ namespace Genesis
         bool hasPhysics() const { return physics_ != nullptr; }
         Particles::ParticleSystem &particles() { return *particles_; }
         bool hasParticles() const { return particles_ != nullptr; }
+        Audio::AudioServer &audio() { return *audio_server_; }
+        const Audio::AudioServer &audio() const { return *audio_server_; }
+        bool hasAudio() const;
+        Audio::AudioSystem *audioSystem() { return audio_system_; }
         Platform::InputSystem &input() { return input_; }
         Platform::WindowSystem &window() { return window_; }
         RHI::RHIDevice *device() { return device_; }
@@ -172,6 +182,8 @@ namespace Genesis
         Animation::RagdollActivationSystem *ragdoll_activation_system_ = nullptr;
         Animation::RagdollPoseSystem *ragdoll_pose_system_ = nullptr;
         Particles::ParticleSystem *particles_ = nullptr;
+        Audio::AudioSystem *audio_system_ = nullptr;
+        std::unique_ptr<Audio::AudioServer> audio_server_;
         Physics::PhysicsSystem *physics_ = nullptr;
         ECS::TransformSystem *transform_system_ = nullptr;
         std::unique_ptr<API::RenderingAPI> rendering_;

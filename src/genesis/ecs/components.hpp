@@ -427,5 +427,6 @@ namespace Genesis
 
 #include "particles/particle_types.hpp"
 #include "animation/animation_components.hpp"
+#include "audio/audio_components.hpp"
 
 #endif /* __GENESIS_ECS_COMPONENTS_HPP__ */

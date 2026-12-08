@@ -136,6 +136,8 @@ namespace Demo
         if (show_media_) drawMediaPanel();
         if (show_vision_ && scene_ == SceneKind::Vision)
             vision_studio_.drawControlPanel(engine, &show_vision_);
+        if (show_audio_ && scene_ == SceneKind::Audio)
+            audio_studio_.drawControlPanel(engine, &show_audio_);
         if (show_console_) drawConsolePanel();
         if (show_log_) drawLogPanel();
         if (show_help_) drawHelpPanel();
@@ -152,7 +154,8 @@ namespace Demo
                                     "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)", "Media player (libavcodec)",
                                     "GLB PBR viewer", "FrameGraph + PBR models",
                                     "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
-                                    "Vision FX Studio (Camera + MediaPipe + Particles)"};
+                                    "Vision FX Studio (Camera + MediaPipe + Particles)",
+                                    "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
@@ -189,6 +192,8 @@ namespace Demo
             ImGui::MenuItem("Media player", nullptr, &show_media_);
             if (scene_ == SceneKind::Vision)
                 ImGui::MenuItem("Vision FX Studio", nullptr, &show_vision_);
+            if (scene_ == SceneKind::Audio)
+                ImGui::MenuItem("Audio Studio & DAW Mixer", nullptr, &show_audio_);
             ImGui::MenuItem("Lua / JS console", nullptr, &show_console_);
             ImGui::MenuItem("Log", nullptr, &show_log_);
             ImGui::MenuItem("Controls", nullptr, &show_help_);
@@ -238,7 +243,8 @@ namespace Demo
                                 "Animation lab (2D sprite + 3D compute)", "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)",
                                 "Media player (libavcodec)", "Result GLB PBR (result.glb)",
                                 "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
-                                "Vision FX Studio (Camera + MediaPipe)"};
+                                "Vision FX Studio (Camera + MediaPipe)",
+                                "Audio Reactive Studio (MP3 + DAW + Particles)"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");
         int sc = (int)scene_;
@@ -1606,6 +1612,22 @@ namespace Demo
                 frames(2);
                 vision_studio_.selectPhotoPreset(6);
                 frames(2);
+            }
+            if (scene_ == SceneKind::Audio)
+            {
+                show_audio_ = true;
+                audio_studio_.selectTrackPreset(engine, 0);
+                frames(4);
+                audio_studio_.applyDspShowcasePreset(engine, 2);
+                audio_studio_.triggerOneShot2D(engine, Math::Vec2(140.0f, -50.0f));
+                frames(4);
+                audio_studio_.selectTrackPreset(engine, 1);
+                audio_studio_.applyDspShowcasePreset(engine, 3);
+                frames(3);
+                if (audio_studio_.totalAliveParticles(engine) == 0)
+                {
+                    GEN_LOG_ERROR("[selftest] Audio Reactive Studio spawned zero particles");
+                }
             }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");

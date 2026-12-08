@@ -79,7 +79,10 @@ namespace
             "           framegraph     dynamic FrameGraph pipeline: shadows/SSAO/Bloom + Lit/SSS/Cloth/Unlit\n"
             "           webgpu         backend-parity validation scene (GLB + all material models)\n"
             "           vision         macOS camera + MediaPipe 7-model vision + gesture/face particle FX\n"
+            "           audio          Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles\n"
             "           empty          camera, sun and sky only\n"
+            "  --audio FILE.mp3|FILE.wav                   load audio file into Audio Studio (--scene audio)\n"
+            "  --audio-preset 0..6                         select built-in audio track preset\n"
             "  --vision-effect gesture|face|both           select particle effect mode for --scene vision\n"
             "  --vision-source auto|camera|photo|synthetic select video input source for --scene vision\n"
             "  --vision-photo  fist|palm|four|victory|pointing|thumb_up|portrait|lenna|FILE\n"
@@ -163,7 +166,17 @@ namespace
                 scene_explicit = true;
                 std::string v = next("result");
                 if (!Demo::sceneFromName(v, o.scene))
-                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | empty)", v.c_str());
+                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | audio | empty)", v.c_str());
+            }
+            else if (a == "--audio" || a == "--audio-file")
+            {
+                o.audio_options.initial_audio_path = next("");
+                if (!scene_explicit) o.scene = Demo::SceneKind::Audio;
+            }
+            else if (a == "--audio-preset")
+            {
+                o.audio_options.preset_index = std::atoi(next("0").c_str());
+                if (!scene_explicit) o.scene = Demo::SceneKind::Audio;
             }
             else if (a == "--vision-effect" || a == "--vision-mode")
             {
@@ -592,9 +605,7 @@ namespace
 
     int runEmscriptenDemo(DemoOptions options)
     {
-        // Browsers block audio until a user gesture and the demo does not need
-        // sound for GPU validation; use the dummy SDL audio driver.
-        setenv("SDL_AUDIODRIVER", "dummy", 1);
+        if (options.headless) setenv("SDL_AUDIODRIVER", "dummy", 1);
 
         // The web build only contains the WebGPU backend and presents to the
         // real #canvas surface (not a headless capture target).

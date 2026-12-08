@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "buses": [
+    {
+      "name": "Master",
+      "send": "",
+      "volume_db": 0.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Limiter",
+          "enabled": true,
+          "params": {
+            "ceiling_db": -0.5,
+            "threshold_db": -2.0,
+            "release_ms": 80.0
+          }
+        },
+        {
+          "type": "SpectrumAnalyzer",
+          "enabled": true,
+          "params": {
+            "floor_db": -62.0,
+            "smoothing": 0.65
+          }
+        }
+      ]
+    },
+    {
+      "name": "Music",
+      "send": "Master",
+      "volume_db": -1.5,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "EQ",
+          "enabled": true,
+          "params": {
+            "low_db": 1.5,
+            "mid_db": 0.0,
+            "high_db": 1.2,
+            "low_freq": 120.0,
+            "mid_freq": 1000.0,
+            "high_freq": 6500.0
+          }
+        },
+        {
+          "type": "StereoEnhance",
+          "enabled": true,
+          "params": {
+            "pan_pullout": 1.18,
+            "time_pullout_ms": 4.0,
+            "surround": 0.15
+          }
+        }
+      ]
+    },
+    {
+      "name": "SFX",
+      "send": "Master",
+      "volume_db": -2.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Compressor",
+          "enabled": true,
+          "params": {
+            "threshold_db": -14.0,
+            "ratio": 3.5,
+            "attack_ms": 8.0,
+            "release_ms": 120.0,
+            "gain_db": 1.5
+          }
+        },
+        {
+          "type": "Delay",
+          "enabled": true,
+          "params": {
+            "delay_ms": 240.0,
+            "feedback_db": -11.0,
+            "pan": 0.35,
+            "dry": 1.0,
+            "wet": 0.24
+          }
+        }
+      ]
+    },
+    {
+      "name": "Ambient",
+      "send": "Master",
+      "volume_db": -3.5,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Reverb",
+          "enabled": true,
+          "params": {
+            "room_size": 0.76,
+            "damping": 0.42,
+            "spread": 0.85,
+            "predelay_ms": 18.0,
+            "dry": 0.85,
+            "wet": 0.36
+          }
+        },
+        {
+          "type": "LowPassFilter",
+          "enabled": false,
+          "params": {
+            "cutoff_hz": 3200.0,
+            "resonance": 0.707
+          }
+        }
+      ]
+    },
+    {
+      "name": "UI",
+      "send": "Master",
+      "volume_db": -2.5,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": []
+    }
+  ]
+}

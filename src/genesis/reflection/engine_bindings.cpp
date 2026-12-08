@@ -4,6 +4,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "animation/ragdoll.hpp"
 #include "animation/skeleton.hpp"
+#include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "physics/physics.hpp"
@@ -695,6 +696,102 @@ namespace Genesis
                     .readonly("emitted", [](PE &p) { return p.emitted; })
                     .readonly("collisions", [](PE &p) { return p.collisions; });
                 bindComponent<PE>();
+
+                using AL2 = ECS::AudioListener2DComponent;
+                registerClass<AL2>("AudioListener2D", "2D spatial audio listener")
+                    .property("current", &AL2::current)
+                    .property("pan_range", &AL2::pan_range).range(1.0f, 4096.0f);
+                bindComponent<AL2>();
+
+                using AL3 = ECS::AudioListener3DComponent;
+                registerClass<AL3>("AudioListener3D", "3D spatial audio listener")
+                    .property("current", &AL3::current)
+                    .enumProperty("doppler_tracking", names({"disabled", "idle", "physics"}),
+                                  [](AL3 &l) { return (int)l.doppler_tracking; },
+                                  [](AL3 &l, int v) { l.doppler_tracking = (Audio::DopplerTracking)v; });
+                bindComponent<AL3>();
+
+                using ASP = ECS::AudioStreamPlayerComponent;
+                registerClass<ASP>("AudioStreamPlayer", "Global non-positional audio stream player")
+                    .property("stream_path", &ASP::stream_path)
+                    .property("bus", &ASP::bus)
+                    .property("volume_db", &ASP::volume_db).range(-80.0f, 24.0f)
+                    .property("pitch_scale", &ASP::pitch_scale).range(0.1f, 4.0f)
+                    .property("pan", &ASP::pan).range(-1.0f, 1.0f)
+                    .property("autoplay", &ASP::autoplay)
+                    .property("loop", &ASP::loop)
+                    .property("playing", &ASP::playing)
+                    .property("paused", &ASP::paused)
+                    .readonly("position", [](ASP &p) { return p.playback_position; })
+                    .method("play", [](ASP &p, Value from_sec)
+                            {
+                                p.seek_to_seconds = (double)floatArg(from_sec, 0.0f);
+                                p.playing = true;
+                                p.paused = false;
+                            })
+                    .method("stop", [](ASP &p) { p.playing = false; })
+                    .method("seek", [](ASP &p, double sec) { p.seek_to_seconds = std::max(0.0, sec); });
+                bindComponent<ASP>();
+
+                using ASP2 = ECS::AudioStreamPlayer2DComponent;
+                registerClass<ASP2>("AudioStreamPlayer2D", "2D positional audio stream player")
+                    .property("stream_path", &ASP2::stream_path)
+                    .property("bus", &ASP2::bus)
+                    .property("volume_db", &ASP2::volume_db).range(-80.0f, 24.0f)
+                    .property("pitch_scale", &ASP2::pitch_scale).range(0.1f, 4.0f)
+                    .property("max_distance", &ASP2::max_distance).range(10.0f, 5000.0f)
+                    .property("attenuation", &ASP2::attenuation).range(0.1f, 8.0f)
+                    .property("panning_strength", &ASP2::panning_strength).range(0.0f, 3.0f)
+                    .property("autoplay", &ASP2::autoplay)
+                    .property("loop", &ASP2::loop)
+                    .property("playing", &ASP2::playing)
+                    .property("paused", &ASP2::paused)
+                    .readonly("position", [](ASP2 &p) { return p.playback_position; });
+                bindComponent<ASP2>();
+
+                using ASP3 = ECS::AudioStreamPlayer3DComponent;
+                registerClass<ASP3>("AudioStreamPlayer3D", "3D spatial + Doppler audio stream player")
+                    .property("stream_path", &ASP3::stream_path)
+                    .property("bus", &ASP3::bus)
+                    .property("volume_db", &ASP3::volume_db).range(-80.0f, 24.0f)
+                    .property("pitch_scale", &ASP3::pitch_scale).range(0.1f, 4.0f)
+                    .enumProperty("attenuation_model", names({"inverse", "inverse_square", "logarithmic", "disabled"}),
+                                  [](ASP3 &p) { return (int)p.attenuation_model; },
+                                  [](ASP3 &p, int v) { p.attenuation_model = (Audio::AttenuationModel)v; })
+                    .property("unit_size", &ASP3::unit_size).range(0.1f, 100.0f)
+                    .property("max_db", &ASP3::max_db).range(-24.0f, 12.0f)
+                    .property("max_distance", &ASP3::max_distance).range(0.0f, 500.0f)
+                    .property("panning_strength", &ASP3::panning_strength).range(0.0f, 3.0f)
+                    .property("emission_angle_enabled", &ASP3::emission_angle_enabled)
+                    .property("emission_angle_degrees", &ASP3::emission_angle_degrees).range(5.0f, 180.0f)
+                    .enumProperty("doppler_tracking", names({"disabled", "idle", "physics"}),
+                                  [](ASP3 &p) { return (int)p.doppler_tracking; },
+                                  [](ASP3 &p, int v) { p.doppler_tracking = (Audio::DopplerTracking)v; })
+                    .property("doppler_scale", &ASP3::doppler_scale).range(0.0f, 4.0f)
+                    .property("autoplay", &ASP3::autoplay)
+                    .property("loop", &ASP3::loop)
+                    .property("playing", &ASP3::playing)
+                    .property("paused", &ASP3::paused)
+                    .readonly("position", [](ASP3 &p) { return p.playback_position; });
+                bindComponent<ASP3>();
+
+                using AR = ECS::AudioReactiveComponent;
+                registerClass<AR>("AudioReactive", "Bus spectrum & beat-sequence reactive driver")
+                    .property("enabled", &AR::enabled)
+                    .property("bus", &AR::bus)
+                    .enumProperty("band", names({"full", "sub_bass", "bass", "low_mid", "mid", "high_mid", "treble"}),
+                                  [](AR &r) { return (int)r.band; },
+                                  [](AR &r, int v) { r.band = (Audio::ReactiveBand)v; })
+                    .property("gain", &AR::gain).range(0.0f, 5.0f)
+                    .property("smoothing", &AR::smoothing).range(0.0f, 0.95f)
+                    .property("drive_particles", &AR::drive_particles)
+                    .property("base_emission_rate", &AR::base_emission_rate).range(0.0f, 1000.0f)
+                    .property("reactive_emission_rate", &AR::reactive_emission_rate).range(0.0f, 2000.0f)
+                    .property("burst_on_beat", &AR::burst_on_beat)
+                    .property("beat_burst_count", &AR::beat_burst_count)
+                    .readonly("level", [](AR &r) { return r.current_level; })
+                    .readonly("beat_bursts", [](AR &r) { return (int64_t)r.total_beat_bursts; });
+                bindComponent<AR>();
             }
 
             void registerRendering()
@@ -1007,6 +1104,23 @@ namespace Genesis
                                 if (w) p.stepOnce(*w);
                             }, "advances one fixed step while paused");
 
+                using AS = Audio::AudioServer;
+                registerClass<AS>("AudioServer", "Godot-style bus DAG, DSP effects, spatial audio & FFT server")
+                    .readonly("sample_rate", [](AS &a) { return (int64_t)a.sampleRate(); })
+                    .readonly("bus_count", [](AS &a) { return (int64_t)a.busCount(); })
+                    .readonly("active_voices", [](AS &a) { return (int64_t)a.activeVoiceCount(); })
+                    .property("playback_speed_scale", [](AS &a) { return a.playbackSpeedScale(); },
+                              [](AS &a, float s) { a.setPlaybackSpeedScale(s); })
+                    .method("addBus", [](AS &a, std::string name) { return (int64_t)a.addBus(name); })
+                    .method("removeBus", [](AS &a, int64_t idx) { return a.removeBus((int)idx); })
+                    .method("getBusIndex", [](AS &a, std::string name) { return (int64_t)a.getBusIndex(name); })
+                    .method("getBusName", [](AS &a, int64_t idx) { return a.getBusName((int)idx); })
+                    .method("setBusSend", [](AS &a, int64_t idx, std::string send) { return a.setBusSend((int)idx, send); })
+                    .method("setBusVolumeDb", [](AS &a, int64_t idx, float db) { a.setBusVolumeDb((int)idx, db); })
+                    .method("setBusMute", [](AS &a, int64_t idx, bool m) { a.setBusMute((int)idx, m); })
+                    .method("setBusSolo", [](AS &a, int64_t idx, bool s) { a.setBusSolo((int)idx, s); })
+                    .method("stopAll", [](AS &a) { a.stopAll(); });
+
                 registerClass<Engine>("Engine", "Engine facade (frame loop, window, subsystems)")
                     .readonly("fps", [](Engine &e) { return e.fps(); })
                     .readonly("frame_time_ms", [](Engine &e) { return e.frameTimeMs(); })
@@ -1017,6 +1131,7 @@ namespace Genesis
                     .readonly("world", [](Engine &e) { return &e.world(); })
                     .readonly("renderer", [](Engine &e) { return &e.render(); })
                     .readonly("physics", [](Engine &e) { return &e.physics(); })
+                    .readonly("audio", [](Engine &e) { return &e.audio(); })
                     .method("quit", [](Engine &e) { e.requestQuit(); })
                     .method("screenshot", [](Engine &e, std::string path) { return e.saveScreenshot(path); })
                     .method("spawnModel", [](Engine &e, std::string path, Value pos, Value scale, Value name)
