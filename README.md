@@ -91,16 +91,6 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     2. **人脸表情粒子动效**：张嘴自双唇向上升腾喷射黑体色温渐变烈焰与火星，左/右眼眨眼边沿触发 `256×256` 高清 SDF 音符精灵（`♪♫♬✦`）旋转飘飞；
     3. **四后端严格对齐 + 交互诊断 UI**：基于 `CommandBuffer`（扩展 `Blend2D` 与旋转子图集 `drawSprite`）同时支持 **OpenGL / Vulkan / Metal / WebGPU**（舞台视口均差 `0.0000/255`），配套完整 ImGui 控制与 52 路 Blendshape 遥测面板。详见 [`docs/VISION.md`](docs/VISION.md)。
 
-### Vision FX Studio 实机效果（v8）
-
-| 握拳粒子聚拢 (`Closed_Fist`) | 摊掌粒子扩散 (`Open_Palm`) |
-|---|---|
-| ![fist gather](docs/images/vision_photo_fist_gather.png) | ![palm scatter](docs/images/vision_photo_palm_scatter.png) |
-| **张嘴向上喷火 (`Mouth Fire`)** | **眨眼飘出音符 (`Blink Notes`)** |
-| ![mouth fire](docs/images/vision_face_fire_breath.png) | ![blink notes](docs/images/vision_face_blink_notes.png) |
-| **真实人像 478 面部网格 + 21 手骨 + 表情火焰** | **四后端对齐（WebGPU 双效同开舞台）** |
-| ![portrait](docs/images/vision_photo_portrait_landmarks.png) | ![webgpu combo](docs/images/vision_studio_combo_wgpu.png) |
-
 ## 效果展示
 
 **同一场景在三个后端上的渲染结果**（自动化测试中三端逐像素比对，差异 0/255）：
@@ -170,6 +160,19 @@ GL / Vulkan 的同组截图见 [`docs/images/features/`](docs/images/features)�
 | **Skeletal Skinning & Dynamic Shadows (Vulkan)** | **Deterministic 3D Particles (WebGPU)** |
 | ![vulkan_anim3d](docs/images/v7/vulkan_animation3d.png) | ![webgpu_particles](docs/images/v7/webgpu_particles.png) |
 | Vulkan 后端独立实例蒙皮流（主场景与动态阴影共享单次瞬态缓冲上传） | WebGPU 后端运行同一套 3D 粒子碰撞、局部坐标跟随与透明网格统一深度排序 |
+
+## v8 新增功能（MediaPipe 视觉感知引擎 / macOS 实时摄像头 / 手势与表情双粒子动效）
+
+| 手掌握拳粒子聚拢 (`Closed_Fist`, Metal) | 手掌摊开粒子扩散 (`Open_Palm`, Metal) |
+|---|---|
+| ![fist gather](docs/images/vision_photo_fist_gather.png) | ![palm scatter](docs/images/vision_photo_palm_scatter.png) |
+| 真实照片经进程内 7 模型 MediaPipe 识别 `Closed_Fist`，向心漩涡力场坍缩为掌心白炽金核（`r=0.03`） | 真实照片识别 `Open_Palm` 与 21 关节骨骼，释放径向冲击波舒展为星云粒子场（`r=0.30`） |
+| **人脸张嘴向上喷火 (`Mouth Fire`, Metal)** | **人脸眨眼飘出音符 (`Blink Notes`, Metal)** |
+| ![mouth fire](docs/images/vision_face_fire_breath.png) | ![blink notes](docs/images/vision_face_blink_notes.png) |
+| `jawOpen` 双阈值迟滞触发口部中心向上升腾的黑体色温渐变火焰羽流与飞溅火星 | 眨眼上升沿触发 `256×256` 高清 SDF 音符图集（`♪♫♬✦`）旋转摇摆上升，持续闭眼冷却防刷屏 |
+| **真实人像 478 面部网格 + 21 手骨 + 表情火焰 (Metal)** | **四后端严格对齐双效舞台 (WebGPU)** |
+| ![portrait](docs/images/vision_photo_portrait_landmarks.png) | ![webgpu combo](docs/images/vision_studio_combo_wgpu.png) |
+| 像素空间 `square_long` 零失真对齐，单图同步检出 478 点面部网格、52 路 Blendshapes 与手骨 | OpenGL / Vulkan / Metal / WebGPU 四后端共享同一套 `CommandBuffer` 粒子管线（舞台均差 `0.0000/255`） |
 
 ## 快速开始
 
