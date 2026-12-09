@@ -27,6 +27,7 @@
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
 #include "renderer/pipeline_cache.hpp"
+#include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
 #include "renderer/render_texture.hpp"
 #include "renderer/render_ubo.hpp"
@@ -42,6 +43,18 @@ namespace Genesis
 {
     namespace Render
     {
+#ifndef GENESIS_BATCH_VERTEX_DEFINED
+#define GENESIS_BATCH_VERTEX_DEFINED
+        struct BatchVertex
+        {
+            float position[3];
+            float uv[2];
+            float color[4];
+            float params[4];
+            float outline[4];
+        };
+        static_assert(sizeof(BatchVertex) == 68, "BatchVertex: 12 + 8 + 16 + 16 + 16");
+#endif
         //==================================================================
         struct RenderSettings
         {
@@ -83,6 +96,15 @@ namespace Genesis
             bool fg_ssao = true;
             bool fg_bloom = true;
             bool fg_show_graph_viz = false; // UI-only toggle
+
+            // ---- v8 Data-driven Visual Pipeline Graph -----------------
+            // When true, renderFrame compiles and executes `RenderSystem::pipelineGraph()`
+            // (editable node DAG with parallel branches, FX filters, blend/wipe & solo).
+            bool use_pipeline_graph = false;
+            // When false (default), intermediate transient RTs whose downstream consumers
+            // have all finished are recycled immediately (ping-pong pooling). Set to true
+            // when the Graph Studio UI needs every node's live thumbnail simultaneously.
+            bool pipeline_graph_keep_node_textures = false;
 
             // Dynamic directional shadows (also usable on the legacy path via
             // the "shadows_enabled" master switch).
@@ -171,6 +193,12 @@ namespace Genesis
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
             // Compiled FrameGraph of the last FG-mode frame (may be null).
             FrameGraph::FrameGraph *frameGraph() const { return fg_.get(); }
+            // Editable Visual Pipeline Graph (node/pin/link DAG).
+            PipelineGraph &pipelineGraph() { return pipeline_graph_; }
+            const PipelineGraph &pipelineGraph() const { return pipeline_graph_; }
+            // Returns the GPU texture produced by `node_id` (slot 0) on the last
+            // visual-graph frame, or nullptr if not available (for node thumbnails).
+            RHI::RHITexture *pipelineNodeTexture(uint32_t node_id) const;
             // Dynamic shadow map colour-depth texture (null until enabled).
             RHI::RHITexture *shadowMapTexture() const;
             bool iblReady() const { return ibl_ready_; }
@@ -353,7 +381,11 @@ namespace Genesis
             };
             std::unordered_map<uint64_t, FgSetEntry> fg_sets_;
             std::unique_ptr<FrameGraph::FrameGraph> fg_;
+            PipelineGraph pipeline_graph_;
+            std::vector<RenderTexturePtr> graph_rt_pool_;
+            std::unordered_map<uint32_t, RHI::RHITexture *> graph_node_textures_;
 
+            RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h);
             void ensureShadowMap();
             void ensureEffectChain(uint32_t full_w, uint32_t full_h);
             void destroyEffectChain();
@@ -390,6 +422,53 @@ namespace Genesis
                 float color[4];
             };
             std::vector<DebugVertex> debug_vertices_;
+
+            // Reusable CPU scratch buffers across FrameExecutor invocations
+            // (eliminates per-frame dynamic vector allocations).
+            struct ExecutorScratch
+            {
+                struct Segment
+                {
+                    RHI::RHITexture *texture = nullptr;
+                    RHI::RHISampler *sampler = nullptr;
+                    bool is3d = false;
+                    bool depth_test = false;
+                    BlendPreset blend = BlendPreset::Alpha;
+                    uint32_t matrix_offset = 0;
+                    uint32_t first_index = 0;
+                    uint32_t index_count = 0;
+                };
+                struct TransparentEntry
+                {
+                    float depth = 0.0f;
+                    const RenderItem *item = nullptr;
+                    const ECS::Particle *particle = nullptr;
+                    RHI::RHITexture *particle_tex = nullptr;
+                    RHI::RHISampler *particle_sampler = nullptr;
+                    BlendPreset particle_blend = BlendPreset::Alpha;
+                    uint64_t stable_id = 0;
+                };
+                struct GraphPinState
+                {
+                    RHI::RHITexture *tex = nullptr;
+                    uint32_t w = 1;
+                    uint32_t h = 1;
+                    bool is_hdr = false;
+                    float gain = 1.0f;
+                    uint32_t fg_rid = UINT32_MAX;
+                    int32_t pool_slot = -1;
+                    int32_t remaining_reads = 0;
+                };
+                std::vector<RenderItem> view_opaque;
+                std::vector<RenderItem> view_transparent;
+                std::vector<BatchVertex> vertices;
+                std::vector<uint32_t> indices;
+                std::vector<Segment> segments;
+                std::vector<TransparentEntry> transparent_entries;
+                std::vector<GraphPinState> pg_pins;
+                std::vector<size_t> pg_free_rt_slots;
+                std::vector<int32_t> pg_node_idx_by_id;
+            } exec_scratch_;
         };
 
     } // namespace Render

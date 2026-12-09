@@ -27,6 +27,7 @@ namespace Genesis
             size_t materials = 0;
             size_t scripts = 0;
             size_t physics_bodies = 0;
+            size_t particle_emitters = 0;
             std::string error;
         };
 
@@ -36,6 +37,14 @@ namespace Genesis
         LoadResult loadFromFile(Engine &engine, const std::string &scene_path, const std::string &asset_root);
         LoadResult loadFromText(Engine &engine, const std::string &json, const std::string &asset_root,
                                 const std::string &debug_name = "scene");
+
+        // Serializes the active world, materials, physics, lighting, particles
+        // and render/FrameGraph configuration into a portable `.scene.json`
+        // asset document that `loadFromText` / `loadFromFile` can round-trip.
+        std::string saveToText(Engine &engine, const std::string &asset_root = "",
+                               const std::string &scene_name = "Genesis Scene", int indent = 2);
+        bool saveToFile(Engine &engine, const std::string &scene_path, const std::string &asset_root = "",
+                        const std::string &scene_name = "Genesis Scene", std::string *error = nullptr);
 
     } // namespace Scene
 } // namespace Genesis

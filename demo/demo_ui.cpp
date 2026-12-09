@@ -132,6 +132,8 @@ namespace Demo
         if (show_codec_) drawCodecPanel();
         if (show_apis_) drawApisPanel();
         if (show_framegraph_) drawFrameGraphPanel();
+        if (show_ai_studio_) drawAiStudioPanel();
+        if (show_graph_studio_) drawGraphStudioPanel();
         if (show_profiler_) drawProfilerPanel();
         if (show_media_) drawMediaPanel();
         if (show_vision_ && scene_ == SceneKind::Vision)
@@ -155,10 +157,13 @@ namespace Demo
                                     "Package scene (.gpkg)", "Animation lab (2D sprite + 3D compute)",
                                     "Ray tracing (compute)", "Hybrid RHI (shared GBuffer + BVH)", "Media player (libavcodec)",
                                     "GLB PBR viewer", "FrameGraph + PBR models",
-                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
+                                    "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles",
+                                    "Flappy Bird", "Gomoku (human vs AI)",
                                     "Vision FX Studio (Camera + MediaPipe + Particles)",
                                     "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)",
-                                    "Asset Pipeline & Import Studio (Godot-style VFS + Import Dock)"};
+                                    "Asset Pipeline & Import Studio (Godot-style VFS + Import Dock)",
+                                    "AI Native Scene Studio (LLMBox 6.1 sol)",
+                                    "Visual Pipeline Graph Studio (Drag & Drop)"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
@@ -193,6 +198,8 @@ namespace Demo
             ImGui::MenuItem("Encoder / Decoder lab", nullptr, &show_codec_);
             ImGui::MenuItem("Engine APIs (4)", nullptr, &show_apis_);
             ImGui::MenuItem("FrameGraph / PBR lab", nullptr, &show_framegraph_);
+            ImGui::MenuItem("AI Scene Studio (LLMBox 6.1 sol)", nullptr, &show_ai_studio_);
+            ImGui::MenuItem("Visual Pipeline Graph Editor", nullptr, &show_graph_studio_);
             ImGui::MenuItem("Profiler / Tracy", nullptr, &show_profiler_);
             ImGui::MenuItem("Media player", nullptr, &show_media_);
             if (scene_ == SceneKind::Vision)
@@ -208,8 +215,9 @@ namespace Demo
         ImGui::Separator();
         const Render::RenderStats &st = engine.render().stats();
         const char *pipeline_name =
-            engine.render().settings().framegraph ? "framegraph"
-            : (engine.render().settings().pipeline_mode == Render::PipelineMode::Custom ? "custom" : "forward");
+            engine.render().settings().use_pipeline_graph ? "pipeline-graph"
+            : (engine.render().settings().framegraph ? "framegraph"
+            : (engine.render().settings().pipeline_mode == Render::PipelineMode::Custom ? "custom" : "forward"));
         ImGui::Text("%s | %.0f fps | %.2f ms | %u draws | %s", RHI::backendTypeName(engine.device()->backend()),
                     engine.fps(), engine.frameTimeMs(), st.draw_calls, pipeline_name);
         ImGui::EndMainMenuBar();
@@ -251,7 +259,9 @@ namespace Demo
                                 "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
                                 "Vision FX Studio (Camera + MediaPipe)",
                                 "Audio Reactive Studio (MP3 + DAW + Particles)",
-                                "Asset Pipeline & Import Studio"};
+                                "Asset Pipeline & Import Studio",
+                                "AI Native Scene Studio (LLMBox 6.1 sol)",
+                                "Visual Pipeline Graph Studio (Drag & Drop)"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");
         int sc = (int)scene_;
@@ -1491,7 +1501,7 @@ namespace Demo
         show_engine_ = show_render_ = show_inspector_ = show_material_ = show_cb_ = show_text_ = show_console_ = show_log_ =
             show_help_ = show_physics_ = show_gaussian_ = show_package_ = show_game_ = true;
         show_animation_ = show_animation3d_ = show_particles_ = show_raytracing_ = show_codec_ = show_apis_ = show_media_ = true;
-        show_framegraph_ = show_profiler_ = true;
+        show_framegraph_ = show_profiler_ = show_ai_studio_ = show_graph_studio_ = true;
         for (uint32_t k = 0; k < (uint32_t)SceneKind::Count; ++k)
         {
             GEN_LOG_INFO("[selftest] scene %s", sceneName((SceneKind)k));
@@ -1658,6 +1668,38 @@ namespace Demo
                     }
                 }
                 show_filesystem_ = false;
+            }
+            if (scene_ == SceneKind::AiSceneStudio)
+            {
+                const int prev_mode = ai_mode_index_;
+                ai_mode_index_ = 2; // deterministic local synthesiser during automated selftest
+                if (!submitAiScenePrompt("Golden temple courtyard with emerald jade statue and fire particles", true))
+                    GEN_LOG_ERROR("[selftest] AI studio synchronous scene generation failed");
+                frames(3);
+                ai_mode_index_ = prev_mode;
+            }
+            if (scene_ == SceneKind::GraphStudio)
+            {
+                for (int p = 0; p < 4; ++p)
+                {
+                    applyGraphPreset(p);
+                    frames(2);
+                }
+                auto &pg = engine.render().pipelineGraph();
+                if (!pg.nodes().empty())
+                {
+                    pg.setSoloNode(pg.nodes().front().id);
+                    frames(2);
+                    pg.setSoloNode(0);
+                    frames(2);
+                }
+                std::string gerr;
+                const std::string gpath = "/tmp/genesis_selftest_pipeline.graph.json";
+                if (!pg.saveToFile(gpath, &gerr))
+                    GEN_LOG_ERROR("[selftest] pipeline graph save failed: %s", gerr.c_str());
+                else if (!pg.loadFromFile(gpath, &gerr))
+                    GEN_LOG_ERROR("[selftest] pipeline graph load failed: %s", gerr.c_str());
+                frames(2);
             }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");

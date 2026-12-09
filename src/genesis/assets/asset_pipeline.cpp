@@ -1726,7 +1726,7 @@ namespace Genesis
 
             auto mit = model_cache_.find(rec->uid);
             if (mit != model_cache_.end() && mit->second && rec->state != ImportState::Dirty)
-                return std::make_shared<ModelData>(*mit->second);
+                return mit->second;
 
             const bool has_type_override = (type_defaults_.find((uint32_t)rec->import_type) != type_defaults_.end());
             if (!rec->has_custom_sidecar && !has_type_override &&
@@ -1735,14 +1735,14 @@ namespace Genesis
             {
                 auto raw = ResourceIO::loadModelSource(rec->source_path);
                 if (raw) model_cache_[rec->uid] = raw;
-                return raw ? std::make_shared<ModelData>(*raw) : nullptr;
+                return raw;
             }
 
             std::shared_ptr<ModelData> built = buildImportedModel(rec->source_path, rec->import_type, rec->params);
             if (built)
             {
                 model_cache_[rec->uid] = built;
-                return std::make_shared<ModelData>(*built);
+                return built;
             }
             return nullptr;
         }
@@ -1971,6 +1971,15 @@ namespace Genesis
                         "audio/ui_blip.wav", "media/sample.mp4",
                         "fonts/DejaVuSans.ttf", "scripts/demo_anim.lua",
                         "vision/hand_detector.tflite"
+                    }},
+                    {"ai_studio", "AI Native Scene Studio (LLMBox 6.1 sol + .scene.json)", {
+                        "scenes/ai_generated/neon_bugatti_showroom.scene.json",
+                        "scenes/ai_generated/emerald_bonfire_sanctuary.scene.json",
+                        "models/bugadi.glb", "textures/sky_equirect.hdr"
+                    }},
+                    {"graph_studio", "Visual Pipeline Graph Studio (Drag & Drop)", {
+                        "models/bugadi.glb", "textures/checker_albedo.png",
+                        "textures/sky_equirect.hdr"
                     }},
                 };
                 return table;

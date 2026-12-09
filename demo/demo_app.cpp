@@ -55,6 +55,8 @@ namespace Demo
         case SceneKind::Vision: return "vision";
         case SceneKind::Audio: return "audio";
         case SceneKind::AssetPipelineLab: return "asset_pipeline";
+        case SceneKind::AiSceneStudio: return "ai_studio";
+        case SceneKind::GraphStudio: return "graph_studio";
         default: return "?";
         }
     }
@@ -113,6 +115,16 @@ namespace Demo
             out = SceneKind::AssetPipelineLab;
             return true;
         }
+        if (name == "ai" || name == "ai_scene" || name == "llm" || name == "llmbox" || name == "chat")
+        {
+            out = SceneKind::AiSceneStudio;
+            return true;
+        }
+        if (name == "node_graph" || name == "visual_graph" || name == "pipeline_graph" || name == "nodes" || name == "graph_editor")
+        {
+            out = SceneKind::GraphStudio;
+            return true;
+        }
         return false;
     }
 
@@ -141,6 +153,8 @@ namespace Demo
         if (options.fixed_delta_time > 0.0f) cfg.fixed_delta_time = options.fixed_delta_time;
         std::snprintf(animation_io_path_, sizeof(animation_io_path_), "%s", asset("animations/editor_clip.anim.json").c_str());
         std::snprintf(particle_io_path_, sizeof(particle_io_path_), "%s", asset("particles/editor_emitter.json").c_str());
+        std::snprintf(ai_export_path_, sizeof(ai_export_path_), "%s", asset("scenes/ai_generated/studio_export.scene.json").c_str());
+        std::snprintf(graph_io_path_, sizeof(graph_io_path_), "%s", asset("pipelines/custom_pipeline.graph.json").c_str());
         if (!engine.initialize(cfg)) return false;
 
         // Textures offered by the material editor.
@@ -194,6 +208,8 @@ namespace Demo
         else if (options.lab == "codec") show_codec_ = true;
         else if (options.lab == "apis") show_apis_ = true;
         else if (options.lab == "framegraph" || options.lab == "fg") show_framegraph_ = true;
+        else if (options.lab == "ai" || options.lab == "llmbox" || options.lab == "ai_studio") show_ai_studio_ = true;
+        else if (options.lab == "graph_studio" || options.lab == "nodes" || options.lab == "pipeline_graph") show_graph_studio_ = true;
         else if (options.lab == "profiler" || options.lab == "tracy") show_profiler_ = true;
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;
         else if (options.lab == "vision" || options.lab == "camera") show_vision_ = true;
@@ -252,6 +268,8 @@ namespace Demo
             show_material_ = false;
             show_engine_ = false;
         }
+        if (options.scene == SceneKind::AiSceneStudio) { show_ai_studio_ = true; show_material_ = false; show_engine_ = false; }
+        if (options.scene == SceneKind::GraphStudio) { show_graph_studio_ = true; show_material_ = false; show_engine_ = false; }
 
         loadScene(options.scene);
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
@@ -318,9 +336,11 @@ namespace Demo
         // Every scene starts on the legacy forward executor; the FrameGraph
         // scene opts back into the dynamic graph and its effect chain.
         s.framegraph = false;
+        s.use_pipeline_graph = false;
         s.shadows_enabled = false;
         s.draw_text_components = true;
         camera_ = sun_ = warm_ = cool_ = selected_ = monitor_screen_ = ECS::nullEntity();
+        graph_hero_ = graph_ring_ = ECS::nullEntity();
         material_index_ = -1;
         custom_pipeline_ = options.lab == "custom";
         applied_custom_ = false;
@@ -380,6 +400,14 @@ namespace Demo
         case SceneKind::ResultGlb: buildResultGlbScene(); break;
         case SceneKind::FrameGraph: buildFrameGraphScene(); break;
         case SceneKind::WebGPUShowcase: buildWebGPUShowcaseScene(); break;
+        case SceneKind::AiSceneStudio:
+            show_ai_studio_ = true;
+            buildAiStudioScene();
+            break;
+        case SceneKind::GraphStudio:
+            show_graph_studio_ = true;
+            buildGraphStudioScene();
+            break;
         case SceneKind::Package:
             if (!engine.activePackage() && !options.package.empty())
             {
@@ -1747,6 +1775,8 @@ namespace Demo
         updateGomoku(dt);
         updateVisionScene(dt);
         updateAudioScene(dt);
+        updateAiStudio(dt);
+        updateGraphStudio(dt);
         if (scene_ == SceneKind::Gaussian && gaussian_auto_orbit_)
             engine.world().each<ECS::CameraControllerComponent>(
                 [dt](ECS::Entity, ECS::CameraControllerComponent &c) { c.orbit_yaw_degrees += dt * 9.0f; });

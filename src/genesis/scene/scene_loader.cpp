@@ -3,9 +3,12 @@
  */
 #include "scene/scene_loader.hpp"
 
+#include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
 #include "engine/engine.hpp"
 #include "audio/audio.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "particles/particle_system.hpp"
 #include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "renderer/render_system.hpp"
@@ -16,6 +19,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <fstream>
 #include <unordered_map>
 
 namespace Genesis
@@ -136,14 +141,52 @@ namespace Genesis
                 return ECS::ColliderShape::Box;
             }
 
+            std::string canonicalMeshKind(const std::string &raw)
+            {
+                const std::string k = lower(raw);
+                if (k == "sphere" || k == "ball" || k == "orb") return "sphere";
+                if (k == "plane" || k == "floor" || k == "ground" || k == "quad") return "plane";
+                if (k == "torus" || k == "ring" || k == "donut") return "torus";
+                if (k == "box" || k == "cube" || k == "cylinder" || k == "capsule" ||
+                    k == "pillar" || k == "column" || k == "cone" || k == "pyramid")
+                {
+                    return "box";
+                }
+                return k;
+            }
+
             Reflect::MeshAssetPtr makeMesh(Render::RenderSystem &render, const Json &mesh)
             {
-                if (mesh.is_string()) return Reflect::createMeshAsset(mesh.get<std::string>(), 1.0f, 32);
+                (void)render;
+                if (mesh.is_string()) return Reflect::createMeshAsset(canonicalMeshKind(mesh.get<std::string>()), 1.0f, 32);
                 if (!mesh.is_object()) return nullptr;
-                const std::string kind = lower(s(mesh, "kind", "box"));
+                const std::string kind = canonicalMeshKind(s(mesh, "kind", "box"));
                 const float size = f(mesh, "size", 1.0f);
                 const int detail = (int)f(mesh, "detail", 32);
                 return Reflect::createMeshAsset(kind, size, detail);
+            }
+
+            Particles::ParticlePreset particlePresetFrom(const std::string &name)
+            {
+                const std::string v = lower(name);
+                if (v == "fire" || v == "flame") return Particles::ParticlePreset::Fire;
+                if (v == "smoke" || v == "fog") return Particles::ParticlePreset::Smoke;
+                if (v == "sparks" || v == "spark") return Particles::ParticlePreset::Sparks;
+                if (v == "snow" || v == "blizzard") return Particles::ParticlePreset::Snow;
+                if (v == "magic" || v == "portal" || v == "aura" || v == "energy") return Particles::ParticlePreset::Magic;
+                return Particles::ParticlePreset::Fountain;
+            }
+
+            ECS::EmissionShape emissionShapeFrom(const std::string &name, ECS::EmissionShape fallback)
+            {
+                const std::string v = lower(name);
+                if (v == "point") return ECS::EmissionShape::Point;
+                if (v == "sphere") return ECS::EmissionShape::Sphere;
+                if (v == "sphere_surface" || v == "spheresurface") return ECS::EmissionShape::SphereSurface;
+                if (v == "box") return ECS::EmissionShape::Box;
+                if (v == "cone") return ECS::EmissionShape::Cone;
+                if (v == "ring" || v == "circle") return ECS::EmissionShape::Ring;
+                return fallback;
             }
 
             // Applies the common transform / mesh / material / component data.
@@ -167,27 +210,82 @@ namespace Genesis
                         transform.setEulerDegrees(t["euler"][0].get<float>(), t["euler"][1].get<float>(),
                                                   t["euler"][2].get<float>());
                 }
-                world.addComponent<ECS::TransformComponent>(entity, transform);
 
                 // ---- mesh + material ------------------------------------
                 Reflect::MeshAssetPtr mesh;
+                std::string relative_model_path;
+                bool loaded_external_model = false;
+                const Json *mesh_spec = nullptr;
                 if (node.contains("mesh"))
+                    mesh_spec = &node["mesh"];
+                else if (node.contains("model") && node["model"].is_string())
+                    mesh_spec = &node;
+                else if (node.contains("components") && node["components"].is_object() &&
+                         node["components"].contains("mesh"))
+                    mesh_spec = &node["components"]["mesh"];
+
+                if (mesh_spec)
                 {
-                    if (node["mesh"].is_object() && node["mesh"].contains("model"))
+                    if (mesh_spec->is_object() && mesh_spec->contains("model"))
                     {
-                        const std::string path = resolve(root, s(node["mesh"], "model"));
+                        relative_model_path = s(*mesh_spec, "model");
+                        const std::string path = resolve(root, relative_model_path);
                         mesh = Reflect::loadMeshAsset(path);
+                        loaded_external_model = (mesh != nullptr);
                         if (!mesh) GEN_LOG_WARN("[Scene] cannot load model '%s'", path.c_str());
+                        if (mesh && mesh->model && mesh->model->bounds.valid)
+                        {
+                            const Json &mj = *mesh_spec;
+                            const Math::Vec3 ext = mesh->model->bounds.maxPoint - mesh->model->bounds.minPoint;
+                            const float max_ext = std::max(ext.x, std::max(ext.y, ext.z));
+                            const float target_size = f(mj, "auto_normalize_size",
+                                                        f(node, "auto_normalize_size", 0.0f));
+                            if (target_size > 0.0f && max_ext > 1e-4f)
+                            {
+                                const float norm_scale = target_size / max_ext;
+                                transform.scale = transform.scale * norm_scale;
+                            }
+                            const bool align_gnd = mj.contains("ground_align")
+                                                       ? b(mj, "ground_align", target_size > 0.0f)
+                                                       : b(node, "ground_align", target_size > 0.0f);
+                            if (align_gnd)
+                            {
+                                const Math::Vec3 center = mesh->model->bounds.center();
+                                transform.position.x -= center.x * transform.scale.x;
+                                transform.position.z -= center.z * transform.scale.z;
+                                transform.position.y -= mesh->model->bounds.minPoint.y * transform.scale.y;
+                            }
+                        }
                     }
                     else
                     {
-                        mesh = makeMesh(engine.render(), node["mesh"]);
+                        mesh = makeMesh(engine.render(), *mesh_spec);
                     }
                 }
+                transform.local_dirty = true;
+                world.addComponent<ECS::TransformComponent>(entity, transform);
+
                 Render::MaterialPtr material;
                 if (node.contains("material") && node["material"].is_string())
                     material = scene.findMaterial(node["material"].get<std::string>());
-                if (mesh) Reflect::attachMesh(entity, mesh, material);
+                else if (mesh_spec && mesh_spec->is_object() && mesh_spec->contains("material") &&
+                         (*mesh_spec)["material"].is_string())
+                    material = scene.findMaterial((*mesh_spec)["material"].get<std::string>());
+                if (mesh)
+                {
+                    Reflect::attachMesh(entity, mesh, material);
+                    if (loaded_external_model && !relative_model_path.empty())
+                    {
+                        if (ECS::MeshComponent *mc = world.getComponent<ECS::MeshComponent>(entity))
+                            mc->source_path = relative_model_path;
+                    }
+                    if (loaded_external_model && mesh->model &&
+                        (!mesh->model->skins.empty() || !mesh->model->animations.empty()))
+                    {
+                        Animation::SkeletonSystem::initializeSkeleton(world, entity);
+                        if (engine.hasAnimation()) engine.animation().setupModel(world, entity);
+                    }
+                }
 
                 // ---- components -----------------------------------------
                 if (node.contains("components") && node["components"].is_object())
@@ -398,6 +496,72 @@ namespace Genesis
                         ar.beat_burst_count = (uint32_t)std::max(0.0f, f(j, "beat_burst_count", 36.0f));
                         world.addComponent<ECS::AudioReactiveComponent>(entity, ar);
                     }
+                    const char *pe_key = c.contains("particle_emitter") ? "particle_emitter"
+                                         : (c.contains("particles") ? "particles" : nullptr);
+                    if (pe_key && c[pe_key].is_object())
+                    {
+                        const Json &j = c[pe_key];
+                        ECS::ParticleEmitterComponent emitter;
+                        Particles::applyPreset(emitter, particlePresetFrom(s(j, "preset", "fountain")));
+                        // Accept full Particles::saveEmitterConfig schema if present:
+                        if (j.contains("color_gradient") || j.contains("size_curve") || j.contains("bursts"))
+                        {
+                            Particles::loadEmitterConfig(j.dump(), emitter);
+                        }
+                        emitter.enabled = b(j, "enabled", emitter.enabled);
+                        emitter.emitting = b(j, "emitting", emitter.emitting);
+                        emitter.capacity = (uint32_t)std::max(1.0f, f(j, "capacity", (float)emitter.capacity));
+                        emitter.emission_rate = f(j, "emission_rate", f(j, "rate", emitter.emission_rate));
+                        emitter.lifetime_min = f(j, "lifetime_min", emitter.lifetime_min);
+                        emitter.lifetime_max = std::max(emitter.lifetime_min, f(j, "lifetime_max", emitter.lifetime_max));
+                        emitter.speed_min = f(j, "speed_min", emitter.speed_min);
+                        emitter.speed_max = std::max(emitter.speed_min, f(j, "speed_max", emitter.speed_max));
+                        emitter.direction = vec3(j, "direction", emitter.direction);
+                        emitter.spread = f(j, "spread", emitter.spread);
+                        emitter.gravity = vec3(j, "gravity", emitter.gravity);
+                        emitter.damping = f(j, "damping", emitter.damping);
+                        emitter.turbulence = f(j, "turbulence", emitter.turbulence);
+                        emitter.turbulence_frequency = f(j, "turbulence_frequency", emitter.turbulence_frequency);
+                        if (j.contains("shape") && j["shape"].is_string())
+                            emitter.shape = emissionShapeFrom(j["shape"].get<std::string>(), emitter.shape);
+                        emitter.shape_extents = vec3(j, "shape_extents", vec3(j, "extents", emitter.shape_extents));
+                        emitter.shape_radius = f(j, "shape_radius", f(j, "radius", emitter.shape_radius));
+                        emitter.shape_angle = f(j, "shape_angle", f(j, "cone_angle", emitter.shape_angle));
+                        emitter.local_coords = b(j, "local_coords", emitter.local_coords);
+                        emitter.one_shot = b(j, "one_shot", emitter.one_shot);
+                        emitter.prewarm = f(j, "prewarm", emitter.prewarm > 0.0f ? emitter.prewarm : 1.2f);
+                        emitter.seed = (uint32_t)std::max(1.0f, f(j, "seed", (float)(entity.id + 1)));
+                        emitter.base_size = f(j, "base_size", f(j, "size", emitter.base_size));
+                        emitter.additive = b(j, "additive", emitter.additive);
+                        emitter.blend_mode = emitter.additive ? ECS::BlendMode::Additive : ECS::BlendMode::Alpha;
+                        emitter.collision_enabled = b(j, "collision_enabled", b(j, "collision", emitter.collision_enabled));
+                        emitter.bounce = f(j, "bounce", emitter.bounce);
+                        if (j.contains("start_color") || j.contains("end_color"))
+                        {
+                            const Math::Color sc_col = color(j, "start_color", Math::Color(1.0f, 0.8f, 0.35f, 0.95f));
+                            Math::Color ec_col = color(j, "end_color", Math::Color(sc_col.r, sc_col.g * 0.5f, sc_col.b * 0.25f, 0.0f));
+                            if (j.contains("end_color") && j["end_color"].is_array() && j["end_color"].size() == 3)
+                                ec_col.a = 0.0f;
+                            Math::Color mid = Math::Color(
+                                (sc_col.r + ec_col.r) * 0.5f,
+                                (sc_col.g + ec_col.g) * 0.5f,
+                                (sc_col.b + ec_col.b) * 0.5f,
+                                sc_col.a * 0.65f);
+                            emitter.color_gradient = {{0.0f, sc_col}, {0.55f, mid}, {1.0f, ec_col}};
+                        }
+                        if (j.contains("start_size") || j.contains("end_size"))
+                        {
+                            const float s0 = f(j, "start_size", 1.0f);
+                            const float s1 = f(j, "end_size", 0.2f);
+                            emitter.size_curve = {{0.0f, s0}, {1.0f, s1}};
+                        }
+                        if (j.contains("texture") && j["texture"].is_string())
+                            emitter.texture = j["texture"].get<std::string>();
+                        if (emitter.texture.empty())
+                            emitter.texture = "builtin:soft";
+                        world.addComponent<ECS::ParticleEmitterComponent>(entity, emitter);
+                        ++result.particle_emitters;
+                    }
                 }
 
                 // Shorthand: {"script": "scripts/x.js", "language": "js"}
@@ -458,12 +622,24 @@ namespace Genesis
                 settings.vignette = f(j, "vignette", settings.vignette);
                 settings.ambient_color = color(j, "ambient", settings.ambient_color);
                 settings.ambient_intensity = f(j, "ambient_intensity", settings.ambient_intensity);
+                settings.sky_tint = color(j, "sky_tint", settings.sky_tint);
+                settings.ground_tint = color(j, "ground_tint", settings.ground_tint);
                 settings.env_intensity = f(j, "env_intensity", settings.env_intensity);
                 settings.env_rotation_degrees = f(j, "env_rotation", settings.env_rotation_degrees);
                 settings.use_ibl = b(j, "ibl", settings.use_ibl);
                 settings.show_skybox = b(j, "skybox", settings.show_skybox);
                 settings.frustum_culling = b(j, "frustum_culling", settings.frustum_culling);
                 settings.draw_text_components = b(j, "text_components", settings.draw_text_components);
+                settings.framegraph = b(j, "framegraph", settings.framegraph);
+                settings.shadows_enabled = b(j, "shadows", settings.shadows_enabled);
+                settings.fg_shadows = b(j, "fg_shadows", settings.shadows_enabled || settings.fg_shadows);
+                settings.shadow_strength = f(j, "shadow_strength", settings.shadow_strength);
+                settings.fg_ssao = b(j, "ssao", settings.fg_ssao);
+                settings.ssao_intensity = f(j, "ssao_intensity", settings.ssao_intensity);
+                settings.ssao_radius = f(j, "ssao_radius", settings.ssao_radius);
+                settings.fg_bloom = b(j, "bloom", settings.fg_bloom);
+                settings.bloom_intensity = f(j, "bloom_intensity", settings.bloom_intensity);
+                settings.bloom_threshold = f(j, "bloom_threshold", settings.bloom_threshold);
                 const std::string pipeline = lower(s(j, "pipeline", "forward"));
                 settings.pipeline_mode = pipeline == "custom" ? Render::PipelineMode::Custom : Render::PipelineMode::Forward;
                 if (j.contains("post_effect") && j["post_effect"].is_string())
@@ -471,6 +647,15 @@ namespace Genesis
                     Render::PostEffect effect;
                     if (Render::postEffectFromName(j["post_effect"].get<std::string>(), effect)) settings.post_effect = effect;
                 }
+                if (j.contains("post_params") && j["post_params"].is_array() && j["post_params"].size() >= 2)
+                {
+                    const Json &pp = j["post_params"];
+                    settings.post_params = Math::Vec4(
+                        pp[0].get<float>(), pp[1].get<float>(),
+                        pp.size() > 2 ? pp[2].get<float>() : 0.0f,
+                        pp.size() > 3 ? pp[3].get<float>() : 0.0f);
+                }
+                settings.post_tint = color(j, "post_tint", settings.post_tint);
             }
 
             // ---- environment --------------------------------------------
@@ -622,6 +807,403 @@ namespace Genesis
                 return result;
             }
             return loadFromText(engine, text, asset_root, ResourceIO::pathFilename(scene_path));
+        }
+
+        namespace
+        {
+            Json toJsonVec2(const Math::Vec2 &v) { return Json::array({v.x, v.y}); }
+            Json toJsonVec3(const Math::Vec3 &v) { return Json::array({v.x, v.y, v.z}); }
+            Json toJsonQuat(const Math::Quat &q) { return Json::array({q.x, q.y, q.z, q.w}); }
+            Json toJsonColor(const Math::Color &c) { return Json::array({c.r, c.g, c.b, c.a}); }
+
+            std::string makeRelative(const std::string &path, const std::string &root)
+            {
+                if (path.empty() || root.empty()) return path;
+                std::string norm_root = root;
+                if (!norm_root.empty() && norm_root.back() != '/' && norm_root.back() != '\\')
+                    norm_root.push_back('/');
+                if (path.rfind(norm_root, 0) == 0)
+                    return path.substr(norm_root.size());
+                return path;
+            }
+
+            const char *shadingToName(Render::MaterialShading s)
+            {
+                switch (s)
+                {
+                case Render::MaterialShading::CookTorrance: return "cook_torrance";
+                case Render::MaterialShading::BlinnPhong: return "blinn_phong";
+                case Render::MaterialShading::Unlit: return "unlit";
+                case Render::MaterialShading::Subsurface: return "subsurface";
+                case Render::MaterialShading::Cloth: return "cloth";
+                default: return "default";
+                }
+            }
+
+            const char *blendToName(Render::MaterialBlend b)
+            {
+                switch (b)
+                {
+                case Render::MaterialBlend::Masked: return "masked";
+                case Render::MaterialBlend::Transparent: return "transparent";
+                case Render::MaterialBlend::Additive: return "additive";
+                default: return "opaque";
+                }
+            }
+
+            const char *cullToName(Render::MaterialCull c)
+            {
+                switch (c)
+                {
+                case Render::MaterialCull::Front: return "front";
+                case Render::MaterialCull::None: return "none";
+                default: return "back";
+                }
+            }
+
+            const char *bodyTypeToName(ECS::BodyType t)
+            {
+                switch (t)
+                {
+                case ECS::BodyType::Static: return "static";
+                case ECS::BodyType::Kinematic: return "kinematic";
+                default: return "dynamic";
+                }
+            }
+
+            const char *shapeToName(ECS::ColliderShape s)
+            {
+                switch (s)
+                {
+                case ECS::ColliderShape::Sphere: return "sphere";
+                case ECS::ColliderShape::Plane: return "plane";
+                case ECS::ColliderShape::Capsule: return "capsule";
+                default: return "box";
+                }
+            }
+        } // namespace
+
+        std::string saveToText(Engine &engine, const std::string &asset_root,
+                               const std::string &scene_name, int indent)
+        {
+            Json doc;
+            doc["name"] = scene_name;
+            doc["version"] = 2;
+
+            const Render::RenderSystem &render = engine.render();
+            const Render::RenderSettings &rs = render.settings();
+            Json rj;
+            rj["tonemap"] = rs.tonemap_mode == Render::TonemapMode::None ? "none"
+                            : rs.tonemap_mode == Render::TonemapMode::Reinhard ? "reinhard" : "aces";
+            rj["shading"] = rs.shading_mode == Render::ShadingMode::BlinnPhong ? "blinn_phong"
+                            : rs.shading_mode == Render::ShadingMode::Unlit ? "unlit" : "cook_torrance";
+            rj["exposure"] = rs.exposure;
+            rj["gamma"] = rs.gamma;
+            rj["saturation"] = rs.saturation;
+            rj["vignette"] = rs.vignette;
+            rj["ambient"] = toJsonColor(rs.ambient_color);
+            rj["ambient_intensity"] = rs.ambient_intensity;
+            rj["sky_tint"] = toJsonColor(rs.sky_tint);
+            rj["ground_tint"] = toJsonColor(rs.ground_tint);
+            rj["env_intensity"] = rs.env_intensity;
+            rj["env_rotation"] = rs.env_rotation_degrees;
+            rj["ibl"] = rs.use_ibl;
+            rj["skybox"] = rs.show_skybox;
+            rj["frustum_culling"] = rs.frustum_culling;
+            rj["text_components"] = rs.draw_text_components;
+            rj["framegraph"] = rs.framegraph;
+            rj["shadows"] = rs.shadows_enabled;
+            rj["shadow_strength"] = rs.shadow_strength;
+            rj["ssao"] = rs.fg_ssao;
+            rj["ssao_intensity"] = rs.ssao_intensity;
+            rj["ssao_radius"] = rs.ssao_radius;
+            rj["bloom"] = rs.fg_bloom;
+            rj["bloom_intensity"] = rs.bloom_intensity;
+            rj["bloom_threshold"] = rs.bloom_threshold;
+            rj["post_effect"] = Render::postEffectName(rs.post_effect);
+            rj["post_params"] = Json::array({rs.post_params.x, rs.post_params.y, rs.post_params.z, rs.post_params.w});
+            rj["post_tint"] = toJsonColor(rs.post_tint);
+            doc["render"] = std::move(rj);
+
+            if (engine.hasPhysics())
+            {
+                const Physics::PhysicsSettings &ps = engine.physics().settings();
+                Json pj;
+                pj["enabled"] = ps.enabled;
+                pj["gravity"] = toJsonVec3(ps.gravity);
+                pj["fixed_timestep"] = ps.fixed_timestep;
+                pj["iterations"] = ps.solver_iterations;
+                pj["sleeping"] = ps.sleeping;
+                pj["debug_draw"] = ps.debug_draw;
+                doc["physics"] = std::move(pj);
+            }
+
+            // Export materials (skip implicit default material at index 0 unless customized)
+            Json mats = Json::array();
+            const Render::RenderScene &rscene = engine.render().scene();
+            for (size_t i = 0; i < rscene.materialCount(); ++i)
+            {
+                const Render::Material *m = rscene.material((int32_t)i);
+                if (!m || m->name == "default") continue;
+                bool is_embedded_glb_mat = false;
+                for (size_t s_idx = 0; s_idx < sizeof(m->slots) / sizeof(m->slots[0]); ++s_idx)
+                {
+                    if (m->slots[s_idx].source.find(":embedded:") != std::string::npos)
+                    {
+                        is_embedded_glb_mat = true;
+                        break;
+                    }
+                }
+                if (is_embedded_glb_mat) continue;
+                Json mj;
+                mj["name"] = m->name;
+                mj["shading"] = shadingToName(m->shading);
+                mj["blend"] = blendToName(m->blend);
+                mj["cull"] = cullToName(m->cull);
+                mj["base_color"] = toJsonColor(m->base_color);
+                mj["metallic"] = m->metallic;
+                mj["roughness"] = m->roughness;
+                mj["emissive"] = toJsonColor(m->emissive);
+                mj["emissive_strength"] = m->emissive_strength;
+                mj["normal_scale"] = m->normal_scale;
+                mj["occlusion_strength"] = m->occlusion_strength;
+                mj["alpha_cutoff"] = m->alpha_cutoff;
+                mj["subsurface"] = m->subsurface;
+                mj["subsurface_color"] = toJsonColor(m->subsurface_color);
+                mj["sheen"] = m->sheen;
+                mj["sheen_roughness"] = m->sheen_roughness;
+                mj["sheen_color"] = toJsonColor(m->sheen_color);
+                mj["thickness"] = m->thickness;
+                mj["uv_scale"] = toJsonVec2(m->uv_scale);
+                mj["uv_offset"] = toJsonVec2(m->uv_offset);
+                mj["double_sided"] = m->double_sided;
+                mj["depth_test"] = m->depth_test;
+                mj["depth_write"] = m->depth_write;
+                Json texs = Json::object();
+                for (size_t s_idx = 0; s_idx < sizeof(m->slots) / sizeof(m->slots[0]); ++s_idx)
+                {
+                    const auto &slot = m->slots[s_idx];
+                    if (slot.enabled && !slot.source.empty() &&
+                        slot.source.find(":embedded:") == std::string::npos &&
+                        slot.source.rfind("rt:", 0) != 0)
+                    {
+                        texs[Render::textureSlotName((Render::TextureSlot)s_idx)] =
+                            makeRelative(slot.source, asset_root);
+                    }
+                }
+                if (!texs.empty()) mj["textures"] = std::move(texs);
+                mats.push_back(std::move(mj));
+            }
+            doc["materials"] = std::move(mats);
+
+            // Export entities
+            ECS::World &world = engine.world();
+            Json ents = Json::array();
+            for (ECS::Entity e : world.entities())
+            {
+                Json ej;
+                ej["name"] = world.entityName(e);
+                ECS::Entity parent = world.parentOf(e);
+                if (parent.valid()) ej["parent"] = world.entityName(parent);
+
+                if (const auto *t = world.getComponent<ECS::TransformComponent>(e))
+                {
+                    Json tj;
+                    tj["position"] = toJsonVec3(t->position);
+                    tj["rotation"] = toJsonQuat(t->rotation);
+                    tj["scale"] = toJsonVec3(t->scale);
+                    ej["transform"] = std::move(tj);
+                }
+
+                if (const auto *mc = world.getComponent<ECS::MeshComponent>(e))
+                {
+                    if (mc->source_kind == "model" && !mc->source_path.empty())
+                    {
+                        ej["mesh"] = Json{{"model", makeRelative(mc->source_path, asset_root)}};
+                    }
+                    else if (!mc->source_kind.empty())
+                    {
+                        ej["mesh"] = Json{{"kind", mc->source_kind},
+                                          {"size", mc->procedural_size},
+                                          {"detail", mc->procedural_detail}};
+                    }
+                    else if (mc->model && !mc->model->source_path.empty())
+                    {
+                        ej["mesh"] = Json{{"model", makeRelative(mc->model->source_path, asset_root)}};
+                    }
+                    if (!mc->material_overrides.empty() && mc->material_overrides[0] >= 0)
+                    {
+                        if (const Render::Material *mat = rscene.material(mc->material_overrides[0]))
+                            ej["material"] = mat->name;
+                    }
+                }
+
+                Json comps = Json::object();
+                if (const auto *cam = world.getComponent<ECS::CameraComponent>(e))
+                {
+                    comps["camera"] = Json{{"fov", cam->fov_degrees},
+                                           {"near", cam->near_plane},
+                                           {"far", cam->far_plane},
+                                           {"orthographic", cam->orthographic},
+                                           {"ortho_size", cam->ortho_size},
+                                           {"active", cam->active},
+                                           {"clear_color", toJsonColor(cam->clear_color)}};
+                }
+                if (const auto *ctrl = world.getComponent<ECS::CameraControllerComponent>(e))
+                {
+                    const char *mode = ctrl->mode == ECS::CameraControllerComponent::Mode::Fly ? "fly"
+                                       : ctrl->mode == ECS::CameraControllerComponent::Mode::None ? "none" : "orbit";
+                    comps["controller"] = Json{{"mode", mode},
+                                               {"target", toJsonVec3(ctrl->orbit_target)},
+                                               {"distance", ctrl->orbit_distance},
+                                               {"yaw", ctrl->orbit_yaw_degrees},
+                                               {"pitch", ctrl->orbit_pitch_degrees},
+                                               {"move_speed", ctrl->move_speed}};
+                }
+                if (const auto *light = world.getComponent<ECS::LightComponent>(e))
+                {
+                    const char *ltype = light->type == ECS::LightType::Point ? "point"
+                                        : light->type == ECS::LightType::Spot ? "spot" : "directional";
+                    comps["light"] = Json{{"type", ltype},
+                                          {"color", toJsonColor(light->color)},
+                                          {"intensity", light->intensity},
+                                          {"range", light->range},
+                                          {"inner_angle", light->spot_inner_degrees},
+                                          {"outer_angle", light->spot_outer_degrees},
+                                          {"active", light->active}};
+                }
+                if (const auto *env = world.getComponent<ECS::EnvironmentComponent>(e))
+                {
+                    comps["environment"] = Json{{"hdr", makeRelative(env->hdr_equirect_path, asset_root)},
+                                                {"intensity", env->env_intensity},
+                                                {"rotation", env->env_rotation_degrees},
+                                                {"skybox", env->show_skybox},
+                                                {"ibl", env->use_ibl}};
+                }
+                if (const auto *rb = world.getComponent<ECS::RigidBodyComponent>(e))
+                {
+                    comps["rigidbody"] = Json{{"type", bodyTypeToName(rb->type)},
+                                              {"mass", rb->mass},
+                                              {"restitution", rb->restitution},
+                                              {"friction", rb->friction},
+                                              {"linear_damping", rb->linear_damping},
+                                              {"angular_damping", rb->angular_damping},
+                                              {"gravity_scale", rb->gravity_scale},
+                                              {"use_gravity", rb->use_gravity},
+                                              {"linear_velocity", toJsonVec3(rb->linear_velocity)},
+                                              {"angular_velocity", toJsonVec3(rb->angular_velocity)},
+                                              {"allow_sleep", rb->allow_sleep}};
+                }
+                if (const auto *col = world.getComponent<ECS::ColliderComponent>(e))
+                {
+                    comps["collider"] = Json{{"shape", shapeToName(col->shape)},
+                                             {"half_extents", toJsonVec3(col->half_extents)},
+                                             {"radius", col->radius},
+                                             {"height", col->height},
+                                             {"center", toJsonVec3(col->center)},
+                                             {"is_trigger", col->is_trigger},
+                                             {"debug_draw", col->debug_draw}};
+                }
+                if (const auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(e))
+                {
+                    try
+                    {
+                        comps["particle_emitter"] = Json::parse(Particles::saveEmitterConfig(*pe, 0));
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                if (const auto *l3 = world.getComponent<ECS::AudioListener3DComponent>(e))
+                {
+                    comps["audio_listener_3d"] = Json{{"current", l3->current}};
+                }
+                if (const auto *ap = world.getComponent<ECS::AudioStreamPlayerComponent>(e))
+                {
+                    comps["audio_player"] = Json{
+                        {"stream", makeRelative(ap->stream_path, asset_root)},
+                        {"bus", ap->bus},
+                        {"volume_db", ap->volume_db},
+                        {"pitch_scale", ap->pitch_scale},
+                        {"pan", ap->pan},
+                        {"autoplay", ap->autoplay},
+                        {"loop", ap->loop}};
+                }
+                if (const auto *ap3 = world.getComponent<ECS::AudioStreamPlayer3DComponent>(e))
+                {
+                    comps["audio_player_3d"] = Json{
+                        {"stream", makeRelative(ap3->stream_path, asset_root)},
+                        {"bus", ap3->bus},
+                        {"volume_db", ap3->volume_db},
+                        {"pitch_scale", ap3->pitch_scale},
+                        {"unit_size", ap3->unit_size},
+                        {"max_distance", ap3->max_distance},
+                        {"autoplay", ap3->autoplay},
+                        {"loop", ap3->loop}};
+                }
+                if (const auto *ar = world.getComponent<ECS::AudioReactiveComponent>(e))
+                {
+                    comps["audio_reactive"] = Json{
+                        {"enabled", ar->enabled},
+                        {"bus", ar->bus},
+                        {"gain", ar->gain},
+                        {"smoothing", ar->smoothing},
+                        {"drive_particles", ar->drive_particles},
+                        {"burst_on_beat", ar->burst_on_beat},
+                        {"beat_burst_count", ar->beat_burst_count}};
+                }
+                if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
+                {
+                    comps["text"] = Json{{"text", txt->text},
+                                         {"size", txt->size},
+                                         {"color", toJsonColor(txt->color)},
+                                         {"offset", toJsonVec3(txt->offset)},
+                                         {"outline", txt->outline},
+                                         {"outline_color", toJsonColor(txt->outline_color)},
+                                         {"billboard", txt->billboard},
+                                         {"screen_space", txt->screen_space},
+                                         {"depth_test", txt->depth_test},
+                                         {"visible", txt->visible}};
+                }
+                if (const auto *tag = world.getComponent<ECS::TagComponent>(e))
+                {
+                    comps["tag"] = Json{{"tag", tag->tag}, {"layer", tag->layer}};
+                }
+                if (const auto *sc = world.getComponent<ECS::ScriptComponent>(e))
+                {
+                    Json sj;
+                    if (!sc->script_path.empty()) sj["path"] = makeRelative(sc->script_path, asset_root);
+                    if (!sc->inline_code.empty()) sj["code"] = sc->inline_code;
+                    sj["language"] = sc->language == ECS::ScriptLanguage::JavaScript ? "js" : "lua";
+                    sj["enabled"] = sc->enabled;
+                    comps["script"] = std::move(sj);
+                }
+                if (!comps.empty()) ej["components"] = std::move(comps);
+                ents.push_back(std::move(ej));
+            }
+            doc["entities"] = std::move(ents);
+            return doc.dump(indent);
+        }
+
+        bool saveToFile(Engine &engine, const std::string &scene_path, const std::string &asset_root,
+                        const std::string &scene_name, std::string *error)
+        {
+            const std::string content = saveToText(engine, asset_root, scene_name, 2);
+            std::ofstream out(scene_path, std::ios::binary | std::ios::trunc);
+            if (!out.is_open())
+            {
+                if (error) *error = "cannot open file for writing: " + scene_path;
+                return false;
+            }
+            out.write(content.data(), (std::streamsize)content.size());
+            out.close();
+            if (!out.good())
+            {
+                if (error) *error = "failed writing scene file: " + scene_path;
+                return false;
+            }
+            GEN_LOG_INFO("[Scene] saved '%s' (%zu bytes)", scene_path.c_str(), content.size());
+            return true;
         }
 
     } // namespace Scene

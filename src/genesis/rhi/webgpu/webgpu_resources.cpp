@@ -340,7 +340,19 @@ namespace Genesis
                     else
                     {
                         TexKind known = resolveTexKind(layout.name, group, b.binding);
-                        if (known.known) { dim = known.dim; st = known.sample; smt = known.sampler; ms = known.multisampled; }
+                        if (known.known)
+                        {
+                            dim = known.dim;
+                            st = known.sample;
+                            smt = known.sampler;
+                            ms = known.multisampled;
+                        }
+                        else if (b.name.find("cube") != std::string::npos ||
+                                 b.name.find("irradiance") != std::string::npos ||
+                                 b.name.find("prefilter") != std::string::npos)
+                        {
+                            dim = WGPUTextureViewDimension_Cube;
+                        }
                     }
                     {
                         WgBglEntry e;
@@ -374,6 +386,12 @@ namespace Genesis
                     {
                         TexKind known = resolveTexKind(layout.name, group, b.binding);
                         if (known.known) { dim = known.dim; st = known.sample; }
+                        else if (b.name.find("cube") != std::string::npos ||
+                                 b.name.find("irradiance") != std::string::npos ||
+                                 b.name.find("prefilter") != std::string::npos)
+                        {
+                            dim = WGPUTextureViewDimension_Cube;
+                        }
                     }
                     WgBglEntry e;
                     e.binding = b.binding;

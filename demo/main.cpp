@@ -82,6 +82,8 @@ namespace
             "           vision         macOS camera + MediaPipe 7-model vision + gesture/face particle FX\n"
             "           audio          Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles\n"
             "           asset_pipeline Godot-style runtime Asset Pipeline + FileSystem & Import verification stage\n"
+            "           ai_studio      AI Native chat-to-scene studio (TTADK LLMBox 6.1 sol + .scene.json)\n"
+            "           graph_studio   Visual drag-and-drop node graph pipeline editor\n"
             "           empty          camera, sun and sky only\n"
             "  --audio FILE.mp3|FILE.wav                   load audio file into Audio Studio (--scene audio)\n"
             "  --audio-preset 0..6                         select built-in audio track preset\n"
@@ -90,6 +92,8 @@ namespace
             "  --vision-photo  fist|palm|four|victory|pointing|thumb_up|portrait|lenna|FILE\n"
             "  --vision-pose   auto|fist|palm|fire|blink   select synthetic studio actor pose\n"
             "  --vision-backend mediapipe|apple            select vision inference backend\n"
+            "  --ai-prompt TEXT                            generate & load a scene from TEXT when starting ai_studio\n"
+            "  --graph-preset NAME                         pbr | split | dreamy | cyber | path/to/file.graph.json\n"
             "  --showcase DIR  headless: render labelled PNGs that each isolate one capability\n");
     }
 
@@ -132,6 +136,8 @@ namespace
             else if (a == "--lab") o.lab = next("");
             else if (a == "--reimport-all") o.reimport_all_on_start = true;
             else if (a == "--import-asset") o.import_asset_on_start = next("");
+            else if (a == "--ai-prompt") o.ai_prompt = next("");
+            else if (a == "--graph-preset") o.graph_preset = next("");
             else if (a == "--selftest") o.selftest = true;
             else if (a == "--tour") o.tour = true;
             else if (a == "--record") o.record_dir = next("");

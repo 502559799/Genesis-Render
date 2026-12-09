@@ -176,6 +176,9 @@ namespace Genesis
             mat.roughness_factor = 0.5f;
             auto asset = std::make_shared<MeshAsset>();
             asset->name = kind;
+            asset->source_kind = (kind == "cube") ? "box" : kind;
+            asset->procedural_size = size;
+            asset->procedural_detail = detail;
             asset->model = Procedural::wrapMesh(mesh, mat, kind);
             asset->gpu_meshes = rs->scene().uploadModel(*asset->model, kind);
             return asset;
@@ -189,6 +192,8 @@ namespace Genesis
             if (!model) return nullptr;
             auto asset = std::make_shared<MeshAsset>();
             asset->name = ResourceIO::pathFilename(path);
+            asset->source_kind = "model";
+            asset->source_path = path;
             asset->model = model;
             asset->gpu_meshes = rs->scene().uploadModel(*model, asset->name);
             return asset;
@@ -201,6 +206,10 @@ namespace Genesis
             if (!ctx.world->hasComponent<ECS::TransformComponent>(e)) ctx.world->addComponent<ECS::TransformComponent>(e);
             ECS::MeshComponent mc;
             mc.model = mesh->model;
+            mc.source_kind = mesh->source_kind;
+            mc.source_path = mesh->source_path;
+            mc.procedural_size = mesh->procedural_size;
+            mc.procedural_detail = mesh->procedural_detail;
             mc.pick_id = e.id + 1;
             if (material)
             {

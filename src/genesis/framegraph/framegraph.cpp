@@ -214,8 +214,27 @@ namespace Genesis
 
         ResourceId FrameGraph::createTexture(const TextureDesc &desc)
         {
-            auto r = std::make_unique<Resource>();
+            std::unique_ptr<Resource> r;
+            if (!free_resources_.empty())
+            {
+                r = std::move(free_resources_.back());
+                free_resources_.pop_back();
+                r->readers.clear();
+            }
+            else
+            {
+                r = std::make_unique<Resource>();
+            }
             r->desc = desc;
+            r->external = false;
+            r->external_texture = nullptr;
+            r->producer = INVALID_PASS;
+            r->life_first = -1;
+            r->life_last = -1;
+            r->pool_slot = 0;
+            r->planned = false;
+            r->real_texture = nullptr;
+            r->real_w = r->real_h = 0;
             if (r->desc.name.empty()) r->desc.name = "fg.tex" + std::to_string(resources_.size());
             ResourceId id = (ResourceId)resources_.size();
             resources_.push_back(std::move(r));
@@ -225,12 +244,29 @@ namespace Genesis
         ResourceId FrameGraph::importTexture(const std::string &name, RHI::RHITexture *texture, bool depth,
                                              RHI::PixelFormat format)
         {
-            auto r = std::make_unique<Resource>();
+            std::unique_ptr<Resource> r;
+            if (!free_resources_.empty())
+            {
+                r = std::move(free_resources_.back());
+                free_resources_.pop_back();
+                r->readers.clear();
+            }
+            else
+            {
+                r = std::make_unique<Resource>();
+            }
+            r->desc = TextureDesc{};
             r->desc.name = name;
             r->desc.depth = depth;
             r->external = true;
             r->external_texture = texture;
+            r->producer = INVALID_PASS;
+            r->life_first = -1;
+            r->life_last = -1;
+            r->pool_slot = 0;
+            r->planned = false;
             r->real_texture = texture;
+            r->real_w = r->real_h = 0;
             if (texture)
             {
                 r->real_w = texture->width();
@@ -252,18 +288,62 @@ namespace Genesis
 
         PassBuilder &FrameGraph::addPass(const std::string &name)
         {
-            auto p = std::make_unique<Pass>();
+            std::unique_ptr<Pass> p;
+            if (!free_passes_.empty())
+            {
+                p = std::move(free_passes_.back());
+                free_passes_.pop_back();
+                p->reads.clear();
+                p->generic_writes.clear();
+                p->colors.clear();
+                p->fb_textures.clear();
+            }
+            else
+            {
+                p = std::make_unique<Pass>();
+            }
             p->name = name;
+            p->depth = DepthAttachment{};
+            p->has_depth = false;
+            p->side_effect = false;
+            p->enabled = true;
+            p->execute = nullptr;
+            p->reachable = false;
+            p->culled = true;
+            p->order = -1;
+            p->raster = false;
+            p->rp = nullptr;
+            p->fb = nullptr;
+            p->fb_key = 0;
+            p->record_cpu_ms = 0.0;
+
             PassId id = (PassId)passes_.size();
             passes_.push_back(std::move(p));
-            builder_keepers_.push_back(std::make_unique<PassBuilder>(this, id));
+            if (!free_builders_.empty())
+            {
+                auto b = std::move(free_builders_.back());
+                free_builders_.pop_back();
+                *b = PassBuilder(this, id);
+                builder_keepers_.push_back(std::move(b));
+            }
+            else
+            {
+                builder_keepers_.push_back(std::make_unique<PassBuilder>(this, id));
+            }
             return *builder_keepers_.back();
         }
 
         void FrameGraph::reset()
         {
+            for (auto &b : builder_keepers_) free_builders_.push_back(std::move(b));
             builder_keepers_.clear();
+            for (auto &r : resources_) free_resources_.push_back(std::move(r));
             resources_.clear();
+            for (auto &p : passes_)
+            {
+                p->execute = nullptr;
+                free_passes_.push_back(std::move(p));
+            }
             passes_.clear();
             order_.clear();
             debug_passes_.clear();

@@ -478,6 +478,31 @@ namespace Genesis
             return shadow_rt_ ? shadow_rt_->color() : nullptr;
         }
 
+        RHI::RHITexture *RenderSystem::pipelineNodeTexture(uint32_t node_id) const
+        {
+            auto it = graph_node_textures_.find(node_id);
+            return it != graph_node_textures_.end() ? it->second : nullptr;
+        }
+
+        RenderTexturePtr RenderSystem::acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h)
+        {
+            w = std::max(1u, w);
+            h = std::max(1u, h);
+            if (graph_rt_pool_.size() <= slot_index)
+                graph_rt_pool_.resize(slot_index + 1);
+            RenderTexturePtr &rt = graph_rt_pool_[slot_index];
+            if (!rt)
+            {
+                rt = createRenderTexture("pg.slot" + std::to_string(slot_index), w, h, true, false);
+            }
+            else if (rt->width() != w || rt->height() != h)
+            {
+                device_->waitIdle();
+                rt->resize(w, h);
+            }
+            return rt;
+        }
+
         void RenderSystem::ensureShadowMap()
         {
             const uint32_t size = std::max(256u, settings_.shadow_map_size);
@@ -504,6 +529,8 @@ namespace Genesis
             fg_ao_final_.reset();
             fg_bright_.reset();
             fg_bloom_final_.reset();
+            graph_rt_pool_.clear();
+            graph_node_textures_.clear();
             fg_chain_w_ = fg_chain_h_ = 0;
         }
 
@@ -659,6 +686,8 @@ namespace Genesis
             if (hdr_target_) hdr_target_->resize(width, height);
             if (capture_target_) capture_target_->resize(width, height);
             scratch_targets_.clear();
+            graph_rt_pool_.clear();
+            graph_node_textures_.clear();
             fg_chain_w_ = fg_chain_h_ = 0;
             if (fg_) fg_->flushRetired();
             frames_.flushReleases();

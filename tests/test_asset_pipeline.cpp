@@ -758,7 +758,7 @@ TEST(asset_pipeline, all_22_builtin_scenes_coverage_audit)
     CHECK(pipe.assetCount() >= 30);
 
     const auto reports = pipe.auditAllScenes();
-    CHECK_EQ(reports.size(), 22u);
+    CHECK_EQ(reports.size(), 24u);
     for (const auto &rep : reports)
     {
         CHECK_MSG(rep.all_passed, "Scene coverage failed for: " + rep.scene_id);

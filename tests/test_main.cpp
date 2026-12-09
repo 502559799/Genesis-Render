@@ -54,8 +54,9 @@ namespace
         bool ok = false;
     };
 
-    Capture renderReferenceScene(RHI::BackendType backend, bool features)
+    Capture renderReferenceScene(RHI::BackendType backend, int scene_mode)
     {
+        const bool features = (scene_mode == 1);
         Capture out;
         Engine engine;
         EngineConfig cfg;
@@ -187,6 +188,13 @@ namespace
             s.post_effect = Render::PostEffect::Vignette;
             s.post_params = Math::Vec4(0.8f, 2.0f, 0.0f, 0.0f);
         }
+        else if (scene_mode == 2)
+        {
+            s.use_pipeline_graph = true;
+            s.framegraph = true;
+            s.shadows_enabled = true;
+            engine.render().pipelineGraph().loadPreset(Render::PipelinePreset::SplitNeonVsPbr);
+        }
 
         // Run a couple of frames so transforms and the UBO ring settle.
         engine.tick();
@@ -291,12 +299,18 @@ namespace
         engine.shutdown();
         return out;
     }
-    // each pair pixel by pixel: the strongest guarantee that OpenGL, Vulkan
-    // and Metal really implement the same renderer.
-    bool compareBackends(const std::vector<RHI::BackendType> &backends, bool features, bool hybrid = false,
+
+    // Renders the reference scene on every available backend and compares
+    // each pair pixel by pixel: the strongest guarantee that OpenGL, Vulkan,
+    // Metal and WebGPU really implement the same renderer.
+    bool compareBackends(const std::vector<RHI::BackendType> &backends, int scene_mode = 0, bool hybrid = false,
                          bool flappy = false, bool gomoku = false)
     {
-        const char *scene = gomoku ? "gomoku" : (flappy ? "flappy" : (hybrid ? "hybrid" : (features ? "features" : "pbr")));
+        const char *scene = gomoku ? "gomoku"
+                                   : (flappy ? "flappy"
+                                             : (hybrid ? "hybrid"
+                                                       : (scene_mode == 2 ? "pipeline_graph"
+                                                                          : (scene_mode == 1 ? "features" : "pbr"))));
         GEN_LOG_INFO("=== cross backend comparison, %s scene (%zu backends) ===", scene, backends.size());
         std::vector<Capture> captures;
         std::vector<RHI::BackendType> capture_backends;
@@ -304,7 +318,7 @@ namespace
         {
             Capture capture = gomoku ? renderGomokuScene(b)
                                      : (flappy ? renderFlappyScene(b)
-                                               : (hybrid ? renderHybridScene(b) : renderReferenceScene(b, features)));
+                                               : (hybrid ? renderHybridScene(b) : renderReferenceScene(b, scene_mode)));
             if (!capture.ok)
             {
                 GEN_LOG_ERROR("[cross-backend] %s capture failed", RHI::backendTypeName(b));
@@ -489,11 +503,12 @@ int main(int argc, char **argv)
     bool cross_ok = true;
     if (run_gpu && all_backends && backends.size() >= 2 && (filter.empty() || cross_only))
     {
-        cross_ok = compareBackends(backends, false);
-        cross_ok = compareBackends(backends, true) && cross_ok;
-        cross_ok = compareBackends(backends, false, true) && cross_ok;
-        cross_ok = compareBackends(backends, false, false, true) && cross_ok;
-        cross_ok = compareBackends(backends, false, false, false, true) && cross_ok;
+        cross_ok = compareBackends(backends, 0);
+        cross_ok = compareBackends(backends, 1) && cross_ok;
+        cross_ok = compareBackends(backends, 2) && cross_ok;
+        cross_ok = compareBackends(backends, 0, true) && cross_ok;
+        cross_ok = compareBackends(backends, 0, false, true) && cross_ok;
+        cross_ok = compareBackends(backends, 0, false, false, true) && cross_ok;
     }
 
     int failures = GenesisTest::Registry::instance().failures();

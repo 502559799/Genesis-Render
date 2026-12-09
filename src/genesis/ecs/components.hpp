@@ -111,6 +111,12 @@ namespace Genesis
             bool receive_shadow = true;
             bool wireframe = false;
 
+            // Optional asset provenance used by Scene::saveToText() roundtrip.
+            std::string source_kind;       // "sphere" | "box" | "plane" | "torus" | "model"
+            std::string source_path;       // model path when source_kind == "model"
+            float procedural_size = 1.0f;
+            int procedural_detail = 32;
+
             // Filled by the renderer so that CPU picking can identify the entity.
             uint32_t pick_id = 0;
         };

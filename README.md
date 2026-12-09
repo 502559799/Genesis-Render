@@ -1,6 +1,6 @@
 # Genesis Render
 
-> 最新 v2（v7 融合版）交付快速入口见 [`DELIVERY.md`](DELIVERY.md)，macOS Apple M4 Max 四后端实机验证报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
+> 最新 v8（架构性能优化 + AI Native 场景工作台 + 可视化 Graph 流水线编辑器）完整方案见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)，实机验收报告见 [`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)；v2（v7 融合版）交付入口见 [`DELIVERY.md`](DELIVERY.md)，基础四后端报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
 
 跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal / WebGPU（wgpu-native & Dawn/Emscripten）四大后端**严格对齐（全套 268 项单测与跨后端两两逐像素比对 `mean diff 0.000/255 -> MATCH`）；
 ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、动态阴影 / SSAO / Bloom、FrameGraph 动态管线、
@@ -82,22 +82,20 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     - **FrameGraph / RenderTexture / WebGPU 缩放与呈现修复**：缩放销毁旧纹理时同步清理描述符集与 Framebuffer 缓存防止悬空指针，支持 macOS 原生 `CAMetalLayer` WebGPU 窗口呈现与缩放重配，消除 WGSL 双重 Y 翻转。
   - 详见 [`docs/ANIMATION.md`](docs/ANIMATION.md)、[`docs/PARTICLES.md`](docs/PARTICLES.md)、[`docs/METAL_VALIDATION.md`](docs/METAL_VALIDATION.md)。
 
-- **v8 新增能力：MediaPipe 视觉感知算法子系统 / macOS 实时摄像头 / 双交互粒子动效（四后端对齐）**
-  - **进程内双核 AI 视觉引擎（`src/genesis/vision/` + `assets/vision/`）**：参考 `google-ai-edge/mediapipe`（`master`）最新 Tasks 计算图拓扑，内置零外部 Python/动态库依赖的**自研轻量级 TFLite 解释器（Apple Accelerate `cblas` 加速）**，进程内直接推理 **7 个官方 MediaPipe 模型**：人脸检测（BlazeFace 128×128）→ **478 点 3D 人脸网格 + 虹膜** → **52 路 ARKit 神经表情系数（Blendshapes）**；手掌检测（BlazePalm 192×192）→ **21 点 2D/3D 手部骨骼 + 左右手判别** → **8 类预设手势分类**（`Closed_Fist`、`Open_Palm`、`Victory`、`Pointing_Up`、`Thumb_Up`、`ILoveYou` 等）；同时在 macOS 上支持一键切换原生 `Apple Vision.framework` 后端。
-  - **宽屏零失真与防误触状态机**：像素空间 `square_long` 仿射 ROI 对齐（解决 16:9 宽屏拉伸与跟丢闪烁，1280×720 连续帧 24/24 锁定）、各向同性像素几何不变量（4:3 == 1:1 == 16:9），以及带单眼观测门控、双阈值迟滞与独立冷却帧的 `ExpressionStateMachine`。
-  - **macOS 摄像头与多源输入层**：基于 `AVFoundation` 采集实时摄像头（内嵌 `NSCameraUsageDescription` 至二进制 `__TEXT,__info_plist` 并生成签名 `Genesis Render.app`），跨重连单调帧序号，无摄像头/无头模式自动回退 `1280×720` 实时合成演员，并内置 8 张真实测试照片集。
-  - **两大交互粒子特效与 `Vision FX Studio` 场景（`--scene vision`）**：
-    1. **手势粒子动效**：握拳（`Closed_Fist`）触发高刚度向心漩涡坍缩为白炽金核，摊掌（`Open_Palm`）释放冲击波扩散为青紫星云；
-    2. **人脸表情粒子动效**：张嘴自双唇向上升腾喷射黑体色温渐变烈焰与火星，左/右眼眨眼边沿触发 `256×256` 高清 SDF 音符精灵（`♪♫♬✦`）旋转飘飞；
-    3. **四后端严格对齐 + 交互诊断 UI**：基于 `CommandBuffer`（扩展 `Blend2D` 与旋转子图集 `drawSprite`）同时支持 **OpenGL / Vulkan / Metal / WebGPU**（舞台视口均差 `0.0000/255`），配套完整 ImGui 控制与 52 路 Blendshape 遥测面板。详见 [`docs/VISION.md`](docs/VISION.md)。
-  - **引擎级音频子系统与音画同步 3D 粒子工作台（`src/genesis/audio/` + `assets/audio/` + `--scene audio`）**：
-    1. **Godot `master` 架构音频核心**：实现 `AudioServer` 多级拓扑 DAG 总线路由（防环检测 + **严格 DAW Solo 隔离** + 两阶段前向引用 JSON 布局持久化）、**17 种数学标定立体声 DSP 效果器**（`Amplify`、RBJ `LowPass`/`HighPass`/`BandPass`/`Notch`、`EQ`/`EQ6`、`Compressor`、砖墙 `Limiter`、Freeverb `Reverb`、`Delay`、`Chorus`、`Distortion`、颗粒 `PitchShift`、`Panner`、`StereoEnhance`、`SpectrumAnalyzer`）以及 `AudioStreamWAV` / `AudioStreamMP3`（`minimp3_ex` 无缝循环解码）/ `AudioStreamGenerator`；
-    2. **1D/2D/3D 空间声学与双模式混音**：支持 `AudioStreamPlayer` / `2D` / `3D` 与 `AudioListener2D/3D` ECS 组件（4 种距离衰减、指向性声锥、空气吸收低通、径向多普勒频移、RTTI/Lua/JS 反射与 JSON 场景加载），兼具 SDL2 实时硬件输出与确定性锁步混音（无头测试/截图/`--record` 100% 驱动频谱）；
-    3. **音画同步 3D 粒子舞台与完整 DAW 工作台**：双声道正交功率谱 FFT（反相立体声能量不抵消）+ 自适应节拍检测通过 `AudioSystem (105)` 同帧零滞后驱动 **6 组 3D 柔光粒子系统**、32 根环形发光频谱柱与节拍冲击波；配套 4-Tab ImGui DAW 面板支持内置/外部 MP3 选择与窗口拖拽加载、多轨混音台、17 种 DSP 特效实时增删排序调参，并在 **OpenGL / Vulkan / Metal / WebGPU** 四后端对齐运行。详见 [`docs/AUDIO.md`](docs/AUDIO.md)。
-  - **参考 Godot `master` 的引擎级资产管线与 FileSystem / Import 编辑器工作台（`src/genesis/assets/` + `demo/filesystem_import_studio.*` + `--scene asset_pipeline`）**：
-    1. **两大类全覆盖资产管线**：完整支持 **1. 任何文件类型（`AnyFile`：`Keep` 原样直通 / `RawBytes` `.graw` / `TextFile` `.gtxt` BOM+LF 清洗）** 与 **2. 引擎可导入文件类型（`EngineImportable`：图像 7 种导入类型 `Texture2D`/`Texture2DArray`/`Texture3D`/`Cubemap`/`AtlasTexture`/`Image`/`BitMap`、3D 场景 `Scene3D`/`MeshLibrary`、音频 `AudioStream` 浮点秒裁剪/重采样/增益/循环、视频 `VideoStream` 探针与封面提取、字体 `FontSDF`、脚本/着色器/材质/包/高斯泼溅等共 19 种目标资源类型）**；
-    2. **全套导入治理与零破坏热重载**：支持更改导入参数（`<file>.import` JSON 侧车，默认源树零污染）、切换导入资源类型、多选批量重导入、基于纳秒 `mtime` + 内容哈希与子文件依赖图（如分体 `.gltf` -> `.bin`）的级联自动重导入、`.gdignore` 忽略文件夹（不误删侧车配置）、`.genesis/imported/` 生成产物管理、按类型修改默认导入参数预设，以及合成 `__import_root__` 骨骼角色零变形 `root_scale` 缩放与 macOS `/tmp <-> /private/tmp` 软链物理 inode 等价实时热重载；
-    3. **四后端原生多层 GPU 纹理 + 交互验证面板 + 22 场景全覆盖**：在 **OpenGL / Vulkan / Metal / WebGPU** 四后端完整支持原生 `Texture2DArray` / `Texture3D` 上传与逐层读回及 `sRGB` 硬件格式实时切换；配套 Godot 风格 `FileSystem & Asset Import Pipeline` 面板（含文件夹树、多选浏览器、`Import Dock`、实时预览与 GPU 读回验证、生成缓存管理及现有全部 22 个内置场景覆盖审计页签）。详见 [`docs/ASSET_PIPELINE.md`](docs/ASSET_PIPELINE.md)。
+- **v8 新增能力：视觉感知 / 引擎级音频 / 资产管线 / 核心热路径提速 / AI Native 场景工作台 / 可视化 Graph 流水线编辑器**
+  - **MediaPipe 进程内视觉感知与双交互粒子动效（`src/genesis/vision/` + `--scene vision`）**：
+    1. **进程内双核 AI 视觉引擎**：参考 `google-ai-edge/mediapipe`（`master`）最新 Tasks 计算图拓扑，内置零外部 Python/动态库依赖的**自研轻量级 TFLite 解释器（Apple Accelerate `cblas` 加速）**，进程内直接推理 **7 个官方 MediaPipe 模型**：人脸检测（BlazeFace 128×128）→ **478 点 3D 人脸网格 + 虹膜** → **52 路 ARKit 神经表情系数（Blendshapes）**；手掌检测（BlazePalm 192×192）→ **21 点 2D/3D 手部骨骼 + 左右手判别** → **8 类预设手势分类**；同时在 macOS 上支持一键切换原生 `Apple Vision.framework` 后端。
+    2. **宽屏零失真与防误触状态机**：像素空间 `square_long` 仿射 ROI 对齐（解决 16:9 宽屏拉伸与跟丢闪烁）、各向同性像素几何不变量，以及带单眼观测门控、双阈值迟滞与独立冷却帧的 `ExpressionStateMachine`。
+    3. **macOS 摄像头与两大交互粒子动效**：基于 `AVFoundation` 采集实时摄像头（无摄像头/无头模式自动回退 `1280×720` 实时合成演员），支持握拳坍缩/摊掌扩散手势粒子与张嘴烈焰/眨眼 SDF 音符表情粒子，在 **OpenGL / Vulkan / Metal / WebGPU** 四后端严格对齐（详见 [`docs/VISION.md`](docs/VISION.md)）。
+  - **引擎级音频子系统与音画同步 3D 粒子工作台（`src/genesis/audio/` + `--scene audio`）**：
+    1. **Godot `master` 架构音频核心**：实现 `AudioServer` 多级拓扑 DAG 总线路由（防环检测 + **严格 DAW Solo 隔离** + 两阶段前向引用 JSON 布局持久化）、**17 种数学标定立体声 DSP 效果器**以及 `AudioStreamWAV` / `AudioStreamMP3`（`minimp3_ex` 无缝循环解码）/ `AudioStreamGenerator`；
+    2. **1D/2D/3D 空间声学与音画同步 3D 粒子舞台**：支持 `AudioStreamPlayer` / `2D` / `3D` 与 `AudioListener2D/3D` ECS 组件，双声道正交功率谱 FFT + 自适应节拍检测同帧零滞后驱动 **6 组 3D 柔光粒子系统**、32 根环形发光频谱柱与节拍冲击波，配套 4-Tab ImGui DAW 面板并在四后端对齐运行（详见 [`docs/AUDIO.md`](docs/AUDIO.md)）。
+  - **参考 Godot `master` 的引擎级资产管线与 FileSystem / Import 工作台（`src/genesis/assets/` + `--scene asset_pipeline`）**：
+    1. **两大类全覆盖资产管线**：完整支持 **1. 任何文件类型（`AnyFile`：`Keep` / `RawBytes` `.graw` / `TextFile` `.gtxt`）** 与 **2. 引擎可导入文件类型（`EngineImportable`：图像 7 种导入类型含 `Texture2DArray`/`Texture3D`/`Cubemap`/`AtlasTexture`/`BitMap`、3D 场景 `Scene3D`/`MeshLibrary`、音频 `AudioStream`、视频 `VideoStream`、字体 `FontSDF`、脚本/着色器/材质/包/高斯泼溅等共 19 种目标资源类型）**；
+    2. **动态目录挂载、外部文件接入与零破坏热重载**：支持运行时 `mountRoot` 切换任意新根路径、`registerExternalFile` 外部文件原位 `ext://` 挂载或拷入、`<file>.import` JSON 侧车、`.gdignore`、纳秒 `mtime` + 内容哈希与子文件依赖级联自动重导入，以及四后端原生多层 GPU 纹理上传与全部 24 个内置场景覆盖审计（详见 [`docs/ASSET_PIPELINE.md`](docs/ASSET_PIPELINE.md)）。
+  - **全链路热路径性能优化（P1–P8）**：`ModelData::flattenedNodes()` 惰性缓存、带内容指纹的线程安全模型零拷贝共享缓存、骨骼拓扑预计算与静止脏跳过、`ECS::TransformSystem` 层级版本号缓存、`PhysicsSystem` $O(1)$ 刚体索引与保守扫掠 AABB 粗筛、`PipelineKey` 着色器内容哈希、`FrameGraph` 节点对象池与 `FrameExecutor` 跨帧草稿缓冲、管线/VB/IB 绑定去重及 `PipelineGraph` 瞬态 RT 生命周期 Ping-Pong 复用；优化前后 4 后端黄金图逐像素 `0.00000 / 255` 零误差。
+  - **AI Native 对话式场景生成工作台（`--scene ai_studio`）**：自动对接本机 TTADK `llmbox/gpt-6.1-sol`（支持 Codex `/responses` SSE 流式与 `/v1/chat/completions` 双协议及 TLS 连接池复用），在内置中英双语 Chat UI 中输入场景描述即可在独立无竞争后台线程生成完整 **Schema v2 `.scene.json` 场景资产**并立即加载渲染；支持多轮增量微调与 ECS 世界反向导出。
+  - **可视化拖拽式 Graph 流水线编辑器（`--scene graph_studio`）**：12 类渲染/后处理节点与 6 类类型化端口，支持从组件库 **Drag & Drop 拖入画布**、贝塞尔端口连线、自动防环与死节点裁剪、节点内实时 GPU 渲染缩略图、`[S]` 单节点 Solo 全屏调试、4 套管线预设与 `.graph.json` 持久化，四大后端严格对齐（详见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)、[`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)）。
 
 ## 效果展示
 

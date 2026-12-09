@@ -55,6 +55,12 @@ namespace Genesis
             RHI::PixelFormat depth_format = RHI::PixelFormat::Undefined;
 
             uint64_t hash() const;
+            bool operator==(const PipelineKey &o) const;
+        };
+
+        struct PipelineKeyHasher
+        {
+            size_t operator()(const PipelineKey &k) const { return (size_t)k.hash(); }
         };
 
         class PipelineCache
@@ -71,7 +77,7 @@ namespace Genesis
 
         private:
             RHI::RHIDevice *device_ = nullptr;
-            std::unordered_map<uint64_t, RHI::RHIPipeline *> pipelines_;
+            std::unordered_map<PipelineKey, RHI::RHIPipeline *, PipelineKeyHasher> pipelines_;
         };
 
     } // namespace Render

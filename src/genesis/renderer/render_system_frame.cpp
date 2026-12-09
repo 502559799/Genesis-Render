@@ -72,10 +72,19 @@ namespace Genesis
         class FrameExecutor
         {
         public:
+            using Segment = RenderSystem::ExecutorScratch::Segment;
+            using TransparentEntry = RenderSystem::ExecutorScratch::TransparentEntry;
+
             FrameExecutor(RenderSystem &rs, RHI::RHICommandBuffer *cmd, ECS::World *world, float dt, const TargetRef &present,
                           uint64_t serial)
                 : rs_(rs), cmd_(cmd), world_(world), dt_(dt), present_(present), serial_(serial)
             {
+                view_opaque_.clear();
+                view_transparent_.clear();
+                vertices_.clear();
+                indices_.clear();
+                segments_.clear();
+                transparent_entries_.clear();
             }
 
             //--------------------------------------------------------------
@@ -116,6 +125,45 @@ namespace Genesis
                 ensurePass();
             }
 
+            void resetBoundState()
+            {
+                bound_pipeline_ = nullptr;
+                bound_vb_ = nullptr;
+                bound_vb_offset_ = ~0ull;
+                bound_ib_ = nullptr;
+                bound_ib_offset_ = ~0ull;
+            }
+
+            void bindPipelineCached(RHI::RHIPipeline *p)
+            {
+                if (bound_pipeline_ != p)
+                {
+                    cmd_->bindPipeline(p);
+                    bound_pipeline_ = p;
+                }
+            }
+
+            void bindVertexBufferCached(RHI::RHIBuffer *vb, uint64_t offset)
+            {
+                if (bound_vb_ != vb || bound_vb_offset_ != offset)
+                {
+                    cmd_->bindVertexBuffer(vb, offset);
+                    bound_vb_ = vb;
+                    bound_vb_offset_ = offset;
+                }
+            }
+
+            void bindIndexBufferCached(RHI::RHIBuffer *ib, RHI::IndexType type, uint64_t offset)
+            {
+                if (bound_ib_ != ib || bound_ib_type_ != type || bound_ib_offset_ != offset)
+                {
+                    cmd_->bindIndexBuffer(ib, type, offset);
+                    bound_ib_ = ib;
+                    bound_ib_type_ = type;
+                    bound_ib_offset_ = offset;
+                }
+            }
+
             void ensurePass()
             {
                 if (pass_open_ || !has_target_) return;
@@ -132,7 +180,7 @@ namespace Genesis
                 pending_clear_ = false;
                 if (target_ == present_) present_rendered_ = true;
                 ++rs_.stats_.passes;
-                bound_pipeline_ = nullptr;
+                resetBoundState();
                 applyViewport();
             }
 
@@ -142,7 +190,7 @@ namespace Genesis
                 flushBatch();
                 cmd_->endRenderPass();
                 pass_open_ = false;
-                bound_pipeline_ = nullptr;
+                resetBoundState();
             }
 
             // Screen space viewport rectangle (top-left origin).
@@ -308,8 +356,41 @@ namespace Genesis
                 lights.light_count_params = GpuVec4((float)count, 0.0f, 0.0f, 0.0f);
                 rs_.stats_.active_lights = count;
 
-                // ---- dynamic directional shadow (sun cascade 0) ----
-                const bool want_shadow = s.shadows_enabled || (s.framegraph && s.fg_shadows);
+                // ---- dynamic directional shadow & ScenePass overrides ----
+                bool want_shadow = s.shadows_enabled || (s.framegraph && s.fg_shadows);
+                float sh_bias = s.shadow_bias;
+                float sh_normal_bias = s.shadow_normal_bias;
+                float sh_pcf = s.shadow_pcf_radius;
+                float sh_strength = s.shadow_strength;
+                float eff_env_intensity = s.env_intensity;
+                bool eff_use_ibl = s.use_ibl;
+                if (s.use_pipeline_graph)
+                {
+                    if (rs_.pipeline_graph_.isDirty()) rs_.pipeline_graph_.compile();
+                    want_shadow = false;
+                    for (uint32_t nid : rs_.pipeline_graph_.compiledOrder())
+                    {
+                        const GraphNode *gn = rs_.pipeline_graph_.findNode(nid);
+                        if (gn && gn->live && gn->kind == GraphNodeKind::ScenePass)
+                        {
+                            eff_env_intensity = s.env_intensity * std::max(0.0f, gn->params.y);
+                            eff_use_ibl = s.use_ibl && (gn->params.z >= 0.5f);
+                            const GraphLink *in0 = rs_.pipeline_graph_.findInputLink(gn->id, 0);
+                            if (in0)
+                            {
+                                const GraphNode *shd = rs_.pipeline_graph_.findNode(in0->from_node);
+                                if (shd && shd->live && shd->kind == GraphNodeKind::DirectionalShadow)
+                                {
+                                    want_shadow = true;
+                                    sh_strength = shd->params.x;
+                                    sh_pcf = shd->params.y;
+                                    sh_bias = shd->params.z * 0.001f;
+                                    sh_normal_bias = shd->params.w;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (want_shadow)
                 {
                     rs_.ensureShadowMap();
@@ -329,9 +410,9 @@ namespace Genesis
                         lights.shadow_matrix = GpuMat4::from(rs_.shadow_matrix_);
                         const float texel = 1.0f / (float)rs_.shadow_rt_size_;
                         lights.shadow_params =
-                            GpuVec4(1.0f, texel, s.shadow_bias, s.shadow_normal_bias);
+                            GpuVec4(1.0f, texel, sh_bias, sh_normal_bias);
                         lights.shadow_options =
-                            GpuVec4(s.shadow_pcf_radius, s.shadow_strength, 0.0f, 0.0f);
+                            GpuVec4(sh_pcf, sh_strength, 0.0f, 0.0f);
                     }
                 }
                 if (!rs_.shadow_matrix_valid_ || !want_shadow)
@@ -344,11 +425,11 @@ namespace Genesis
 
                 EnvironmentUBO env;
                 const float rotation = Math::toRadians(s.env_rotation_degrees);
-                env.env_params = GpuVec4(s.env_intensity, std::cos(rotation), std::sin(rotation), s.show_skybox ? 1.0f : 0.0f);
+                env.env_params = GpuVec4(eff_env_intensity, std::cos(rotation), std::sin(rotation), s.show_skybox ? 1.0f : 0.0f);
                 // ibl_params.z selects the sky / IBL source for skybox.frag
                 // and pbr_mesh.frag: 0 procedural, 1 equirect, 2 baked cube.
                 const float source_mode = rs_.ibl_ready_ ? 2.0f : (float)s.sky_mode;
-                env.ibl_params = GpuVec4((s.use_ibl && rs_.ibl_ready_) ? 1.0f : 0.0f,
+                env.ibl_params = GpuVec4((eff_use_ibl && rs_.ibl_ready_) ? 1.0f : 0.0f,
                                          (float)rs_.prefilter_mip_levels_, source_mode, 0.0f);
                 env.sky_tint = GpuVec4::from(s.sky_tint);
                 env.ground_tint = GpuVec4::from(s.ground_tint);
@@ -374,8 +455,17 @@ namespace Genesis
                     if (bit == rs_.bindings_.end() || bit->second.entity.generation != e.generation) return;
                     appendEntityItems(e, mc, bit->second, cam, cull ? &frustum : nullptr, opaque, transparent, culled);
                 });
-                std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b) { return a.depth < b.depth; });
-                std::sort(transparent.begin(), transparent.end(), [](const RenderItem &a, const RenderItem &b) { return a.depth > b.depth; });
+                std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b)
+                {
+                    if (a.depth != b.depth) return a.depth < b.depth;
+                    if (a.material != b.material) return a.material < b.material;
+                    return a.mesh < b.mesh;
+                });
+                std::sort(transparent.begin(), transparent.end(), [](const RenderItem &a, const RenderItem &b)
+                {
+                    if (a.depth != b.depth) return a.depth > b.depth;
+                    return a.pick_id < b.pick_id;
+                });
                 if (count_stats)
                 {
                     rs_.stats_.culled_items = culled;
@@ -390,7 +480,7 @@ namespace Genesis
             {
                 ECS::TransformComponent *t = world_->getComponent<ECS::TransformComponent>(e);
                 const Math::Mat4 model = t ? t->world_matrix : Math::Mat4::identity();
-                std::vector<ModelData::PlacedMesh> placed = mc.model->flattenNodes();
+                const std::vector<ModelData::PlacedMesh> &placed = mc.model->flattenedNodes();
                 for (const ModelData::PlacedMesh &pm : placed)
                 {
                     if (!mc.mesh_indices.empty() &&
@@ -529,11 +619,7 @@ namespace Genesis
                 const uint32_t draw_offset = rs_.frames_.pushUniform(pd);
                 const uint32_t mat_offset = materialOffset(*material);
 
-                if (pipeline != bound_pipeline_)
-                {
-                    cmd_->bindPipeline(pipeline);
-                    bound_pipeline_ = pipeline;
-                }
+                bindPipelineCached(pipeline);
                 RHI::RHIBuffer *vertex_buffer = vertex_override;
                 uint64_t vertex_bind_offset = vertex_offset;
                 if (cpu_vertices && cpu_vertex_count)
@@ -546,8 +632,8 @@ namespace Genesis
                 if (!vertex_buffer)
                     vertex_buffer = (mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer)
                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                cmd_->bindVertexBuffer(vertex_buffer, vertex_bind_offset);
-                cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
+                bindVertexBufferCached(vertex_buffer, vertex_bind_offset);
+                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
                 RHI::RHIDescriptorSet *sets[3] = {rs_.scene_set_, material->descriptor_set, rs_.per_draw_set_};
                 const uint32_t offsets[5] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
                 cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 5);
@@ -564,33 +650,40 @@ namespace Genesis
                                  item.cpu_vertices, item.cpu_vertex_count);
             }
 
-            void drawParticle(const ECS::Particle &particle, const ECS::ParticleEmitterComponent &emitter)
+            void resolveEmitterState(const ECS::ParticleEmitterComponent &emitter,
+                                     RHI::RHITexture *&tex_out,
+                                     RHI::RHISampler *&sampler_out,
+                                     BlendPreset &blend_out)
             {
-                Render::GpuTexture texture;
-                RHI::RHITexture *tex = nullptr;
-                RHI::RHISampler *sampler = rs_.linear_clamp_;
+                tex_out = nullptr;
+                sampler_out = rs_.linear_clamp_;
                 if (!emitter.texture.empty())
                 {
                     if (emitter.texture == "builtin:soft" || emitter.texture == "builtin:soft_circle")
                     {
-                        tex = rs_.soft_particle_;
+                        tex_out = rs_.soft_particle_;
                     }
                     else
                     {
-                        texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
+                        Render::GpuTexture texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
                         if (texture.valid() && texture.key == emitter.texture)
                         {
-                            tex = texture.texture;
-                            sampler = texture.sampler;
+                            tex_out = texture.texture;
+                            sampler_out = texture.sampler;
                         }
                         else if (rs_.soft_particle_)
                         {
-                            tex = rs_.soft_particle_;
+                            tex_out = rs_.soft_particle_;
                         }
                     }
                 }
-                const BlendPreset blend = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
+                blend_out = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
                     ? BlendPreset::Additive : BlendPreset::Alpha;
+            }
+
+            void drawParticleResolved(const ECS::Particle &particle, RHI::RHITexture *tex,
+                                      RHI::RHISampler *sampler, BlendPreset blend)
+            {
                 const size_t old_segments = segments_.size();
                 beginSegment(tex, sampler, true, blend);
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
@@ -607,49 +700,60 @@ namespace Genesis
 
             void drawTransparentScene(const std::vector<RenderItem> &items)
             {
-                struct Entry
+                transparent_entries_.clear();
+                if (transparent_entries_.capacity() < items.size())
+                    transparent_entries_.reserve(items.size());
+                for (const RenderItem &item : items)
                 {
-                    float depth = 0.0f;
-                    const RenderItem *item = nullptr;
-                    const ECS::Particle *particle = nullptr;
-                    const ECS::ParticleEmitterComponent *emitter = nullptr;
-                    uint64_t stable_id = 0;
-                };
-                std::vector<Entry> entries;
-                entries.reserve(items.size());
-                for (const RenderItem &item : items) entries.push_back({item.depth, &item, nullptr, nullptr, item.pick_id});
+                    TransparentEntry e;
+                    e.depth = item.depth;
+                    e.item = &item;
+                    e.stable_id = item.pick_id;
+                    transparent_entries_.push_back(e);
+                }
                 if (world_)
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
                     world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &emitter)
                     {
-                        if (!emitter.enabled) return;
-                        for (uint32_t i = 0; i < emitter.alive_count && i < emitter.particles.size(); ++i)
+                        if (!emitter.enabled || emitter.alive_count == 0) return;
+                        RHI::RHITexture *resolved_tex = nullptr;
+                        RHI::RHISampler *resolved_sampler = rs_.linear_clamp_;
+                        BlendPreset resolved_blend = BlendPreset::Alpha;
+                        resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
+
+                        const size_t limit = std::min<size_t>(emitter.alive_count, emitter.particles.size());
+                        for (size_t i = 0; i < limit; ++i)
                         {
                             const ECS::Particle &p = emitter.particles[i];
                             if (!p.alive || p.color.a <= 0.001f || p.size <= 0.0f) continue;
                             if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * 0.75f)) continue;
-                            Entry entry;
+                            TransparentEntry entry;
                             entry.depth = Math::length(view_.position - p.position);
                             entry.particle = &p;
-                            entry.emitter = &emitter;
+                            entry.particle_tex = resolved_tex;
+                            entry.particle_sampler = resolved_sampler;
+                            entry.particle_blend = resolved_blend;
                             entry.stable_id = p.id;
-                            entries.push_back(entry);
+                            transparent_entries_.push_back(entry);
                         }
                     });
                 }
-                std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b)
+                std::stable_sort(transparent_entries_.begin(), transparent_entries_.end(),
+                                 [](const TransparentEntry &a, const TransparentEntry &b)
                 {
                     if (a.depth != b.depth) return a.depth > b.depth;
                     return a.stable_id < b.stable_id;
                 });
-                for (const Entry &entry : entries)
+                for (const TransparentEntry &entry : transparent_entries_)
                 {
                     if (entry.item)
                         drawMeshItem(entry.item->mesh, entry.item->material, entry.item->model, entry.item->normal_matrix,
                                      entry.item->pick_id, entry.item->vertex_buffer_override, entry.item->vertex_buffer_offset,
                                      entry.item->cpu_vertices, entry.item->cpu_vertex_count);
-                    else if (entry.particle && entry.emitter) drawParticle(*entry.particle, *entry.emitter);
+                    else if (entry.particle)
+                        drawParticleResolved(*entry.particle, entry.particle_tex,
+                                             entry.particle_sampler, entry.particle_blend);
                 }
                 flushBatch();
             }
@@ -672,6 +776,12 @@ namespace Genesis
 
             void drawScene()
             {
+                if (following_main_ && main_items_)
+                {
+                    drawItems(rs_.opaque_items_);
+                    drawTransparentScene(rs_.transparent_items_);
+                    return;
+                }
                 ensureItems();
                 drawItems(view_opaque_);
                 drawTransparentScene(view_transparent_);
@@ -707,9 +817,8 @@ namespace Genesis
                 key.depth_format = target_.depth_format;
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "skybox");
                 if (!p) return;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 RHI::RHIDescriptorSet *sets[2] = {rs_.scene_set_, rs_.skybox_set_};
                 const uint32_t offsets[3] = {view_offset_, lights_offset_, env_offset_};
                 cmd_->bindDescriptorSets(p, sets, 2, offsets, 3);
@@ -745,9 +854,8 @@ namespace Genesis
                 } push;
                 std::memcpy(push.mvp, view_.view_projection.m, sizeof(push.mvp));
                 push.color[0] = push.color[1] = push.color[2] = push.color[3] = 1.0f;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(vb.buffer, vb.offset);
+                bindPipelineCached(p);
+                bindVertexBufferCached(vb.buffer, vb.offset);
                 cmd_->bindDescriptorSets(p, nullptr, 0, nullptr, 0);
                 cmd_->setPushConstants(&push, sizeof(push));
                 cmd_->draw((uint32_t)rs_.debug_vertices_.size(), 0, 1, 0);
@@ -767,9 +875,10 @@ namespace Genesis
                 return rt;
             }
 
-            void fullscreen(RHI::RHITexture *source, uint32_t src_w, uint32_t src_h, PostEffect effect,
-                            const Math::Vec4 &params, const Math::Color &tint, bool tonemap, float vignette, float saturation,
-                            bool flip)
+            void fullscreenEx(RHI::RHITexture *source, uint32_t src_w, uint32_t src_h, PostEffect effect,
+                              const Math::Vec4 &params, const Math::Color &tint, bool tonemap,
+                              float exposure, float gamma, TonemapMode tm_mode,
+                              float vignette, float saturation, bool flip)
             {
                 if (!source || !has_target_) return;
                 flushBatch();
@@ -786,9 +895,8 @@ namespace Genesis
                 key.depth_format = target_.depth_format;
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "post");
                 if (!p) return;
-                const RenderSettings &s = rs_.settings_;
                 PostParamsUBO u;
-                u.a = GpuVec4(s.exposure, s.gamma, (float)s.tonemap_mode, flip ? 1.0f : 0.0f);
+                u.a = GpuVec4(exposure, gamma, (float)tm_mode, flip ? 1.0f : 0.0f);
                 u.b = GpuVec4(vignette, saturation, (float)rs_.time_, (float)effect);
                 u.c = GpuVec4(params.x, params.y, params.z, params.w);
                 u.d = GpuVec4(1.0f / (float)std::max(1u, src_w), 1.0f / (float)std::max(1u, src_h), tonemap ? 1.0f : 0.0f, 0.0f);
@@ -796,12 +904,20 @@ namespace Genesis
                 const uint32_t offset = rs_.frames_.pushUniform(u);
                 RHI::RHIDescriptorSet *set = rs_.textureSet(rs_.post_layout_, source, rs_.linear_clamp_, true);
                 if (!set) return;
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
+            }
+
+            void fullscreen(RHI::RHITexture *source, uint32_t src_w, uint32_t src_h, PostEffect effect,
+                            const Math::Vec4 &params, const Math::Color &tint, bool tonemap, float vignette, float saturation,
+                            bool flip)
+            {
+                const RenderSettings &s = rs_.settings_;
+                fullscreenEx(source, src_w, src_h, effect, params, tint, tonemap,
+                             s.exposure, s.gamma, s.tonemap_mode, vignette, saturation, flip);
             }
 
             void blit(const TargetRef &src, const TargetRef &dst, PostEffect effect, const Math::Vec4 &params,
@@ -837,18 +953,6 @@ namespace Genesis
             //--------------------------------------------------------------
             // Batched primitives
             //--------------------------------------------------------------
-            struct Segment
-            {
-                RHI::RHITexture *texture = nullptr;
-                RHI::RHISampler *sampler = nullptr;
-                bool is3d = false;
-                bool depth_test = false;
-                BlendPreset blend = BlendPreset::Alpha;
-                uint32_t matrix_offset = 0;
-                uint32_t first_index = 0;
-                uint32_t index_count = 0;
-            };
-
             void beginSegment(RHI::RHITexture *tex, RHI::RHISampler *samp, bool is3d,
                               BlendPreset blend = BlendPreset::Alpha)
             {
@@ -1086,10 +1190,9 @@ namespace Genesis
                             RHI::RHIPipeline *p = rs_.pipelines_.get(key, "batch");
                             RHI::RHIDescriptorSet *set = rs_.textureSet(rs_.batch_layout_, s.texture, s.sampler, true);
                             if (!p || !set) continue;
-                            cmd_->bindPipeline(p);
-                            bound_pipeline_ = p;
-                            cmd_->bindVertexBuffer(vb.buffer, vb.offset);
-                            cmd_->bindIndexBuffer(ib.buffer, RHI::IndexType::UInt32, ib.offset);
+                            bindPipelineCached(p);
+                            bindVertexBufferCached(vb.buffer, vb.offset);
+                            bindIndexBufferCached(ib.buffer, RHI::IndexType::UInt32, ib.offset);
                             cmd_->bindDescriptorSets(p, &set, 1, &s.matrix_offset, 1);
                             cmd_->drawIndexed(s.index_count, s.first_index, 0, 1, 0);
                             ++rs_.stats_.draw_calls;
@@ -1244,6 +1347,7 @@ namespace Genesis
             }
 
             void frameGraph();
+            void executePipelineGraph();
 
             void forward()
             {
@@ -1313,7 +1417,7 @@ namespace Genesis
                 if (run_ui && rs_.post_present_callback_)
                 {
                     rs_.post_present_callback_(cmd_, present_, rs_.post_present_user_);
-                    bound_pipeline_ = nullptr;
+                    resetBoundState();
                 }
                 endPass();
             }
@@ -1350,6 +1454,7 @@ namespace Genesis
                 }
 
                 if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
+                else if (rs_.settings_.use_pipeline_graph) { GS_ZONE_N("Pipeline/visual_graph"); executePipelineGraph(); }
                 else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }
                 else { GS_ZONE_N("Pipeline/forward"); forward(); }
                 {
@@ -1376,6 +1481,11 @@ namespace Genesis
             bool custom_viewport_ = false;
             float vp_[4] = {0, 0, 1, 1};
             RHI::RHIPipeline *bound_pipeline_ = nullptr;
+            RHI::RHIBuffer *bound_vb_ = nullptr;
+            uint64_t bound_vb_offset_ = ~0ull;
+            RHI::RHIBuffer *bound_ib_ = nullptr;
+            RHI::IndexType bound_ib_type_ = RHI::IndexType::UInt32;
+            uint64_t bound_ib_offset_ = ~0ull;
 
             CameraState main_view_;
             CameraState view_;
@@ -1384,14 +1494,16 @@ namespace Genesis
             float main_aspect_override_ = 0.0f;
             bool main_items_ = false;
             bool items_valid_ = false;
-            std::vector<RenderItem> view_opaque_, view_transparent_;
+            std::vector<RenderItem> &view_opaque_ = rs_.exec_scratch_.view_opaque;
+            std::vector<RenderItem> &view_transparent_ = rs_.exec_scratch_.view_transparent;
             uint32_t lights_offset_ = 0;
             uint32_t env_offset_ = 0;
             bool depth3d_ = true;
 
-            std::vector<BatchVertex> vertices_;
-            std::vector<uint32_t> indices_;
-            std::vector<Segment> segments_;
+            std::vector<BatchVertex> &vertices_ = rs_.exec_scratch_.vertices;
+            std::vector<uint32_t> &indices_ = rs_.exec_scratch_.indices;
+            std::vector<Segment> &segments_ = rs_.exec_scratch_.segments;
+            std::vector<TransparentEntry> &transparent_entries_ = rs_.exec_scratch_.transparent_entries;
             uint64_t last_view_serial_ = ~0ull;
             uint64_t last_2d_serial_ = ~0ull;
             bool flushing_ = false;
@@ -1456,9 +1568,8 @@ namespace Genesis
                 key.depth_format = RHI::PixelFormat::Undefined;
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "fg.effect");
                 if (!p) { endPass(); return; }
-                cmd_->bindPipeline(p);
-                bound_pipeline_ = p;
-                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
                 cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
@@ -1516,8 +1627,7 @@ namespace Genesis
                         RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
                         if (p)
                         {
-                            cmd_->bindPipeline(p);
-                            bound_pipeline_ = p;
+                            bindPipelineCached(p);
                             struct ShadowPC { float vp[16]; float model[16]; } pc{};
                             std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
                             for (const RenderItem &it : rs_.opaque_items_)
@@ -1538,8 +1648,8 @@ namespace Genesis
                                 if (!vb)
                                     vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
                                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                                cmd_->bindVertexBuffer(vb, vb_offset);
-                                cmd_->bindIndexBuffer(mesh->index_buffer, mesh->index_type, 0);
+                                bindVertexBufferCached(vb, vb_offset);
+                                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
                                 cmd_->setPushConstants(&pc, sizeof(pc));
                                 cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
                                 ++rs_.stats_.draw_calls;
@@ -1702,9 +1812,8 @@ namespace Genesis
                                       (int)present_.color_format, (int)present_.depth_format, (int)present_.valid());
                     if (p && set)
                     {
-                        cmd_->bindPipeline(p);
-                        bound_pipeline_ = p;
-                        cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                        bindPipelineCached(p);
+                        bindVertexBufferCached(rs_.quad_vb_, 0);
                         cmd_->bindDescriptorSets(p, &set, 1, &off, 1);
                         cmd_->draw(6, 0, 1, 0);
                         ++rs_.stats_.draw_calls;
@@ -1734,6 +1843,759 @@ namespace Genesis
                 std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
 
             // ---- overlay / 2D text / injected events on present --------
+            runEvent(CameraEvent::AfterPost, present_);
+            setTarget(present_);
+            setMainView();
+            drawTextComponents(true);
+            runEvent(CameraEvent::Overlay, present_);
+            flushBatch();
+            rs_.stats_.present_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
+        }
+
+        //==================================================================
+        // Data-driven Visual Pipeline Graph Executor (v8)
+        //==================================================================
+        void FrameExecutor::executePipelineGraph()
+        {
+            namespace fg = FrameGraph;
+            PipelineGraph &pg = rs_.pipeline_graph_;
+            if (pg.isDirty() && !pg.compile())
+            {
+                forward();
+                return;
+            }
+            if (pg.compiledOrder().empty() && !pg.compile())
+            {
+                forward();
+                return;
+            }
+
+            const TargetRef camera = rs_.hdr_target_->target();
+            const uint32_t fw = rs_.hdr_target_->width();
+            const uint32_t fh = rs_.hdr_target_->height();
+
+            // Build flat O(1) id -> dense-index lookup in reusable scratch buffer
+            static constexpr uint32_t kMaxPinsPerNode = 4;
+            const auto &all_nodes = pg.nodes();
+            uint32_t max_id = 0;
+            for (const GraphNode &n : all_nodes) max_id = std::max(max_id, n.id);
+            auto &idx_by_id = rs_.exec_scratch_.pg_node_idx_by_id;
+            idx_by_id.assign((size_t)max_id + 1, -1);
+            for (size_t i = 0; i < all_nodes.size(); ++i)
+                idx_by_id[all_nodes[i].id] = (int32_t)i;
+
+            auto nodeById = [&](uint32_t id) -> const GraphNode *
+            {
+                if (id > max_id) return nullptr;
+                const int32_t idx = idx_by_id[id];
+                return idx >= 0 ? &all_nodes[(size_t)idx] : nullptr;
+            };
+
+            bool need_half_chain = false;
+            for (uint32_t nid : pg.compiledOrder())
+            {
+                const GraphNode *n = nodeById(nid);
+                if (n && (n->kind == GraphNodeKind::SSAO || n->kind == GraphNodeKind::Bloom))
+                    need_half_chain = true;
+            }
+            if (need_half_chain) rs_.ensureEffectChain(fw, fh);
+
+            if (!rs_.fg_) rs_.fg_ = std::make_unique<fg::FrameGraph>(rs_.device_);
+            fg::FrameGraph &graph = *rs_.fg_;
+            graph.reset();
+            graph.setExtent(fw, fh);
+            rs_.graph_node_textures_.clear();
+
+            using PinState = RenderSystem::ExecutorScratch::GraphPinState;
+            auto &pins = rs_.exec_scratch_.pg_pins;
+            pins.assign(all_nodes.size() * kMaxPinsPerNode, PinState{});
+
+            auto pinAt = [&](uint32_t node_id, uint32_t slot) -> PinState *
+            {
+                if (node_id > max_id || slot >= kMaxPinsPerNode) return nullptr;
+                const int32_t nidx = idx_by_id[node_id];
+                return nidx >= 0 ? &pins[(size_t)nidx * kMaxPinsPerNode + slot] : nullptr;
+            };
+
+            // Count downstream consumer reads per output pin so transient full-screen RTs
+            // can be recycled immediately (ping-pong register allocation) when thumbnails
+            // do not need to retain every intermediate texture simultaneously.
+            auto markInputRead = [&](uint32_t to_node, uint32_t to_slot)
+            {
+                const GraphLink *l = pg.findInputLink(to_node, to_slot);
+                if (!l) return;
+                if (PinState *src_pin = pinAt(l->from_node, l->from_slot))
+                    src_pin->remaining_reads++;
+            };
+
+            uint32_t last_producing_nid = 0;
+            for (uint32_t nid : pg.compiledOrder())
+            {
+                const GraphNode *n = nodeById(nid);
+                if (!n || !n->live) continue;
+                switch (n->kind)
+                {
+                case GraphNodeKind::DirectionalShadow:
+                    last_producing_nid = nid;
+                    break;
+                case GraphNodeKind::ScenePass:
+                case GraphNodeKind::SSAO:
+                case GraphNodeKind::Bloom:
+                case GraphNodeKind::GaussianBlur:
+                case GraphNodeKind::SobelEdge:
+                case GraphNodeKind::ChromaticAberration:
+                case GraphNodeKind::ColorGrade:
+                case GraphNodeKind::StylizedFX:
+                    markInputRead(nid, 0);
+                    last_producing_nid = nid;
+                    break;
+                case GraphNodeKind::HdrComposite:
+                    markInputRead(nid, 0);
+                    markInputRead(nid, 1);
+                    markInputRead(nid, 2);
+                    last_producing_nid = nid;
+                    break;
+                case GraphNodeKind::TwoWayBlend:
+                    markInputRead(nid, 0);
+                    markInputRead(nid, 1);
+                    last_producing_nid = nid;
+                    break;
+                case GraphNodeKind::ViewportOutput:
+                    if (pg.soloNode() == 0) markInputRead(nid, 0);
+                    break;
+                default:
+                    break;
+                }
+            }
+            if (pg.soloNode() != 0)
+            {
+                if (PinState *sp = pinAt(pg.soloNode(), 0))
+                    sp->remaining_reads++;
+            }
+            if (last_producing_nid != 0)
+            {
+                // Keep a guard ref on the final producer in case ViewportOutput is unwired
+                if (PinState *lp = pinAt(last_producing_nid, 0))
+                    lp->remaining_reads++;
+            }
+
+            const bool keep_thumbs = rs_.settings_.pipeline_graph_keep_node_textures;
+            auto &free_slots = rs_.exec_scratch_.pg_free_rt_slots;
+            free_slots.clear();
+            size_t peak_rt_slots = 0;
+
+            auto acquirePooledTarget = [&](uint32_t w, uint32_t h, int32_t &slot_out) -> RenderTexturePtr
+            {
+                size_t slot = 0;
+                if (!keep_thumbs && !free_slots.empty())
+                {
+                    slot = free_slots.back();
+                    free_slots.pop_back();
+                }
+                else
+                {
+                    slot = peak_rt_slots++;
+                }
+                slot_out = (int32_t)slot;
+                return rs_.acquireGraphTarget(slot, w, h);
+            };
+
+            auto releaseConsumedInput = [&](uint32_t to_node, uint32_t to_slot)
+            {
+                if (keep_thumbs) return;
+                const GraphLink *l = pg.findInputLink(to_node, to_slot);
+                if (!l) return;
+                PinState *st = pinAt(l->from_node, l->from_slot);
+                if (st && st->remaining_reads > 0 && --st->remaining_reads == 0 && st->pool_slot >= 0)
+                {
+                    free_slots.push_back((size_t)st->pool_slot);
+                    st->pool_slot = -1;
+                }
+            };
+
+            auto getInput = [&](uint32_t to_node, uint32_t to_slot) -> PinState
+            {
+                const GraphLink *l = pg.findInputLink(to_node, to_slot);
+                if (!l) return PinState{};
+                const PinState *st = pinAt(l->from_node, l->from_slot);
+                return st ? *st : PinState{};
+            };
+
+            auto setOutput = [&](uint32_t node_id, uint32_t slot, RHI::RHITexture *tex,
+                                 uint32_t w, uint32_t h, bool is_hdr, fg::ResourceId rid,
+                                 int32_t pool_slot = -1, float gain = 1.0f) -> PinState
+            {
+                PinState out;
+                out.tex = tex;
+                out.w = w;
+                out.h = h;
+                out.is_hdr = is_hdr;
+                out.gain = gain;
+                out.fg_rid = rid;
+                out.pool_slot = pool_slot;
+                if (PinState *dst = pinAt(node_id, slot))
+                {
+                    out.remaining_reads = dst->remaining_reads;
+                    *dst = out;
+                    if (!keep_thumbs && dst->remaining_reads <= 0 && dst->pool_slot >= 0)
+                    {
+                        free_slots.push_back((size_t)dst->pool_slot);
+                        dst->pool_slot = -1;
+                    }
+                }
+                return out;
+            };
+
+            auto push_fg_params = [&](FgParamsUBO &u) -> uint32_t
+            {
+                u.inv_projection = GpuMat4::from(main_view_.projection.inversed());
+                u.projection = GpuMat4::from(main_view_.projection);
+                return rs_.frames_.pushUniform(u);
+            };
+
+            auto effect_to_rt = [&](RenderTexture *dst, const char *fragment,
+                                    RHI::RHIDescriptorSet *set, uint32_t offset,
+                                    RHI::RHIResourceLayout *layout)
+            {
+                if (!dst || !set || !layout) return;
+                const TargetRef &t = dst->target();
+                setTarget(t);
+                clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
+                flushBatch();
+                ensurePass();
+                PipelineKey key;
+                key.vertex_shader = "common/fullscreen.vert";
+                key.fragment_shader = fragment;
+                key.layout = &layout->desc();
+                key.vertex_layout = VertexLayoutKind::Fullscreen;
+                key.cull = RHI::CullMode::None;
+                key.depth_test = false;
+                key.depth_write = false;
+                key.color_format = t.color_format;
+                key.depth_format = RHI::PixelFormat::Undefined;
+                RHI::RHIPipeline *p = rs_.pipelines_.get(key, "pg.effect");
+                if (!p) { endPass(); return; }
+                bindPipelineCached(p);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
+                cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
+                cmd_->draw(6, 0, 1, 0);
+                ++rs_.stats_.draw_calls;
+                endPass();
+            };
+
+            auto scene_start = std::chrono::steady_clock::now();
+            PinState last_produced{};
+            last_produced.tex = rs_.white_;
+            float final_gamma = rs_.settings_.gamma;
+            uint32_t ssao_instance_count = 0;
+            uint32_t bloom_instance_count = 0;
+            char name_buf[64];
+
+            const fg::ResourceId rid_present = graph.importTexture("present", present_.color);
+            fg::ResourceId rid_fg_tmp = rs_.fg_temp_a_
+                                            ? graph.importTexture("pg_temp_half", rs_.fg_temp_a_->color())
+                                            : fg::INVALID_RESOURCE;
+
+            for (uint32_t nid : pg.compiledOrder())
+            {
+                const GraphNode *node = nodeById(nid);
+                if (!node || !node->live) continue;
+
+                switch (node->kind)
+                {
+                case GraphNodeKind::DirectionalShadow:
+                {
+                    rs_.ensureShadowMap();
+                    if (rs_.shadow_rt_)
+                    {
+                        std::snprintf(name_buf, sizeof(name_buf), "shadow_%u", node->id);
+                        const fg::ResourceId rid_sh = graph.importTexture(name_buf, rs_.shadow_rt_->color());
+                        graph.addPass(node->title)
+                            .write(rid_sh, fg::Access::ColorWrite)
+                            .execute([this](const fg::ExecuteContext &)
+                            {
+                                const TargetRef st = rs_.shadow_rt_->target();
+                                setTarget(st);
+                                clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
+                                flushBatch();
+                                ensurePass();
+                                PipelineKey key;
+                                key.vertex_shader = "scene/shadow_depth.vert";
+                                key.fragment_shader = "scene/shadow_depth.frag";
+                                key.layout = &rs_.shadow_layout_->desc();
+                                key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
+                                key.cull = RHI::CullMode::Back;
+                                key.depth_test = true;
+                                key.depth_write = true;
+                                key.color_format = st.color_format;
+                                key.depth_format = st.depth_format;
+                                RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
+                                if (p)
+                                {
+                                    bindPipelineCached(p);
+                                    struct ShadowPC { float vp[16]; float model[16]; } pc{};
+                                    std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
+                                    for (const RenderItem &it : rs_.opaque_items_)
+                                    {
+                                        GpuMesh *mesh = it.mesh;
+                                        if (!mesh) continue;
+                                        std::memcpy(pc.model, it.model.m, sizeof(pc.model));
+                                        RHI::RHIBuffer *vb = it.vertex_buffer_override;
+                                        uint64_t vb_offset = it.vertex_buffer_offset;
+                                        if (it.cpu_vertices && it.cpu_vertex_count)
+                                        {
+                                            TransientAllocation dynamic = rs_.frames_.uploadVertices(
+                                                it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
+                                            if (!dynamic.valid()) continue;
+                                            vb = dynamic.buffer;
+                                            vb_offset = dynamic.offset;
+                                        }
+                                        if (!vb)
+                                            vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
+                                                ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
+                                        bindVertexBufferCached(vb, vb_offset);
+                                        bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
+                                        cmd_->setPushConstants(&pc, sizeof(pc));
+                                        cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
+                                        ++rs_.stats_.draw_calls;
+                                    }
+                                }
+                                endPass();
+                            });
+                        last_produced = setOutput(node->id, 0, rs_.shadow_rt_->color(),
+                                                  rs_.shadow_rt_size_, rs_.shadow_rt_size_, false, rid_sh);
+                        rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    }
+                    break;
+                }
+                case GraphNodeKind::ScenePass:
+                {
+                    const fg::ResourceId rid_hdr = graph.importTexture("scene_hdr", rs_.hdr_target_->color());
+                    const fg::ResourceId rid_depth = graph.importTexture("scene_depth", camera.depth, true);
+                    const PinState sh_in = getInput(node->id, 0);
+                    releaseConsumedInput(node->id, 0);
+                    const bool show_sky = node->params.x >= 0.5f;
+                    const int shading_sel = node->mode;
+                    auto &b = graph.addPass(node->title)
+                                  .write(rid_hdr, fg::Access::ColorWrite)
+                                  .write(rid_depth, fg::Access::DepthWrite);
+                    if (sh_in.fg_rid != fg::INVALID_RESOURCE) b.read(sh_in.fg_rid, fg::Access::Sample);
+                    b.execute([this, camera, show_sky, shading_sel](const fg::ExecuteContext &)
+                    {
+                        const ShadingMode prev_shading = rs_.settings_.shading_mode;
+                        const ShadingMode desired_shading =
+                            (shading_sel == 1) ? ShadingMode::BlinnPhong
+                            : (shading_sel == 2) ? ShadingMode::Unlit
+                                                 : ShadingMode::CookTorrance;
+                        if (desired_shading != prev_shading)
+                        {
+                            rs_.settings_.shading_mode = desired_shading;
+                            serial_ = ++rs_.exec_serial_;
+                        }
+
+                        runEvent(CameraEvent::BeforeScene, camera);
+                        setTarget(camera);
+                        setMainView();
+                        clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
+                        if (show_sky && rs_.settings_.show_skybox) drawSkybox();
+                        drawItems(rs_.opaque_items_);
+                        runEvent(CameraEvent::AfterOpaque, camera);
+                        setTarget(camera);
+                        setMainView();
+                        drawTransparentScene(rs_.transparent_items_);
+                        drawDebugLines();
+                        drawTextComponents(false);
+                        runEvent(CameraEvent::AfterTransparent, camera);
+                        for (const CommandBufferPtr &cb : rs_.once_)
+                            if (cb) execute(*cb, camera);
+                        runEvent(CameraEvent::BeforePost, camera);
+                        flushBatch();
+                        endPass();
+
+                        if (desired_shading != prev_shading)
+                        {
+                            rs_.settings_.shading_mode = prev_shading;
+                            serial_ = ++rs_.exec_serial_;
+                        }
+                    });
+                    PinState hdr_img = setOutput(node->id, 0, rs_.hdr_target_->color(), fw, fh, true, rid_hdr);
+                    setOutput(node->id, 1, camera.depth, fw, fh, false, rid_depth);
+                    last_produced = hdr_img;
+                    rs_.graph_node_textures_[node->id] = hdr_img.tex;
+                    break;
+                }
+                case GraphNodeKind::SSAO:
+                {
+                    const PinState dep_in = getInput(node->id, 0);
+                    RHI::RHITexture *depth_tex = dep_in.tex ? dep_in.tex : camera.depth;
+                    if (rs_.fg_ssao_raw_ && rs_.fg_ao_final_ && depth_tex)
+                    {
+                        const uint32_t hw = rs_.fg_chain_w_, hh = rs_.fg_chain_h_;
+                        int32_t extra_slot = -1;
+                        RenderTexturePtr final_ao_rt = rs_.fg_ao_final_;
+                        if (ssao_instance_count++ > 0)
+                        {
+                            RenderTexturePtr extra = acquirePooledTarget(hw, hh, extra_slot);
+                            if (extra) final_ao_rt = extra;
+                        }
+                        releaseConsumedInput(node->id, 0);
+
+                        std::snprintf(name_buf, sizeof(name_buf), "ssao_raw_%u", node->id);
+                        const fg::ResourceId rid_raw = graph.importTexture(name_buf, rs_.fg_ssao_raw_->color());
+                        std::snprintf(name_buf, sizeof(name_buf), "ssao_%u", node->id);
+                        const fg::ResourceId rid_ao = graph.importTexture(name_buf, final_ao_rt->color());
+                        const Math::Vec4 np = node->params;
+
+                        std::snprintf(name_buf, sizeof(name_buf), "ssao_%u.raw", node->id);
+                        auto &p_ssao = graph.addPass(name_buf).write(rid_raw, fg::Access::ColorWrite);
+                        if (dep_in.fg_rid != fg::INVALID_RESOURCE) p_ssao.read(dep_in.fg_rid, fg::Access::Sample);
+                        p_ssao.execute([this, fw, fh, np, depth_tex, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                        {
+                            FgParamsUBO u{};
+                            u.p0 = GpuVec4(1.0f / fw, 1.0f / fh, main_view_.near_plane, main_view_.far_plane);
+                            u.p1 = GpuVec4(np.x, rs_.settings_.ssao_bias, np.y, np.z);
+                            u.p3.w = rs_.device_->info().clip_depth_zero_to_one ? 1.0f : 0.0f;
+                            const uint32_t off = push_fg_params(u);
+                            auto *set = rs_.fgSingleSet(rs_.fg_depth_layout_, depth_tex);
+                            effect_to_rt(rs_.fg_ssao_raw_.get(), "post/ssao.frag", set, off, rs_.fg_depth_layout_);
+                        });
+                        std::snprintf(name_buf, sizeof(name_buf), "ssao_%u.blurH", node->id);
+                        graph.addPass(name_buf).read(rid_raw).write(rid_fg_tmp, fg::Access::ColorWrite)
+                            .execute([this, hw, np, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                            {
+                                FgParamsUBO u{};
+                                u.p2.x = std::max(0.2f, np.w) / (float)hw;
+                                const uint32_t off = push_fg_params(u);
+                                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_ssao_raw_->color());
+                                effect_to_rt(rs_.fg_temp_a_.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                            });
+                        std::snprintf(name_buf, sizeof(name_buf), "ssao_%u.blurV", node->id);
+                        graph.addPass(name_buf).read(rid_fg_tmp).write(rid_ao, fg::Access::ColorWrite)
+                            .execute([this, hh, np, final_ao_rt, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                            {
+                                FgParamsUBO u{};
+                                u.p2.y = std::max(0.2f, np.w) / (float)hh;
+                                const uint32_t off = push_fg_params(u);
+                                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_temp_a_->color());
+                                effect_to_rt(final_ao_rt.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                            });
+
+                        const uint32_t out_w = final_ao_rt->width(), out_h = final_ao_rt->height();
+                        last_produced = setOutput(node->id, 0, final_ao_rt->color(), out_w, out_h, false, rid_ao, extra_slot);
+                        rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    }
+                    break;
+                }
+                case GraphNodeKind::Bloom:
+                {
+                    const PinState hdr_in = getInput(node->id, 0);
+                    RHI::RHITexture *src_tex = hdr_in.tex ? hdr_in.tex : rs_.hdr_target_->color();
+                    if (rs_.fg_bright_ && rs_.fg_bloom_final_ && src_tex)
+                    {
+                        const uint32_t hw = rs_.fg_chain_w_, hh = rs_.fg_chain_h_;
+                        int32_t extra_slot = -1;
+                        RenderTexturePtr final_bl_rt = rs_.fg_bloom_final_;
+                        if (bloom_instance_count++ > 0)
+                        {
+                            RenderTexturePtr extra = acquirePooledTarget(hw, hh, extra_slot);
+                            if (extra) final_bl_rt = extra;
+                        }
+                        releaseConsumedInput(node->id, 0);
+
+                        std::snprintf(name_buf, sizeof(name_buf), "bloom_bright_%u", node->id);
+                        const fg::ResourceId rid_br = graph.importTexture(name_buf, rs_.fg_bright_->color());
+                        std::snprintf(name_buf, sizeof(name_buf), "bloom_%u", node->id);
+                        const fg::ResourceId rid_bl = graph.importTexture(name_buf, final_bl_rt->color());
+                        const Math::Vec4 np = node->params;
+                        // Normalise Bloom node's Glow/Intensity slider (default 0.62 -> 1.0x gain)
+                        const float bloom_gain = std::max(0.0f, np.z / 0.62f);
+
+                        std::snprintf(name_buf, sizeof(name_buf), "bloom_%u.bright", node->id);
+                        auto &p_br = graph.addPass(name_buf).write(rid_br, fg::Access::ColorWrite);
+                        if (hdr_in.fg_rid != fg::INVALID_RESOURCE) p_br.read(hdr_in.fg_rid, fg::Access::Sample);
+                        p_br.execute([this, np, src_tex, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                        {
+                            FgParamsUBO u{};
+                            u.p1.z = np.x; // threshold
+                            u.p4.z = np.y; // knee
+                            const uint32_t off = push_fg_params(u);
+                            auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, src_tex);
+                            effect_to_rt(rs_.fg_bright_.get(), "post/bloom_bright.frag", set, off, rs_.fg_single_layout_);
+                        });
+                        std::snprintf(name_buf, sizeof(name_buf), "bloom_%u.blurH", node->id);
+                        graph.addPass(name_buf).read(rid_br).write(rid_fg_tmp, fg::Access::ColorWrite)
+                            .execute([this, hw, np, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                            {
+                                FgParamsUBO u{};
+                                u.p2.x = std::max(0.2f, np.w) / (float)hw;
+                                const uint32_t off = push_fg_params(u);
+                                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_bright_->color());
+                                effect_to_rt(rs_.fg_temp_a_.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                            });
+                        std::snprintf(name_buf, sizeof(name_buf), "bloom_%u.blurV", node->id);
+                        graph.addPass(name_buf).read(rid_fg_tmp).write(rid_bl, fg::Access::ColorWrite)
+                            .execute([this, hh, np, final_bl_rt, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                            {
+                                FgParamsUBO u{};
+                                u.p2.y = std::max(0.2f, np.w) / (float)hh;
+                                const uint32_t off = push_fg_params(u);
+                                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, rs_.fg_temp_a_->color());
+                                effect_to_rt(final_bl_rt.get(), "post/fg_blur.frag", set, off, rs_.fg_single_layout_);
+                            });
+
+                        const uint32_t out_w = final_bl_rt->width(), out_h = final_bl_rt->height();
+                        last_produced = setOutput(node->id, 0, final_bl_rt->color(), out_w, out_h,
+                                                  false, rid_bl, extra_slot, bloom_gain);
+                        rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    }
+                    break;
+                }
+                case GraphNodeKind::HdrComposite:
+                {
+                    int32_t out_slot = -1;
+                    RenderTexturePtr dst_rt = acquirePooledTarget(fw, fh, out_slot);
+                    if (!dst_rt) break;
+                    const PinState hdr_in = getInput(node->id, 0);
+                    const PinState ao_in  = getInput(node->id, 1);
+                    const PinState bl_in  = getInput(node->id, 2);
+                    releaseConsumedInput(node->id, 0);
+                    releaseConsumedInput(node->id, 1);
+                    releaseConsumedInput(node->id, 2);
+
+                    RHI::RHITexture *hdr_tex = hdr_in.tex ? hdr_in.tex : rs_.white_;
+                    std::snprintf(name_buf, sizeof(name_buf), "hdr_comp_%u", node->id);
+                    const fg::ResourceId rid_out = graph.importTexture(name_buf, dst_rt->color());
+                    const Math::Vec4 np = node->params;
+                    const int tm_mode = node->mode;
+
+                    auto &pb = graph.addPass(node->title).write(rid_out, fg::Access::ColorWrite);
+                    if (hdr_in.fg_rid != fg::INVALID_RESOURCE) pb.read(hdr_in.fg_rid, fg::Access::Sample);
+                    if (ao_in.fg_rid != fg::INVALID_RESOURCE)  pb.read(ao_in.fg_rid, fg::Access::Sample);
+                    if (bl_in.fg_rid != fg::INVALID_RESOURCE)  pb.read(bl_in.fg_rid, fg::Access::Sample);
+                    pb.execute([this, dst_rt, hdr_tex, ao_in, bl_in, np, tm_mode, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                    {
+                        FgParamsUBO u{};
+                        u.p2.z = std::max(0.01f, np.x); // exposure
+                        u.p2.w = 1.0f;                  // stay linear in intermediate float RT
+                        u.p3.x = (float)tm_mode;        // 0 None, 1 Reinhard, 2 ACES
+                        u.p3.y = 0.0f;                  // no UV flip between offscreen RTs
+                        u.p3.z = np.y * bl_in.gain;     // bloom weight * upstream Bloom intensity gain
+                        u.p4.x = ao_in.tex ? 1.0f : 0.0f;
+                        u.p4.y = bl_in.tex ? 1.0f : 0.0f;
+                        u.p4.z = np.z;                  // ao weight
+                        u.p4.w = np.w;                  // vignette
+                        const uint32_t off = push_fg_params(u);
+                        auto *set = rs_.fgCompositeSet(hdr_tex, ao_in.tex, bl_in.tex);
+                        effect_to_rt(dst_rt.get(), "post/fg_composite.frag", set, off, rs_.fg_composite_layout_);
+                    });
+
+                    last_produced = setOutput(node->id, 0, dst_rt->color(), fw, fh, false, rid_out, out_slot);
+                    rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    break;
+                }
+                case GraphNodeKind::GaussianBlur:
+                case GraphNodeKind::SobelEdge:
+                case GraphNodeKind::ChromaticAberration:
+                case GraphNodeKind::ColorGrade:
+                case GraphNodeKind::StylizedFX:
+                {
+                    int32_t out_slot = -1;
+                    RenderTexturePtr dst_rt = acquirePooledTarget(fw, fh, out_slot);
+                    if (!dst_rt) break;
+                    const PinState src_in = getInput(node->id, 0);
+                    releaseConsumedInput(node->id, 0);
+
+                    RHI::RHITexture *src_tex = src_in.tex ? src_in.tex : last_produced.tex;
+                    const uint32_t sw = src_in.tex ? src_in.w : fw;
+                    const uint32_t sh = src_in.tex ? src_in.h : fh;
+                    const bool auto_tm = src_in.tex ? src_in.is_hdr : false;
+
+                    PostEffect fx = PostEffect::None;
+                    Math::Vec4 fx_params = node->params;
+                    Math::Color fx_tint = node->tint;
+                    float vig = 0.0f;
+                    float sat = 1.0f;
+
+                    if (node->kind == GraphNodeKind::GaussianBlur) fx = PostEffect::Blur;
+                    else if (node->kind == GraphNodeKind::SobelEdge) fx = PostEffect::Edge;
+                    else if (node->kind == GraphNodeKind::ChromaticAberration) fx = PostEffect::Chromatic;
+                    else if (node->kind == GraphNodeKind::ColorGrade)
+                    {
+                        fx = node->mode == 1 ? PostEffect::Sepia
+                             : node->mode == 2 ? PostEffect::Grayscale
+                             : node->mode == 3 ? PostEffect::Invert
+                                               : PostEffect::Tint;
+                        sat = std::max(0.0f, node->params.y);
+                        vig = std::max(0.0f, node->params.z);
+                    }
+                    else if (node->kind == GraphNodeKind::StylizedFX)
+                    {
+                        fx = node->mode == 1 ? PostEffect::Posterize
+                             : node->mode == 2 ? PostEffect::Scanline
+                                               : PostEffect::Pixelate;
+                    }
+
+                    std::snprintf(name_buf, sizeof(name_buf), "fx_%u", node->id);
+                    const fg::ResourceId rid_out = graph.importTexture(name_buf, dst_rt->color());
+                    auto &pb = graph.addPass(node->title).write(rid_out, fg::Access::ColorWrite);
+                    if (src_in.fg_rid != fg::INVALID_RESOURCE) pb.read(src_in.fg_rid, fg::Access::Sample);
+                    pb.execute([this, dst_rt, src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm, vig, sat](const fg::ExecuteContext &)
+                    {
+                        setTarget(dst_rt->target());
+                        clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
+                        fullscreenEx(src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm,
+                                     rs_.settings_.exposure, 1.0f, rs_.settings_.tonemap_mode,
+                                     vig, sat, false);
+                        endPass();
+                    });
+
+                    last_produced = setOutput(node->id, 0, dst_rt->color(), fw, fh, false, rid_out, out_slot);
+                    rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    break;
+                }
+                case GraphNodeKind::TwoWayBlend:
+                {
+                    int32_t out_slot = -1;
+                    RenderTexturePtr dst_rt = acquirePooledTarget(fw, fh, out_slot);
+                    if (!dst_rt) break;
+                    const PinState in_a = getInput(node->id, 0);
+                    const PinState in_b = getInput(node->id, 1);
+                    releaseConsumedInput(node->id, 0);
+                    releaseConsumedInput(node->id, 1);
+
+                    RHI::RHITexture *tex_a = in_a.tex ? in_a.tex : rs_.white_;
+                    RHI::RHITexture *tex_b = in_b.tex ? in_b.tex : tex_a;
+                    const bool tm_a = in_a.tex ? in_a.is_hdr : false;
+                    const bool tm_b = in_b.tex ? in_b.is_hdr : false;
+                    const int blend_mode = node->mode;
+                    const float factor = Math::clampf(node->params.x, 0.0f, 1.0f);
+                    const float line_w = std::max(0.0f, node->params.y);
+
+                    std::snprintf(name_buf, sizeof(name_buf), "blend_%u", node->id);
+                    const fg::ResourceId rid_out = graph.importTexture(name_buf, dst_rt->color());
+                    auto &pb = graph.addPass(node->title).write(rid_out, fg::Access::ColorWrite);
+                    if (in_a.fg_rid != fg::INVALID_RESOURCE) pb.read(in_a.fg_rid, fg::Access::Sample);
+                    if (in_b.fg_rid != fg::INVALID_RESOURCE) pb.read(in_b.fg_rid, fg::Access::Sample);
+                    pb.execute([this, dst_rt, fw, fh, tex_a, tex_b, tm_a, tm_b, blend_mode, factor, line_w, &push_fg_params, &effect_to_rt](const fg::ExecuteContext &)
+                    {
+                        if (blend_mode == 2 || blend_mode == 3)
+                        {
+                            // Additive Glow (mode 2) or Multiply Mask (mode 3) via fg_composite.frag
+                            FgParamsUBO u{};
+                            u.p2.z = 1.0f; // exposure
+                            u.p2.w = 1.0f; // linear
+                            u.p3.x = 0.0f; // clamp
+                            u.p3.y = 0.0f;
+                            u.p3.z = factor;
+                            u.p4.x = (blend_mode == 3) ? 1.0f : 0.0f;
+                            u.p4.y = (blend_mode == 2) ? 1.0f : 0.0f;
+                            u.p4.z = factor;
+                            const uint32_t off = push_fg_params(u);
+                            auto *set = (blend_mode == 2)
+                                            ? rs_.fgCompositeSet(tex_a, nullptr, tex_b)
+                                            : rs_.fgCompositeSet(tex_a, tex_b, nullptr);
+                            effect_to_rt(dst_rt.get(), "post/fg_composite.frag", set, off, rs_.fg_composite_layout_);
+                        }
+                        else
+                        {
+                            setTarget(dst_rt->target());
+                            clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
+                            fullscreenEx(tex_a, fw, fh, PostEffect::None, Math::Vec4(1, 1, 0, 0),
+                                         Math::Color::white(), tm_a, rs_.settings_.exposure, 1.0f,
+                                         rs_.settings_.tonemap_mode, 0.0f, 1.0f, false);
+                            if (blend_mode == 0)
+                            {
+                                // Split-Screen Wipe: draw Branch B in right region [split_x..fw]
+                                const float split_x = factor * (float)fw;
+                                if (split_x < (float)fw - 0.5f)
+                                {
+                                    rect2DUV(split_x, 0.0f, (float)fw - split_x, (float)fh,
+                                             Math::Vec2(factor, 1.0f), Math::Vec2(1.0f, 0.0f),
+                                             Math::Color::white(), tex_b, rs_.linear_clamp_);
+                                }
+                                if (line_w > 0.05f)
+                                {
+                                    line2D(Math::Vec2(split_x, 0.0f), Math::Vec2(split_x, (float)fh),
+                                           Math::Color(0.18f, 0.94f, 1.0f, 0.95f), line_w);
+                                }
+                                flushBatch();
+                            }
+                            else
+                            {
+                                // Crossfade Mix (alpha blend Branch B on top of Branch A)
+                                (void)tm_b;
+                                rect2DUV(0.0f, 0.0f, (float)fw, (float)fh,
+                                         Math::Vec2(0.0f, 1.0f), Math::Vec2(1.0f, 0.0f),
+                                         Math::Color(1.0f, 1.0f, 1.0f, factor), tex_b, rs_.linear_clamp_);
+                                flushBatch();
+                            }
+                            endPass();
+                        }
+                    });
+
+                    last_produced = setOutput(node->id, 0, dst_rt->color(), fw, fh, false, rid_out, out_slot);
+                    rs_.graph_node_textures_[node->id] = last_produced.tex;
+                    break;
+                }
+                case GraphNodeKind::ViewportOutput:
+                {
+                    final_gamma = std::max(0.1f, node->params.x);
+                    const PinState final_in = getInput(node->id, 0);
+                    if (final_in.tex) last_produced = final_in;
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+
+            pg.setLastPeakTransientTargets((uint32_t)peak_rt_slots);
+
+            // If Solo mode is active, display that node's primary output
+            if (pg.soloNode() != 0)
+            {
+                if (const PinState *sp = pinAt(pg.soloNode(), 0))
+                {
+                    if (sp->tex) last_produced = *sp;
+                }
+            }
+
+            // Terminal present pass (applies display gamma & row0_top orientation once)
+            {
+                auto &p_out = graph.addPass("viewport_output")
+                                  .write(rid_present, fg::Access::ColorWrite)
+                                  .sideEffect();
+                if (last_produced.fg_rid != fg::INVALID_RESOURCE)
+                    p_out.read(last_produced.fg_rid, fg::Access::Sample);
+                p_out.execute([this, last_produced, final_gamma](const fg::ExecuteContext &)
+                {
+                    setTarget(present_);
+                    clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
+                    const bool flip = present_.row0_top;
+                    RHI::RHITexture *src = last_produced.tex ? last_produced.tex : rs_.white_;
+                    const float eff_exp = last_produced.is_hdr
+                                              ? rs_.settings_.exposure
+                                              : last_produced.gain;
+                    fullscreenEx(src, last_produced.w, last_produced.h, PostEffect::None,
+                                 Math::Vec4(1, 1, 0, 0), Math::Color::white(),
+                                 last_produced.is_hdr, eff_exp, final_gamma,
+                                 rs_.settings_.tonemap_mode, 0.0f, 1.0f, flip);
+                    // Leave present pass open for 2D overlay & ImGui finish()
+                });
+            }
+
+            if (!graph.compile())
+            {
+                forward();
+                return;
+            }
+            graph.execute(cmd_);
+
+            auto scene_end = std::chrono::steady_clock::now();
+            rs_.stats_.scene_ms =
+                std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
+
             runEvent(CameraEvent::AfterPost, present_);
             setTarget(present_);
             setMainView();
