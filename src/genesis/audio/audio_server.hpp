@@ -135,7 +135,10 @@ namespace Genesis
             //------------------------------------------------------------------
             // Stream cache & loading
             //------------------------------------------------------------------
+            using StreamLoadHook = std::function<AudioStreamPtr(const std::string &path, std::string *error)>;
+            void setStreamLoadHook(StreamLoadHook hook);
             AudioStreamPtr loadStream(const std::string &path, bool cache = true, std::string *error = nullptr);
+            void invalidateStream(const std::string &path);
             void clearStreamCache();
 
             //------------------------------------------------------------------
@@ -331,6 +334,7 @@ namespace Genesis
             Listener3DState listener_3d_{};
 
             std::unordered_map<std::string, AudioStreamPtr> stream_cache_;
+            StreamLoadHook stream_load_hook_;
             std::vector<BusRemapCallback> remap_callbacks_;
 
             uint64_t total_mixed_frames_ = 0;

@@ -161,6 +161,12 @@ namespace Genesis
         //======================================================================
         // Stream Cache
         //======================================================================
+        void AudioServer::setStreamLoadHook(StreamLoadHook hook)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stream_load_hook_ = std::move(hook);
+        }
+
         AudioStreamPtr AudioServer::loadStream(const std::string &path, bool cache, std::string *error)
         {
             if (path.empty())
@@ -169,20 +175,43 @@ namespace Genesis
                 return nullptr;
             }
 
-            if (cache)
+            const std::string canon = ResourceIO::canonicalPathIdentity(path);
+            StreamLoadHook hook;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                auto it = stream_cache_.find(path);
-                if (it != stream_cache_.end() && it->second) return it->second;
+                if (cache)
+                {
+                    auto it = stream_cache_.find(canon.empty() ? path : canon);
+                    if (it != stream_cache_.end() && it->second) return it->second;
+                    auto it2 = stream_cache_.find(path);
+                    if (it2 != stream_cache_.end() && it2->second) return it2->second;
+                }
+                hook = stream_load_hook_;
             }
 
-            AudioStreamPtr stream = loadAudioStream(path, error);
+            AudioStreamPtr stream;
+            if (hook) stream = hook(path, error);
+            if (!stream) stream = loadAudioStream(path, error);
+
             if (stream && cache)
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                stream_cache_[path] = stream;
+                stream_cache_[canon.empty() ? path : canon] = stream;
             }
             return stream;
+        }
+
+        void AudioServer::invalidateStream(const std::string &path)
+        {
+            if (path.empty()) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = stream_cache_.begin(); it != stream_cache_.end();)
+            {
+                if (it->first == path || ResourceIO::samePhysicalFile(it->first, path))
+                    it = stream_cache_.erase(it);
+                else
+                    ++it;
+            }
         }
 
         void AudioServer::clearStreamCache()

@@ -94,6 +94,10 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     1. **Godot `master` 架构音频核心**：实现 `AudioServer` 多级拓扑 DAG 总线路由（防环检测 + **严格 DAW Solo 隔离** + 两阶段前向引用 JSON 布局持久化）、**17 种数学标定立体声 DSP 效果器**（`Amplify`、RBJ `LowPass`/`HighPass`/`BandPass`/`Notch`、`EQ`/`EQ6`、`Compressor`、砖墙 `Limiter`、Freeverb `Reverb`、`Delay`、`Chorus`、`Distortion`、颗粒 `PitchShift`、`Panner`、`StereoEnhance`、`SpectrumAnalyzer`）以及 `AudioStreamWAV` / `AudioStreamMP3`（`minimp3_ex` 无缝循环解码）/ `AudioStreamGenerator`；
     2. **1D/2D/3D 空间声学与双模式混音**：支持 `AudioStreamPlayer` / `2D` / `3D` 与 `AudioListener2D/3D` ECS 组件（4 种距离衰减、指向性声锥、空气吸收低通、径向多普勒频移、RTTI/Lua/JS 反射与 JSON 场景加载），兼具 SDL2 实时硬件输出与确定性锁步混音（无头测试/截图/`--record` 100% 驱动频谱）；
     3. **音画同步 3D 粒子舞台与完整 DAW 工作台**：双声道正交功率谱 FFT（反相立体声能量不抵消）+ 自适应节拍检测通过 `AudioSystem (105)` 同帧零滞后驱动 **6 组 3D 柔光粒子系统**、32 根环形发光频谱柱与节拍冲击波；配套 4-Tab ImGui DAW 面板支持内置/外部 MP3 选择与窗口拖拽加载、多轨混音台、17 种 DSP 特效实时增删排序调参，并在 **OpenGL / Vulkan / Metal / WebGPU** 四后端对齐运行。详见 [`docs/AUDIO.md`](docs/AUDIO.md)。
+  - **参考 Godot `master` 的引擎级资产管线与 FileSystem / Import 编辑器工作台（`src/genesis/assets/` + `demo/filesystem_import_studio.*` + `--scene asset_pipeline`）**：
+    1. **两大类全覆盖资产管线**：完整支持 **1. 任何文件类型（`AnyFile`：`Keep` 原样直通 / `RawBytes` `.graw` / `TextFile` `.gtxt` BOM+LF 清洗）** 与 **2. 引擎可导入文件类型（`EngineImportable`：图像 7 种导入类型 `Texture2D`/`Texture2DArray`/`Texture3D`/`Cubemap`/`AtlasTexture`/`Image`/`BitMap`、3D 场景 `Scene3D`/`MeshLibrary`、音频 `AudioStream` 浮点秒裁剪/重采样/增益/循环、视频 `VideoStream` 探针与封面提取、字体 `FontSDF`、脚本/着色器/材质/包/高斯泼溅等共 19 种目标资源类型）**；
+    2. **全套导入治理与零破坏热重载**：支持更改导入参数（`<file>.import` JSON 侧车，默认源树零污染）、切换导入资源类型、多选批量重导入、基于纳秒 `mtime` + 内容哈希与子文件依赖图（如分体 `.gltf` -> `.bin`）的级联自动重导入、`.gdignore` 忽略文件夹（不误删侧车配置）、`.genesis/imported/` 生成产物管理、按类型修改默认导入参数预设，以及合成 `__import_root__` 骨骼角色零变形 `root_scale` 缩放与 macOS `/tmp <-> /private/tmp` 软链物理 inode 等价实时热重载；
+    3. **四后端原生多层 GPU 纹理 + 交互验证面板 + 22 场景全覆盖**：在 **OpenGL / Vulkan / Metal / WebGPU** 四后端完整支持原生 `Texture2DArray` / `Texture3D` 上传与逐层读回及 `sRGB` 硬件格式实时切换；配套 Godot 风格 `FileSystem & Asset Import Pipeline` 面板（含文件夹树、多选浏览器、`Import Dock`、实时预览与 GPU 读回验证、生成缓存管理及现有全部 22 个内置场景覆盖审计页签）。详见 [`docs/ASSET_PIPELINE.md`](docs/ASSET_PIPELINE.md)。
 
 ## 效果展示
 
@@ -362,6 +366,7 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/PARTICLES.md`](docs/PARTICLES.md) | 3D 粒子模拟、local/world 坐标、碰撞、透明排序批处理、编辑器与测试 |
 | [`docs/VISION.md`](docs/VISION.md) | **v8** MediaPipe 7 模型进程内推理引擎、macOS 摄像头采集、手势/表情双粒子特效与四后端验证 |
 | [`docs/AUDIO.md`](docs/AUDIO.md) | **v8** Godot 风格音频子系统（多级拓扑总线 DAG、严格 Solo、17 种 DSP 特效、WAV/MP3/合成流、1D/2D/3D 多普勒声学、FFT 与音画同步 3D 粒子工作台） |
+| [`docs/ASSET_PIPELINE.md`](docs/ASSET_PIPELINE.md) | **v8** Godot 风格运行时资产管线（`res://` 虚拟文件系统、`AnyFile`/`EngineImportable` 19 种导入资源类型、`.import` 侧车与 `.gdignore`、四后端 `Tex2DArray`/`Tex3D`、实时热重载与 FileSystem/Import 面板） |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |
 | [`docs/RAY_TRACING.md`](docs/RAY_TRACING.md) | 跨后端 GPU 光线追踪实现与扩展点 |
 | [`docs/ENCODER_DECODER.md`](docs/ENCODER_DECODER.md) | 硬件编解码能力探测、软件回退与 API |
@@ -398,6 +403,7 @@ src/genesis/animation                关键帧/Player/Tree/状态机、骨架蒙
 src/genesis/particles                固定步长 3D CPU 粒子模拟、配置序列化
 src/genesis/vision                   MediaPipe 7模型 TFLite 进程内推理、Apple Vision 后端、macOS 摄像头与手势/表情粒子动效
 src/genesis/audio                    Godot 风格 AudioServer、拓扑总线 DAG、17 种 DSP 特效、WAV/MP3/合成音频流、2D/3D 多普勒与音画同步系统
+src/genesis/assets                   Godot 风格 AssetPipeline、19 种导入器、.gtex 多层纹理容器、依赖级联自动重导入与 22 场景覆盖审计
 assets/vision/                       7 个官方 MediaPipe .tflite 模型 + testdata/ 真实测试图集
 assets/audio/                        内置无缝循环 MP3 / WAV 音源资产与 default_bus_layout.json 默认混音台布局
 src/genesis/{ecs,engine,platform_layer,foundation_layer}

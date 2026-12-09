@@ -120,8 +120,50 @@ namespace Genesis
             for (auto &kv : cache_)
                 if (kv.second.texture) device_->destroyTexture(kv.second.texture);
             cache_.clear();
+            path_lookup_.clear();
             embedded_sources_.clear();
             white_ = black_ = normal_ = grey_ = black_cube_ = GpuTexture();
+        }
+
+        std::vector<RHI::RHITexture *> TextureCache::invalidatePath(const std::string &path)
+        {
+            std::vector<RHI::RHITexture *> retired;
+            if (path.empty()) return retired;
+
+            const std::string canon = ResourceIO::canonicalPathIdentity(path);
+            for (auto it = path_lookup_.begin(); it != path_lookup_.end();)
+            {
+                const size_t sep = it->first.rfind('|');
+                const std::string entry_path = (sep == std::string::npos) ? it->first : it->first.substr(0, sep);
+                if (entry_path == canon || ResourceIO::samePhysicalFile(entry_path, path))
+                    it = path_lookup_.erase(it);
+                else
+                    ++it;
+            }
+
+            for (auto it = cache_.begin(); it != cache_.end();)
+            {
+                if (it->first.rfind("__default", 0) == 0)
+                {
+                    ++it;
+                    continue;
+                }
+                const std::string &src = it->second.key;
+                if (!src.empty() && src.rfind("embedded:", 0) != 0 && ResourceIO::samePhysicalFile(src, path))
+                {
+                    if (it->second.texture &&
+                        std::find(retired.begin(), retired.end(), it->second.texture) == retired.end())
+                    {
+                        retired.push_back(it->second.texture);
+                    }
+                    it = cache_.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            return retired;
         }
 
         std::vector<GpuTexture> TextureCache::list() const
@@ -133,19 +175,20 @@ namespace Genesis
             return out;
         }
 
-        RHI::RHISampler *TextureCache::samplerFor(bool mipmap, RHI::AddressMode address)
+        RHI::RHISampler *TextureCache::samplerFor(bool mipmap, RHI::AddressMode address, RHI::FilterMode filter)
         {
             char key[64];
-            std::snprintf(key, sizeof(key), "%d|%d", (int)mipmap, (int)address);
+            std::snprintf(key, sizeof(key), "%d|%d|%d", (int)mipmap, (int)address, (int)filter);
             auto it = samplers_.find(key);
             if (it != samplers_.end()) return it->second;
 
             RHI::SamplerDesc desc;
-            desc.min_filter = RHI::FilterMode::Linear;
-            desc.mag_filter = RHI::FilterMode::Linear;
-            desc.mipmap_mode = mipmap ? RHI::MipmapMode::Linear : RHI::MipmapMode::Nearest;
+            desc.min_filter = filter;
+            desc.mag_filter = filter;
+            desc.mipmap_mode = mipmap ? (filter == RHI::FilterMode::Nearest ? RHI::MipmapMode::Nearest : RHI::MipmapMode::Linear)
+                                      : RHI::MipmapMode::Nearest;
             desc.address_u = desc.address_v = desc.address_w = address;
-            desc.max_anisotropy = mipmap ? 8.0f : 1.0f;
+            desc.max_anisotropy = (mipmap && filter == RHI::FilterMode::Linear) ? 8.0f : 1.0f;
             desc.min_lod = 0.0f;
             desc.max_lod = mipmap ? 14.0f : 0.0f;
             desc.name = key;
@@ -156,9 +199,27 @@ namespace Genesis
 
         GpuTexture TextureCache::createFromImage(const ImageData &image, const std::string &source_key, bool srgb, bool mipmap)
         {
-            const std::string key = source_key + (srgb ? ":srgb" : ":linear") + (mipmap ? ":mips" : ":single");
+            const bool eff_srgb = (!image.is_hdr && image.color_space_override >= 0) ? (image.color_space_override != 0) : srgb;
+            const bool eff_mipmap = (image.mipmap_override >= 0) ? (image.mipmap_override != 0) : mipmap;
+            const RHI::FilterMode eff_filter = (image.filter_mode == 1) ? RHI::FilterMode::Nearest : RHI::FilterMode::Linear;
+            RHI::AddressMode eff_address = RHI::AddressMode::Repeat;
+            if (image.wrap_mode == 1) eff_address = RHI::AddressMode::ClampToEdge;
+            else if (image.wrap_mode == 2) eff_address = RHI::AddressMode::MirroredRepeat;
+
+            char suffix[64];
+            std::snprintf(suffix, sizeof(suffix), "%s%s:f%u:w%u",
+                          eff_srgb ? ":srgb" : ":linear",
+                          eff_mipmap ? ":mips" : ":single",
+                          (unsigned)image.filter_mode,
+                          (unsigned)image.wrap_mode);
+            const std::string key = source_key + suffix;
             auto it = cache_.find(key);
-            if (it != cache_.end()) return it->second;
+            if (it != cache_.end())
+            {
+                GpuTexture ret = it->second;
+                ret.key = source_key;
+                return ret;
+            }
 
             GpuTexture out;
             // Public source identity is used by Material::setTexture to detect
@@ -166,15 +227,15 @@ namespace Genesis
             out.key = source_key;
             out.width = image.width;
             out.height = image.height;
-            out.srgb = srgb;
+            out.srgb = eff_srgb;
 
             RHI::TextureDesc desc;
             desc.type = RHI::TextureType::Tex2D;
-            desc.format = srgb ? RHI::PixelFormat::RGBA8_SRGB : RHI::PixelFormat::RGBA8_UNORM;
+            desc.format = eff_srgb ? RHI::PixelFormat::RGBA8_SRGB : RHI::PixelFormat::RGBA8_UNORM;
             desc.width = std::max(1u, image.width);
             desc.height = std::max(1u, image.height);
-            desc.mip_levels = mipmap ? mipLevelsFor(image.width, image.height) : 1;
-            desc.generate_mipmaps = mipmap && desc.mip_levels > 1;
+            desc.mip_levels = eff_mipmap ? mipLevelsFor(image.width, image.height) : 1;
+            desc.generate_mipmaps = eff_mipmap && desc.mip_levels > 1;
             desc.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst |
                          (uint32_t)RHI::TextureUsageFlagBits::TransferSrc;
             desc.name = key;
@@ -192,7 +253,7 @@ namespace Genesis
                 MipRequest req{out.texture};
                 device_->submitImmediate(recordMipGeneration, &req);
             }
-            out.sampler = samplerFor(mipmap, RHI::AddressMode::Repeat);
+            out.sampler = samplerFor(eff_mipmap, eff_address, eff_filter);
             cache_[key] = out;
             return out;
         }
@@ -218,12 +279,24 @@ namespace Genesis
             if (!ref.valid) return fallback();
 
             std::string key;
+            std::string lookup_key;
             std::shared_ptr<ImageData> image = ref.embedded;
             if (!ref.path.empty())
             {
                 key = ref.path;
-                auto it = cache_.find(key + (srgb ? ":srgb:mips" : ":linear:mips"));
-                if (it != cache_.end()) return it->second;
+                const std::string canon = ResourceIO::canonicalPathIdentity(ref.path);
+                lookup_key = canon + (srgb ? "|1" : "|0");
+                auto lit = path_lookup_.find(lookup_key);
+                if (lit != path_lookup_.end())
+                {
+                    auto cit = cache_.find(lit->second);
+                    if (cit != cache_.end())
+                    {
+                        GpuTexture ret = cit->second;
+                        ret.key = ref.path;
+                        return ret;
+                    }
+                }
                 if (!image) image = ResourceIO::loadImage(ref.path);
             }
             else if (image)
@@ -231,7 +304,9 @@ namespace Genesis
                 char buf[64];
                 std::snprintf(buf, sizeof(buf), "embedded:%p", (void *)image.get());
                 key = image->name.empty() ? buf : (image->name + ":" + buf);
-                auto it = cache_.find(key + (srgb ? ":srgb:mips" : ":linear:mips"));
+                char suffix[64];
+                std::snprintf(suffix, sizeof(suffix), "%s:mips:f0:w0", srgb ? ":srgb" : ":linear");
+                auto it = cache_.find(key + suffix);
                 if (it != cache_.end()) return it->second;
             }
             if (!image)
@@ -240,6 +315,18 @@ namespace Genesis
                 return fallback();
             }
             GpuTexture texture = createFromImage(*image, key, srgb, true);
+            if (!lookup_key.empty() && texture.valid() && texture.key == key)
+            {
+                // Find the concrete cache key stored by createFromImage
+                for (const auto &kv : cache_)
+                {
+                    if (kv.second.texture == texture.texture)
+                    {
+                        path_lookup_[lookup_key] = kv.first;
+                        break;
+                    }
+                }
+            }
             if (ref.embedded) embedded_sources_[texture.key] = ref.embedded;
             return texture;
         }
@@ -617,6 +704,57 @@ namespace Genesis
                 m->emissive_strength = strength;
                 m->touch();
             }
+        }
+
+        size_t RenderScene::reloadImportedTexture(const std::string &path,
+                                                  const std::function<void(RHI::RHITexture *)> &before_release)
+        {
+            if (path.empty()) return 0;
+            std::vector<RHI::RHITexture *> retired = texture_cache_.invalidatePath(path);
+
+            size_t updated_slots = 0;
+            for (auto &m : materials_)
+            {
+                if (!m) continue;
+                bool touched = false;
+                for (uint32_t si = 0; si < (uint32_t)TextureSlot::Count; ++si)
+                {
+                    Material::Slot &slot = m->slots[si];
+                    if (slot.render_texture || slot.source.empty() || slot.source.rfind("rt:", 0) == 0 ||
+                        slot.source.rfind("embedded:", 0) == 0)
+                    {
+                        continue;
+                    }
+                    if (ResourceIO::samePhysicalFile(slot.source, path))
+                    {
+                        const bool is_colour = ((TextureSlot)si == TextureSlot::BaseColor ||
+                                                (TextureSlot)si == TextureSlot::Emissive);
+                        GpuTexture fresh = texture_cache_.acquirePath(slot.source, is_colour);
+                        if (fresh.valid())
+                        {
+                            slot.texture = fresh;
+                            touched = true;
+                            ++updated_slots;
+                        }
+                    }
+                }
+                if (touched)
+                {
+                    ++m->texture_revision;
+                    m->touch();
+                }
+            }
+
+            for (RHI::RHITexture *tex : retired)
+            {
+                if (!tex) continue;
+                if (before_release) before_release(tex);
+                if (frames_)
+                    frames_->release(tex);
+                else if (device_)
+                    device_->destroyTexture(tex);
+            }
+            return updated_slots;
         }
 
         std::vector<uint32_t> RenderScene::uploadModel(const ModelData &model, const std::string &name_hint)

@@ -656,6 +656,8 @@ namespace Genesis
             GLuint id = 0;
             glGenTextures(1, &id);
             GLenum target = glTextureTarget(desc.type);
+            if (desc.type == TextureType::Tex2D && desc.array_layers > 1)
+                target = GL_TEXTURE_2D_ARRAY;
             GLFormatMapping fmt = glPixelFormatMapping(desc.format);
             bool is_depth = pixelFormatIsDepth(desc.format);
 
@@ -684,22 +686,23 @@ namespace Genesis
                     glTexImage3D(target, mip, fmt.internal_format, w, h, d, 0, fmt.format, fmt.type, nullptr);
                 }
             }
+            else if (target == GL_TEXTURE_2D_ARRAY)
+            {
+                for (uint32_t mip = 0; mip < desc.mip_levels; ++mip)
+                {
+                    uint32_t w = std::max(1u, desc.width >> mip);
+                    uint32_t h = std::max(1u, desc.height >> mip);
+                    glTexImage3D(target, mip, fmt.internal_format, w, h, desc.array_layers, 0, fmt.format,
+                                 fmt.type, nullptr);
+                }
+            }
             else
             {
-                for (uint32_t layer = 0; layer < desc.array_layers; ++layer)
+                for (uint32_t mip = 0; mip < desc.mip_levels; ++mip)
                 {
-                    for (uint32_t mip = 0; mip < desc.mip_levels; ++mip)
-                    {
-                        uint32_t w = std::max(1u, desc.width >> mip);
-                        uint32_t h = std::max(1u, desc.height >> mip);
-                        if (desc.array_layers > 1)
-                            glTexImage3D(GL_TEXTURE_2D_ARRAY, mip, fmt.internal_format, w, h, desc.array_layers, 0,
-                                         fmt.format, fmt.type, nullptr);
-                        else
-                            glTexImage2D(target, mip, fmt.internal_format, w, h, 0, fmt.format, fmt.type, nullptr);
-                        break;
-                    }
-                    break;
+                    uint32_t w = std::max(1u, desc.width >> mip);
+                    uint32_t h = std::max(1u, desc.height >> mip);
+                    glTexImage2D(target, mip, fmt.internal_format, w, h, 0, fmt.format, fmt.type, nullptr);
                 }
             }
 
@@ -719,7 +722,7 @@ namespace Genesis
             if (err != GL_NO_ERROR)
                 GEN_LOG_ERROR("[GL] createTexture('%s') failed with GL error 0x%04x", desc.name.c_str(), err);
 
-            GLTexture *tex = new GLTexture(id, desc);
+            GLTexture *tex = new GLTexture(id, desc, target);
             tex->setCurrentLayout((desc.usage & (uint32_t)TextureUsageFlagBits::RenderTarget)
                                       ? TextureLayout::ColorAttachmentOptimal
                                       : TextureLayout::ShaderReadOnlyOptimal);
@@ -1095,6 +1098,11 @@ namespace Genesis
                     const uint8_t *src = reinterpret_cast<const uint8_t *>(data) + (size_t)layer * width * height * bpp;
                     glTexSubImage2D(face, (GLint)mip, 0, 0, (GLsizei)width, (GLsizei)height, fmt.format, fmt.type, src);
                 }
+            }
+            else if (target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D)
+            {
+                glTexSubImage3D(target, (GLint)mip, 0, 0, (GLint)base_layer, (GLsizei)width, (GLsizei)height,
+                                (GLsizei)layer_count, fmt.format, fmt.type, data);
             }
             else
             {

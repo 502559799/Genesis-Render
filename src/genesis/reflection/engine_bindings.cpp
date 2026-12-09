@@ -4,6 +4,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "animation/ragdoll.hpp"
 #include "animation/skeleton.hpp"
+#include "assets/assets.hpp"
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -1121,6 +1122,25 @@ namespace Genesis
                     .method("setBusSolo", [](AS &a, int64_t idx, bool s) { a.setBusSolo((int)idx, s); })
                     .method("stopAll", [](AS &a) { a.stopAll(); });
 
+                using AP = Assets::AssetPipeline;
+                registerClass<AP>("AssetPipeline", "Godot-style asset import pipeline, sidecars & auto-reimport")
+                    .readonly("asset_root", [](AP &p) { return p.assetRoot(); })
+                    .readonly("imported_dir", [](AP &p) { return p.importedDir(); })
+                    .readonly("asset_count", [](AP &p) { return (int64_t)p.assetCount(); })
+                    .property("auto_reimport", [](AP &p) { return p.autoReimport(); },
+                              [](AP &p, bool en) { p.setAutoReimport(en); })
+                    .method("scan", [](AP &p) { return (int64_t)p.scan(); })
+                    .method("reimport", [](AP &p, std::string path) { return p.reimport(path); })
+                    .method("reimportAll", [](AP &p, bool sidecars) { return (int64_t)p.reimportAll(sidecars); })
+                    .method("setFolderIgnored", [](AP &p, std::string folder, bool ig) { return p.setFolderIgnored(folder, ig); })
+                    .method("isFolderIgnored", [](AP &p, std::string folder) { return p.isFolderIgnored(folder); })
+                    .method("setImportType", [](AP &p, std::string path, std::string type_name)
+                            {
+                                Assets::ImportResourceType t{};
+                                if (!Assets::parseImportResourceType(type_name, t)) return false;
+                                return p.setAssetImportType(path, t, false, true);
+                            });
+
                 registerClass<Engine>("Engine", "Engine facade (frame loop, window, subsystems)")
                     .readonly("fps", [](Engine &e) { return e.fps(); })
                     .readonly("frame_time_ms", [](Engine &e) { return e.frameTimeMs(); })
@@ -1132,6 +1152,7 @@ namespace Genesis
                     .readonly("renderer", [](Engine &e) { return &e.render(); })
                     .readonly("physics", [](Engine &e) { return &e.physics(); })
                     .readonly("audio", [](Engine &e) { return &e.audio(); })
+                    .readonly("assets", [](Engine &e) { return &e.assets(); })
                     .method("quit", [](Engine &e) { e.requestQuit(); })
                     .method("screenshot", [](Engine &e, std::string path) { return e.saveScreenshot(path); })
                     .method("spawnModel", [](Engine &e, std::string path, Value pos, Value scale, Value name)

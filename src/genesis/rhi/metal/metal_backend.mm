@@ -1392,6 +1392,7 @@ namespace Genesis
                     GEN_LOG_ERROR("[Metal] writeTexture failed to create a blit encoder");
                     return;
                 }
+                const bool is_3d = t->desc().type == TextureType::Tex3D;
                 for (uint32_t l = 0; l < layer_count; ++l)
                 {
                     [blit copyFromBuffer:staging
@@ -1400,9 +1401,9 @@ namespace Genesis
                       sourceBytesPerImage:layer_dst
                                sourceSize:MTLSizeMake(width, height, 1)
                                 toTexture:t->texture
-                         destinationSlice:base_layer + l
+                         destinationSlice:is_3d ? 0 : base_layer + l
                          destinationLevel:mip
-                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        destinationOrigin:MTLOriginMake(0, 0, is_3d ? base_layer + l : 0)];
                 }
                 [blit endEncoding];
                 [cb commit];
@@ -1874,10 +1875,11 @@ namespace Genesis
                 GEN_LOG_ERROR("[Metal] readImagePixels failed to create a blit encoder");
                 return false;
             }
+            const bool is_3d = (t->desc().type == TextureType::Tex3D);
             [b copyFromTexture:t->texture
-                             sourceSlice:layer
+                             sourceSlice:is_3d ? 0 : layer
                              sourceLevel:mip
-                            sourceOrigin:MTLOriginMake(0, 0, 0)
+                            sourceOrigin:MTLOriginMake(0, 0, is_3d ? layer : 0)
                               sourceSize:MTLSizeMake(w, h, 1)
                                 toBuffer:staging
                        destinationOffset:0

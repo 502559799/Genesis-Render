@@ -5,6 +5,7 @@
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
 #include "animation/ragdoll.hpp"
+#include "assets/assets.hpp"
 #include "audio/audio.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
@@ -45,6 +46,11 @@ namespace Genesis
     bool Engine::hasAudio() const
     {
         return audio_server_ != nullptr && audio_server_->isInitialized();
+    }
+
+    bool Engine::hasAssets() const
+    {
+        return assets_ != nullptr && assets_->isInitialized();
     }
 
     bool Engine::initialize(const EngineConfig &config)
@@ -99,6 +105,20 @@ namespace Genesis
             {
                 device_->resizeSwapchain(window_.drawableWidth(), window_.drawableHeight());
             }
+        }
+
+        // ---- asset pipeline ---------------------------------------------
+        assets_ = std::make_unique<Assets::AssetPipeline>();
+        {
+            Assets::AssetPipelineConfig pcfg;
+            pcfg.asset_root = config_.asset_dir;
+            pcfg.auto_reimport = true;
+            pcfg.poll_interval_seconds = 0.75f;
+            pcfg.install_io_hooks = true;
+            assets_->initialize(pcfg);
+            assets_->addReimportListener([this](const Assets::AssetRecord &rec) {
+                onAssetReimported(rec);
+            });
         }
 
         // ---- world + systems -------------------------------------------
@@ -158,6 +178,11 @@ namespace Genesis
             std::string layout_candidate = ResourceIO::joinPath(config_.asset_dir, "audio/default_bus_layout.json");
             if (ResourceIO::fileExists(layout_candidate)) aconf.default_bus_layout_path = std::move(layout_candidate);
             audio_server_->initialize(aconf);
+            audio_server_->setStreamLoadHook([this](const std::string &path, std::string *err) -> Audio::AudioStreamPtr {
+                if (assets_ && assets_->isInitialized())
+                    return assets_->loadImportedAudioStream(path, err);
+                return nullptr;
+            });
 
             audio_system_ = world_->scheduler().addSystem<Audio::AudioSystem>();
             audio_system_->initialize(audio_server_.get(), particles_, world_.get());
@@ -252,6 +277,12 @@ namespace Genesis
             audio_server_.reset();
         }
 
+        if (assets_)
+        {
+            assets_->shutdown();
+            assets_.reset();
+        }
+
         ray_tracing_.reset();
         encoder_decoder_.reset();
         if (compute_) compute_->shutdown();
@@ -316,6 +347,13 @@ namespace Genesis
                 render_->resize(w, h);
             }
             window_.clearResizeFlag();
+        }
+
+        // ---- asset pipeline auto-reimport polling -----------------------
+        if (assets_ && assets_->isInitialized())
+        {
+            GS_ZONE_N("Assets/update");
+            assets_->update(delta_time);
         }
 
         // ---- UI frame (must be finished before the render pass records it)
@@ -514,6 +552,114 @@ namespace Genesis
                      model->meshes.size(),
                      [&] { size_t t = 0; for (const auto &m : model->meshes) t += m.indices.size() / 3; return t; }());
         return entity;
+    }
+
+    void Engine::onAssetReimported(const Assets::AssetRecord &record)
+    {
+        if (!initialized_) return;
+
+        // 1. Hot-reload GPU textures, materials, IBL & 2D sprite caches
+        if (Assets::isImageImportType(record.import_type))
+        {
+            if (render_) render_->reloadImportedTexture(record.source_path);
+            if (animation_) animation_->invalidateSpriteTexture(record.source_path);
+            return;
+        }
+
+        // 2. Hot-reload active ECS 3D model / skeletal character instances
+        if (Assets::isModelImportType(record.import_type) && world_ && render_ && assets_)
+        {
+            std::vector<ECS::Entity> matching;
+            world_->each<ECS::MeshComponent>([&](ECS::Entity e, ECS::MeshComponent &mc) {
+                if (mc.model && !mc.model->source_path.empty() &&
+                    ResourceIO::samePhysicalFile(mc.model->source_path, record.source_path))
+                {
+                    matching.push_back(e);
+                }
+            });
+
+            if (!matching.empty())
+            {
+                std::shared_ptr<ModelData> fresh = assets_->loadImportedModel(record.source_path);
+                if (fresh)
+                {
+                    for (ECS::Entity e : matching)
+                    {
+                        ECS::MeshComponent *mc = world_->getComponent<ECS::MeshComponent>(e);
+                        if (!mc) continue;
+
+                        std::string prev_clip;
+                        bool was_playing = false;
+                        if (animation_)
+                        {
+                            if (Animation::AnimationPlayer *pl = animation_->player(*world_, e))
+                            {
+                                was_playing = pl->isPlaying();
+                                prev_clip = pl->currentClip();
+                            }
+                        }
+
+                        std::vector<int32_t> prev_overrides;
+                        if (const auto *old_bind = render_->binding(e))
+                            prev_overrides = old_bind->material_overrides;
+
+                        fresh->source_path = mc->model ? mc->model->source_path : record.source_path;
+                        mc->model = fresh;
+
+                        std::vector<uint32_t> gpu_meshes =
+                            render_->scene().uploadModel(*fresh, world_->entityName(e));
+                        Render::RenderSystem::EntityMeshBinding binding;
+                        binding.entity = e;
+                        binding.mesh_indices = std::move(gpu_meshes);
+                        binding.material_overrides = std::move(prev_overrides);
+                        render_->bindEntityMeshes(binding);
+
+                        world_->removeComponent<ECS::AnimationPlayerComponent>(e);
+                        world_->removeComponent<ECS::SkeletonComponent>(e);
+                        if (!fresh->skins.empty() || !fresh->animations.empty())
+                        {
+                            Animation::SkeletonSystem::initializeSkeleton(*world_, e);
+                            if (animation_)
+                            {
+                                animation_->setupModel(*world_, e);
+                                if (was_playing && !fresh->animations.empty())
+                                {
+                                    if (Animation::AnimationPlayer *pl = animation_->player(*world_, e))
+                                    {
+                                        if (!prev_clip.empty() && pl->library() && pl->library()->contains(prev_clip))
+                                            pl->play(prev_clip);
+                                        else
+                                            pl->play(fresh->animations[0]->name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // 3. Hot-invalidate AudioServer stream cache
+        if (record.import_type == Assets::ImportResourceType::AudioStream)
+        {
+            if (hasAudio()) audio_server_->invalidateStream(record.source_path);
+            return;
+        }
+
+        // 4. Hot-reload global SDF font when matching active font or `apply_to_renderer` is enabled
+        if (record.import_type == Assets::ImportResourceType::FontSDF && render_)
+        {
+            const bool apply_flag = record.params.value("apply_to_renderer", false);
+            const bool is_current_font = render_->font() &&
+                                         ResourceIO::samePhysicalFile(render_->font()->path(), record.source_path);
+            if (apply_flag || is_current_font)
+            {
+                const uint32_t atlas_sz = (uint32_t)record.params.value("atlas_size", 1024);
+                const float glyph_px = (float)record.params.value("glyph_pixels", 56.0);
+                render_->reloadFont(record.source_path, atlas_sz, glyph_px);
+            }
+        }
     }
 
 } // namespace Genesis

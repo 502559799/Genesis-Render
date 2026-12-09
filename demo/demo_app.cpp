@@ -4,6 +4,7 @@
 #include "demo_app.hpp"
 #include "builtin_game_runtime.hpp"
 
+#include "animation/animation_system.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "renderer/render_system.hpp"
 #include "resource/asset_package.hpp"
@@ -53,6 +54,7 @@ namespace Demo
         case SceneKind::Gomoku: return "gomoku";
         case SceneKind::Vision: return "vision";
         case SceneKind::Audio: return "audio";
+        case SceneKind::AssetPipelineLab: return "asset_pipeline";
         default: return "?";
         }
     }
@@ -103,6 +105,12 @@ namespace Demo
             name == "music" || name == "daw" || name == "mixer")
         {
             out = SceneKind::Audio;
+            return true;
+        }
+        if (name == "assetlab" || name == "asset_lab" || name == "asset-pipeline" ||
+            name == "import" || name == "importer" || name == "filesystem")
+        {
+            out = SceneKind::AssetPipelineLab;
             return true;
         }
         return false;
@@ -190,6 +198,21 @@ namespace Demo
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;
         else if (options.lab == "vision" || options.lab == "camera") show_vision_ = true;
         else if (options.lab == "audio" || options.lab == "mixer" || options.lab == "daw") show_audio_ = true;
+        else if (options.lab == "filesystem" || options.lab == "import" || options.lab == "assets" ||
+                 options.lab == "asset_pipeline")
+        {
+            show_filesystem_ = true;
+            show_material_ = false;
+        }
+
+        if (options.reimport_all_on_start && engine.hasAssets())
+            engine.assets().reimportAll(false);
+        if (!options.import_asset_on_start.empty() && engine.hasAssets())
+        {
+            engine.assets().reimport(options.import_asset_on_start);
+            filesystem_studio_.selectAsset(engine, options.import_asset_on_start);
+            show_filesystem_ = true;
+        }
 
         if (options.scene == SceneKind::Physics) { show_physics_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Gaussian) { show_gaussian_ = true; show_material_ = false; }
@@ -223,6 +246,12 @@ namespace Demo
             show_material_ = false;
             show_engine_ = false;
         }
+        if (options.scene == SceneKind::AssetPipelineLab)
+        {
+            show_filesystem_ = true;
+            show_material_ = false;
+            show_engine_ = false;
+        }
 
         loadScene(options.scene);
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
@@ -236,6 +265,7 @@ namespace Demo
         // device. This ordering is also required by the explicit selftest path.
         vision_studio_.deactivate(engine);
         audio_studio_.deactivate(engine);
+        filesystem_studio_.shutdown(engine);
         if (engine.device()) engine.device()->waitIdle();
         hybrid_pipeline_.reset();
         hybrid_showcase_ = {};
@@ -278,6 +308,7 @@ namespace Demo
         Render::RenderSystem &rs = engine.render();
         vision_studio_.deactivate(engine);
         audio_studio_.deactivate(engine);
+        filesystem_studio_.shutdown(engine);
         rs.clearCommandBuffers();
         hybrid_pipeline_.reset();
         rs.clearDebugLines();
@@ -339,6 +370,7 @@ namespace Demo
         case SceneKind::Gomoku: buildGomokuScene(); break;
         case SceneKind::Vision: buildVisionScene(); break;
         case SceneKind::Audio: buildAudioScene(); break;
+        case SceneKind::AssetPipelineLab: buildAssetPipelineScene(); break;
         case SceneKind::Animation: buildAnimationScene(); break;
         case SceneKind::Animation3D: buildAnimation3DScene(); break;
         case SceneKind::Particles: buildParticleScene(); break;
@@ -1132,6 +1164,105 @@ namespace Demo
         audio_studio_.activate(engine, options.asset_dir, options.audio_options);
         audio_studio_.recordCommands(engine);
         show_audio_ = true;
+    }
+
+    void DemoApp::buildAssetPipelineScene()
+    {
+        buildMinimalRig();
+        Render::RenderSystem &rs = engine.render();
+        Render::RenderScene &sc = rs.scene();
+
+        // Frame the 3D verification stage cleanly in the left viewport half beside the right Import dock
+        if (auto *cc = engine.world().getComponent<ECS::CameraControllerComponent>(camera_))
+        {
+            cc->orbit_target = Math::Vec3(0.15f, 1.25f, 0.0f);
+            cc->orbit_distance = 7.4f;
+            cc->orbit_yaw_degrees = 4.0f;
+            cc->orbit_pitch_degrees = 13.0f;
+        }
+
+        // Studio floor with imported PBR maps
+        {
+            Render::MaterialPtr floor_mat = sc.createMaterial("AssetStageFloor");
+            floor_mat->base_color = Math::Color(0.75f, 0.78f, 0.84f, 1.0f);
+            floor_mat->roughness = 0.42f;
+            floor_mat->metallic = 0.08f;
+            floor_mat->uv_scale = Math::Vec2(5.0f, 5.0f);
+            floor_mat->setTexture(Render::TextureSlot::BaseColor, asset("textures/checker_albedo.png"));
+            floor_mat->setTexture(Render::TextureSlot::Normal, asset("textures/panel_normal.png"));
+            ECS::Entity floor_e = spawnMesh("StageFloor", Reflect::createMeshAsset("plane", 16.0f, 1),
+                                            floor_mat, Math::Vec3(-1.5f, 0.0f, 0.0f), 1.0f);
+            (void)floor_e;
+        }
+
+        // Pedestal 1: Multi-Slice Texture Cube (`import_slices.png` - test Texture2D / 2DArray / 3D / sRGB / Invert)
+        {
+            Render::MaterialPtr slice_mat = sc.createMaterial("ImportedSlicesMat");
+            slice_mat->roughness = 0.28f;
+            slice_mat->metallic = 0.12f;
+            slice_mat->setTexture(Render::TextureSlot::BaseColor, asset("textures/import_slices.png"));
+            ECS::Entity cube_e = spawnMesh("SlicesCube", Reflect::createMeshAsset("box", 1.1f, 1),
+                                           slice_mat, Math::Vec3(-3.35f, 0.68f, 0.35f), 1.0f);
+            addLabel(cube_e, "import_slices.png (2D/Array/3D)", 0.88f, Math::Color(0.55f, 0.88f, 1.0f));
+        }
+
+        // Pedestal 2: Atlas / BitMap Badge Quad (`import_atlas.png`)
+        {
+            Render::MaterialPtr atlas_mat = sc.createMaterial("ImportedAtlasMat");
+            atlas_mat->blend = Render::MaterialBlend::Masked;
+            atlas_mat->alpha_cutoff = 0.25f;
+            atlas_mat->double_sided = true;
+            atlas_mat->roughness = 0.35f;
+            atlas_mat->setTexture(Render::TextureSlot::BaseColor, asset("textures/import_atlas.png"));
+            ECS::Entity atlas_e = spawnMesh("AtlasBadge", Reflect::createMeshAsset("box", 1.0f, 1),
+                                            atlas_mat, Math::Vec3(-3.35f, 2.22f, -0.35f), 0.82f);
+            addLabel(atlas_e, "import_atlas.png (Atlas/BitMap)", 0.78f, Math::Color(0.95f, 0.82f, 0.42f));
+        }
+
+        // Centerpiece 3: DamagedHelmet GLB (`models/DamagedHelmet.glb`)
+        if (ResourceIO::fileExists(asset("models/DamagedHelmet.glb")))
+        {
+            ECS::Entity helmet = spawnFile(asset("models/DamagedHelmet.glb"), "DamagedHelmet",
+                                           Math::Vec3(-1.95f, 0.95f, 0.45f), 0.95f);
+            addLabel(helmet, "DamagedHelmet.glb", 0.98f, Math::Color(1.0f, 0.92f, 0.65f));
+        }
+
+        // Centerpiece 4: Animated Skeletal Character (`models/genesis_humanoid.glb` - test Root Scale & Import Animations!)
+        if (ResourceIO::fileExists(asset("models/genesis_humanoid.glb")))
+        {
+            ECS::Entity hero = engine.spawnModel(asset("models/genesis_humanoid.glb"),
+                                                 Math::Vec3(-0.78f, 0.0f, -0.15f), 0.92f, "ImportedHumanoid");
+            if (hero.valid() && engine.hasAnimation())
+            {
+                if (auto *pl = engine.animation().player(engine.world(), hero))
+                {
+                    if (pl->library())
+                    {
+                        if (pl->library()->find("Walk"))
+                            pl->play("Walk");
+                        else if (!pl->library()->names().empty())
+                            pl->play(pl->library()->names().front());
+                    }
+                }
+                addLabel(hero, "genesis_humanoid.glb (Skeletal)", 2.25f, Math::Color(0.58f, 0.96f, 0.68f));
+            }
+        }
+
+        // Pedestal 5: 3D Audio Beacon Sphere + SDF Font Showcase Header
+        {
+            Render::MaterialPtr aud_mat = sc.createMaterial("AudioAssetOrb");
+            aud_mat->base_color = Math::Color(0.25f, 0.92f, 0.65f, 1.0f);
+            aud_mat->emissive = Math::Color(0.12f, 0.55f, 0.38f, 1.0f);
+            aud_mat->emissive_strength = 1.4f;
+            aud_mat->roughness = 0.18f;
+            aud_mat->metallic = 0.75f;
+            ECS::Entity orb = spawnMesh("AudioStreamOrb", Reflect::createMeshAsset("sphere", 0.50f, 48),
+                                        aud_mat, Math::Vec3(-1.95f, 2.85f, -0.55f), 1.0f);
+            addLabel(orb, "Genesis v8 Asset Pipeline Lab", 0.72f, Math::Color(1.0f, 0.96f, 0.82f));
+        }
+
+        filesystem_studio_.selectAsset(engine, "res://textures/import_slices.png");
+        show_filesystem_ = true;
     }
 
     void DemoApp::updateAudioScene(float dt)

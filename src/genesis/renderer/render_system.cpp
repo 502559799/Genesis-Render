@@ -450,6 +450,26 @@ namespace Genesis
             if (fg_) fg_->invalidateTexture(texture);
         }
 
+        size_t RenderSystem::reloadImportedTexture(const std::string &path)
+        {
+            if (!scene_ || path.empty()) return 0;
+            size_t slots = scene_->reloadImportedTexture(path, [this](RHI::RHITexture *tex) { forgetTexture(tex); });
+            if (!env_source_path_.empty() && ResourceIO::samePhysicalFile(env_source_path_, path))
+            {
+                bakeIBL(env_source_path_, IblBakeSettings{});
+            }
+            return slots;
+        }
+
+        bool RenderSystem::reloadFont(const std::string &ttf_path, uint32_t atlas_size, float glyph_pixels)
+        {
+            if (!device_ || ttf_path.empty() || !ResourceIO::fileExists(ttf_path)) return false;
+            device_->waitIdle();
+            if (font_.atlas()) forgetTexture(font_.atlas());
+            return font_.load(device_, ttf_path, std::clamp(atlas_size, 256u, 4096u),
+                              std::clamp(glyph_pixels, 12.0f, 160.0f));
+        }
+
         //==================================================================
         // FrameGraph effect resources (shadow map + half-res chain)
         //==================================================================

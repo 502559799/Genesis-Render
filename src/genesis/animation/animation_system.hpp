@@ -54,6 +54,7 @@ namespace Genesis
             AnimationTree *tree(ECS::World &world, ECS::Entity entity);
             AnimationStateMachine *stateMachine(ECS::World &world, ECS::Entity entity);
             size_t animatedCharacters() const { return animated_characters_; }
+            void invalidateSpriteTexture(const std::string &path);
 
         private:
             struct VertexRuntime

@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -57,13 +59,84 @@ namespace Genesis
             return a + "/" + b;
         }
 
+        namespace
+        {
+            std::mutex g_hook_mutex;
+            ImageLoadHook g_image_hook;
+            ModelLoadHook g_model_hook;
+            BytesLoadHook g_bytes_hook;
+            TextLoadHook g_text_hook;
+            thread_local int g_hook_depth = 0;
+
+            struct HookScope
+            {
+                HookScope() { ++g_hook_depth; }
+                ~HookScope() { --g_hook_depth; }
+            };
+
+            std::string normalizeSeparators(std::string p)
+            {
+                for (char &c : p)
+                    if (c == '\\') c = '/';
+                return p;
+            }
+        } // namespace
+
+        void setImageLoadHook(ImageLoadHook hook)
+        {
+            std::lock_guard<std::mutex> lock(g_hook_mutex);
+            g_image_hook = std::move(hook);
+        }
+
+        void setModelLoadHook(ModelLoadHook hook)
+        {
+            std::lock_guard<std::mutex> lock(g_hook_mutex);
+            g_model_hook = std::move(hook);
+        }
+
+        void setBytesLoadHook(BytesLoadHook hook)
+        {
+            std::lock_guard<std::mutex> lock(g_hook_mutex);
+            g_bytes_hook = std::move(hook);
+        }
+
+        void setTextLoadHook(TextLoadHook hook)
+        {
+            std::lock_guard<std::mutex> lock(g_hook_mutex);
+            g_text_hook = std::move(hook);
+        }
+
+        std::string canonicalPathIdentity(const std::string &path)
+        {
+            if (path.empty()) return {};
+            std::error_code ec;
+            std::filesystem::path p = std::filesystem::u8path(path);
+            std::filesystem::path wc = std::filesystem::weakly_canonical(p, ec);
+            if (!ec && !wc.empty()) return normalizeSeparators(wc.u8string());
+            std::filesystem::path abs = std::filesystem::absolute(p, ec);
+            if (!ec && !abs.empty()) return normalizeSeparators(abs.lexically_normal().u8string());
+            return normalizeSeparators(p.lexically_normal().u8string());
+        }
+
+        bool samePhysicalFile(const std::string &path_a, const std::string &path_b)
+        {
+            if (path_a.empty() || path_b.empty()) return false;
+            if (path_a == path_b) return true;
+            struct stat sa{}, sb{};
+            const bool ok_a = (::stat(path_a.c_str(), &sa) == 0);
+            const bool ok_b = (::stat(path_b.c_str(), &sb) == 0);
+            if (ok_a && ok_b && sa.st_ino != 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino)
+                return true;
+            return canonicalPathIdentity(path_a) == canonicalPathIdentity(path_b);
+        }
+
         bool fileExists(const std::string &path)
         {
             struct stat st;
             return ::stat(path.c_str(), &st) == 0 && (st.st_mode & S_IFDIR) == 0;
         }
 
-        bool readFile(const std::string &path, std::vector<uint8_t> &out)
+        bool readFileDirect(const std::string &path, std::vector<uint8_t> &out)
         {
             std::ifstream f(path, std::ios::binary | std::ios::ate);
             if (!f.is_open())
@@ -84,8 +157,47 @@ namespace Genesis
             return true;
         }
 
+        bool readFileTextDirect(const std::string &path, std::string &out)
+        {
+            std::vector<uint8_t> data;
+            if (!readFileDirect(path, data)) return false;
+            out.assign(reinterpret_cast<const char *>(data.data()), data.size());
+            return true;
+        }
+
+        bool readFile(const std::string &path, std::vector<uint8_t> &out)
+        {
+            if (g_hook_depth == 0)
+            {
+                BytesLoadHook hook;
+                {
+                    std::lock_guard<std::mutex> lock(g_hook_mutex);
+                    hook = g_bytes_hook;
+                }
+                if (hook)
+                {
+                    HookScope scope;
+                    if (hook(path, out)) return true;
+                }
+            }
+            return readFileDirect(path, out);
+        }
+
         bool readFileText(const std::string &path, std::string &out)
         {
+            if (g_hook_depth == 0)
+            {
+                TextLoadHook hook;
+                {
+                    std::lock_guard<std::mutex> lock(g_hook_mutex);
+                    hook = g_text_hook;
+                }
+                if (hook)
+                {
+                    HookScope scope;
+                    if (hook(path, out)) return true;
+                }
+            }
             std::vector<uint8_t> data;
             if (!readFile(path, data)) return false;
             out.assign(reinterpret_cast<const char *>(data.data()), data.size());
@@ -193,7 +305,7 @@ namespace Genesis
         //==================================================================
         // Images
         //==================================================================
-        std::shared_ptr<ImageData> loadImage(const std::string &path, bool force_rgba)
+        std::shared_ptr<ImageData> loadImageSource(const std::string &path, bool force_rgba)
         {
             std::string ext = pathExtension(path);
             std::shared_ptr<ImageData> image = std::make_shared<ImageData>();
@@ -234,6 +346,25 @@ namespace Genesis
             image->pixels.assign(data, data + (size_t)w * h * image->channels);
             stbi_image_free(data);
             return image;
+        }
+
+        std::shared_ptr<ImageData> loadImage(const std::string &path, bool force_rgba)
+        {
+            if (g_hook_depth == 0)
+            {
+                ImageLoadHook hook;
+                {
+                    std::lock_guard<std::mutex> lock(g_hook_mutex);
+                    hook = g_image_hook;
+                }
+                if (hook)
+                {
+                    HookScope scope;
+                    if (std::shared_ptr<ImageData> hooked = hook(path, force_rgba))
+                        return hooked;
+                }
+            }
+            return loadImageSource(path, force_rgba);
         }
 
         // Decodes an image that is embedded in a container (glTF/FBX).
@@ -287,7 +418,7 @@ namespace Genesis
             return !modelFileKind(path).empty();
         }
 
-        std::shared_ptr<ModelData> loadModel(const std::string &path)
+        std::shared_ptr<ModelData> loadModelSource(const std::string &path)
         {
             std::string kind = modelFileKind(path);
             if (kind.empty())
@@ -310,6 +441,25 @@ namespace Genesis
                              model->bounds.maxPoint.x, model->bounds.maxPoint.y, model->bounds.maxPoint.z);
             }
             return model;
+        }
+
+        std::shared_ptr<ModelData> loadModel(const std::string &path)
+        {
+            if (g_hook_depth == 0)
+            {
+                ModelLoadHook hook;
+                {
+                    std::lock_guard<std::mutex> lock(g_hook_mutex);
+                    hook = g_model_hook;
+                }
+                if (hook)
+                {
+                    HookScope scope;
+                    if (std::shared_ptr<ModelData> hooked = hook(path))
+                        return hooked;
+                }
+            }
+            return loadModelSource(path);
         }
 
         //==================================================================

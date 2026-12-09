@@ -138,6 +138,8 @@ namespace Demo
             vision_studio_.drawControlPanel(engine, &show_vision_);
         if (show_audio_ && scene_ == SceneKind::Audio)
             audio_studio_.drawControlPanel(engine, &show_audio_);
+        if (show_filesystem_)
+            filesystem_studio_.drawPanel(engine, sceneName(scene_), &show_filesystem_);
         if (show_console_) drawConsolePanel();
         if (show_log_) drawLogPanel();
         if (show_help_) drawHelpPanel();
@@ -155,7 +157,8 @@ namespace Demo
                                     "GLB PBR viewer", "FrameGraph + PBR models",
                                     "WebGPU validation scene", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
                                     "Vision FX Studio (Camera + MediaPipe + Particles)",
-                                    "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)"};
+                                    "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)",
+                                    "Asset Pipeline & Import Studio (Godot-style VFS + Import Dock)"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
@@ -167,6 +170,8 @@ namespace Demo
         }
         if (ImGui::BeginMenu("Windows"))
         {
+            ImGui::MenuItem("FileSystem & Import Studio", nullptr, &show_filesystem_);
+            ImGui::Separator();
             ImGui::MenuItem("Engine", nullptr, &show_engine_);
             ImGui::MenuItem("Render settings", nullptr, &show_render_);
             ImGui::MenuItem("Hierarchy / Inspector", nullptr, &show_inspector_);
@@ -199,6 +204,7 @@ namespace Demo
             ImGui::MenuItem("Controls", nullptr, &show_help_);
             ImGui::EndMenu();
         }
+        if (ImGui::MenuItem("FileSystem & Import", nullptr, &show_filesystem_)) {}
         ImGui::Separator();
         const Render::RenderStats &st = engine.render().stats();
         const char *pipeline_name =
@@ -244,7 +250,8 @@ namespace Demo
                                 "Media player (libavcodec)", "Result GLB PBR (result.glb)",
                                 "FrameGraph + PBR models", "WebGPU validation", "Empty", "Animation3D + ragdoll", "3D particles", "Flappy Bird", "Gomoku (human vs AI)",
                                 "Vision FX Studio (Camera + MediaPipe)",
-                                "Audio Reactive Studio (MP3 + DAW + Particles)"};
+                                "Audio Reactive Studio (MP3 + DAW + Particles)",
+                                "Asset Pipeline & Import Studio"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");
         int sc = (int)scene_;
@@ -1628,6 +1635,29 @@ namespace Demo
                 {
                     GEN_LOG_ERROR("[selftest] Audio Reactive Studio spawned zero particles");
                 }
+            }
+            if (scene_ == SceneKind::AssetPipelineLab)
+            {
+                show_filesystem_ = true;
+                filesystem_studio_.selectAsset(engine, "res://textures/import_slices.png");
+                frames(2);
+                filesystem_studio_.selectAsset(engine, "res://models/genesis_humanoid.glb");
+                frames(2);
+                filesystem_studio_.selectAsset(engine, "res://audio/neon_pulse.mp3");
+                frames(2);
+                if (engine.hasAssets())
+                {
+                    auto reports = engine.assets().auditAllScenes();
+                    for (const auto &rep : reports)
+                    {
+                        if (!rep.all_passed)
+                        {
+                            GEN_LOG_ERROR("[selftest] Asset coverage check failed for scene '%s' (%zu/%zu resolved)",
+                                          rep.scene_id.c_str(), rep.existing_assets, rep.total_assets);
+                        }
+                    }
+                }
+                show_filesystem_ = false;
             }
             Render::RenderScene &scene = engine.render().scene();
             Render::MaterialPtr m = scene.createMaterial("selftest_material");

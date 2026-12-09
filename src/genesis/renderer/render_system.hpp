@@ -230,6 +230,10 @@ namespace Genesis
             RHI::RHIDescriptorSet *textureSet(RHI::RHIResourceLayout *layout, RHI::RHITexture *texture,
                                               RHI::RHISampler *sampler, bool dynamic_ubo_at_binding0);
             void forgetTexture(RHI::RHITexture *texture);
+            // Hot-reloads any cached texture & material slots referencing `path` (and IBL if matching).
+            size_t reloadImportedTexture(const std::string &path);
+            // Hot-reloads the global SDF font atlas from a TTF/OTF file.
+            bool reloadFont(const std::string &ttf_path, uint32_t atlas_size = 1024, float glyph_pixels = 56.0f);
 
             // UI hook, called inside the final pass on the presented image.
             using PostPresentCallback = void (*)(RHI::RHICommandBuffer *cmd, const TargetRef &target, void *user);

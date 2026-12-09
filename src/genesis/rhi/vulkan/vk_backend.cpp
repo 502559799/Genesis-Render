@@ -2286,18 +2286,10 @@ namespace Genesis
 
             VkCommandBuffer cmd = beginSingleTimeCommands();
             TextureLayout old = t->currentLayout();
-            transitionImage(cmd, t, old, TextureLayout::TransferDstOptimal, mip, 1, base_layer, layer_count);
-
-            BufferImageCopy region;
-            region.buffer_offset = 0;
-            region.buffer_row_length = 0;
-            region.buffer_image_height = 0;
-            region.mip_level = mip;
-            region.base_layer = base_layer;
-            region.layer_count = layer_count;
-            region.width = width;
-            region.height = height;
-            region.depth = 1;
+            const bool is_3d = t->desc_.type == TextureType::Tex3D;
+            const uint32_t transition_layer = is_3d ? 0 : base_layer;
+            const uint32_t transition_count = is_3d ? 1 : layer_count;
+            transitionImage(cmd, t, old, TextureLayout::TransferDstOptimal, mip, 1, transition_layer, transition_count);
 
             VkBufferImageCopy vk_region{};
             vk_region.bufferOffset = 0;
@@ -2305,16 +2297,16 @@ namespace Genesis
             vk_region.bufferImageHeight = 0;
             vk_region.imageSubresource.aspectMask = vkAspectMask(t->format());
             vk_region.imageSubresource.mipLevel = mip;
-            vk_region.imageSubresource.baseArrayLayer = base_layer;
-            vk_region.imageSubresource.layerCount = layer_count;
-            vk_region.imageOffset = {0, 0, 0};
-            vk_region.imageExtent = {width, height, 1};
+            vk_region.imageSubresource.baseArrayLayer = transition_layer;
+            vk_region.imageSubresource.layerCount = transition_count;
+            vk_region.imageOffset = {0, 0, is_3d ? (int32_t)base_layer : 0};
+            vk_region.imageExtent = {width, height, is_3d ? layer_count : 1};
             vkCmdCopyBufferToImage(cmd, staging->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &vk_region);
 
             TextureLayout target_layout = (t->desc_.usage & (uint32_t)TextureUsageFlagBits::RenderTarget)
                                               ? TextureLayout::ColorAttachmentOptimal
                                               : TextureLayout::ShaderReadOnlyOptimal;
-            transitionImage(cmd, t, TextureLayout::TransferDstOptimal, target_layout, mip, 1, base_layer, layer_count);
+            transitionImage(cmd, t, TextureLayout::TransferDstOptimal, target_layout, mip, 1, transition_layer, transition_count);
             endSingleTimeCommands(cmd);
             t->setCurrentLayout(target_layout);
             destroyBuffer(staging);

@@ -9,4 +9,5 @@ imgui.ini
 src/genesis/renderer/shaders/generated/.host-tools/
 build-web/
 assets/.package_cache/
+assets/.genesis/
 __pycache__/

@@ -551,8 +551,29 @@ namespace Genesis
 
             glBindTexture(s->target(), s->id());
             GLenum target = s->target();
-            if (target == GL_TEXTURE_CUBE_MAP) target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + (layer % 6);
-            glGetTexImage(target, (GLint)mip, fmt.format, fmt.type, dst);
+            if (target == GL_TEXTURE_CUBE_MAP)
+            {
+                target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + (layer % 6);
+                glGetTexImage(target, (GLint)mip, fmt.format, fmt.type, dst);
+            }
+            else if (target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D)
+            {
+                const uint32_t total_slices = (target == GL_TEXTURE_3D)
+                                                  ? std::max(1u, s->desc().depth >> mip)
+                                                  : std::max(1u, s->desc().array_layers);
+                if (layer >= total_slices)
+                {
+                    glBindTexture(s->target(), 0);
+                    return false;
+                }
+                std::vector<uint8_t> all_slices((size_t)total_slices * needed);
+                glGetTexImage(target, (GLint)mip, fmt.format, fmt.type, all_slices.data());
+                std::memcpy(dst, all_slices.data() + (size_t)layer * needed, needed);
+            }
+            else
+            {
+                glGetTexImage(target, (GLint)mip, fmt.format, fmt.type, dst);
+            }
             glBindTexture(s->target(), 0);
             checkError("readImagePixels");
             return true;

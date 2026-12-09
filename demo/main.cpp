@@ -53,7 +53,8 @@ namespace
         std::printf(
             "usage: genesis_demo [--backend gl|vulkan|metal|webgpu] [--scene NAME] [--package FILE.gpkg]\n"
             "                    [--script file.lua|file.js] [--model FILE.glb|FILE.gltf]\n"
-            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|animation3d|particles|raytracing|media|codec|apis|framegraph|profiler]\n"
+            "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|animation3d|particles|raytracing|media|codec|apis|framegraph|profiler|filesystem|import]\n"
+            "                    [--reimport-all] [--import-asset res://PATH]\n"
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
             "                    [--asset-dir DIR] [--selftest] [--tour] [--record DIR [--record-fps F]]\n"
@@ -80,6 +81,7 @@ namespace
             "           webgpu         backend-parity validation scene (GLB + all material models)\n"
             "           vision         macOS camera + MediaPipe 7-model vision + gesture/face particle FX\n"
             "           audio          Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles\n"
+            "           asset_pipeline Godot-style runtime Asset Pipeline + FileSystem & Import verification stage\n"
             "           empty          camera, sun and sky only\n"
             "  --audio FILE.mp3|FILE.wav                   load audio file into Audio Studio (--scene audio)\n"
             "  --audio-preset 0..6                         select built-in audio track preset\n"
@@ -128,6 +130,8 @@ namespace
             else if (a == "--package") o.package = next("");
             else if (a == "--model") o.model = next("");
             else if (a == "--lab") o.lab = next("");
+            else if (a == "--reimport-all") o.reimport_all_on_start = true;
+            else if (a == "--import-asset") o.import_asset_on_start = next("");
             else if (a == "--selftest") o.selftest = true;
             else if (a == "--tour") o.tour = true;
             else if (a == "--record") o.record_dir = next("");
@@ -166,7 +170,7 @@ namespace
                 scene_explicit = true;
                 std::string v = next("result");
                 if (!Demo::sceneFromName(v, o.scene))
-                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | audio | empty)", v.c_str());
+                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | audio | asset_pipeline | empty)", v.c_str());
             }
             else if (a == "--audio" || a == "--audio-file")
             {

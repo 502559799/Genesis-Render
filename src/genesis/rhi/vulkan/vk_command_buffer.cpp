@@ -598,17 +598,11 @@ namespace Genesis
             VkBufferRHI *staging = static_cast<VkBufferRHI *>(device->createBuffer(staging_desc));
             if (!staging) return false;
 
+            const bool is_3d = (t->desc().type == TextureType::Tex3D);
+            const uint32_t sub_layer = is_3d ? 0u : layer;
             TextureLayout previous = t->currentLayout();
             VkCommandBuffer one_time = device->beginSingleTimeCommands();
 
-            TextureBarrier to_src{};
-            to_src.texture = t;
-            to_src.old_layout = previous;
-            to_src.new_layout = TextureLayout::TransferSrcOptimal;
-            to_src.base_mip = mip;
-            to_src.mip_count = 1;
-            to_src.base_layer = layer;
-            to_src.layer_count = 1;
             {
                 VkImageMemoryBarrier barrier{};
                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -620,7 +614,7 @@ namespace Genesis
                 barrier.subresourceRange.aspectMask = vkAspectMask(t->format());
                 barrier.subresourceRange.baseMipLevel = mip;
                 barrier.subresourceRange.levelCount = 1;
-                barrier.subresourceRange.baseArrayLayer = layer;
+                barrier.subresourceRange.baseArrayLayer = sub_layer;
                 barrier.subresourceRange.layerCount = 1;
                 BarrierStages st = inferBarrierStages(previous, TextureLayout::TransferSrcOptimal, pixelFormatIsDepth(t->format()));
                 barrier.srcAccessMask = st.src_access;
@@ -632,8 +626,9 @@ namespace Genesis
             region.bufferOffset = 0;
             region.imageSubresource.aspectMask = vkAspectMask(t->format());
             region.imageSubresource.mipLevel = mip;
-            region.imageSubresource.baseArrayLayer = layer;
+            region.imageSubresource.baseArrayLayer = sub_layer;
             region.imageSubresource.layerCount = 1;
+            region.imageOffset = {0, 0, is_3d ? (int32_t)layer : 0};
             region.imageExtent = {w, h, 1};
             vkCmdCopyImageToBuffer(one_time, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging->buffer, 1, &region);
 
@@ -648,7 +643,7 @@ namespace Genesis
                 barrier.subresourceRange.aspectMask = vkAspectMask(t->format());
                 barrier.subresourceRange.baseMipLevel = mip;
                 barrier.subresourceRange.levelCount = 1;
-                barrier.subresourceRange.baseArrayLayer = layer;
+                barrier.subresourceRange.baseArrayLayer = sub_layer;
                 barrier.subresourceRange.layerCount = 1;
                 barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
                 barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;

@@ -58,6 +58,11 @@ namespace Genesis
         class AudioServer;
         class AudioSystem;
     }
+    namespace Assets
+    {
+        class AssetPipeline;
+        struct AssetRecord;
+    }
     using AssetPackagePtr = std::shared_ptr<AssetPackage>;
 
     struct EngineConfig
@@ -124,6 +129,9 @@ namespace Genesis
         const Audio::AudioServer &audio() const { return *audio_server_; }
         bool hasAudio() const;
         Audio::AudioSystem *audioSystem() { return audio_system_; }
+        Assets::AssetPipeline &assets() { return *assets_; }
+        const Assets::AssetPipeline &assets() const { return *assets_; }
+        bool hasAssets() const;
         Platform::InputSystem &input() { return input_; }
         Platform::WindowSystem &window() { return window_; }
         RHI::RHIDevice *device() { return device_; }
@@ -184,6 +192,8 @@ namespace Genesis
         Particles::ParticleSystem *particles_ = nullptr;
         Audio::AudioSystem *audio_system_ = nullptr;
         std::unique_ptr<Audio::AudioServer> audio_server_;
+        std::unique_ptr<Assets::AssetPipeline> assets_;
+        void onAssetReimported(const Assets::AssetRecord &record);
         Physics::PhysicsSystem *physics_ = nullptr;
         ECS::TransformSystem *transform_system_ = nullptr;
         std::unique_ptr<API::RenderingAPI> rendering_;

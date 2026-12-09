@@ -88,6 +88,18 @@ namespace Genesis
             return &inserted.first->second;
         }
 
+        void AnimationSystem::invalidateSpriteTexture(const std::string &path)
+        {
+            if (path.empty()) return;
+            for (auto it = sprite_textures_.begin(); it != sprite_textures_.end();)
+            {
+                if (it->first == path || ResourceIO::samePhysicalFile(it->first, path))
+                    it = sprite_textures_.erase(it);
+                else
+                    ++it;
+            }
+        }
+
         void AnimationSystem::updateSprite(ECS::World &world, ECS::Entity entity,
                                            ECS::SpriteAnimationComponent &sprite, float dt)
         {

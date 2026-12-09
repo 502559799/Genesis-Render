@@ -15,6 +15,7 @@
 #include "resource/resource_types.hpp"
 #include "rhi/rhi.hpp"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -116,13 +117,19 @@ namespace Genesis
             size_t count() const { return cache_.size(); }
             // Loaded file / embedded textures (defaults excluded), for editors.
             std::vector<GpuTexture> list() const;
+            // Evicts any cached texture matching `path` (canonical/inode aware) and returns
+            // the displaced RHITexture handles so callers can defer-release them safely.
+            std::vector<RHI::RHITexture *> invalidatePath(const std::string &path);
             void clear();
 
         private:
-            RHI::RHISampler *samplerFor(bool mipmap, RHI::AddressMode address);
+            RHI::RHISampler *samplerFor(bool mipmap, RHI::AddressMode address,
+                                        RHI::FilterMode filter = RHI::FilterMode::Linear);
 
             RHI::RHIDevice *device_ = nullptr;
             std::unordered_map<std::string, GpuTexture> cache_;
+            // Canonical path + caller srgb -> active cache_ key for fast dedup across aliases.
+            std::unordered_map<std::string, std::string> path_lookup_;
             // Embedded cache keys contain an address; retain the source so a
             // later import cannot reuse that address for different pixels.
             std::unordered_map<std::string, std::shared_ptr<ImageData>> embedded_sources_;
@@ -192,6 +199,11 @@ namespace Genesis
             void setMaterialBaseColor(int32_t index, const Math::Color &color);
             void setMaterialPBR(int32_t index, float metallic, float roughness);
             void setMaterialEmissive(int32_t index, const Math::Color &color, float strength);
+
+            // Invalidates cached GPU textures matching `path` (symlink/inode safe) and
+            // refreshes every material slot referencing it; returns count of updated slots.
+            size_t reloadImportedTexture(const std::string &path,
+                                         const std::function<void(RHI::RHITexture *)> &before_release = nullptr);
 
             void releaseAll();
 

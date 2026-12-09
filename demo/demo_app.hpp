@@ -25,6 +25,7 @@
 #include "gomoku.hpp"
 #include "vision_fx_studio.hpp"
 #include "audio_fx_studio.hpp"
+#include "filesystem_import_studio.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "renderer/command_buffer.hpp"
@@ -68,6 +69,7 @@ namespace Demo
         Gomoku,            // human-vs-AI board game
         Vision,            // macOS camera + MediaPipe 7-model vision + gesture/expression particles
         Audio,             // Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles
+        AssetPipelineLab,  // Godot-style runtime Asset Pipeline + FileSystem & Import verification stage
         Count
     };
     const char *sceneName(SceneKind k);
@@ -100,6 +102,8 @@ namespace Demo
         float fixed_delta_time = 0.0f;
         VisionLaunchOptions vision_options;
         AudioLaunchOptions audio_options;
+        bool reimport_all_on_start = false;
+        std::string import_asset_on_start;
     };
 
     class DemoApp
@@ -138,6 +142,7 @@ namespace Demo
         void updateVisionScene(float dt);
         void buildAudioScene();
         void updateAudioScene(float dt);
+        void buildAssetPipelineScene();
         void buildAnimationScene();
         void buildAnimation3DScene();
         void buildParticleScene();
@@ -248,6 +253,7 @@ namespace Demo
         bool show_media_ = false;
         bool show_vision_ = false;
         bool show_audio_ = false;
+        bool show_filesystem_ = false;
         int capture_frames_left_ = 0;
         std::string capture_dir_ = "capture";
         bool show_console_ = false;
@@ -346,6 +352,7 @@ namespace Demo
         Render::CommandBufferPtr gomoku_cb_;
         VisionFXStudio vision_studio_;
         AudioFXStudio audio_studio_;
+        FileSystemImportStudio filesystem_studio_;
 
         // Animation lab
         ECS::Entity anim_sprite_ = ECS::nullEntity();

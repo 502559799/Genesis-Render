@@ -11,6 +11,7 @@
 #include "foundation_layer/math/math.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,6 +68,18 @@ namespace Genesis
         std::vector<float> hdr;      // HDR data, size = width*height*4
         std::string source_path;     // original file (empty for embedded images)
         std::string name;
+
+        // Optional import-time texture overrides populated by AssetPipeline:
+        //   color_space_override: -1 = follow caller/slot default, 0 = force Linear, 1 = force sRGB
+        //   mipmap_override:      -1 = follow caller default, 0 = force single mip, 1 = force mipmaps
+        //   filter_mode:          0 = Linear, 1 = Nearest
+        //   wrap_mode:            0 = Repeat, 1 = ClampToEdge, 2 = MirroredRepeat
+        int32_t color_space_override = -1;
+        int32_t mipmap_override = -1;
+        uint32_t filter_mode = 0;
+        uint32_t wrap_mode = 0;
+        uint32_t slice_count = 1;
+        std::string imported_kind;
 
         size_t ldrSizeBytes() const { return (size_t)width * height * channels; }
         size_t hdrSizeBytes() const { return (size_t)width * height * 4 * sizeof(float); }
@@ -287,7 +300,13 @@ namespace Genesis
         std::shared_ptr<ModelData> loadFbxModel(const std::string &path);
         std::shared_ptr<ModelData> loadObjModel(const std::string &path);
 
-        // Image loading (png/jpg/tga/bmp/hdr) via stb_image.
+        // Source-direct loaders (bypass AssetPipeline hooks; used by importers).
+        std::shared_ptr<ModelData> loadModelSource(const std::string &path);
+        std::shared_ptr<ImageData> loadImageSource(const std::string &path, bool force_rgba = true);
+        bool readFileDirect(const std::string &path, std::vector<uint8_t> &out);
+        bool readFileTextDirect(const std::string &path, std::string &out);
+
+        // Image loading (png/jpg/tga/bmp/hdr) via stb_image (routes through AssetPipeline hook when active).
         std::shared_ptr<ImageData> loadImage(const std::string &path, bool force_rgba = true);
         // Decodes an image embedded in a container (glTF buffer / FBX video).
         std::shared_ptr<ImageData> loadImageFromMemory(const uint8_t *data, size_t size, const std::string &name);
@@ -297,6 +316,17 @@ namespace Genesis
         bool readFileText(const std::string &path, std::string &out);
         bool writeFile(const std::string &path, const void *data, size_t size);
 
+        // Transparent AssetPipeline hooks (re-entrancy guarded per thread).
+        using ImageLoadHook = std::function<std::shared_ptr<ImageData>(const std::string &path, bool force_rgba)>;
+        using ModelLoadHook = std::function<std::shared_ptr<ModelData>(const std::string &path)>;
+        using BytesLoadHook = std::function<bool(const std::string &path, std::vector<uint8_t> &out)>;
+        using TextLoadHook = std::function<bool(const std::string &path, std::string &out)>;
+
+        void setImageLoadHook(ImageLoadHook hook);
+        void setModelLoadHook(ModelLoadHook hook);
+        void setBytesLoadHook(BytesLoadHook hook);
+        void setTextLoadHook(TextLoadHook hook);
+
         // Image writers used for screenshots and golden-image test artefacts.
         bool writeImagePNG(const std::string &path, uint32_t width, uint32_t height, const uint8_t *rgba);
         bool writeImageTGA(const std::string &path, uint32_t width, uint32_t height, const uint8_t *rgba);
@@ -305,6 +335,9 @@ namespace Genesis
         std::string pathFilename(const std::string &path);
         std::string joinPath(const std::string &a, const std::string &b);
         bool fileExists(const std::string &path);
+        // Symlink-safe canonical identity & physical inode equality (handles macOS /tmp -> /private/tmp).
+        std::string canonicalPathIdentity(const std::string &path);
+        bool samePhysicalFile(const std::string &path_a, const std::string &path_b);
     } // namespace ResourceIO
 
 } // namespace Genesis
