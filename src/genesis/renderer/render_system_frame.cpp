@@ -1324,6 +1324,17 @@ namespace Genesis
                                  c.raw_sampler ? c.raw_sampler : rs_.linear_clamp_,
                                  toBlendPreset(static_cast<Blend2D>(c.u0)), c.f0);
                     break;
+                case T::DrawTexture:
+                    if (!c.text.empty() && rs_.scene_)
+                    {
+                        Render::GpuTexture tex = rs_.scene_->textures().acquirePath(c.text, c.b0);
+                        if (tex.valid())
+                            rect2DUV(c.v0.x, c.v0.y, c.v0.z, c.v0.w, Math::Vec2(c.v1.x, c.v1.y),
+                                     Math::Vec2(c.v1.z, c.v1.w), c.c0, tex.texture,
+                                     tex.sampler ? tex.sampler : rs_.linear_clamp_,
+                                     toBlendPreset(static_cast<Blend2D>(c.u0)), c.f0);
+                    }
+                    break;
                 case T::DrawText:
                     text2D(c.text, c.v0.x, c.v0.y, c.f0, c.c0, (Text::TextAlign)c.u0, c.f1, c.c1);
                     break;

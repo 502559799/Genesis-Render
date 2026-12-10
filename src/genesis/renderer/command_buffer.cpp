@@ -195,6 +195,20 @@ namespace Genesis
             c.f0 = rotation_degrees;
         }
 
+        void CommandBuffer::drawTexture(const std::string &asset_path, float x, float y, float width, float height,
+                                        const Math::Vec2 &uv0, const Math::Vec2 &uv1, const Math::Color &tint,
+                                        Blend2D blend, float rotation_degrees, bool srgb)
+        {
+            DrawCommand &c = push(DrawCommand::Type::DrawTexture);
+            c.text = asset_path;
+            c.v0 = Math::Vec4(x, y, width, height);
+            c.v1 = Math::Vec4(uv0.x, uv0.y, uv1.x, uv1.y);
+            c.c0 = tint;
+            c.u0 = static_cast<uint32_t>(blend);
+            c.f0 = rotation_degrees;
+            c.b0 = srgb;
+        }
+
         void CommandBuffer::drawText(const std::string &text, float x, float y, float size, const Math::Color &color,
                                      Text::TextAlign align, float outline, const Math::Color &outline_color)
         {

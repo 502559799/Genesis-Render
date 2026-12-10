@@ -115,6 +115,7 @@ namespace Genesis
                 DrawLine2D,
                 DrawImage,
                 DrawSprite,
+                DrawTexture,
                 DrawText,
                 DrawLine3D,
                 DrawQuad3D,
@@ -198,6 +199,12 @@ namespace Genesis
                             float height, const Math::Vec2 &uv0, const Math::Vec2 &uv1,
                             const Math::Color &tint = Math::Color::white(),
                             Blend2D blend = Blend2D::Alpha, float rotation_degrees = 0.0f);
+            // Textured 2D quad resolved through TextureCache by asset path (safe across hot-reload & scripts).
+            void drawTexture(const std::string &asset_path, float x, float y, float width, float height,
+                             const Math::Vec2 &uv0 = Math::Vec2(0.0f, 0.0f),
+                             const Math::Vec2 &uv1 = Math::Vec2(1.0f, 1.0f),
+                             const Math::Color &tint = Math::Color::white(),
+                             Blend2D blend = Blend2D::Alpha, float rotation_degrees = 0.0f, bool srgb = true);
             void drawText(const std::string &text, float x, float y, float size, const Math::Color &color,
                           Text::TextAlign align = Text::TextAlign::Left, float outline = 0.0f,
                           const Math::Color &outline_color = Math::Color::black());

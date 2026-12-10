@@ -53,6 +53,11 @@ namespace Genesis
             size_t loadedScripts() const;
             uint32_t errorCount() const { return error_count_; }
             const std::vector<std::string> &errors() const { return errors_; }
+            void clearErrors()
+            {
+                errors_.clear();
+                error_count_ = 0;
+            }
             double lastTickMs() const { return last_tick_ms_; }
             float timeScale() const { return time_scale_; }
             void setTimeScale(float s) { time_scale_ = s; }

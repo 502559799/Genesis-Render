@@ -3,6 +3,7 @@
  */
 #include "script/js_system.hpp"
 
+#include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "physics/physics.hpp"
@@ -761,7 +762,10 @@ namespace Genesis
             if (ctx.engine)
             {
                 setGlobal(context, "engine", toJs(Reflect::refRaw(ctx.engine)));
-                setGlobal(context, "physics", toJs(Reflect::refRaw(&ctx.engine->physics())));
+                if (ctx.engine->hasPhysics())
+                    setGlobal(context, "physics", toJs(Reflect::refRaw(&ctx.engine->physics())));
+                if (ctx.engine->hasAudio())
+                    setGlobal(context, "audio", toJs(Reflect::refRaw(&ctx.engine->audio())));
             }
             if (ctx.world) setGlobal(context, "world", toJs(Reflect::refRaw(ctx.world)));
             if (ctx.render)

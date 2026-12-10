@@ -118,5 +118,109 @@ namespace Genesis
             return !mouse_current_[button] && mouse_previous_[button];
         }
 
+        void InputSystem::injectKey(SDL_Scancode code, bool down)
+        {
+            if (code < 0 || code >= SDL_NUM_SCANCODES) return;
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::Key;
+            ev.scancode = code;
+            ev.down = down;
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::injectMouseMove(float x, float y)
+        {
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::MouseMove;
+            ev.x = x;
+            ev.y = y;
+            ev.explicit_delta = false;
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::injectMouseMove(float x, float y, float dx, float dy)
+        {
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::MouseMove;
+            ev.x = x;
+            ev.y = y;
+            ev.dx = dx;
+            ev.dy = dy;
+            ev.explicit_delta = true;
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::injectMouseButton(int button, bool down, float x, float y)
+        {
+            if (button < 0 || button >= kMaxMouseButtons) return;
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::MouseButton;
+            ev.button = button;
+            ev.down = down;
+            if (x >= 0.0f && y >= 0.0f)
+            {
+                ev.has_position = true;
+                ev.x = x;
+                ev.y = y;
+            }
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::injectWheel(float delta)
+        {
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::Wheel;
+            ev.dy = delta;
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::injectText(const std::string &utf8)
+        {
+            if (utf8.empty()) return;
+            SyntheticEvent ev;
+            ev.kind = SyntheticEvent::Kind::Text;
+            ev.text = utf8;
+            synthetic_queue_.push_back(std::move(ev));
+        }
+
+        void InputSystem::clearSyntheticInputs()
+        {
+            synthetic_queue_.clear();
+        }
+
+        void InputSystem::flushSyntheticEvents()
+        {
+            if (synthetic_queue_.empty()) return;
+            for (const SyntheticEvent &ev : synthetic_queue_)
+            {
+                switch (ev.kind)
+                {
+                case SyntheticEvent::Kind::Key:
+                    if (ev.down && !current_.keys[ev.scancode]) any_key_pressed_ = true;
+                    current_.keys[ev.scancode] = ev.down;
+                    break;
+                case SyntheticEvent::Kind::MouseMove:
+                    if (ev.explicit_delta)
+                        mouse_delta_ += Math::Vec2(ev.dx, ev.dy);
+                    else
+                        mouse_delta_ += Math::Vec2(ev.x - mouse_position_.x, ev.y - mouse_position_.y);
+                    mouse_position_ = Math::Vec2(ev.x, ev.y);
+                    break;
+                case SyntheticEvent::Kind::MouseButton:
+                    mouse_current_[ev.button] = ev.down;
+                    if (ev.down && ui_wants_mouse) ui_captured_mouse_this_frame = true;
+                    if (ev.has_position) mouse_position_ = Math::Vec2(ev.x, ev.y);
+                    break;
+                case SyntheticEvent::Kind::Wheel:
+                    wheel_delta_ += ev.dy;
+                    break;
+                case SyntheticEvent::Kind::Text:
+                    text_input_ += ev.text;
+                    break;
+                }
+            }
+            synthetic_queue_.clear();
+        }
+
     } // namespace Platform
 } // namespace Genesis

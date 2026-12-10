@@ -7,8 +7,10 @@
  */
 #include "script/lua_reflection.hpp"
 #include "reflection/engine_bindings.hpp"
+#include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "physics/physics.hpp"
 #include "renderer/render_system.hpp"
 
 extern "C"
@@ -740,7 +742,21 @@ mat4 = M4
 
             // Engine globals
             Reflect::EngineContext &ctx = Reflect::context();
-            if (ctx.engine) { pushValue(L, Reflect::refRaw(ctx.engine)); lua_setglobal(L, "engine"); }
+            if (ctx.engine)
+            {
+                pushValue(L, Reflect::refRaw(ctx.engine));
+                lua_setglobal(L, "engine");
+                if (ctx.engine->hasPhysics())
+                {
+                    pushValue(L, Reflect::refRaw(&ctx.engine->physics()));
+                    lua_setglobal(L, "physics");
+                }
+                if (ctx.engine->hasAudio())
+                {
+                    pushValue(L, Reflect::refRaw(&ctx.engine->audio()));
+                    lua_setglobal(L, "audio");
+                }
+            }
             if (ctx.world) { pushValue(L, Reflect::refRaw(ctx.world)); lua_setglobal(L, "world"); }
             if (ctx.render)
             {

@@ -17,6 +17,7 @@
 #include "resource/asset_package.hpp"
 #include "resource/resource_types.hpp"
 #include "reflection/engine_bindings.hpp"
+#include "scene/scene_loader.hpp"
 #include "script/js_system.hpp"
 
 #include <algorithm>
@@ -329,6 +330,7 @@ namespace Genesis
                                {
                 if (config_.enable_ui) ui_.processEvent(event);
                 input_.processEvent(event); });
+            input_.flushSyntheticEvents();
         }
 
         if (window_.shouldClose() || quit_requested_) { GS_FRAME_MARK; return false; }
@@ -410,6 +412,11 @@ namespace Genesis
             (device_->swapchainWidth() != render_->width() || device_->swapchainHeight() != render_->height()))
         {
             render_->resize(device_->swapchainWidth(), device_->swapchainHeight());
+        }
+        if (pending_scene_load_.pending)
+        {
+            GS_ZONE_N("Scene/deferredLoad");
+            processPendingSceneLoad();
         }
         {
             GS_ZONE_N("ECS/world.update");
@@ -559,6 +566,91 @@ namespace Genesis
                      model->meshes.size(),
                      [&] { size_t t = 0; for (const auto &m : model->meshes) t += m.indices.size() / 3; return t; }());
         return entity;
+    }
+
+    void Engine::requestLoadScene(const std::string &scene_path, const std::string &asset_root, bool clear_world)
+    {
+        pending_scene_load_.pending = true;
+        pending_scene_load_.path = scene_path;
+        pending_scene_load_.asset_root = asset_root;
+        pending_scene_load_.clear_world = clear_world;
+    }
+
+    void Engine::processPendingSceneLoad()
+    {
+        PendingSceneLoad req = std::move(pending_scene_load_);
+        pending_scene_load_ = PendingSceneLoad{};
+        last_scene_error_.clear();
+        if (!initialized_ || !world_ || !render_ || req.path.empty())
+        {
+            last_scene_error_ = "invalid deferred scene load request";
+            return;
+        }
+
+        const std::string root = !req.asset_root.empty()
+                                     ? req.asset_root
+                                     : (!package_root_.empty() ? package_root_ : config_.asset_dir);
+        std::string resolved_path = req.path;
+        if (!ResourceIO::fileExists(resolved_path) && !root.empty())
+        {
+            std::string candidate = ResourceIO::joinPath(root, req.path);
+            if (ResourceIO::fileExists(candidate)) resolved_path = candidate;
+        }
+        if (!ResourceIO::fileExists(resolved_path))
+        {
+            last_scene_error_ = "scene file not found: " + req.path;
+            GEN_LOG_ERROR("[Engine] deferred loadScene failed: %s", last_scene_error_.c_str());
+            return;
+        }
+
+        if (req.clear_world)
+        {
+            if (script_ || js_)
+            {
+                world_->each<ECS::ScriptComponent>([this](ECS::Entity, ECS::ScriptComponent &sc)
+                                                   {
+                    if (script_ && sc.language == ECS::ScriptLanguage::Lua)
+                        script_->unloadComponentScript(sc);
+                    if (js_ && sc.language == ECS::ScriptLanguage::JavaScript)
+                        js_->unloadComponentScript(sc);
+                });
+            }
+            world_->clear();
+            render_->clearCommandBuffers();
+            render_->clearDebugLines();
+        }
+
+        Scene::LoadResult res = Scene::loadFromFile(*this, resolved_path, root);
+        if (!res.ok)
+        {
+            last_scene_error_ = res.error;
+            GEN_LOG_ERROR("[Engine] deferred loadScene '%s' failed: %s", resolved_path.c_str(), res.error.c_str());
+        }
+        else
+        {
+            GEN_LOG_INFO("[Engine] deferred loadScene '%s' loaded (%zu entities, %zu scripts)",
+                         resolved_path.c_str(), res.entities, res.scripts);
+        }
+    }
+
+    std::vector<std::string> Engine::collectScriptErrors() const
+    {
+        std::vector<std::string> out;
+        if (script_)
+        {
+            for (const std::string &e : script_->errors()) out.push_back("[lua] " + e);
+        }
+        if (js_)
+        {
+            for (const std::string &e : js_->errors()) out.push_back("[js] " + e);
+        }
+        return out;
+    }
+
+    void Engine::clearScriptErrors()
+    {
+        if (script_) script_->clearErrors();
+        if (js_) js_->clearErrors();
     }
 
     void Engine::onAssetReimported(const Assets::AssetRecord &record)

@@ -59,6 +59,19 @@ namespace Genesis
             Math::Vec2 mouseDelta() const { return mouse_delta_; }
             float wheelDelta() const { return wheel_delta_; }
 
+            // Synthetic input injection (headless playtest & automated QA).
+            // Queued events are applied identically to SDL2 events on the next
+            // flushSyntheticEvents() call (invoked by Engine::tick() right
+            // after window_.pollEvents), adding zero overhead when unused.
+            void injectKey(SDL_Scancode code, bool down);
+            void injectMouseMove(float x, float y);
+            void injectMouseMove(float x, float y, float dx, float dy);
+            void injectMouseButton(int button, bool down, float x = -1.0f, float y = -1.0f);
+            void injectWheel(float delta);
+            void injectText(const std::string &utf8);
+            void clearSyntheticInputs();
+            void flushSyntheticEvents();
+
             // UI consumption flags (written by the UI system each frame)
             bool ui_wants_mouse = false;
             bool ui_wants_keyboard = false;
@@ -71,6 +84,26 @@ namespace Genesis
             const std::vector<std::string> &droppedFiles() const { return dropped_files_; }
 
         private:
+            struct SyntheticEvent
+            {
+                enum class Kind : uint8_t
+                {
+                    Key,
+                    MouseMove,
+                    MouseButton,
+                    Wheel,
+                    Text
+                };
+                Kind kind = Kind::Key;
+                SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+                int button = 0;
+                bool down = false;
+                bool explicit_delta = false;
+                bool has_position = false;
+                float x = 0.0f, y = 0.0f, dx = 0.0f, dy = 0.0f;
+                std::string text;
+            };
+
             struct KeyState
             {
                 bool keys[SDL_NUM_SCANCODES] = {false};
@@ -87,6 +120,7 @@ namespace Genesis
             bool any_key_pressed_ = false;
             std::string text_input_;
             std::vector<std::string> dropped_files_;
+            std::vector<SyntheticEvent> synthetic_queue_;
         };
 
     } // namespace Platform

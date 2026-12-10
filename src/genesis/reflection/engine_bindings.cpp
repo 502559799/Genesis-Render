@@ -255,6 +255,36 @@ namespace Genesis
             }
             float floatArg(const Value &v, float fallback) { return v.isNil() ? fallback : (float)v.asFloat(); }
 
+            std::string resolveScriptAssetPath(const std::string &path)
+            {
+                if (path.empty()) return {};
+                if (ResourceIO::fileExists(path)) return path;
+                Engine *eng = Reflect::context().engine;
+                if (eng)
+                {
+                    if (!eng->packageRoot().empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->packageRoot(), path);
+                        if (ResourceIO::fileExists(candidate)) return candidate;
+                    }
+                    if (!eng->config().asset_dir.empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->config().asset_dir, path);
+                        if (ResourceIO::fileExists(candidate)) return candidate;
+                    }
+                }
+                return path;
+            }
+
+            Render::Blend2D blend2DArg(const Value &v)
+            {
+                if (v.type() != ValueType::String) return Render::Blend2D::Alpha;
+                const std::string s = v.asString();
+                if (s == "additive" || s == "add") return Render::Blend2D::Additive;
+                if (s == "premultiplied" || s == "premul") return Render::Blend2D::Premultiplied;
+                return Render::Blend2D::Alpha;
+            }
+
             // A transform argument: mat4, or vec3 position.
             Math::Mat4 transformArg(const Value &v)
             {
@@ -953,6 +983,18 @@ namespace Genesis
                             { c.drawLine2D(Math::Vec2(x0, y0), Math::Vec2(x1, y1), colorArg(color, Math::Color::white()), floatArg(thickness, 1.0f)); })
                     .method("drawImage", [](CB &c, Render::RenderTexturePtr rt, float x, float y, float w, float h, Value tint)
                             { c.drawImage(rt, x, y, w, h, colorArg(tint, Math::Color::white())); })
+                    .method("drawTexture", [](CB &c, std::string path, float x, float y, float w, float h,
+                                              Value tint, Value uv0, Value uv1, Value rotation_deg, Value blend, Value srgb)
+                            {
+                                const std::string resolved = resolveScriptAssetPath(path);
+                                c.drawTexture(resolved, x, y, w, h,
+                                              uv0.isNil() ? Math::Vec2(0.0f, 0.0f) : uv0.asVec2(),
+                                              uv1.isNil() ? Math::Vec2(1.0f, 1.0f) : uv1.asVec2(),
+                                              colorArg(tint, Math::Color::white()),
+                                              blend2DArg(blend),
+                                              floatArg(rotation_deg, 0.0f),
+                                              srgb.isNil() ? true : srgb.asBool());
+                            }, "(path, x, y, w, h, [tint], [vec2 uv0], [vec2 uv1], [rotation_deg], [blend: alpha|additive|premultiplied], [srgb=true])")
                     .method("drawText", [](CB &c, std::string text, float x, float y, Value size, Value color, Value align, Value outline, Value outline_color)
                             {
                                 c.drawText(text, x, y, floatArg(size, 24.0f), colorArg(color, Math::Color::white()),
@@ -1086,6 +1128,23 @@ namespace Genesis
 
             void registerEngine()
             {
+                using RH = Physics::RayHit;
+                registerClass<RH>("RayHit", "Result of a physics raycast or sphere sweep")
+                    .readonly("entity", [](RH &h) { return entityValue(Reflect::context().world, h.entity); })
+                    .readonly("point", [](RH &h) { return h.point; })
+                    .readonly("normal", [](RH &h) { return h.normal; })
+                    .readonly("distance", [](RH &h) { return h.distance; });
+
+                using CT = Physics::Contact;
+                registerClass<CT>("Contact", "Physics contact or trigger overlap from the latest solver step")
+                    .readonly("a", [](CT &c) { return entityValue(Reflect::context().world, c.a); })
+                    .readonly("b", [](CT &c) { return entityValue(Reflect::context().world, c.b); })
+                    .readonly("point", [](CT &c) { return c.point; })
+                    .readonly("normal", [](CT &c) { return c.normal; })
+                    .readonly("penetration", [](CT &c) { return c.penetration; })
+                    .readonly("impulse", [](CT &c) { return c.impulse; })
+                    .readonly("trigger", [](CT &c) { return c.trigger; });
+
                 using Ph = Physics::PhysicsSystem;
                 registerClass<Ph>("Physics", "Rigid body physics world (gravity, contacts, impulses)")
                     .property("gravity", [](Ph &p) { return p.settings().gravity; },
@@ -1114,7 +1173,41 @@ namespace Genesis
                             {
                                 ECS::World *w = Reflect::context().world;
                                 if (w) p.stepOnce(*w);
-                            }, "advances one fixed step while paused");
+                            }, "advances one fixed step while paused")
+                    .method("rayCast", [](Ph &p, Math::Vec3 origin, Math::Vec3 direction, Value max_dist) -> Value
+                            {
+                                ECS::World *w = Reflect::context().world;
+                                if (!w) return Value();
+                                Physics::RayHit hit;
+                                if (!p.rayCast(*w, origin, direction, floatArg(max_dist, 1000.0f), hit)) return Value();
+                                return Value(refShared(std::make_shared<Physics::RayHit>(hit)));
+                            }, "(vec3 origin, vec3 direction, [max_distance=1000]) -> RayHit or nil")
+                    .method("sweepSphere", [](Ph &p, Math::Vec3 from, Math::Vec3 to, float radius) -> Value
+                            {
+                                ECS::World *w = Reflect::context().world;
+                                if (!w) return Value();
+                                Physics::SweepHit hit;
+                                if (!p.sweepSphere(*w, from, to, radius, hit)) return Value();
+                                return Value(refShared(std::make_shared<Physics::RayHit>(hit)));
+                            }, "(vec3 from, vec3 to, radius) -> RayHit or nil")
+                    .method("contactsList", [](Ph &p)
+                            {
+                                std::vector<Value> out;
+                                out.reserve(p.contacts().size());
+                                for (const Physics::Contact &c : p.contacts())
+                                    out.push_back(Value(refShared(std::make_shared<Physics::Contact>(c))));
+                                return Value::list(std::move(out));
+                            }, "all contacts and trigger overlaps from the latest physics step")
+                    .method("contactsFor", [](Ph &p, ECS::Entity e)
+                            {
+                                std::vector<Value> out;
+                                for (const Physics::Contact &c : p.contacts())
+                                {
+                                    if (c.a == e || c.b == e)
+                                        out.push_back(Value(refShared(std::make_shared<Physics::Contact>(c))));
+                                }
+                                return Value::list(std::move(out));
+                            }, "(Entity) -> list of Contact involving the entity");
 
                 using AS = Audio::AudioServer;
                 registerClass<AS>("AudioServer", "Godot-style bus DAG, DSP effects, spatial audio & FFT server")
@@ -1131,6 +1224,21 @@ namespace Genesis
                     .method("setBusVolumeDb", [](AS &a, int64_t idx, float db) { a.setBusVolumeDb((int)idx, db); })
                     .method("setBusMute", [](AS &a, int64_t idx, bool m) { a.setBusMute((int)idx, m); })
                     .method("setBusSolo", [](AS &a, int64_t idx, bool s) { a.setBusSolo((int)idx, s); })
+                    .method("playFile", [](AS &a, std::string path, Value volume_db, Value bus, Value pitch, Value loop) -> int64_t
+                            {
+                                const std::string resolved = resolveScriptAssetPath(path);
+                                Audio::AudioStreamPtr stream = a.loadStream(resolved, true);
+                                if (!stream) return 0;
+                                Audio::VoiceParams vp;
+                                vp.volume_db = floatArg(volume_db, 0.0f);
+                                vp.pitch_scale = floatArg(pitch, 1.0f);
+                                vp.loop = loop.isNil() ? false : loop.asBool();
+                                if (bus.type() == ValueType::String && !bus.asString().empty())
+                                    vp.bus = bus.asString();
+                                return (int64_t)a.play(stream, vp);
+                            }, "(path, [volume_db=0], [bus=\"Master\"], [pitch=1], [loop=false]) -> voice_id")
+                    .method("stopVoice", [](AS &a, int64_t id) { a.stop((Audio::VoiceId)id); }, "(voice_id)")
+                    .method("isVoicePlaying", [](AS &a, int64_t id) { return a.isPlaying((Audio::VoiceId)id); }, "(voice_id) -> bool")
                     .method("stopAll", [](AS &a) { a.stopAll(); });
 
                 using AP = Assets::AssetPipeline;
@@ -1157,6 +1265,15 @@ namespace Genesis
                     .readonly("frame_time_ms", [](Engine &e) { return e.frameTimeMs(); })
                     .readonly("frame", [](Engine &e) { return (int64_t)e.frameCount(); })
                     .readonly("time", [](Engine &e) { return e.uptimeSeconds(); })
+                    .readonly("window_width", [](Engine &e) { return (int64_t)e.window().width(); })
+                    .readonly("window_height", [](Engine &e) { return (int64_t)e.window().height(); })
+                    .readonly("last_scene_error", [](Engine &e) { return e.lastSceneError(); })
+                    .readonly("script_errors", [](Engine &e)
+                            {
+                                std::vector<Value> out;
+                                for (const std::string &err : e.collectScriptErrors()) out.emplace_back(err);
+                                return Value::list(std::move(out));
+                            })
                     .readonly("backend", [](Engine &e) { return std::string(RHI::backendTypeName(e.device()->backend())); })
                     .readonly("device", [](Engine &e) { return e.device()->info().device_name; })
                     .readonly("world", [](Engine &e) { return &e.world(); })
@@ -1166,6 +1283,14 @@ namespace Genesis
                     .readonly("assets", [](Engine &e) { return &e.assets(); })
                     .method("quit", [](Engine &e) { e.requestQuit(); })
                     .method("screenshot", [](Engine &e, std::string path) { return e.saveScreenshot(path); })
+                    .method("loadScene", [](Engine &e, std::string path, Value clear_world, Value asset_root)
+                            {
+                                e.requestLoadScene(path,
+                                                   asset_root.type() == ValueType::String ? asset_root.asString() : "",
+                                                   clear_world.isNil() ? true : clear_world.asBool());
+                                return true;
+                            }, "(scene_path, [clear_world=true], [asset_root]) -> queues safe transition on next tick")
+                    .method("clearScriptErrors", [](Engine &e) { e.clearScriptErrors(); })
                     .method("spawnModel", [](Engine &e, std::string path, Value pos, Value scale, Value name)
                             {
                                 ECS::Entity ent = e.spawnModel(path, pos.isNil() ? Math::Vec3(0.0f) : pos.asVec3(), floatArg(scale, 1.0f),
@@ -1179,10 +1304,15 @@ namespace Genesis
                     .readonly("mouse_delta", [](In &i) { return i.mouseDelta(); })
                     .readonly("wheel", [](In &i) { return i.wheelDelta(); })
                     .readonly("ui_wants_mouse", [](In &i) { return i.ui_wants_mouse; })
+                    .readonly("ui_wants_keyboard", [](In &i) { return i.ui_wants_keyboard; })
+                    .readonly("any_key_pressed", [](In &i) { return i.anyKeyPressed(); })
+                    .readonly("text_input", [](In &i) { return i.textInput(); })
                     .method("key", [](In &i, std::string name) { return i.keyDown(keyArg(name)); }, "true while the key is held (SDL key names)")
                     .method("keyPressed", [](In &i, std::string name) { return i.keyPressed(keyArg(name)); }, "true on the frame the key went down")
+                    .method("keyReleased", [](In &i, std::string name) { return i.keyReleased(keyArg(name)); }, "true on the frame the key went up")
                     .method("button", [](In &i, int64_t button) { return i.mouseDown((int)button); }, "0 left, 1 middle, 2 right")
-                    .method("mousePressed", [](In &i, int64_t button) { return i.mousePressed((int)button); });
+                    .method("mousePressed", [](In &i, int64_t button) { return i.mousePressed((int)button); })
+                    .method("mouseReleased", [](In &i, int64_t button) { return i.mouseReleased((int)button); });
             }
         } // namespace
 

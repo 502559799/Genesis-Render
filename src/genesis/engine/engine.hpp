@@ -173,6 +173,18 @@ namespace Genesis
         const AssetPackagePtr &activePackage() const { return active_package_; }
         const std::string &packageRoot() const { return package_root_; }
 
+        // Deferred scene transition safe to call from Lua/JS tick() hooks
+        // without invalidating active ECS/script iterators. Applied at the
+        // start of the next world update in Engine::tick().
+        void requestLoadScene(const std::string &scene_path, const std::string &asset_root = "",
+                              bool clear_world = true);
+        bool hasPendingSceneLoad() const { return pending_scene_load_.pending; }
+        const std::string &lastSceneError() const { return last_scene_error_; }
+
+        // Aggregated script diagnostics across Lua and JS subsystems.
+        std::vector<std::string> collectScriptErrors() const;
+        void clearScriptErrors();
+
         // Loads a model, creates an entity for it and wires up the GPU meshes.
         ECS::Entity spawnModel(const std::string &path, const Math::Vec3 &position = Math::Vec3(0.0f),
                                float scale = 1.0f, const std::string &name_override = "");
@@ -213,6 +225,17 @@ namespace Genesis
 
         AssetPackagePtr active_package_;
         std::string package_root_;
+
+        struct PendingSceneLoad
+        {
+            bool pending = false;
+            std::string path;
+            std::string asset_root;
+            bool clear_world = true;
+        };
+        PendingSceneLoad pending_scene_load_;
+        std::string last_scene_error_;
+        void processPendingSceneLoad();
 
         UiDrawCallback ui_draw_callback_;
         bool initialized_ = false;
