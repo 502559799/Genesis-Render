@@ -1,6 +1,7 @@
 # Genesis Render
 
-> 最新 v8（架构性能优化 + AI Native 场景工作台 + 可视化 Graph 流水线编辑器）完整方案见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)，实机验收报告见 [`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)；v2（v7 融合版）交付入口见 [`DELIVERY.md`](DELIVERY.md)，基础四后端报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
+> **最新更新 — Godot 4 风格独立 3D / 2D / VFX 场景与资产包编辑器（`editor/` → `build/bin/genesis_editor`）**：架构与使用手册见 [`docs/EDITOR.md`](docs/EDITOR.md)，1:1 复刻原版粒子场景教程见 [`docs/PARTICLE_SCENE_REPLICATION.md`](docs/PARTICLE_SCENE_REPLICATION.md)，macOS 四后端编译与验收指南见 [`docs/EDITOR_MAC_ACCEPTANCE.md`](docs/EDITOR_MAC_ACCEPTANCE.md)。
+> v8（架构性能优化 + AI Native 场景工作台 + 可视化 Graph 流水线编辑器）方案见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md) 与 [`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)；v2（v7 融合版）交付入口见 [`DELIVERY.md`](DELIVERY.md)，基础四后端报告见 [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)。
 
 跨平台（macOS / Linux / Windows）实时渲染引擎：**OpenGL / Vulkan / Metal / WebGPU（wgpu-native & Dawn/Emscripten）四大后端**严格对齐（全套 268 项单测与跨后端两两逐像素比对 `mean diff 0.000/255 -> MATCH`）；
 ECS、glTF/GLB/FBX/OBJ 导入、PBR + IBL、动态阴影 / SSAO / Bloom、FrameGraph 动态管线、
@@ -189,6 +190,12 @@ GL / Vulkan 的同组截图见 [`docs/images/features/`](docs/images/features)�
 | **纯享 3D 音画同步等离子粒子喷泉与冲击环 (`--no-ui`)** | **Sub-Bass 重低音瞬态爆发舞台 (`Deep Bass Reactor`)** |
 | ![audio stage](docs/images/audio_stage_particles.png) | ![audio bass](docs/images/audio_studio_bass_groove.png) |
 | 双声道正交 FFT 六频段包络与谱通量节拍检测驱动中央等离子喷泉、地面冲击环与穹顶星芒 | 切换内置重低音 MP3 预设实时激发高频次节拍冲击环与 1,650+ 颗柔光粒子脉冲爆发 |
+| **独立编辑器 `Genesis Editor` 3D+2D 工作台 (Metal)** | **1:1 复刻原版 `3d particles` 二次编辑 (Metal)** |
+| ![editor 3d](docs/images/editor/editor_3d_workspace.png) | ![editor particles](docs/images/editor/editor_particles_replica.png) |
+| Godot 4 风格分区布局：左侧层级树 `[眼]/[锁]` 与 `res://` 资产树、中央离屏 HDR→LDR 视口 + 94px Gizmo、右侧全组件 `[X]` 移除、底部确定性 VFX 时间轴 | 重导入 `particles_replica.gpkg` 后完整还原碰撞喷泉、双遮挡柱、局部正弦拖尾与世界空间自旋粒子环 |
+| **独立编辑器 `Pipeline` 可视化渲染管线工作区** | **编辑器导出的 `.gpkg` 在 `GenesisDemo` 零报错加载运行** |
+| ![editor pipeline](docs/images/editor/editor_pipeline_graph.png) | ![demo gpkg](docs/images/editor/demo_loaded_particles_gpkg.png) |
+| 直接接入 `engine.render().pipelineGraph()` 编辑 Shadow / PBR / SSAO / Bloom / Tonemap 节点拓扑 | 通过 `GenesisDemo` 的 `Asset package browser` 或 `--package` 直接加载运行编辑器导出的标准 `GENPKG01` 包 |
 
 ## 快速开始
 
@@ -231,6 +238,42 @@ scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原�
 
 > 重新生成着色器工具：`sudo apt-get install -y glslang-tools spirv-cross`（或 `scripts/fetch_shader_tools.sh`）。
 > 无显示器的容器可使用 `xvfb-run` 与 lavapipe（`scripts/fetch_lavapipe.sh`，或发行版 `mesa-vulkan-drivers` 自带 `/usr/share/vulkan/icd.d/lvp_icd.*.json`）。
+
+## 独立编辑器（Genesis Editor）
+
+独立编辑器源码全部位于 [`editor/`](editor)（构建选项 `-DGENESIS_BUILD_EDITOR=ON` 默认开启，产物为 `build/bin/genesis_editor` 与测试套件 `build/bin/genesis_editor_tests`），单向依赖 `GenesisEngine` 公共 API，100% 复用 `AssetPipeline`、Schema v2 `.scene.json`、`PipelineGraph` 与 `AiSceneGenerator`。
+
+```bash
+# 1. 启动 Godot 4 风格独立编辑器（支持 metal | gl | vulkan | webgpu 四大后端）
+./build/bin/genesis_editor --backend metal
+
+# 2. 打开指定 Schema v2 场景，或将 .gpkg 资产包逆向重导回编辑器继续二次编辑
+./build/bin/genesis_editor --backend metal --scene assets/scenes/particles_replica.scene.json
+./build/bin/genesis_editor --backend metal --import-package assets/packages/particles_replica.gpkg
+
+# 3. 一键构建 1:1 复刻版原版 3d particles 场景并导出标准 GENPKG01 资产包
+./build/bin/genesis_editor --make-particles-replica assets/packages/particles_replica.gpkg
+
+# 4. 在原版 GenesisDemo 中加载编辑器导出的 .gpkg 运行验收
+./build/bin/genesis_demo --backend metal --scene package --package assets/packages/particles_replica.gpkg
+
+# 5. 运行独立编辑器单元测试（160 checks）与四后端端到端自检
+./build/bin/genesis_editor_tests
+for b in metal gl vulkan webgpu; do ./build/bin/genesis_editor --backend "$b" --selftest; done
+```
+
+| 编辑器参数 / 操控 | 说明 |
+|---|---|
+| `--backend metal\|gl\|vulkan\|webgpu` | 选择渲染后端（macOS 默认 `metal`） |
+| `--assets DIR` | 挂载项目 `res://` 资产根目录（默认自动定位 `assets/`） |
+| `--scene FILE.scene.json` | 启动时直接打开 Schema v2 场景文件 |
+| `--import-package FILE.gpkg` / `--export-package OUT.gpkg` | 导入 `.gpkg` 二次编辑，或将当前混合 2D+3D 场景直接打包导出 |
+| `--make-particles-replica OUT.gpkg` | 无头生成 1:1 原版 `3d particles` 复刻工程与 `.gpkg` 资产包 |
+| `--workspace 3d\|2d\|pipeline\|game` | 指定启动时默认激活的中央工作区页签 |
+| `--selftest` / `--headless` / `--frames N` / `--screenshot out.png` | 自动化端到端自检与无头截帧导出 |
+| **3D 视口相机与快捷键** | **右键按住 + `WASD/QE`** 原地环视与自由漫游（`0.15°/px` 正向 Y 轴，`Shift` 加速）；悬停视口按 **`↑/↓/←/→` + `PageUp/PageDown`** 免按鼠标平移推进；**中键 / `Alt+左键`** 轨道环绕；`Q/W/E/R` 切换选择/移动/旋转/缩放 Gizmo；`X` 切换 World/Local；`F` 聚焦；`Cmd+Z/Y` 撤销重做；`Cmd+S` 保存；`Cmd+E` 导出 `.gpkg` |
+
+完整架构设计、18 类动态 ECS 组件 `[X]` 增删机制、1:1 粒子场景手工复刻步骤与 macOS 验收清单见 [`docs/EDITOR.md`](docs/EDITOR.md)、[`docs/PARTICLE_SCENE_REPLICATION.md`](docs/PARTICLE_SCENE_REPLICATION.md)、[`docs/EDITOR_MAC_ACCEPTANCE.md`](docs/EDITOR_MAC_ACCEPTANCE.md)。
 
 ## Demo
 
@@ -334,8 +377,8 @@ function tick(dt, id) {
 ## 架构
 
 ```
-demo / tests
-Engine            input → UI → device.beginFrame → world.update → render → endFrame
+editor / demo / tests   GenesisEditor (Godot 4-style 3D/2D/VFX Studio) · GenesisDemo · GenesisTests
+Engine                  input → UI → device.beginFrame → world.update → render → endFrame
 ECS · Script(Lua 5.4 + JS/V8 + 通用 RTTI 绑定) · Reflection · UI(ImGui on RHI + Inspector) · Text(SDF)
 Physics           RigidBody · Collider(sphere/box/plane/capsule) · HingeJoint · 顺序冲量求解器
 Scene/Package     JSON scene loader · .gpkg 运行时挂载/解包 · 材质文件 · 三端 shader
