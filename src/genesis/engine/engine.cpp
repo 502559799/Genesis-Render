@@ -7,6 +7,7 @@
 #include "animation/ragdoll.hpp"
 #include "assets/assets.hpp"
 #include "audio/audio.hpp"
+#include "game/game_storage.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
@@ -168,6 +169,8 @@ namespace Genesis
         particles_->initialize(physics_);
 
         audio_server_ = std::make_unique<Audio::AudioServer>();
+        storage_ = std::make_unique<Game::GameStorage>();
+        storage_->configure(config_.asset_dir, config_.app_name);
         if (config_.enable_audio)
         {
             Audio::AudioServerConfig aconf;
@@ -287,6 +290,12 @@ namespace Genesis
         {
             assets_->shutdown();
             assets_.reset();
+        }
+
+        if (storage_)
+        {
+            if (storage_->dirty()) storage_->flush();
+            storage_.reset();
         }
 
         ray_tracing_.reset();
@@ -614,6 +623,8 @@ namespace Genesis
                     if (js_ && sc.language == ECS::ScriptLanguage::JavaScript)
                         js_->unloadComponentScript(sc);
                 });
+                if (script_) script_->clearModuleCache();
+                if (js_) js_->clearModuleCache();
             }
             world_->clear();
             render_->clearCommandBuffers();

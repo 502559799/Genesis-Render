@@ -4,6 +4,7 @@
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "particles/particle_system.hpp"
+#include "script/js_system.hpp"
 
 #include "imgui.h"
 
@@ -610,23 +611,35 @@ namespace Genesis
                 if (!sc) return;
                 char sbuf[256] = {};
                 std::snprintf(sbuf, sizeof(sbuf), "%s", sc->script_path.c_str());
-                if (ImGui::InputText("Script Path", sbuf, sizeof(sbuf)))
-                {
-                    sc->script_path = sbuf;
+                auto unloadScript = [&]() {
+                    if (sc->language == ECS::ScriptLanguage::Lua && engine_->hasScript())
+                        engine_->script().unloadComponentScript(*sc);
+                    else if (sc->language == ECS::ScriptLanguage::JavaScript && engine_->hasJS())
+                        engine_->js().unloadComponentScript(*sc);
                     sc->loaded = false;
+                };
+                if (ImGui::InputText("Script Path", sbuf, sizeof(sbuf), ImGuiInputTextFlags_EnterReturnsTrue))
+                {
+                    unloadScript();
+                    sc->script_path = sbuf;
                 }
                 if (ImGui::BeginDragDropTarget())
                 {
                     if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
                     {
+                        unloadScript();
                         sc->script_path = stripResPrefix(std::string((const char *)pl->Data));
-                        sc->loaded = false;
                     }
                     ImGui::EndDragDropTarget();
                 }
                 ImGui::Checkbox("Enabled", &sc->enabled);
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Reload Script")) sc->loaded = false;
+                if (ImGui::SmallButton("Reload Script"))
+                {
+                    unloadScript();
+                    if (engine_->hasScript()) engine_->script().clearModuleCache();
+                    if (engine_->hasJS()) engine_->js().clearModuleCache();
+                }
             }
             else if (desc.id == "audio_player_3d")
             {

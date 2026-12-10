@@ -984,12 +984,32 @@ namespace Genesis
             std::string chunk_name;
             if (!component.script_path.empty())
             {
-                if (!ResourceIO::readFileText(component.script_path, source))
+                std::string resolved = component.script_path;
+                if (!ResourceIO::fileExists(resolved) && !component.asset_root.empty())
                 {
-                    reportError("cannot read script file: " + component.script_path);
+                    std::string candidate = ResourceIO::joinPath(component.asset_root, component.script_path);
+                    if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                }
+                if (!ResourceIO::fileExists(resolved) && Reflect::context().engine)
+                {
+                    Engine *eng = Reflect::context().engine;
+                    if (!eng->packageRoot().empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->packageRoot(), component.script_path);
+                        if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                    }
+                    if (!ResourceIO::fileExists(resolved) && !eng->config().asset_dir.empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->config().asset_dir, component.script_path);
+                        if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                    }
+                }
+                if (!ResourceIO::readFileText(resolved, source))
+                {
+                    reportError("cannot read script file: " + resolved);
                     return false;
                 }
-                chunk_name = "@" + component.script_path;
+                chunk_name = "@" + resolved;
             }
             else if (!component.inline_code.empty())
             {
@@ -1094,6 +1114,11 @@ namespace Genesis
             component.lua_ref = -1;
             component.loaded = false;
             if (loaded_count_) --loaded_count_;
+        }
+
+        void ScriptSystem::clearModuleCache()
+        {
+            clearLuaModuleCache(lua_state_);
         }
 
         bool ScriptSystem::callHook(ECS::ScriptComponent &component, const char *function, ECS::Entity entity, float delta_time)

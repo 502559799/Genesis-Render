@@ -10,6 +10,7 @@
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "game/game_storage.hpp"
 #include "physics/physics.hpp"
 #include "renderer/render_system.hpp"
 
@@ -591,6 +592,131 @@ namespace Genesis
                 return 1;
             }
 
+            const char *const kModuleCacheKey = "genesis.loaded_modules";
+
+            bool normalizeSafeModuleKey(const std::string &raw, std::string &rel_lua_out, std::string &cache_key_out)
+            {
+                if (raw.empty() || raw.size() > 200) return false;
+                std::string s = raw;
+                // Strip optional trailing ".lua"
+                if (s.size() > 4 && s.substr(s.size() - 4) == ".lua")
+                    s.erase(s.size() - 4);
+                if (s.empty()) return false;
+                // Reject absolute paths, drive letters, backslashes, or traversal
+                if (s[0] == '/' || s[0] == '\\' || s.find(':') != std::string::npos ||
+                    s.find('\\') != std::string::npos)
+                    return false;
+                // Normalize '.' module separators to '/'
+                for (char &c : s)
+                {
+                    if ((unsigned char)c < 0x20) return false;
+                    if (c == '.') c = '/';
+                }
+                // Check every segment is non-empty and not "." or ".."
+                size_t start = 0;
+                while (start <= s.size())
+                {
+                    size_t slash = s.find('/', start);
+                    std::string seg = (slash == std::string::npos) ? s.substr(start) : s.substr(start, slash - start);
+                    if (seg.empty() || seg == "." || seg == "..") return false;
+                    if (slash == std::string::npos) break;
+                    start = slash + 1;
+                }
+                cache_key_out = s;
+                rel_lua_out = s + ".lua";
+                return true;
+            }
+
+            int sandboxRequire(lua_State *L)
+            {
+                const char *raw_name = luaL_checkstring(L, 1);
+                char errbuf[256] = {};
+                std::string cache_key;
+                std::string resolved_path;
+                std::string source;
+                {
+                    std::string rel_lua;
+                    if (!normalizeSafeModuleKey(raw_name ? raw_name : "", rel_lua, cache_key))
+                    {
+                        std::snprintf(errbuf, sizeof(errbuf), "require: invalid or unsafe module path '%s'",
+                                      raw_name ? raw_name : "");
+                    }
+                    else
+                    {
+                        // Check module cache first
+                        lua_getfield(L, LUA_REGISTRYINDEX, kModuleCacheKey);
+                        if (!lua_istable(L, -1))
+                        {
+                            lua_pop(L, 1);
+                            lua_newtable(L);
+                            lua_pushvalue(L, -1);
+                            lua_setfield(L, LUA_REGISTRYINDEX, kModuleCacheKey);
+                        }
+                        lua_getfield(L, -1, cache_key.c_str());
+                        if (!lua_isnil(L, -1))
+                        {
+                            lua_remove(L, -2); // remove cache table, keep cached module
+                            return 1;
+                        }
+                        lua_pop(L, 2); // pop nil + cache table
+
+                        // Resolve inside asset_root / packageRoot (scripts/<rel>.lua then <rel>.lua)
+                        std::vector<std::string> roots;
+                        const std::string cur_root = currentAssetRoot(L);
+                        if (!cur_root.empty()) roots.push_back(cur_root);
+                        Reflect::EngineContext &ctx = Reflect::context();
+                        if (ctx.engine)
+                        {
+                            if (!ctx.engine->packageRoot().empty()) roots.push_back(ctx.engine->packageRoot());
+                            if (!ctx.engine->config().asset_dir.empty()) roots.push_back(ctx.engine->config().asset_dir);
+                        }
+                        for (const std::string &r : roots)
+                        {
+                            std::string c1 = ResourceIO::joinPath(ResourceIO::joinPath(r, "scripts"), rel_lua);
+                            if (ResourceIO::fileExists(c1)) { resolved_path = c1; break; }
+                            std::string c2 = ResourceIO::joinPath(r, rel_lua);
+                            if (ResourceIO::fileExists(c2)) { resolved_path = c2; break; }
+                        }
+                        if (resolved_path.empty() || !ResourceIO::readFileText(resolved_path, source))
+                        {
+                            std::snprintf(errbuf, sizeof(errbuf), "require: module '%s' not found under scripts/",
+                                          raw_name ? raw_name : "");
+                        }
+                    }
+                }
+                if (errbuf[0]) return luaL_error(L, "%s", errbuf);
+
+                const std::string chunk_name = "@" + resolved_path;
+                if (luaL_loadbuffer(L, source.data(), source.size(), chunk_name.c_str()) != LUA_OK)
+                    return lua_error(L);
+
+                // Run module in its own sandboxed environment inheriting _G
+                lua_newtable(L);
+                lua_newtable(L);
+                lua_pushglobaltable(L);
+                lua_setfield(L, -2, "__index");
+                lua_setmetatable(L, -2);
+                lua_setupvalue(L, -2, 1); // _ENV
+
+                if (lua_pcall(L, 0, 1, 0) != LUA_OK)
+                    return lua_error(L);
+                if (lua_isnil(L, -1))
+                {
+                    lua_pop(L, 1);
+                    lua_pushboolean(L, 1);
+                }
+
+                // Cache result in registry
+                lua_getfield(L, LUA_REGISTRYINDEX, kModuleCacheKey);
+                if (lua_istable(L, -1))
+                {
+                    lua_pushvalue(L, -2);
+                    lua_setfield(L, -2, cache_key.c_str());
+                }
+                lua_pop(L, 1);
+                return 1;
+            }
+
             // Operator metatables and constructors of the value types.
             const char *kPrelude = R"LUA(
 local M = ...
@@ -671,6 +797,13 @@ mat4 = M4
                 return 0;
             }
         } // namespace
+
+        void clearLuaModuleCache(lua_State *L)
+        {
+            if (!L) return;
+            lua_newtable(L);
+            lua_setfield(L, LUA_REGISTRYINDEX, kModuleCacheKey);
+        }
 
         void openReflection(lua_State *L)
         {
@@ -756,6 +889,11 @@ mat4 = M4
                     pushValue(L, Reflect::refRaw(&ctx.engine->audio()));
                     lua_setglobal(L, "audio");
                 }
+                if (ctx.engine->hasStorage())
+                {
+                    pushValue(L, Reflect::refRaw(&ctx.engine->storage()));
+                    lua_setglobal(L, "storage");
+                }
             }
             if (ctx.world) { pushValue(L, Reflect::refRaw(ctx.world)); lua_setglobal(L, "world"); }
             if (ctx.render)
@@ -772,6 +910,9 @@ mat4 = M4
             lua_setglobal(L, "asset");
             lua_pushcfunction(L, assetText);
             lua_setglobal(L, "asset_text");
+            lua_pushcfunction(L, sandboxRequire);
+            lua_setglobal(L, "require");
+            clearLuaModuleCache(L);
             // print() goes to the engine log (visible in the demo log / console).
             lua_pushcfunction(L, printToLog);
             lua_setglobal(L, "print");

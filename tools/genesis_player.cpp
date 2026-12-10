@@ -1,0 +1,1006 @@
+/*
+ * Genesis Render - Standalone Game Player, API Schema Exporter & Headless Playtest IPC Driver
+ *
+ * Modes:
+ *   1. API reflection dump (no GPU required):
+ *      genesis_player --dump-api-schema [output.json]
+ *
+ *   2. Direct play / headless capture:
+ *      genesis_player --project <dir|genesis.project.json> | --scene <file.scene.json> | --package <file.gpkg>
+ *                     [--backend metal|gl|vulkan|webgpu] [--headless] [--width W] [--height H]
+ *                     [--frames N] [--fixed-dt DT] [--screenshot out.png]
+ *
+ *   3. Automated Playtest IPC (line-delimited JSON-RPC over stdin/stdout, logs forced to stderr):
+ *      genesis_player --playtest-ipc [--backend metal|gl|vulkan|webgpu]
+ *      Operations: open, act, inspect, capture, captureFrame, reset, close
+ */
+#include "audio/audio.hpp"
+#include "engine/engine.hpp"
+#include "foundation_layer/genesis_log.hpp"
+#include "game/game_storage.hpp"
+#include "game/project_manifest.hpp"
+#include "reflection/engine_bindings.hpp"
+#include "resource/asset_package.hpp"
+#include "resource/resource_types.hpp"
+#include "scene/scene_loader.hpp"
+#include "script/js_system.hpp"
+#include "script/script_system.hpp"
+
+#include "external/json.hpp"
+
+#include <SDL2/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace Genesis;
+using Json = nlohmann::json;
+
+#ifndef GENESIS_ASSET_DIR
+#define GENESIS_ASSET_DIR "assets"
+#endif
+
+namespace
+{
+    RHI::BackendType defaultBackend()
+    {
+#if GENESIS_RHI_METAL
+        return RHI::BackendType::Metal;
+#elif GENESIS_RHI_OPENGL
+        return RHI::BackendType::OpenGL;
+#elif GENESIS_RHI_VULKAN
+        return RHI::BackendType::Vulkan;
+#else
+        return RHI::BackendType::WebGPU;
+#endif
+    }
+
+    bool parseBackend(const std::string &name, RHI::BackendType &out)
+    {
+        std::string s = name;
+        for (char &c : s) c = (char)std::tolower((unsigned char)c);
+        if (s == "gl" || s == "opengl") { out = RHI::BackendType::OpenGL; return true; }
+        if (s == "vk" || s == "vulkan") { out = RHI::BackendType::Vulkan; return true; }
+        if (s == "mtl" || s == "metal") { out = RHI::BackendType::Metal; return true; }
+        if (s == "wgpu" || s == "webgpu") { out = RHI::BackendType::WebGPU; return true; }
+        return false;
+    }
+
+    SDL_Scancode parseScancode(const std::string &name)
+    {
+        if (name.empty()) return SDL_SCANCODE_UNKNOWN;
+        std::string s = name;
+        for (char &c : s) c = (char)std::tolower((unsigned char)c);
+        if (s == "space" || s == " ") return SDL_SCANCODE_SPACE;
+        if (s == "enter" || s == "return") return SDL_SCANCODE_RETURN;
+        if (s == "esc" || s == "escape") return SDL_SCANCODE_ESCAPE;
+        if (s == "tab") return SDL_SCANCODE_TAB;
+        if (s == "backspace") return SDL_SCANCODE_BACKSPACE;
+        if (s == "up" || s == "arrowup") return SDL_SCANCODE_UP;
+        if (s == "down" || s == "arrowdown") return SDL_SCANCODE_DOWN;
+        if (s == "left" || s == "arrowleft") return SDL_SCANCODE_LEFT;
+        if (s == "right" || s == "arrowright") return SDL_SCANCODE_RIGHT;
+        if (s == "shift" || s == "lshift" || s == "shiftleft") return SDL_SCANCODE_LSHIFT;
+        if (s == "rshift" || s == "shiftright") return SDL_SCANCODE_RSHIFT;
+        if (s == "ctrl" || s == "lctrl" || s == "controlleft") return SDL_SCANCODE_LCTRL;
+        if (s == "alt" || s == "lalt" || s == "altleft") return SDL_SCANCODE_LALT;
+        if (s.size() == 4 && s.rfind("key", 0) == 0) s = s.substr(3);
+        if (s.size() == 6 && s.rfind("digit", 0) == 0) s = s.substr(5);
+        SDL_Scancode sc = SDL_GetScancodeFromName(s.c_str());
+        if (sc != SDL_SCANCODE_UNKNOWN) return sc;
+        return SDL_GetScancodeFromName(name.c_str());
+    }
+
+    //------------------------------------------------------------------
+    // Authoritative Reflection API Schema Exporter (no GPU needed)
+    //------------------------------------------------------------------
+    Json buildApiSchemaJson()
+    {
+        Reflect::registerEngineTypes();
+        Json root;
+        root["schema_version"] = 1;
+        root["engine"] = "Genesis-Render";
+        root["globals"] = Json{
+            {"engine", "Engine"},
+            {"world", "World"},
+            {"renderer", "Renderer"},
+            {"settings", "RenderSettings"},
+            {"input", "Input"},
+            {"physics", "Physics"},
+            {"audio", "AudioServer"},
+            {"storage", "Storage"},
+        };
+        root["builtin_functions"] = Json::array({
+            Json{{"name", "entity"}, {"signature", "(int id) -> Entity"}, {"description", "look up entity by numeric id"}},
+            Json{{"name", "asset"}, {"signature", "(string rel_path) -> string"}, {"description", "resolve asset path relative to asset_root"}},
+            Json{{"name", "asset_text"}, {"signature", "(string rel_path) -> string|nil"}, {"description", "read text file relative to asset_root"}},
+            Json{{"name", "require"}, {"signature", "(string module_name) -> any"}, {"description", "load sandboxed Lua module under scripts/"}},
+            Json{{"name", "print"}, {"signature", "(...)"}, {"description", "log values to the engine console"}},
+        });
+
+        Json fns = Json::array();
+        for (const auto &kv : Reflect::Registry::instance().functions())
+        {
+            fns.push_back(Json{
+                {"name", kv.second.name},
+                {"signature", kv.second.signature},
+                {"description", kv.second.description},
+            });
+        }
+        root["functions"] = std::move(fns);
+
+        Json types = Json::object();
+        for (const Reflect::TypeInfo *t : Reflect::Registry::instance().types())
+        {
+            Json tj;
+            tj["description"] = t->description;
+            if (t->base) tj["base"] = t->base->name;
+            if (t->constructor) tj["constructor"] = t->constructor_signature;
+
+            Json props = Json::array();
+            for (const Reflect::PropertyInfo *p : t->allProperties())
+            {
+                Json pj;
+                pj["name"] = p->name;
+                pj["type"] = Reflect::valueTypeName(p->type);
+                if (!p->object_type.empty()) pj["object_type"] = p->object_type;
+                pj["readonly"] = p->readOnly();
+                if (!p->description.empty()) pj["description"] = p->description;
+                if (!p->enum_names.empty()) pj["enum"] = p->enum_names;
+                if (p->min != p->max) pj["range"] = Json::array({p->min, p->max});
+                props.push_back(std::move(pj));
+            }
+            tj["properties"] = std::move(props);
+
+            Json methods = Json::array();
+            for (const Reflect::MethodInfo *m : t->allMethods())
+            {
+                Json mj;
+                mj["name"] = m->name;
+                mj["signature"] = m->signature;
+                if (!m->description.empty()) mj["description"] = m->description;
+                methods.push_back(std::move(mj));
+            }
+            tj["methods"] = std::move(methods);
+            types[t->name] = std::move(tj);
+        }
+        root["types"] = std::move(types);
+        return root;
+    }
+
+    //------------------------------------------------------------------
+    // Lua -> JSON conversion for `__GENESIS_PLAYTEST__.snapshot()`
+    //------------------------------------------------------------------
+    Json luaValueToJson(lua_State *L, int idx, int depth = 0)
+    {
+        if (depth > 8) return nullptr;
+        const int abs_idx = lua_absindex(L, idx);
+        const int t = lua_type(L, abs_idx);
+        switch (t)
+        {
+        case LUA_TNIL: return nullptr;
+        case LUA_TBOOLEAN: return lua_toboolean(L, abs_idx) != 0;
+        case LUA_TNUMBER:
+            if (lua_isinteger(L, abs_idx)) return (int64_t)lua_tointeger(L, abs_idx);
+            return lua_tonumber(L, abs_idx);
+        case LUA_TSTRING:
+        {
+            size_t len = 0;
+            const char *s = lua_tolstring(L, abs_idx, &len);
+            return std::string(s ? s : "", len);
+        }
+        case LUA_TTABLE:
+        {
+            // Detect sequential 1..N array vs map
+            bool is_array = true;
+            size_t count = 0;
+            lua_Integer max_k = 0;
+            lua_pushnil(L);
+            while (lua_next(L, abs_idx) != 0)
+            {
+                if (lua_type(L, -2) == LUA_TNUMBER && lua_isinteger(L, -2))
+                {
+                    lua_Integer k = lua_tointeger(L, -2);
+                    if (k <= 0) is_array = false;
+                    else if (k > max_k) max_k = k;
+                }
+                else
+                {
+                    is_array = false;
+                }
+                ++count;
+                lua_pop(L, 1);
+            }
+            if (count > 0 && is_array && (size_t)max_k == count)
+            {
+                Json arr = Json::array();
+                for (lua_Integer i = 1; i <= max_k; ++i)
+                {
+                    lua_rawgeti(L, abs_idx, i);
+                    arr.push_back(luaValueToJson(L, -1, depth + 1));
+                    lua_pop(L, 1);
+                }
+                return arr;
+            }
+            Json obj = Json::object();
+            lua_pushnil(L);
+            while (lua_next(L, abs_idx) != 0)
+            {
+                std::string key;
+                if (lua_type(L, -2) == LUA_TSTRING) key = lua_tostring(L, -2);
+                else if (lua_type(L, -2) == LUA_TNUMBER) key = std::to_string(lua_tointeger(L, -2));
+                else key = "<key>";
+                obj[key] = luaValueToJson(L, -1, depth + 1);
+                lua_pop(L, 1);
+            }
+            return obj;
+        }
+        default:
+            return std::string(luaL_typename(L, abs_idx));
+        }
+    }
+
+    // Looks up `__GENESIS_PLAYTEST__[method]` in _G first, then in each loaded
+    // Lua ScriptComponent's sandboxed environment table.
+    bool invokePlaytestBridgeLua(Engine &engine, const std::string &method, const Json &arg,
+                                 Json &result_out, std::string &error_out)
+    {
+        if (!engine.hasScript() || !engine.script().state()) return false;
+        lua_State *L = engine.script().state();
+
+        auto tryTableAtTop = [&]() -> bool
+        {
+            if (!lua_istable(L, -1))
+            {
+                lua_pop(L, 1);
+                return false;
+            }
+            lua_getfield(L, -1, method.c_str());
+            if (!lua_isfunction(L, -1))
+            {
+                lua_pop(L, 2);
+                return false;
+            }
+            int nargs = 0;
+            if (!arg.is_null())
+            {
+                if (arg.is_number_integer()) { lua_pushinteger(L, arg.get<int64_t>()); nargs = 1; }
+                else if (arg.is_number()) { lua_pushnumber(L, arg.get<double>()); nargs = 1; }
+                else if (arg.is_boolean()) { lua_pushboolean(L, arg.get<bool>() ? 1 : 0); nargs = 1; }
+                else if (arg.is_string())
+                {
+                    const std::string s = arg.get<std::string>();
+                    lua_pushlstring(L, s.data(), s.size());
+                    nargs = 1;
+                }
+            }
+            if (lua_pcall(L, nargs, 1, 0) != LUA_OK)
+            {
+                error_out = lua_tostring(L, -1) ? lua_tostring(L, -1) : "bridge lua error";
+                lua_pop(L, 2); // error + table
+                return true;
+            }
+            result_out = luaValueToJson(L, -1);
+            lua_pop(L, 2); // retval + table
+            return true;
+        };
+
+        // 1. Check _G.__GENESIS_PLAYTEST__
+        lua_getglobal(L, "__GENESIS_PLAYTEST__");
+        if (tryTableAtTop()) return true;
+
+        // 2. Check each loaded ScriptComponent's sandbox env
+        bool invoked = false;
+        engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc)
+                                                  {
+            if (invoked || !sc.loaded || sc.language != ECS::ScriptLanguage::Lua || sc.lua_ref < 0) return;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, sc.lua_ref);
+            if (lua_istable(L, -1))
+            {
+                lua_getfield(L, -1, "__GENESIS_PLAYTEST__");
+                lua_remove(L, -2); // remove env, keep __GENESIS_PLAYTEST__
+                if (tryTableAtTop()) invoked = true;
+            }
+            else
+            {
+                lua_pop(L, 1);
+            }
+        });
+        return invoked;
+    }
+
+    // Symmetric JS playtest bridge fallback when V8 JavaScript scripts define
+    // `globalThis.__GENESIS_PLAYTEST__` (or `var __GENESIS_PLAYTEST__`).
+    bool invokePlaytestBridgeJs(Engine &engine, const std::string &method, const Json &arg,
+                                Json &result_out, std::string &error_out)
+    {
+        if (!engine.hasJS() || !engine.js().available()) return false;
+        const std::string arg_js = arg.is_null() ? "" : arg.dump();
+        const std::string snippet =
+            "(function(){"
+            "if (typeof __GENESIS_PLAYTEST__ === 'object' && __GENESIS_PLAYTEST__ && "
+            "typeof __GENESIS_PLAYTEST__[" + Json(method).dump() + "] === 'function') {"
+            "var r = __GENESIS_PLAYTEST__[" + Json(method).dump() + "](" + arg_js + ");"
+            "return JSON.stringify({found:true, value: (r === undefined ? null : r)});"
+            "} return JSON.stringify({found:false});"
+            "})()";
+
+        bool invoked = false;
+        engine.world().each<ECS::ScriptComponent>([&](ECS::Entity ent, ECS::ScriptComponent &sc)
+                                                  {
+            if (invoked || !sc.loaded || sc.language != ECS::ScriptLanguage::JavaScript) return;
+            if (!engine.js().executeInScript(ent, snippet, "=playtest_bridge"))
+            {
+                error_out = "JS playtest bridge threw an exception";
+                invoked = true;
+                return;
+            }
+            try
+            {
+                Json parsed = Json::parse(engine.js().lastResult());
+                if (parsed.value("found", false))
+                {
+                    result_out = parsed.contains("value") ? parsed["value"] : Json(nullptr);
+                    invoked = true;
+                }
+            }
+            catch (const std::exception &ex)
+            {
+                error_out = std::string("JS playtest bridge JSON parse error: ") + ex.what();
+                invoked = true;
+            }
+        });
+        return invoked;
+    }
+
+    bool invokePlaytestBridge(Engine &engine, const std::string &method, const Json &arg,
+                              Json &result_out, std::string &error_out)
+    {
+        if (invokePlaytestBridgeLua(engine, method, arg, result_out, error_out)) return true;
+        return invokePlaytestBridgeJs(engine, method, arg, result_out, error_out);
+    }
+
+    struct CaptureStats
+    {
+        bool ok = false;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        double mean_luminance = 0.0;
+        double non_black_ratio = 0.0;
+        bool is_blank = true;
+        std::string saved_path;
+    };
+
+    CaptureStats captureAndAnalyze(Engine &engine, const std::string &out_path)
+    {
+        CaptureStats st;
+        std::vector<uint8_t> rgba;
+        if (!engine.captureFrame(rgba, st.width, st.height) || rgba.empty() || st.width == 0 || st.height == 0)
+            return st;
+
+        const size_t n_px = (size_t)st.width * (size_t)st.height;
+        double lum_sum = 0.0;
+        size_t non_black = 0;
+        uint8_t r0 = rgba[0], g0 = rgba[1], b0 = rgba[2];
+        bool uniform = true;
+        for (size_t i = 0; i < n_px; ++i)
+        {
+            const uint8_t r = rgba[i * 4 + 0];
+            const uint8_t g = rgba[i * 4 + 1];
+            const uint8_t b = rgba[i * 4 + 2];
+            if (uniform && (std::abs((int)r - (int)r0) > 2 || std::abs((int)g - (int)g0) > 2 || std::abs((int)b - (int)b0) > 2))
+                uniform = false;
+            const double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+            lum_sum += lum;
+            if (lum > 0.01) ++non_black;
+        }
+        st.mean_luminance = lum_sum / (double)n_px;
+        st.non_black_ratio = (double)non_black / (double)n_px;
+        st.is_blank = uniform || (st.non_black_ratio < 0.001);
+
+        if (!out_path.empty())
+        {
+            std::error_code ec;
+            const std::filesystem::path p(out_path);
+            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+            if (ResourceIO::writeImagePNG(out_path, st.width, st.height, rgba.data()))
+            {
+                st.saved_path = out_path;
+                st.ok = true;
+            }
+        }
+        else
+        {
+            st.ok = true;
+        }
+        return st;
+    }
+
+    //------------------------------------------------------------------
+    // Session Manager shared by direct & Playtest IPC modes
+    //------------------------------------------------------------------
+    struct PlayerSession
+    {
+        std::unique_ptr<Engine> engine;
+        std::string project_path;
+        std::string scene_path;
+        std::string package_path;
+        std::string asset_root;
+        std::string storage_namespace;
+        std::string audio_bus_layout;
+        RHI::BackendType backend = defaultBackend();
+        uint32_t width = 640;
+        uint32_t height = 360;
+        bool headless = true;
+        float fixed_dt = 1.0f / 60.0f;
+        uint32_t seed = 42;
+        uint32_t capture_seq = 0;
+
+        void close()
+        {
+            if (engine)
+            {
+                engine->shutdown();
+                engine.reset();
+            }
+        }
+
+        bool open(const Json &params, std::string &error_out)
+        {
+            close();
+
+            project_path = params.value("project", std::string());
+            scene_path = params.value("scene", std::string());
+            package_path = params.value("package", std::string());
+            asset_root = params.value("asset_root", std::string());
+            storage_namespace.clear();
+            audio_bus_layout.clear();
+            width = params.value("width", 640u);
+            height = params.value("height", 360u);
+            headless = params.value("headless", true);
+            fixed_dt = params.value("fixed_dt", 1.0f / 60.0f);
+            seed = params.value("seed", 42u);
+            if (params.contains("backend") && params["backend"].is_string())
+            {
+                if (!parseBackend(params["backend"].get<std::string>(), backend))
+                {
+                    error_out = "unknown backend: " + params["backend"].get<std::string>();
+                    return false;
+                }
+            }
+
+            std::string app_name = "Genesis Player";
+            if (!project_path.empty())
+            {
+                Game::ProjectManifest manifest;
+                if (!Game::ProjectManifest::loadFromPath(project_path, manifest, &error_out))
+                    return false;
+                std::vector<std::string> errs;
+                if (!Game::ProjectManifest::validate(manifest, errs))
+                {
+                    error_out = errs.empty() ? "invalid project manifest" : errs[0];
+                    return false;
+                }
+                app_name = manifest.window_title.empty() ? manifest.name : manifest.window_title;
+                if (!params.contains("width")) width = manifest.window_width;
+                if (!params.contains("height")) height = manifest.window_height;
+                if (!params.contains("fixed_dt")) fixed_dt = manifest.playtest_fixed_dt;
+                if (!params.contains("seed")) seed = manifest.playtest_seed;
+                if (asset_root.empty()) asset_root = manifest.resolvedAssetRoot();
+                if (scene_path.empty()) scene_path = manifest.resolvedEntryScene();
+                audio_bus_layout = manifest.resolvedAudioBusLayout();
+                storage_namespace = manifest.storage_namespace.empty() ? manifest.name : manifest.storage_namespace;
+            }
+
+            if (asset_root.empty()) asset_root = GENESIS_ASSET_DIR;
+
+            EngineConfig cfg;
+            cfg.app_name = app_name;
+            cfg.asset_dir = asset_root;
+            cfg.width = width;
+            cfg.height = height;
+            cfg.backend = backend;
+            cfg.headless = headless;
+            cfg.enable_ui = false;
+            cfg.enable_script = true;
+            cfg.vsync = !headless;
+            cfg.fixed_delta_time = fixed_dt;
+            const std::string font_candidate = ResourceIO::joinPath(asset_root, "fonts/DejaVuSans.ttf");
+            const std::string fallback_font = ResourceIO::joinPath(GENESIS_ASSET_DIR, "fonts/DejaVuSans.ttf");
+            if (ResourceIO::fileExists(font_candidate)) cfg.sdf_font_path = font_candidate;
+            else if (ResourceIO::fileExists(fallback_font)) cfg.sdf_font_path = fallback_font;
+
+            engine = std::make_unique<Engine>();
+            if (!engine->initialize(cfg))
+            {
+                error_out = "Engine::initialize failed on backend " + std::string(RHI::backendTypeName(backend));
+                engine.reset();
+                return false;
+            }
+            if (!storage_namespace.empty() && engine->hasStorage())
+                engine->storage().configure(asset_root, storage_namespace);
+            if (!audio_bus_layout.empty() && engine->hasAudio())
+                engine->audio().loadBusLayoutFile(audio_bus_layout);
+
+            if (!loadInitialContent(error_out))
+            {
+                close();
+                return false;
+            }
+
+            // Run 1 boot frame so scripts execute start() and physics syncs initial bodies
+            engine->tick();
+            Json dummy;
+            std::string bridge_err;
+            invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
+            return true;
+        }
+
+        bool loadInitialContent(std::string &error_out)
+        {
+            if (!engine) return false;
+            if (!package_path.empty())
+            {
+                AssetPackagePtr pkg = engine->loadAssetPackage(package_path, &error_out);
+                if (!pkg) return false;
+                std::string entry;
+                try
+                {
+                    Json mj = Json::parse(pkg->manifestJson());
+                    entry = mj.value("scene", mj.value("entry", std::string()));
+                }
+                catch (...)
+                {
+                }
+                if (entry.empty())
+                {
+                    error_out = "asset package has no entry scene";
+                    return false;
+                }
+                const std::string root = engine->packageRoot();
+                Scene::LoadResult lr = Scene::loadFromFile(*engine, ResourceIO::joinPath(root, entry), root);
+                if (!lr.ok) { error_out = lr.error; return false; }
+                return true;
+            }
+            if (!scene_path.empty())
+            {
+                std::string resolved = scene_path;
+                if (!ResourceIO::fileExists(resolved))
+                    resolved = ResourceIO::joinPath(asset_root, scene_path);
+                Scene::LoadResult lr = Scene::loadFromFile(*engine, resolved, asset_root);
+                if (!lr.ok) { error_out = lr.error; return false; }
+                return true;
+            }
+            error_out = "open requires one of: project, scene, or package";
+            return false;
+        }
+
+        bool reset(uint32_t new_seed, std::string &error_out)
+        {
+            if (!engine) { error_out = "no active session"; return false; }
+            seed = new_seed;
+            if (engine->hasScript() || engine->hasJS())
+            {
+                engine->world().each<ECS::ScriptComponent>([this](ECS::Entity, ECS::ScriptComponent &sc)
+                                                           {
+                    if (engine->hasScript() && sc.language == ECS::ScriptLanguage::Lua)
+                        engine->script().unloadComponentScript(sc);
+                    if (engine->hasJS() && sc.language == ECS::ScriptLanguage::JavaScript)
+                        engine->js().unloadComponentScript(sc);
+                });
+                if (engine->hasScript()) engine->script().clearModuleCache();
+            }
+            engine->world().clear();
+            engine->render().clearCommandBuffers();
+            engine->render().clearDebugLines();
+            engine->clearScriptErrors();
+            if (!loadInitialContent(error_out)) return false;
+            engine->tick();
+            Json dummy;
+            std::string bridge_err;
+            invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
+            return true;
+        }
+
+        Json buildInspectJson()
+        {
+            Json out;
+            out["ok"] = true;
+            out["frame"] = engine->frameCount();
+            out["fps"] = engine->fps();
+            out["backend"] = RHI::backendTypeName(engine->device()->backend());
+            out["width"] = engine->render().width();
+            out["height"] = engine->render().height();
+            out["entity_count"] = engine->world().entityCount();
+            out["physics_bodies"] = engine->hasPhysics() ? engine->physics().bodyCount() : 0;
+            out["physics_contacts"] = engine->hasPhysics() ? engine->physics().contactCount() : 0;
+            out["active_voices"] = engine->hasAudio() ? engine->audio().activeVoiceCount() : 0;
+            out["last_scene_error"] = engine->lastSceneError();
+            out["script_errors"] = engine->collectScriptErrors();
+
+            Json ents = Json::array();
+            const auto all_ents = engine->world().entities();
+            const size_t cap = std::min<size_t>(all_ents.size(), 64);
+            for (size_t i = 0; i < cap; ++i)
+            {
+                ECS::Entity e = all_ents[i];
+                Json ej;
+                ej["id"] = e.id;
+                ej["name"] = engine->world().entityName(e);
+                if (const auto *tr = engine->world().getComponent<ECS::TransformComponent>(e))
+                    ej["pos"] = Json::array({tr->position.x, tr->position.y, tr->position.z});
+                ents.push_back(std::move(ej));
+            }
+            out["entities"] = std::move(ents);
+
+            Json snap = nullptr;
+            std::string bridge_err;
+            if (invokePlaytestBridge(*engine, "snapshot", nullptr, snap, bridge_err))
+            {
+                if (!bridge_err.empty()) out["snapshot_error"] = bridge_err;
+                else out["snapshot"] = std::move(snap);
+            }
+            return out;
+        }
+
+        Json executeActions(const Json &actions)
+        {
+            Json out;
+            if (!engine) return Json{{"ok", false}, {"error", "no active session"}};
+            if (!actions.is_array()) return Json{{"ok", false}, {"error", "actions must be an array"}};
+
+            Json bridge_results = Json::array();
+            for (const Json &a : actions)
+            {
+                if (!a.is_object()) continue;
+                const std::string type = a.value("type", std::string());
+                if (type == "press")
+                {
+                    const SDL_Scancode sc = parseScancode(a.value("key", std::string()));
+                    int hold_frames = std::max(1, a.value("frames", 2));
+                    if (a.contains("duration_ms") && fixed_dt > 0.0f)
+                        hold_frames = std::max(1, (int)std::ceil((a["duration_ms"].get<double>() / 1000.0) / fixed_dt));
+                    if (sc != SDL_SCANCODE_UNKNOWN)
+                    {
+                        engine->input().injectKey(sc, true);
+                        for (int f = 0; f < hold_frames; ++f) engine->tick();
+                        engine->input().injectKey(sc, false);
+                        engine->tick();
+                    }
+                }
+                else if (type == "key_down")
+                {
+                    const SDL_Scancode sc = parseScancode(a.value("key", std::string()));
+                    if (sc != SDL_SCANCODE_UNKNOWN) engine->input().injectKey(sc, true);
+                    engine->tick();
+                }
+                else if (type == "key_up")
+                {
+                    const SDL_Scancode sc = parseScancode(a.value("key", std::string()));
+                    if (sc != SDL_SCANCODE_UNKNOWN) engine->input().injectKey(sc, false);
+                    engine->tick();
+                }
+                else if (type == "move")
+                {
+                    engine->input().injectMouseMove(a.value("x", 0.0f), a.value("y", 0.0f));
+                    engine->tick();
+                }
+                else if (type == "click")
+                {
+                    const float x = a.value("x", 0.0f);
+                    const float y = a.value("y", 0.0f);
+                    const int btn = a.value("button", 0);
+                    const int hold_frames = std::max(1, a.value("frames", 1));
+                    engine->input().injectMouseButton(btn, true, x, y);
+                    for (int f = 0; f < hold_frames; ++f) engine->tick();
+                    engine->input().injectMouseButton(btn, false, x, y);
+                    engine->tick();
+                }
+                else if (type == "wheel")
+                {
+                    engine->input().injectWheel(a.value("delta", 0.0f));
+                    engine->tick();
+                }
+                else if (type == "text")
+                {
+                    engine->input().injectText(a.value("text", std::string()));
+                    engine->tick();
+                }
+                else if (type == "wait")
+                {
+                    int frames = a.value("frames", 0);
+                    if (frames <= 0 && a.contains("ms") && fixed_dt > 0.0f)
+                        frames = std::max(1, (int)std::ceil((a["ms"].get<double>() / 1000.0) / fixed_dt));
+                    frames = std::clamp(frames > 0 ? frames : 1, 1, 600);
+                    for (int f = 0; f < frames; ++f) engine->tick();
+                }
+                else if (type == "bridge")
+                {
+                    const std::string method = a.value("method", std::string());
+                    Json val = a.contains("value") ? a["value"] : Json(nullptr);
+                    Json res = nullptr;
+                    std::string berr;
+                    bool found = invokePlaytestBridge(*engine, method, val, res, berr);
+                    bridge_results.push_back(Json{
+                        {"method", method},
+                        {"invoked", found},
+                        {"result", res},
+                        {"error", berr},
+                    });
+                }
+            }
+
+            out["ok"] = true;
+            out["frame"] = engine->frameCount();
+            out["script_errors"] = engine->collectScriptErrors();
+            if (!bridge_results.empty()) out["bridge_results"] = std::move(bridge_results);
+            return out;
+        }
+    };
+
+    int runPlaytestIpc(RHI::BackendType default_be)
+    {
+        Logger::instance().setForceStderr(true);
+        Logger::instance().setColorOutput(false);
+
+        PlayerSession session;
+        session.backend = default_be;
+
+        std::string line;
+        while (std::getline(std::cin, line))
+        {
+            if (line.empty()) continue;
+            Json req;
+            try
+            {
+                req = Json::parse(line);
+            }
+            catch (const std::exception &ex)
+            {
+                Json err{{"ok", false}, {"error", std::string("invalid JSON: ") + ex.what()}};
+                std::cout << err.dump() << "\n" << std::flush;
+                continue;
+            }
+
+            const Json id = req.contains("id") ? req["id"] : Json(nullptr);
+            const std::string op = req.value("op", req.value("operation", std::string()));
+            const Json params = (req.contains("params") && req["params"].is_object()) ? req["params"] : req;
+            Json resp;
+
+            if (op == "open")
+            {
+                std::string err;
+                if (session.open(params, err))
+                {
+                    resp = session.buildInspectJson();
+                }
+                else
+                {
+                    resp = Json{{"ok", false}, {"error", err}};
+                }
+            }
+            else if (op == "act")
+            {
+                resp = session.executeActions(params.contains("actions") ? params["actions"] : Json::array());
+            }
+            else if (op == "inspect")
+            {
+                if (!session.engine) resp = Json{{"ok", false}, {"error", "no active session"}};
+                else resp = session.buildInspectJson();
+            }
+            else if (op == "capture" || op == "captureFrame")
+            {
+                if (!session.engine)
+                {
+                    resp = Json{{"ok", false}, {"error", "no active session"}};
+                }
+                else
+                {
+                    if (op == "captureFrame")
+                    {
+                        const uint64_t target_frame = params.value("frame", (uint64_t)1);
+                        uint64_t guard = 0;
+                        while (session.engine->frameCount() < target_frame && guard < 10000)
+                        {
+                            session.engine->tick();
+                            ++guard;
+                        }
+                    }
+                    std::string out_path = params.value("path", std::string());
+                    if (out_path.empty())
+                    {
+                        char buf[128];
+                        std::snprintf(buf, sizeof(buf), "/tmp/genesis_playtest_frame_%u.png", ++session.capture_seq);
+                        out_path = buf;
+                    }
+                    CaptureStats st = captureAndAnalyze(*session.engine, out_path);
+                    resp = Json{
+                        {"ok", st.ok},
+                        {"path", st.saved_path},
+                        {"width", st.width},
+                        {"height", st.height},
+                        {"frame", session.engine->frameCount()},
+                        {"mean_luminance", st.mean_luminance},
+                        {"non_black_ratio", st.non_black_ratio},
+                        {"is_blank", st.is_blank},
+                    };
+                }
+            }
+            else if (op == "reset")
+            {
+                std::string err;
+                uint32_t new_seed = params.value("seed", session.seed);
+                if (session.reset(new_seed, err)) resp = session.buildInspectJson();
+                else resp = Json{{"ok", false}, {"error", err}};
+            }
+            else if (op == "close")
+            {
+                session.close();
+                resp = Json{{"ok", true}};
+                if (!id.is_null()) resp["id"] = id;
+                std::cout << resp.dump() << "\n" << std::flush;
+                break;
+            }
+            else
+            {
+                resp = Json{{"ok", false}, {"error", "unknown operation: " + op}};
+            }
+
+            if (!id.is_null()) resp["id"] = id;
+            std::cout << resp.dump() << "\n" << std::flush;
+        }
+
+        session.close();
+        return 0;
+    }
+
+    void printUsage(const char *argv0)
+    {
+        std::fprintf(stderr,
+                     "Usage: %s [options]\n"
+                     "  --dump-api-schema [file.json]        Export authoritative RTTI API schema JSON (no GPU)\n"
+                     "  --playtest-ipc                       Run NDJSON playtest control server over stdin/stdout\n"
+                     "  --project <dir|genesis.project.json> Load standardized Genesis game project\n"
+                     "  --scene <file.scene.json>            Load standalone Schema v2 scene\n"
+                     "  --package <file.gpkg>                Load packed Genesis game package\n"
+                     "  --assets <dir>                       Override asset_root directory\n"
+                     "  --backend <metal|gl|vulkan|webgpu>   Select rendering backend\n"
+                     "  --headless                           Run without presenting a visible window\n"
+                     "  --width <W> --height <H>             Viewport dimensions\n"
+                     "  --frames <N>                         Run exactly N frames then exit (0 = interactive)\n"
+                     "  --fixed-dt <sec>                     Deterministic fixed frame delta\n"
+                     "  --screenshot <out.png>               Capture final frame to PNG\n",
+                     argv0);
+    }
+} // namespace
+
+int main(int argc, char **argv)
+{
+    bool dump_schema = false;
+    std::string dump_path;
+    bool playtest_ipc = false;
+    RHI::BackendType backend = defaultBackend();
+    Json open_params = Json::object();
+    open_params["headless"] = false;
+    uint32_t max_frames = 0;
+    std::string screenshot_path;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        auto next = [&](const char *fallback = "") -> std::string { return (i + 1 < argc) ? argv[++i] : fallback; };
+        if (a == "--help" || a == "-h") { printUsage(argv[0]); return 0; }
+        else if (a == "--dump-api-schema")
+        {
+            dump_schema = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') dump_path = argv[++i];
+        }
+        else if (a == "--playtest-ipc") playtest_ipc = true;
+        else if (a == "--project") open_params["project"] = next();
+        else if (a == "--scene") open_params["scene"] = next();
+        else if (a == "--package") open_params["package"] = next();
+        else if (a == "--assets") open_params["asset_root"] = next();
+        else if (a == "--backend")
+        {
+            const std::string b = next();
+            if (!parseBackend(b, backend))
+            {
+                std::fprintf(stderr, "Unknown backend: %s\n", b.c_str());
+                return 2;
+            }
+            open_params["backend"] = b;
+        }
+        else if (a == "--headless") open_params["headless"] = true;
+        else if (a == "--width") open_params["width"] = (uint32_t)std::stoul(next("1280"));
+        else if (a == "--height") open_params["height"] = (uint32_t)std::stoul(next("720"));
+        else if (a == "--frames") max_frames = (uint32_t)std::stoul(next("0"));
+        else if (a == "--fixed-dt") open_params["fixed_dt"] = std::stof(next("0.0166667"));
+        else if (a == "--screenshot") screenshot_path = next();
+        else
+        {
+            std::fprintf(stderr, "Unknown argument: %s\n", a.c_str());
+            printUsage(argv[0]);
+            return 2;
+        }
+    }
+
+    if (dump_schema)
+    {
+        Logger::instance().setForceStderr(true);
+        const std::string payload = buildApiSchemaJson().dump(2) + "\n";
+        if (!dump_path.empty())
+        {
+            std::error_code ec;
+            const std::filesystem::path p(dump_path);
+            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+            std::ofstream ofs(dump_path, std::ios::binary | std::ios::trunc);
+            if (!ofs)
+            {
+                std::fprintf(stderr, "Failed to write API schema to %s\n", dump_path.c_str());
+                return 1;
+            }
+            ofs.write(payload.data(), (std::streamsize)payload.size());
+        }
+        else
+        {
+            std::cout << payload;
+        }
+        return 0;
+    }
+
+    if (playtest_ipc)
+        return runPlaytestIpc(backend);
+
+    PlayerSession session;
+    session.backend = backend;
+    if (!open_params.contains("fixed_dt") && !open_params.value("headless", false))
+        open_params["fixed_dt"] = 0.0f;
+
+    std::string err;
+    if (!session.open(open_params, err))
+    {
+        std::fprintf(stderr, "[genesis_player] open failed: %s\n", err.c_str());
+        return 1;
+    }
+
+    if (max_frames > 0)
+    {
+        // session.open() already ticked 1 boot frame
+        for (uint32_t f = 1; f < max_frames; ++f)
+        {
+            if (!session.engine->tick()) break;
+        }
+    }
+    else if (!open_params.value("headless", false))
+    {
+        session.engine->run();
+    }
+
+    if (!screenshot_path.empty())
+    {
+        CaptureStats st = captureAndAnalyze(*session.engine, screenshot_path);
+        if (!st.ok)
+        {
+            std::fprintf(stderr, "[genesis_player] failed to save screenshot to %s\n", screenshot_path.c_str());
+            session.close();
+            return 1;
+        }
+    }
+
+    const auto errs = session.engine->collectScriptErrors();
+    session.close();
+    if (!errs.empty())
+    {
+        for (const std::string &e : errs) std::fprintf(stderr, "[script_error] %s\n", e.c_str());
+        return 1;
+    }
+    return 0;
+}

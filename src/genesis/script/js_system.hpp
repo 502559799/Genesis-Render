@@ -58,6 +58,11 @@ namespace Genesis
                 errors_.clear();
                 error_count_ = 0;
             }
+            void clearModuleCache();
+            // Validates and normalizes a sandboxed JS module name (rejecting
+            // absolute paths, drive letters, backslashes, and '..' traversal).
+            static bool normalizeSafeModuleKey(const std::string &raw, std::string &rel_js_out,
+                                               std::string &cache_key_out);
             double lastTickMs() const { return last_tick_ms_; }
             float timeScale() const { return time_scale_; }
             void setTimeScale(float s) { time_scale_ = s; }

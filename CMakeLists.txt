@@ -742,6 +742,15 @@ if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
     set_target_properties(GenesisHybridBake PROPERTIES OUTPUT_NAME "genesis_hybrid_bake")
+
+    add_executable(GenesisPlayer ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_player.cpp)
+    target_link_libraries(GenesisPlayer PRIVATE GenesisEngine)
+    target_include_directories(GenesisPlayer PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+    target_compile_definitions(GenesisPlayer PRIVATE
+        GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
+    set_target_properties(GenesisPlayer PROPERTIES OUTPUT_NAME "genesis_player")
 endif()
 
 # ---------------------------------------------------------------------------

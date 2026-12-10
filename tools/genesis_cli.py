@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""
+Genesis Render - Offline Game Project CLI & Seed Debug Protocol Validator
+
+Commands:
+  export-api  Export authoritative RTTI api_schema.json + LuaLS genesis.d.lua
+  init        Scaffold a minimal verified M0 Genesis game project
+  validate    Proactive cross-file consistency check (manifest, scenes, assets,
+              require() graph, and reflected Lua API symbol verification)
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PLAYER = REPO_ROOT / "build" / "bin" / "genesis_player"
+
+KNOWN_ARCHETYPES = {
+    "custom",
+    "2d_platformer",
+    "2d_top_down",
+    "2d_ui_card",
+    "2d_arcade",
+    "3d_physics_arcade",
+    "3d_character_action",
+    "vision_audio_interactive",
+}
+
+LUA_TYPE_MAP = {
+    "nil": "nil",
+    "bool": "boolean",
+    "int": "integer",
+    "float": "number",
+    "string": "string",
+    "vec2": "Vec2",
+    "vec3": "Vec3",
+    "vec4": "Vec4",
+    "quat": "Quat",
+    "color": "Color",
+    "mat4": "Mat4",
+    "object": "any",
+    "list": "table",
+}
+
+TS_TYPE_MAP = {
+    "nil": "null",
+    "bool": "boolean",
+    "int": "number",
+    "float": "number",
+    "string": "string",
+    "vec2": "Vec2",
+    "vec3": "Vec3",
+    "vec4": "Vec4",
+    "quat": "Quat",
+    "color": "Color",
+    "mat4": "Mat4",
+    "object": "any",
+    "list": "any[]",
+}
+
+
+def load_api_schema(player_bin: Optional[Path], schema_path: Optional[Path]) -> Dict:
+    if schema_path and schema_path.is_file():
+        return json.loads(schema_path.read_text(encoding="utf-8"))
+    if player_bin and player_bin.is_file():
+        proc = subprocess.run(
+            [str(player_bin), "--dump-api-schema"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+    raise FileNotFoundError(
+        f"Cannot obtain API schema: neither --schema nor player binary ({player_bin}) exists."
+    )
+
+
+def generate_lua_stubs(schema: Dict) -> str:
+    lines: List[str] = [
+        "---@meta",
+        "-- Auto-generated from Genesis-Render RTTI Registry via `genesis_player --dump-api-schema`.",
+        "-- Do not hand-edit; regenerate with `python3 tools/genesis_cli.py export-api`.",
+        "",
+        "---@class Vec2\n---@field x number\n---@field y number\nlocal Vec2 = {}",
+        "---@class Vec3\n---@field x number\n---@field y number\n---@field z number\nlocal Vec3 = {}",
+        "---@class Vec4\n---@field x number\n---@field y number\n---@field z number\n---@field w number\nlocal Vec4 = {}",
+        "---@class Color\n---@field r number\n---@field g number\n---@field b number\n---@field a number\nlocal Color = {}",
+        "---@class Quat\n---@field x number\n---@field y number\n---@field z number\n---@field w number\nlocal Quat = {}",
+        "---@class Mat4\nlocal Mat4 = {}",
+        "",
+    ]
+
+    for tname, tinfo in sorted(schema.get("types", {}).items()):
+        desc = tinfo.get("description", "")
+        if desc:
+            lines.append(f"--- {desc}")
+        lines.append(f"---@class {tname}")
+        for prop in tinfo.get("properties", []):
+            ltype = prop.get("object_type") or LUA_TYPE_MAP.get(prop.get("type", "any"), "any")
+            ro = " (readonly)" if prop.get("readonly") else ""
+            pdesc = prop.get("description", "")
+            lines.append(f"---@field {prop['name']} {ltype} {pdesc}{ro}".rstrip())
+        lines.append(f"{tname} = {{}}")
+        if "constructor" in tinfo:
+            lines.append(f"--- {tinfo.get('constructor', '')}")
+            lines.append(f"---@return {tname}")
+            lines.append(f"function {tname}.new(...) end")
+        for m in tinfo.get("methods", []):
+            sig = m.get("signature", "")
+            mdesc = m.get("description", "")
+            if sig or mdesc:
+                lines.append(f"--- {sig} {mdesc}".strip())
+            lines.append(f"function {tname}:{m['name']}(...) end")
+        lines.append("")
+
+    for gname, gtype in sorted(schema.get("globals", {}).items()):
+        lines.append(f"---@type {gtype}")
+        lines.append(f"{gname} = nil")
+    lines.append("")
+
+    for fn in schema.get("builtin_functions", []) + schema.get("functions", []):
+        sig = fn.get("signature", "")
+        fdesc = fn.get("description", "")
+        lines.append(f"--- {sig} {fdesc}".strip())
+        lines.append(f"function {fn['name']}(...) end")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate_ts_stubs(schema: Dict) -> str:
+    lines: List[str] = [
+        "// Auto-generated from Genesis-Render RTTI Registry via `genesis_player --dump-api-schema`.",
+        "// Do not hand-edit; regenerate with `python3 tools/genesis_cli.py export-api`.",
+        "",
+        "interface Vec2 { x: number; y: number; length(): number; dot(other: Vec2): number; }",
+        "interface Vec3 { x: number; y: number; z: number; length(): number; normalized(): Vec3; dot(other: Vec3): number; cross(other: Vec3): Vec3; lerp(other: Vec3, t: number): Vec3; }",
+        "interface Vec4 { x: number; y: number; z: number; w: number; }",
+        "interface Color { r: number; g: number; b: number; a: number; }",
+        "interface Quat { x: number; y: number; z: number; w: number; }",
+        "type Mat4 = number[];",
+        "",
+    ]
+    for tname, tinfo in sorted(schema.get("types", {}).items()):
+        desc = tinfo.get("description", "")
+        if desc:
+            lines.append(f"/** {desc} */")
+        lines.append(f"interface {tname} {{")
+        for prop in tinfo.get("properties", []):
+            tstype = prop.get("object_type") or TS_TYPE_MAP.get(prop.get("type", "any"), "any")
+            ro = "readonly " if prop.get("readonly") else ""
+            pdesc = prop.get("description", "")
+            if pdesc:
+                lines.append(f"  /** {pdesc} */")
+            lines.append(f"  {ro}{prop['name']}: {tstype};")
+        for m in tinfo.get("methods", []):
+            sig = m.get("signature", "")
+            mdesc = m.get("description", "")
+            doc = f"{sig} {mdesc}".strip()
+            if doc:
+                lines.append(f"  /** {doc} */")
+            lines.append(f"  {m['name']}(...args: any[]): any;")
+        lines.append("}")
+        if "constructor" in tinfo:
+            lines.append(f"declare const {tname}: {{ new(...args: any[]): {tname}; }};")
+        lines.append("")
+
+    for gname, gtype in sorted(schema.get("globals", {}).items()):
+        lines.append(f"declare const {gname}: {gtype};")
+    lines.append("")
+    for fn in schema.get("builtin_functions", []) + schema.get("functions", []):
+        doc = f"{fn.get('signature', '')} {fn.get('description', '')}".strip()
+        if doc:
+            lines.append(f"/** {doc} */")
+        lines.append(f"declare function {fn['name']}(...args: any[]): any;")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def cmd_export_api(args: argparse.Namespace) -> int:
+    player = Path(args.player)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    schema = load_api_schema(player, None)
+    schema_file = out_dir / "api_schema.json"
+    lua_file = out_dir / "genesis.d.lua"
+    ts_file = out_dir / "genesis.d.ts"
+    schema_file.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    lua_file.write_text(generate_lua_stubs(schema), encoding="utf-8")
+    ts_file.write_text(generate_ts_stubs(schema), encoding="utf-8")
+    print(
+        f"Exported {len(schema.get('types', {}))} reflected types -> {schema_file}, {lua_file}, and {ts_file}"
+    )
+    return 0
+
+
+def resolve_asset(asset_root: Path, rel: str) -> Path:
+    p = Path(rel)
+    if p.is_absolute():
+        return p
+    return (asset_root / p).resolve()
+
+
+def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
+    """Returns list of (category, relative_path) referenced by a Schema v2 .scene.json."""
+    refs: List[Tuple[str, str]] = []
+    for mat in scene_doc.get("materials", []):
+        if not isinstance(mat, dict):
+            continue
+        tex_map = mat.get("textures", {})
+        if isinstance(tex_map, dict):
+            for slot, val in tex_map.items():
+                if isinstance(val, str) and val and not val.startswith("builtin:"):
+                    refs.append((f"material.texture.{slot}", val))
+        for slot in ("albedo", "base_color", "normal", "metallic_roughness", "occlusion", "emissive"):
+            val = mat.get(slot)
+            if isinstance(val, str) and val and not val.startswith("builtin:"):
+                refs.append((f"material.{slot}", val))
+
+    for ent in scene_doc.get("entities", []):
+        if not isinstance(ent, dict):
+            continue
+        if isinstance(ent.get("model"), str) and ent["model"]:
+            refs.append(("entity.model", ent["model"]))
+        mesh = ent.get("mesh")
+        if isinstance(mesh, dict) and isinstance(mesh.get("model"), str) and mesh["model"]:
+            refs.append(("entity.mesh.model", mesh["model"]))
+        if isinstance(ent.get("script"), str) and ent["script"]:
+            refs.append(("entity.script", ent["script"]))
+        comps = ent.get("components", {})
+        if not isinstance(comps, dict):
+            continue
+        if isinstance(comps.get("mesh"), dict) and isinstance(comps["mesh"].get("model"), str):
+            refs.append(("components.mesh.model", comps["mesh"]["model"]))
+        env = comps.get("environment")
+        if isinstance(env, dict) and isinstance(env.get("hdr"), str) and env["hdr"]:
+            refs.append(("components.environment.hdr", env["hdr"]))
+        sc = comps.get("script")
+        if isinstance(sc, dict) and isinstance(sc.get("path"), str) and sc["path"]:
+            refs.append(("components.script.path", sc["path"]))
+        sp = comps.get("sprite")
+        if isinstance(sp, dict) and isinstance(sp.get("texture"), str) and sp["texture"]:
+            if not sp["texture"].startswith("builtin:"):
+                refs.append(("components.sprite.texture", sp["texture"]))
+        for ap_key in ("audio_player", "audio_player_2d", "audio_player_3d"):
+            ap = comps.get(ap_key)
+            if isinstance(ap, dict) and isinstance(ap.get("stream"), str) and ap["stream"]:
+                refs.append((f"components.{ap_key}.stream", ap["stream"]))
+    return refs
+
+
+def strip_lua_comments_and_strings(src: str) -> str:
+    # Replace line comments and quoted strings with spaces for clean symbol scanning
+    out = re.sub(r"--\[\[[\s\S]*?\]\]", " ", src)
+    out = re.sub(r"--[^\n]*", "", out)
+    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', out)
+    out = re.sub(r"'(?:\\.|[^'\\])*'", "''", out)
+    return out
+
+
+def strip_js_comments_and_strings(src: str) -> str:
+    out = re.sub(r"/\*[\s\S]*?\*/", " ", src)
+    out = re.sub(r"//[^\n]*", "", out)
+    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', out)
+    out = re.sub(r"'(?:\\.|[^'\\])*'", "''", out)
+    out = re.sub(r"`(?:\\.|[^`\\])*`", "``", out)
+    return out
+
+
+def validate_script_file(
+    script_path: Path,
+    asset_root: Path,
+    schema: Optional[Dict],
+    errors: List[str],
+    warnings: List[str],
+) -> None:
+    is_js = script_path.suffix.lower() == ".js"
+    ext = ".js" if is_js else ".lua"
+    try:
+        raw = script_path.read_text(encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"[SCRIPT_READ] {script_path}: {exc}")
+        return
+
+    # 1. Check require("...") module paths exist under asset_root/scripts/ or asset_root/
+    for m in re.finditer(r"""\brequire\s*\(\s*["']([^"']+)["']\s*\)""", raw):
+        mod = m.group(1)
+        norm = mod
+        if is_js:
+            while norm.startswith("./"):
+                norm = norm[2:]
+        if norm.endswith(ext):
+            norm = norm[: -len(ext)]
+        if norm.startswith("/") or ".." in norm.split("/") or ".." in norm.split("."):
+            errors.append(f"[REQUIRE_UNSAFE] {script_path}: unsafe require path '{mod}'")
+            continue
+        rel = norm.replace(".", "/") + ext
+        if not (asset_root / "scripts" / rel).is_file() and not (asset_root / rel).is_file():
+            errors.append(
+                f"[REQUIRE_MISSING] {script_path}: require('{mod}') not found under {asset_root / 'scripts'}"
+            )
+
+    # 2. Check reflected global member accesses against authoritative API schema
+    if schema:
+        globals_map: Dict[str, str] = schema.get("globals", {})
+        types_map: Dict[str, Dict] = schema.get("types", {})
+        valid_members: Dict[str, Set[str]] = {}
+        for tname, tinfo in types_map.items():
+            members: Set[str] = set()
+            for p in tinfo.get("properties", []):
+                members.add(p["name"])
+            for m_info in tinfo.get("methods", []):
+                members.add(m_info["name"])
+            if "constructor" in tinfo:
+                members.add("new")
+            valid_members[tname] = members
+
+        cleaned = strip_js_comments_and_strings(raw) if is_js else strip_lua_comments_and_strings(raw)
+        sep_pat = r"(\.)" if is_js else r"([:.])"
+        for gname, tname in globals_map.items():
+            allowed = valid_members.get(tname, set())
+            pattern = re.compile(rf"\b{re.escape(gname)}\s*{sep_pat}\s*([A-Za-z_][A-Za-z0-9_]*)")
+            for match in pattern.finditer(cleaned):
+                member = match.group(2)
+                if member not in allowed:
+                    line_no = cleaned[: match.start()].count("\n") + 1
+                    errors.append(
+                        f"[UNKNOWN_API] {script_path}:{line_no}: '{gname}{match.group(1)}{member}' "
+                        f"does not exist on reflected type '{tname}'"
+                    )
+
+        # Also check TypeName.new(...) or CommandBuffer:method(...)
+        for tname, tinfo in types_map.items():
+            if "constructor" not in tinfo:
+                continue
+            allowed = valid_members.get(tname, set())
+            pattern = re.compile(rf"\b{re.escape(tname)}\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)")
+            for match in pattern.finditer(cleaned):
+                member = match.group(1)
+                if member not in allowed:
+                    line_no = cleaned[: match.start()].count("\n") + 1
+                    errors.append(
+                        f"[UNKNOWN_API] {script_path}:{line_no}: '{tname}.{member}' "
+                        f"does not exist on reflected type '{tname}'"
+                    )
+
+    # 3. Check asset references inside drawTexture("...") / playFile("...") / loadScene("...")
+    for fn_name, pattern in (
+        ("drawTexture", r"""\bdrawTexture\s*\(\s*["']([^"']+)["']"""),
+        ("playFile", r"""\bplayFile\s*\(\s*["']([^"']+)["']"""),
+        ("loadScene", r"""\bloadScene\s*\(\s*["']([^"']+)["']"""),
+    ):
+        for m in re.finditer(pattern, raw):
+            ref = m.group(1)
+            if ref.startswith("builtin:"):
+                continue
+            resolved = resolve_asset(asset_root, ref)
+            fallback = resolve_asset(REPO_ROOT / "assets", ref)
+            if not resolved.is_file() and not fallback.is_file():
+                warnings.append(
+                    f"[SCRIPT_ASSET_MISSING] {script_path}: {fn_name}('{ref}') not found under {asset_root}"
+                )
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    target = Path(args.target).resolve()
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    schema: Optional[Dict] = None
+    try:
+        schema = load_api_schema(
+            Path(args.player) if args.player else DEFAULT_PLAYER,
+            Path(args.schema) if args.schema else None,
+        )
+    except Exception as exc:
+        warnings.append(f"[SCHEMA_UNAVAILABLE] API symbol check skipped: {exc}")
+
+    scene_files: List[Path] = []
+    asset_root = target if target.is_dir() else target.parent
+
+    manifest_path: Optional[Path] = None
+    if target.is_dir() and (target / "genesis.project.json").is_file():
+        manifest_path = target / "genesis.project.json"
+    elif target.is_file() and target.name == "genesis.project.json":
+        manifest_path = target
+
+    if manifest_path:
+        try:
+            mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[MANIFEST_JSON] {manifest_path}: {exc}")
+            mdoc = {}
+        if isinstance(mdoc, dict):
+            if mdoc.get("schema_version", 1) != 1:
+                errors.append(f"[MANIFEST_SCHEMA] unsupported schema_version: {mdoc.get('schema_version')}")
+            if not mdoc.get("name"):
+                errors.append("[MANIFEST_FIELD] missing non-empty 'name'")
+            if not mdoc.get("entry_scene"):
+                errors.append("[MANIFEST_FIELD] missing 'entry_scene'")
+            lang = mdoc.get("script_language", "lua")
+            if lang not in ("lua", "js"):
+                errors.append(f"[MANIFEST_FIELD] script_language must be 'lua' or 'js', got '{lang}'")
+            arch = mdoc.get("archetype", "custom")
+            if arch not in KNOWN_ARCHETYPES:
+                warnings.append(f"[MANIFEST_ARCHETYPE] unknown archetype '{arch}'")
+            asset_root = (manifest_path.parent / mdoc.get("asset_root", ".")).resolve()
+            if not asset_root.is_dir():
+                errors.append(f"[ASSET_ROOT] directory does not exist: {asset_root}")
+            if mdoc.get("entry_scene"):
+                entry = resolve_asset(asset_root, mdoc["entry_scene"])
+                if not entry.is_file():
+                    errors.append(f"[ENTRY_SCENE_MISSING] {entry}")
+                else:
+                    scene_files.append(entry)
+            for sname, srel in (mdoc.get("scenes") or {}).items():
+                sp = resolve_asset(asset_root, srel)
+                if not sp.is_file():
+                    errors.append(f"[SCENE_MISSING] scene '{sname}' -> {sp}")
+                elif sp not in scene_files:
+                    scene_files.append(sp)
+            if mdoc.get("audio_bus_layout"):
+                bus = resolve_asset(asset_root, mdoc["audio_bus_layout"])
+                if not bus.is_file():
+                    errors.append(f"[AUDIO_BUS_MISSING] {bus}")
+    elif target.is_file() and target.name.endswith(".scene.json"):
+        scene_files.append(target)
+        if args.assets:
+            asset_root = Path(args.assets).resolve()
+        elif (target.parent.parent / "textures").is_dir() or (target.parent.parent / "models").is_dir():
+            asset_root = target.parent.parent
+    else:
+        errors.append(f"[TARGET_INVALID] expected project directory with genesis.project.json or .scene.json: {target}")
+
+    checked_scripts: Set[Path] = set()
+    for sf in scene_files:
+        try:
+            sdoc = json.loads(sf.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[SCENE_JSON] {sf}: {exc}")
+            continue
+        if not isinstance(sdoc, dict) or not isinstance(sdoc.get("entities"), list):
+            errors.append(f"[SCENE_SCHEMA] {sf}: missing 'entities' array")
+            continue
+        for cat, rel in collect_scene_asset_refs(sdoc):
+            resolved = resolve_asset(asset_root, rel)
+            if not resolved.is_file():
+                errors.append(f"[ASSET_MISSING] {sf.name} ({cat}): '{rel}' not found under {asset_root}")
+            elif cat.endswith("script") or cat.endswith("script.path"):
+                if resolved.suffix.lower() in (".lua", ".js"):
+                    checked_scripts.add(resolved)
+
+    # Also validate all .lua and .js scripts under asset_root/scripts/
+    scripts_dir = asset_root / "scripts"
+    if scripts_dir.is_dir():
+        for lp in sorted(scripts_dir.rglob("*.lua")):
+            checked_scripts.add(lp.resolve())
+        for jp in sorted(scripts_dir.rglob("*.js")):
+            checked_scripts.add(jp.resolve())
+
+    for lp in sorted(checked_scripts):
+        validate_script_file(lp, asset_root, schema, errors, warnings)
+
+    ok = len(errors) == 0
+    report = {
+        "ok": ok,
+        "target": str(target),
+        "asset_root": str(asset_root),
+        "scenes_checked": len(scene_files),
+        "scripts_checked": len(checked_scripts),
+        "errors": errors,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        status = "PASS" if ok else "FAIL"
+        print(
+            f"[genesis_cli validate] {status} (scenes={len(scene_files)}, "
+            f"scripts={len(checked_scripts)}, errors={len(errors)}, warnings={len(warnings)})"
+        )
+        for w in warnings:
+            print(f"  WARN : {w}")
+        for e in errors:
+            print(f"  ERROR: {e}")
+    return 0 if ok else 1
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    proj_dir = Path(args.dir).resolve()
+    (proj_dir / "scenes").mkdir(parents=True, exist_ok=True)
+    (proj_dir / "scripts" / "lib").mkdir(parents=True, exist_ok=True)
+    lang = args.lang
+    script_rel = "scripts/main.js" if lang == "js" else "scripts/main.lua"
+
+    manifest = {
+        "schema_version": 1,
+        "name": args.name,
+        "version": "0.1.0",
+        "archetype": args.archetype,
+        "entry_scene": "scenes/main.scene.json",
+        "scenes": {"main": "scenes/main.scene.json"},
+        "asset_root": ".",
+        "script_language": lang,
+        "storage_namespace": re.sub(r"[^a-z0-9_]+", "_", args.name.lower()).strip("_") or "game",
+        "window": {"width": 640, "height": 360, "title": args.name},
+        "input_actions": {
+            "action": ["space", "enter"],
+            "left": ["a", "left"],
+            "right": ["d", "right"],
+            "restart": ["r"],
+        },
+        "playtest": {"fixed_dt": 1.0 / 60.0, "seed": 42},
+    }
+    (proj_dir / "genesis.project.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    scene = {
+        "name": args.name,
+        "render": {
+            "tonemap": "aces",
+            "exposure": 1.1,
+            "skybox": True,
+            "ibl": True,
+        },
+        "entities": [
+            {
+                "name": "MainCamera",
+                "transform": {"position": [0, 2.2, 6.0], "euler": [-15, 0, 0]},
+                "components": {"camera": {"fov": 50, "near": 0.1, "far": 200}},
+            },
+            {
+                "name": "Sun",
+                "transform": {"euler": [-45, -35, 0]},
+                "components": {"light": {"type": "directional", "color": [1.0, 0.97, 0.92], "intensity": 4.5}},
+            },
+            {
+                "name": "Hero",
+                "transform": {"position": [0, 0.5, 0]},
+                "mesh": {"kind": "box", "size": 1.0},
+                "components": {
+                    "script": {"path": script_rel, "language": lang},
+                },
+            },
+        ],
+    }
+    (proj_dir / "scenes" / "main.scene.json").write_text(
+        json.dumps(scene, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    if lang == "js":
+        helper_js = """exports.clamp = function (v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+};
+"""
+        (proj_dir / "scripts" / "lib" / "math_util.js").write_text(helper_js, encoding="utf-8")
+        main_js = """var math_util = require("./lib/math_util");
+var state = { score: 0, x: 0.0, jumps: 0, seed: 42 };
+var hud = null;
+
+var __GENESIS_PLAYTEST__ = {
+    snapshot: function () {
+        return {
+            score: state.score,
+            x: state.x,
+            jumps: state.jumps,
+            seed: state.seed,
+            best: storage.get("best_score", 0),
+        };
+    },
+    reset: function () {
+        state.score = 0;
+        state.x = 0.0;
+        state.jumps = 0;
+    },
+    setSeed: function (s) {
+        state.seed = s || 42;
+    },
+};
+
+function start(id) {
+    hud = CommandBuffer.new("m0_hud");
+    renderer.addCommandBuffer("overlay", hud);
+}
+
+function tick(dt, id) {
+    var me = entity(id);
+    if (input.key("d") || input.key("right"))
+        state.x = math_util.clamp(state.x + 2.5 * dt, -3.0, 3.0);
+    if (input.key("a") || input.key("left"))
+        state.x = math_util.clamp(state.x - 2.5 * dt, -3.0, 3.0);
+    if (input.keyPressed("space")) {
+        state.jumps += 1;
+        state.score += 10;
+        if (state.score > storage.get("best_score", 0)) {
+            storage.set("best_score", state.score);
+            storage.flush();
+        }
+    }
+    me.Transform.position = vec3(state.x, 0.5 + Math.sin(engine.time * 3.0) * 0.15, 0);
+
+    hud.clear();
+    hud.drawRect(14, 14, 240, 44, color(0.08, 0.1, 0.16, 0.78));
+    hud.drawText("Score: " + state.score + "  Jumps: " + state.jumps, 24, 24, 20, color(1, 0.92, 0.4, 1));
+}
+"""
+        (proj_dir / "scripts" / "main.js").write_text(main_js, encoding="utf-8")
+    else:
+        helper_lua = """local M = {}
+function M.clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+return M
+"""
+        (proj_dir / "scripts" / "lib" / "math_util.lua").write_text(helper_lua, encoding="utf-8")
+
+        main_lua = """local math_util = require("lib.math_util")
+local state = { score = 0, x = 0.0, jumps = 0, seed = 42 }
+local hud = nil
+
+__GENESIS_PLAYTEST__ = {
+    snapshot = function()
+        return {
+            score = state.score,
+            x = state.x,
+            jumps = state.jumps,
+            seed = state.seed,
+            best = storage:get("best_score", 0),
+        }
+    end,
+    reset = function()
+        state.score = 0
+        state.x = 0.0
+        state.jumps = 0
+    end,
+    setSeed = function(s)
+        state.seed = s or 42
+        math.randomseed(state.seed)
+    end,
+}
+
+function start(id)
+    hud = CommandBuffer.new("m0_hud")
+    renderer:addCommandBuffer("overlay", hud)
+end
+
+function tick(dt, id)
+    local me = entity(id)
+    if input:key("d") or input:key("right") then
+        state.x = math_util.clamp(state.x + 2.5 * dt, -3.0, 3.0)
+    end
+    if input:key("a") or input:key("left") then
+        state.x = math_util.clamp(state.x - 2.5 * dt, -3.0, 3.0)
+    end
+    if input:keyPressed("space") then
+        state.jumps = state.jumps + 1
+        state.score = state.score + 10
+        if state.score > storage:get("best_score", 0) then
+            storage:set("best_score", state.score)
+            storage:flush()
+        end
+    end
+    me.Transform.position = vec3(state.x, 0.5 + math.sin(engine.time * 3.0) * 0.15, 0)
+
+    hud:clear()
+    hud:drawRect(14, 14, 240, 44, color(0.08, 0.1, 0.16, 0.78))
+    hud:drawText(string.format("Score: %d  Jumps: %d", state.score, state.jumps), 24, 24, 20, color(1, 0.92, 0.4, 1))
+end
+"""
+        (proj_dir / "scripts" / "main.lua").write_text(main_lua, encoding="utf-8")
+    print(f"Initialized Genesis M0 ({lang}) project at {proj_dir}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Genesis Render Game CLI & Validator")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_exp = sub.add_parser("export-api", help="Export api_schema.json and genesis.d.lua from genesis_player")
+    p_exp.add_argument("--player", default=str(DEFAULT_PLAYER))
+    p_exp.add_argument("--out", default=str(REPO_ROOT / "build" / "generated_api"))
+    p_exp.set_defaults(func=cmd_export_api)
+
+    p_val = sub.add_parser("validate", help="Run Seed Debug Protocol static validation on a project or scene")
+    p_val.add_argument("target", help="Path to project directory, genesis.project.json, or .scene.json")
+    p_val.add_argument("--player", default=str(DEFAULT_PLAYER))
+    p_val.add_argument("--schema", default=None)
+    p_val.add_argument("--assets", default=None)
+    p_val.add_argument("--json", action="store_true")
+    p_val.set_defaults(func=cmd_validate)
+
+    p_init = sub.add_parser("init", help="Scaffold a minimal verified M0 Genesis game project")
+    p_init.add_argument("dir", help="Destination project directory")
+    p_init.add_argument("--name", default="GenesisM0Demo")
+    p_init.add_argument("--archetype", default="3d_physics_arcade")
+    p_init.add_argument("--lang", choices=("lua", "js"), default="lua")
+    p_init.set_defaults(func=cmd_init)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

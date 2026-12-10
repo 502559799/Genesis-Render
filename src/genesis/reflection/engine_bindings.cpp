@@ -8,6 +8,7 @@
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "game/game_storage.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
 #include "renderer/render_system.hpp"
@@ -1281,6 +1282,7 @@ namespace Genesis
                     .readonly("physics", [](Engine &e) { return &e.physics(); })
                     .readonly("audio", [](Engine &e) { return &e.audio(); })
                     .readonly("assets", [](Engine &e) { return &e.assets(); })
+                    .readonly("storage", [](Engine &e) { return &e.storage(); })
                     .method("quit", [](Engine &e) { e.requestQuit(); })
                     .method("screenshot", [](Engine &e, std::string path) { return e.saveScreenshot(path); })
                     .method("loadScene", [](Engine &e, std::string path, Value clear_world, Value asset_root)
@@ -1297,6 +1299,27 @@ namespace Genesis
                                                                name.isNil() ? "" : name.asString());
                                 return entityValue(&e.world(), ent);
                             }, "(path, [vec3 position], [scale], [name]) -> Entity");
+
+                using GS = Game::GameStorage;
+                registerClass<GS>("Storage", "Cross-platform persistent key-value save storage")
+                    .readonly("namespace", [](GS &s) { return s.storageNamespace(); })
+                    .readonly("count", [](GS &s) { return (int64_t)s.count(); })
+                    .method("setNamespace", [](GS &s, std::string ns) { s.setNamespace(ns); }, "(string namespace)")
+                    .method("get", [](GS &s, std::string key, Value fallback) { return s.get(key, fallback); },
+                            "(key, [default_value]) -> value")
+                    .method("set", [](GS &s, std::string key, Value val) { return s.set(key, val); },
+                            "(key, bool|int|float|string|nil) -> bool")
+                    .method("has", [](GS &s, std::string key) { return s.has(key); }, "(key) -> bool")
+                    .method("remove", [](GS &s, std::string key) { return s.remove(key); }, "(key) -> bool")
+                    .method("clear", [](GS &s) { s.clear(); })
+                    .method("keys", [](GS &s)
+                            {
+                                std::vector<Value> out;
+                                for (const std::string &k : s.keys()) out.emplace_back(k);
+                                return Value::list(std::move(out));
+                            })
+                    .method("load", [](GS &s) { return s.load(); })
+                    .method("flush", [](GS &s) { return s.flush(); });
 
                 using In = Platform::InputSystem;
                 registerClass<In>("Input", "Keyboard / mouse state of the current frame")

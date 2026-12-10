@@ -32,6 +32,8 @@ namespace Genesis
         // Installs metatables, the math prelude, the `reflect` module, type
         // tables, reflected free functions and the engine globals.
         void openReflection(lua_State *L);
+        // Clears the sandboxed `require()` module cache (e.g. on scene load or reload).
+        void clearLuaModuleCache(lua_State *L);
 
         void pushValue(lua_State *L, const Reflect::Value &v);
         Reflect::Value toValue(lua_State *L, int index);

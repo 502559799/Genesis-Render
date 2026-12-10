@@ -6,6 +6,7 @@
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "game/game_storage.hpp"
 #include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "resource/resource_types.hpp"
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #ifndef GENESIS_ENABLE_V8
 #define GENESIS_ENABLE_V8 0
@@ -29,6 +31,38 @@ namespace Genesis
 {
     namespace Script
     {
+        bool JSSystem::normalizeSafeModuleKey(const std::string &raw, std::string &rel_js_out,
+                                              std::string &cache_key_out)
+        {
+            if (raw.empty() || raw.size() > 200) return false;
+            std::string s = raw;
+            // Strip leading "./" (standard CommonJS relative prefix)
+            while (s.size() >= 2 && s[0] == '.' && s[1] == '/') s.erase(0, 2);
+            // Strip optional trailing ".js"
+            if (s.size() > 3 && s.substr(s.size() - 3) == ".js") s.erase(s.size() - 3);
+            if (s.empty()) return false;
+            if (s[0] == '/' || s[0] == '\\' || s.find(':') != std::string::npos ||
+                s.find('\\') != std::string::npos || s.find("..") != std::string::npos)
+                return false;
+            for (char &c : s)
+            {
+                if ((unsigned char)c < 0x20) return false;
+                if (c == '.') c = '/';
+            }
+            size_t start = 0;
+            while (start <= s.size())
+            {
+                size_t slash = s.find('/', start);
+                std::string seg = (slash == std::string::npos) ? s.substr(start) : s.substr(start, slash - start);
+                if (seg.empty() || seg == "." || seg == "..") return false;
+                if (slash == std::string::npos) break;
+                start = slash + 1;
+            }
+            cache_key_out = s;
+            rel_js_out = s + ".js";
+            return true;
+        }
+
 #if GENESIS_ENABLE_V8
         namespace
         {
@@ -117,6 +151,7 @@ namespace Genesis
                 float time_scale = 1.0f;
             };
             std::unordered_map<uint32_t, std::unique_ptr<Instance>> instances;
+            std::unordered_map<std::string, v8::Global<v8::Value>> module_cache;
 
             void report(const std::string &message) { self->reportError(message); }
             std::string errorMessage(v8::TryCatch &try_catch);
@@ -132,6 +167,11 @@ namespace Genesis
             void resetInstance(uint32_t id);
             void clearWrappers();
             void clearInstances();
+            void clearModules()
+            {
+                for (auto &kv : module_cache) kv.second.Reset();
+                module_cache.clear();
+            }
         };
 
         //==================================================================
@@ -397,6 +437,105 @@ namespace Genesis
                 const std::string full = ResourceIO::joinPath(root, rel);
                 if (ResourceIO::fileExists(full)) ResourceIO::readFileText(full, text);
                 info.GetReturnValue().Set(makeString(isolate, text));
+            }
+
+            void requireCallback(const v8::FunctionCallbackInfo<v8::Value> &info)
+            {
+                v8::Isolate *isolate = info.GetIsolate();
+                v8::Local<v8::Context> context = isolate->GetCurrentContext();
+                JSSystem::Impl *impl = implOf(isolate);
+                if (!impl || info.Length() < 1 || !info[0]->IsString())
+                {
+                    isolate->ThrowException(v8::Exception::TypeError(makeString(isolate, "require(moduleName) expects a string")));
+                    return;
+                }
+                const std::string raw = utf8(isolate, info[0]);
+                std::string rel_js, cache_key;
+                if (!JSSystem::normalizeSafeModuleKey(raw, rel_js, cache_key))
+                {
+                    isolate->ThrowException(v8::Exception::Error(
+                        makeString(isolate, "require: invalid or unsafe module path '" + raw + "'")));
+                    return;
+                }
+
+                auto cached = impl->module_cache.find(cache_key);
+                if (cached != impl->module_cache.end() && !cached->second.IsEmpty())
+                {
+                    info.GetReturnValue().Set(cached->second.Get(isolate));
+                    return;
+                }
+
+                std::vector<std::string> roots;
+                v8::Local<v8::Value> root_value;
+                if (context->Global()
+                        ->Get(context, v8::String::NewFromUtf8(isolate, "__asset_root").ToLocalChecked())
+                        .ToLocal(&root_value))
+                {
+                    const std::string r = utf8(isolate, root_value);
+                    if (!r.empty()) roots.push_back(r);
+                }
+                Reflect::EngineContext &ctx = Reflect::context();
+                if (ctx.engine)
+                {
+                    if (!ctx.engine->packageRoot().empty()) roots.push_back(ctx.engine->packageRoot());
+                    if (!ctx.engine->config().asset_dir.empty()) roots.push_back(ctx.engine->config().asset_dir);
+                }
+
+                std::string resolved;
+                for (const std::string &r : roots)
+                {
+                    std::string c1 = ResourceIO::joinPath(ResourceIO::joinPath(r, "scripts"), rel_js);
+                    if (ResourceIO::fileExists(c1)) { resolved = c1; break; }
+                    std::string c2 = ResourceIO::joinPath(r, rel_js);
+                    if (ResourceIO::fileExists(c2)) { resolved = c2; break; }
+                }
+                std::string source;
+                if (resolved.empty() || !ResourceIO::readFileText(resolved, source))
+                {
+                    isolate->ThrowException(v8::Exception::Error(
+                        makeString(isolate, "require: module '" + raw + "' not found under scripts/")));
+                    return;
+                }
+
+                // Execute as sandboxed CommonJS wrapper inheriting current context globals
+                const std::string wrapped = "(function(exports, module, require) {\n" + source + "\n})";
+                v8::TryCatch try_catch(isolate);
+                v8::Local<v8::Script> compiled;
+                v8::ScriptOrigin origin(isolate, makeString(isolate, resolved));
+                if (!v8::Script::Compile(context, makeString(isolate, wrapped), &origin).ToLocal(&compiled))
+                {
+                    isolate->ThrowException(try_catch.Exception());
+                    return;
+                }
+                v8::Local<v8::Value> fn_val;
+                if (!compiled->Run(context).ToLocal(&fn_val) || !fn_val->IsFunction())
+                {
+                    if (try_catch.HasCaught()) isolate->ThrowException(try_catch.Exception());
+                    return;
+                }
+
+                v8::Local<v8::Object> exports_obj = v8::Object::New(isolate);
+                v8::Local<v8::Object> module_obj = v8::Object::New(isolate);
+                module_obj->Set(context, makeString(isolate, "exports"), exports_obj).Check();
+                // Pre-register exports object to safely handle cyclic requires
+                impl->module_cache[cache_key].Reset(isolate, exports_obj);
+
+                v8::Local<v8::Value> req_fn;
+                context->Global()->Get(context, makeString(isolate, "require")).ToLocal(&req_fn);
+                v8::Local<v8::Value> args[3] = {exports_obj, module_obj, req_fn};
+                v8::Local<v8::Value> call_res;
+                if (!fn_val.As<v8::Function>()->Call(context, exports_obj, 3, args).ToLocal(&call_res))
+                {
+                    impl->module_cache.erase(cache_key);
+                    if (try_catch.HasCaught()) isolate->ThrowException(try_catch.Exception());
+                    return;
+                }
+
+                v8::Local<v8::Value> final_exports;
+                if (!module_obj->Get(context, makeString(isolate, "exports")).ToLocal(&final_exports))
+                    final_exports = exports_obj;
+                impl->module_cache[cache_key].Reset(isolate, final_exports);
+                info.GetReturnValue().Set(final_exports);
             }
 
             void entityCallback(const v8::FunctionCallbackInfo<v8::Value> &info)
@@ -766,6 +905,8 @@ namespace Genesis
                     setGlobal(context, "physics", toJs(Reflect::refRaw(&ctx.engine->physics())));
                 if (ctx.engine->hasAudio())
                     setGlobal(context, "audio", toJs(Reflect::refRaw(&ctx.engine->audio())));
+                if (ctx.engine->hasStorage())
+                    setGlobal(context, "storage", toJs(Reflect::refRaw(&ctx.engine->storage())));
             }
             if (ctx.world) setGlobal(context, "world", toJs(Reflect::refRaw(ctx.world)));
             if (ctx.render)
@@ -785,6 +926,9 @@ namespace Genesis
             setGlobal(context, "asset_text", v8::FunctionTemplate::New(isolate, assetTextCallback)
                                                  ->GetFunction(context)
                                                  .ToLocalChecked());
+            setGlobal(context, "require", v8::FunctionTemplate::New(isolate, requireCallback)
+                                              ->GetFunction(context)
+                                              .ToLocalChecked());
             setGlobal(context, "entity", v8::FunctionTemplate::New(isolate, entityCallback)->GetFunction(context).ToLocalChecked());
             setGlobal(context, "elapsed", v8::FunctionTemplate::New(isolate, elapsedCallback)->GetFunction(context).ToLocalChecked());
             setGlobal(context, "frame", v8::FunctionTemplate::New(isolate, frameCallback)->GetFunction(context).ToLocalChecked());
@@ -989,6 +1133,12 @@ namespace Genesis
                 report("[JS] " + name + ": " + errorMessage(try_catch));
                 return false;
             }
+            self->last_result_.clear();
+            if (!result.IsEmpty() && !result->IsUndefined())
+            {
+                v8::String::Utf8Value text(isolate, result);
+                if (*text) self->last_result_ = std::string(*text, text.length());
+            }
             return true;
         }
 
@@ -1079,6 +1229,7 @@ namespace Genesis
         {
             if (!impl_ || !impl_->isolate) return;
             impl_->clearInstances();
+            impl_->clearModules();
             if (!impl_->console_context.IsEmpty()) impl_->console_context.Reset();
             if (!impl_->object_template.IsEmpty()) impl_->object_template.Reset();
             impl_->clearWrappers();
@@ -1146,12 +1297,32 @@ namespace Genesis
             std::string name;
             if (!component.script_path.empty())
             {
-                if (!ResourceIO::readFileText(component.script_path, source))
+                std::string resolved = component.script_path;
+                if (!ResourceIO::fileExists(resolved) && !component.asset_root.empty())
                 {
-                    reportError("cannot read JS file: " + component.script_path);
+                    std::string candidate = ResourceIO::joinPath(component.asset_root, component.script_path);
+                    if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                }
+                if (!ResourceIO::fileExists(resolved) && Reflect::context().engine)
+                {
+                    Engine *eng = Reflect::context().engine;
+                    if (!eng->packageRoot().empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->packageRoot(), component.script_path);
+                        if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                    }
+                    if (!ResourceIO::fileExists(resolved) && !eng->config().asset_dir.empty())
+                    {
+                        std::string candidate = ResourceIO::joinPath(eng->config().asset_dir, component.script_path);
+                        if (ResourceIO::fileExists(candidate)) resolved = candidate;
+                    }
+                }
+                if (!ResourceIO::readFileText(resolved, source))
+                {
+                    reportError("cannot read JS file: " + resolved);
                     return false;
                 }
-                name = component.script_path;
+                name = resolved;
             }
             else if (!component.inline_code.empty())
             {
@@ -1217,6 +1388,11 @@ namespace Genesis
             impl_->resetInstance((uint32_t)(component.js_ref - 1));
             component.js_ref = -1;
             component.loaded = false;
+        }
+
+        void JSSystem::clearModuleCache()
+        {
+            if (impl_) impl_->clearModules();
         }
 
         void JSSystem::update(ECS::World &world, float delta_time)
@@ -1303,6 +1479,7 @@ namespace Genesis
             (void)entity; (void)component; return false;
         }
         void JSSystem::unloadComponentScript(ECS::ScriptComponent &component) { (void)component; }
+        void JSSystem::clearModuleCache() {}
         void JSSystem::update(ECS::World &world, float delta_time) { (void)world; (void)delta_time; }
 #endif
 

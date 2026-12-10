@@ -51,6 +51,8 @@ namespace Genesis
         void setMinLevel(LogLevel level) { min_level_ = level; }
         LogLevel minLevel() const { return min_level_; }
         void setColorOutput(bool enabled) { color_ = enabled; }
+        void setForceStderr(bool enabled) { force_stderr_ = enabled; }
+        bool forceStderr() const { return force_stderr_; }
 
         using Callback = void (*)(LogLevel level, const char *message);
         void setCallback(Callback cb) { callback_ = cb; }
@@ -135,9 +137,9 @@ namespace Genesis
                 }
                 reset = "\033[0m";
             }
-            std::fprintf(level >= LogLevel::Warn ? stderr : stdout, "%s[%s] %s%s\n",
-                         color, levelName(level), msg, reset);
-            std::fflush(level >= LogLevel::Warn ? stderr : stdout);
+            FILE *out = (force_stderr_ || level >= LogLevel::Warn) ? stderr : stdout;
+            std::fprintf(out, "%s[%s] %s%s\n", color, levelName(level), msg, reset);
+            std::fflush(out);
 
             if (callback_) callback_(level, msg);
         }
@@ -147,6 +149,7 @@ namespace Genesis
         size_t max_history_ = 512;
         LogLevel min_level_ = LogLevel::Info;
         bool color_ = true;
+        bool force_stderr_ = false;
         Callback callback_ = nullptr;
         uint32_t error_count_ = 0;
         uint32_t warning_count_ = 0;
