@@ -54,6 +54,7 @@ option(GENESIS_ENABLE_TRACY "Enable Tracy profiler client instrumentation (v0.14
 set(GENESIS_ASSET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets" CACHE PATH
     "Asset directory compiled into binaries (runtime --asset-dir overrides)")
 option(GENESIS_BUILD_DEMO "Build the demo application" ON)
+option(GENESIS_BUILD_EDITOR "Build the standalone Godot 4 style Genesis Editor" ON)
 option(GENESIS_BUILD_TESTS "Build the test suite" ON)
 option(GENESIS_BUILD_TOOLS "Build offline hybrid BVH/asset tools" ON)
 option(GENESIS_ENABLE_JS "Embed V8 and build the JavaScript scripting system" ON)
@@ -696,6 +697,38 @@ if(GENESIS_BUILD_DEMO)
 
             target_link_options(GenesisDemo PRIVATE ${_gen_web_link_opts})
         endif()
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Standalone Godot 4 Style Editor (`editor/` — strictly decoupled from `src/genesis/`)
+# ---------------------------------------------------------------------------
+if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
+    file(GLOB GENESIS_EDITOR_CORE_SOURCES CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/editor/core/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/editor/bridge/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/editor/ui/*.cpp)
+
+    add_library(GenesisEditorCore STATIC ${GENESIS_EDITOR_CORE_SOURCES})
+    target_link_libraries(GenesisEditorCore PUBLIC GenesisEngine)
+    target_include_directories(GenesisEditorCore PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+    target_compile_definitions(GenesisEditorCore PUBLIC
+        GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
+
+    add_executable(GenesisEditor ${CMAKE_CURRENT_SOURCE_DIR}/editor/main.cpp)
+    target_link_libraries(GenesisEditor PRIVATE GenesisEditorCore)
+    set_target_properties(GenesisEditor PROPERTIES OUTPUT_NAME "genesis_editor")
+
+    if(GENESIS_BUILD_TESTS)
+        add_executable(GenesisEditorTests
+            ${CMAKE_CURRENT_SOURCE_DIR}/editor/tests/test_editor_core_and_package.cpp)
+        target_link_libraries(GenesisEditorTests PRIVATE GenesisEditorCore)
+        set_target_properties(GenesisEditorTests PROPERTIES OUTPUT_NAME "genesis_editor_tests")
+        enable_testing()
+        add_test(NAME genesis_editor_tests COMMAND $<TARGET_FILE:GenesisEditorTests>)
     endif()
 endif()
 

@@ -80,6 +80,13 @@ namespace Genesis
         bool enable_script = true;
         bool enable_js = true;
         bool enable_audio = true;
+        // Editor applications cancel tools on Escape instead of quitting.
+        bool quit_on_escape = true;
+        // Optional ImGui Docking & HiDPI TTF font configuration for standalone tools/editors.
+        bool ui_enable_docking = false;
+        std::string ui_font_path;
+        float ui_font_size = 15.0f;
+        bool ui_font_dpi_scale = true;
         float max_delta_time = 0.1f;    // clamp huge frame steps (e.g. after a stall)
         float fixed_delta_time = 0.0f;  // > 0: every frame advances by exactly this (recording)
         uint32_t max_frames = 0;        // 0 == run until the window closes
@@ -105,7 +112,9 @@ namespace Genesis
 
         // Subsystem access
         ECS::World &world() { return *world_; }
+        const ECS::World &world() const { return *world_; }
         Render::RenderSystem &render() { return *render_; }
+        const Render::RenderSystem &render() const { return *render_; }
         UI::UISystem &ui() { return ui_; }
         Script::ScriptSystem &script() { return *script_; }
         bool hasScript() const { return script_ != nullptr; }

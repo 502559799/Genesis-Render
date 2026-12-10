@@ -183,6 +183,7 @@ namespace Genesis
             RenderSettings &settings() { return settings_; }
             const RenderSettings &settings() const { return settings_; }
             RenderScene &scene() { return *scene_; }
+            const RenderScene &scene() const { return *scene_; }
             RenderStats &stats() { return stats_; }
             const RenderStats &stats() const { return stats_; }
             CameraState &camera() { return camera_; }

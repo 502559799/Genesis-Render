@@ -22,7 +22,9 @@ namespace Genesis
             shutdown();
         }
 
-        bool UISystem::initialize(RHI::RHIDevice *device, Render::RenderSystem *render, SDL_Window *window)
+        bool UISystem::initialize(RHI::RHIDevice *device, Render::RenderSystem *render, SDL_Window *window,
+                                  const std::string &font_path, float font_size,
+                                  float dpi_scale, bool enable_docking)
         {
             if (!device || !render || !window)
             {
@@ -37,6 +39,8 @@ namespace Genesis
             ImGui::CreateContext();
             ImGuiIO &io = ImGui::GetIO();
             io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+            if (enable_docking)
+                io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
             io.IniFilename = nullptr;
             io.LogFilename = nullptr;
             io.BackendRendererName = "genesis_rhi";
@@ -58,27 +62,54 @@ namespace Genesis
             }
 
             // Font atlas -> RGBA8 texture.
-            // Keep ImGui's built-in 13px ProggyClean as primary font so all existing
-            // ASCII layout metrics remain pixel-identical, and merge CJK glyphs when
-            // a system Chinese font is available so Chinese chat prompts render cleanly.
-            io.Fonts->AddFontDefault();
+            // Default path keeps ImGui's built-in 13px ProggyClean as primary font so
+            // all existing demo/test layout metrics stay pixel-identical.  Standalone
+            // tools (e.g. Genesis Editor) may request a crisp HiDPI TTF + CJK merge.
+            bool loaded_custom_primary = false;
+            const float clamped_dpi = std::max(1.0f, dpi_scale);
+            const float baked_px = std::max(10.0f, font_size) * clamped_dpi;
+            if (!font_path.empty())
+            {
+                struct stat fst {};
+                if (::stat(font_path.c_str(), &fst) == 0 && fst.st_size > 0)
+                {
+                    ImFontConfig cfg;
+                    cfg.OversampleH = 2;
+                    cfg.OversampleV = 2;
+                    cfg.PixelSnapH = false;
+                    if (io.Fonts->AddFontFromFileTTF(font_path.c_str(), baked_px, &cfg))
+                    {
+                        loaded_custom_primary = true;
+                        io.FontGlobalScale = 1.0f / clamped_dpi;
+                    }
+                }
+            }
+            if (!loaded_custom_primary)
+            {
+                io.Fonts->AddFontDefault();
+            }
             {
                 const char *cjk_candidates[] = {
+                    "/System/Library/Fonts/PingFang.ttc",
                     "/System/Library/Fonts/STHeiti Medium.ttc",
                     "/System/Library/Fonts/STHeiti Light.ttc",
                     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                 };
                 for (const char *fp : cjk_candidates)
                 {
+                    // Keep existing demo font choice untouched unless custom primary is active
+                    if (!loaded_custom_primary && std::string(fp).find("PingFang") != std::string::npos)
+                        continue;
                     struct stat st {};
                     if (::stat(fp, &st) == 0 && st.st_size > 0)
                     {
                         ImFontConfig fcfg;
                         fcfg.MergeMode = true;
-                        fcfg.OversampleH = 1;
-                        fcfg.OversampleV = 1;
-                        fcfg.PixelSnapH = true;
-                        io.Fonts->AddFontFromFileTTF(fp, 14.0f, &fcfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                        fcfg.OversampleH = loaded_custom_primary ? 2 : 1;
+                        fcfg.OversampleV = loaded_custom_primary ? 2 : 1;
+                        fcfg.PixelSnapH = !loaded_custom_primary;
+                        const float cjk_px = loaded_custom_primary ? baked_px : 14.0f;
+                        io.Fonts->AddFontFromFileTTF(fp, cjk_px, &fcfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
                         break;
                     }
                 }

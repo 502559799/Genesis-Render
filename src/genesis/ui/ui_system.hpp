@@ -46,7 +46,9 @@ namespace Genesis
             UISystem() {}
             ~UISystem();
 
-            bool initialize(RHI::RHIDevice *device, Render::RenderSystem *render, SDL_Window *window);
+            bool initialize(RHI::RHIDevice *device, Render::RenderSystem *render, SDL_Window *window,
+                            const std::string &font_path = "", float font_size = 15.0f,
+                            float dpi_scale = 1.0f, bool enable_docking = false);
             void shutdown();
 
             void processEvent(const SDL_Event &event);

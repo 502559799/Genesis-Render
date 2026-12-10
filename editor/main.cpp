@@ -1,0 +1,138 @@
+/*
+ * Genesis Render Editor - Standalone Executable Entrypoint
+ */
+#include "editor/ui/editor_app.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace
+{
+    void printUsage(const char *argv0)
+    {
+        std::printf(
+            "Genesis Standalone Editor (Godot 4 Style 3D / 2D / VFX Studio)\n"
+            "Usage: %s [options]\n"
+            "  --backend <metal|gl|vulkan|webgpu>   Select RHI graphics backend\n"
+            "  --assets <dir>                       Mount project res:// root directory\n"
+            "  --scene <file.scene.json>            Open Schema v2 scene on startup\n"
+            "  --import-package <file.gpkg>         Import GENPKG01 package into Editor\n"
+            "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
+            "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
+            "  --headless                           Run without presenting an OS window\n"
+            "  --frames <N>                         Auto-exit after N rendered frames\n"
+            "  --screenshot <out.png>               Save final frame capture before exit\n"
+            "  --selftest                           Run automated end-to-end verification\n"
+            "  --validation                         Enable GPU API validation layers\n"
+            "  --help                               Show this help message\n",
+            argv0);
+    }
+
+    Genesis::RHI::BackendType defaultPlatformBackend()
+    {
+#if defined(__APPLE__)
+        return Genesis::RHI::BackendType::Metal;
+#else
+        return Genesis::RHI::BackendType::Vulkan;
+#endif
+    }
+
+    Genesis::RHI::BackendType parseBackendArg(const std::string &s)
+    {
+        if (s == "gl" || s == "opengl") return Genesis::RHI::BackendType::OpenGL;
+        if (s == "vk" || s == "vulkan") return Genesis::RHI::BackendType::Vulkan;
+        if (s == "mtl" || s == "metal") return Genesis::RHI::BackendType::Metal;
+        if (s == "wgpu" || s == "webgpu") return Genesis::RHI::BackendType::WebGPU;
+        return defaultPlatformBackend();
+    }
+} // namespace
+
+int main(int argc, char **argv)
+{
+    Genesis::Editor::EditorLaunchOptions opts;
+    opts.backend = defaultPlatformBackend();
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        auto nextArg = [&](std::string &dst) -> bool {
+            if (i + 1 >= argc) return false;
+            dst = argv[++i];
+            return true;
+        };
+
+        if (arg == "--help" || arg == "-h")
+        {
+            printUsage(argv[0]);
+            return 0;
+        }
+        else if (arg == "--backend")
+        {
+            std::string b;
+            if (nextArg(b)) opts.backend = parseBackendArg(b);
+        }
+        else if (arg == "--assets")
+        {
+            nextArg(opts.asset_root);
+        }
+        else if (arg == "--scene")
+        {
+            nextArg(opts.initial_scene_path);
+        }
+        else if (arg == "--import-package")
+        {
+            nextArg(opts.import_package_path);
+        }
+        else if (arg == "--export-package")
+        {
+            nextArg(opts.export_package_path);
+        }
+        else if (arg == "--make-particles-replica")
+        {
+            nextArg(opts.make_particles_gpkg);
+            opts.headless = true;
+        }
+        else if (arg == "--screenshot")
+        {
+            nextArg(opts.screenshot_path);
+        }
+        else if (arg == "--frames")
+        {
+            std::string n;
+            if (nextArg(n)) opts.max_frames = (uint32_t)std::strtoul(n.c_str(), nullptr, 10);
+        }
+        else if (arg == "--headless" || arg == "--no-window")
+        {
+            opts.headless = true;
+        }
+        else if (arg == "--workspace")
+        {
+            std::string ws;
+            if (nextArg(ws))
+            {
+                if (ws == "3d" || ws == "3D") opts.initial_workspace = 0;
+                else if (ws == "2d" || ws == "2D") opts.initial_workspace = 1;
+                else if (ws == "pipeline") opts.initial_workspace = 2;
+                else if (ws == "game") opts.initial_workspace = 3;
+            }
+        }
+        else if (arg == "--select-emitter")
+        {
+            opts.select_first_emitter = true;
+        }
+        else if (arg == "--selftest")
+        {
+            opts.run_selftest = true;
+            opts.headless = true;
+        }
+        else if (arg == "--validation")
+        {
+            opts.validation = true;
+        }
+    }
+
+    Genesis::Editor::EditorApp app;
+    return app.run(opts);
+}

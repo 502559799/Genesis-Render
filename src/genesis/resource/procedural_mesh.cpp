@@ -220,6 +220,156 @@ namespace Genesis
             return mesh;
         }
 
+        MeshData makeCylinder(float radius, float height, uint32_t segments)
+        {
+            MeshData mesh;
+            mesh.name = "cylinder";
+            segments = std::max(6u, segments);
+            radius = std::max(0.001f, radius);
+            height = std::max(0.001f, height);
+            const float half_h = height * 0.5f;
+
+            // Side wall
+            for (uint32_t y = 0; y <= 1; ++y)
+            {
+                const float py = y == 0 ? -half_h : half_h;
+                const float v = 1.0f - (float)y;
+                for (uint32_t i = 0; i <= segments; ++i)
+                {
+                    const float u = (float)i / (float)segments;
+                    const float theta = u * Math::TWO_PI;
+                    const float c = std::cos(theta);
+                    const float s = std::sin(theta);
+                    const Math::Vec3 n(c, 0.0f, s);
+                    const Math::Vec3 p(c * radius, py, s * radius);
+                    Vertex vert = makeVertex(p, n, Math::Vec2(u, v));
+                    setVec3(vert.tangent, Math::Vec3(-s, 0.0f, c));
+                    vert.tangent[3] = 1.0f;
+                    mesh.vertices.push_back(vert);
+                }
+            }
+            const uint32_t stride = segments + 1;
+            for (uint32_t i = 0; i < segments; ++i)
+            {
+                const uint32_t b0 = i;
+                const uint32_t b1 = i + 1;
+                const uint32_t t0 = stride + i;
+                const uint32_t t1 = stride + i + 1;
+                // CCW seen from outside (+radial)
+                mesh.indices.insert(mesh.indices.end(), {b0, t0, b1, b1, t0, t1});
+            }
+
+            // Top cap (+Y)
+            {
+                const uint32_t center_idx = (uint32_t)mesh.vertices.size();
+                mesh.vertices.push_back(makeVertex(Math::Vec3(0.0f, half_h, 0.0f), Math::Vec3(0.0f, 1.0f, 0.0f), Math::Vec2(0.5f, 0.5f)));
+                for (uint32_t i = 0; i <= segments; ++i)
+                {
+                    const float theta = ((float)i / (float)segments) * Math::TWO_PI;
+                    const float c = std::cos(theta);
+                    const float s = std::sin(theta);
+                    mesh.vertices.push_back(makeVertex(
+                        Math::Vec3(c * radius, half_h, s * radius),
+                        Math::Vec3(0.0f, 1.0f, 0.0f),
+                        Math::Vec2(0.5f + c * 0.5f, 0.5f + s * 0.5f)));
+                }
+                for (uint32_t i = 0; i < segments; ++i)
+                {
+                    mesh.indices.insert(mesh.indices.end(), {center_idx, center_idx + 1 + i + 1, center_idx + 1 + i});
+                }
+            }
+
+            // Bottom cap (-Y)
+            {
+                const uint32_t center_idx = (uint32_t)mesh.vertices.size();
+                mesh.vertices.push_back(makeVertex(Math::Vec3(0.0f, -half_h, 0.0f), Math::Vec3(0.0f, -1.0f, 0.0f), Math::Vec2(0.5f, 0.5f)));
+                for (uint32_t i = 0; i <= segments; ++i)
+                {
+                    const float theta = ((float)i / (float)segments) * Math::TWO_PI;
+                    const float c = std::cos(theta);
+                    const float s = std::sin(theta);
+                    mesh.vertices.push_back(makeVertex(
+                        Math::Vec3(c * radius, -half_h, s * radius),
+                        Math::Vec3(0.0f, -1.0f, 0.0f),
+                        Math::Vec2(0.5f + c * 0.5f, 0.5f - s * 0.5f)));
+                }
+                for (uint32_t i = 0; i < segments; ++i)
+                {
+                    mesh.indices.insert(mesh.indices.end(), {center_idx, center_idx + 1 + i, center_idx + 1 + i + 1});
+                }
+            }
+
+            mesh.has_normals = true;
+            mesh.has_tangents = true;
+            mesh.computeBounds();
+            return mesh;
+        }
+
+        MeshData makeCapsule(float radius, float total_height, uint32_t segments, uint32_t cap_rings)
+        {
+            MeshData mesh;
+            mesh.name = "capsule";
+            segments = std::max(8u, segments);
+            cap_rings = std::max(4u, cap_rings);
+            radius = std::max(0.001f, radius);
+            const float body_len = std::max(0.0f, total_height - 2.0f * radius);
+            const float half_body = body_len * 0.5f;
+
+            // Profile from +Y pole down to -Y pole: top hemisphere -> cylinder -> bottom hemisphere
+            const uint32_t total_rings = cap_rings * 2 + 1;
+            for (uint32_t r = 0; r <= total_rings; ++r)
+            {
+                float phi = 0.0f;
+                float y_offset = 0.0f;
+                if (r <= cap_rings)
+                {
+                    phi = ((float)r / (float)cap_rings) * (Math::PI * 0.5f);
+                    y_offset = half_body;
+                }
+                else
+                {
+                    phi = (Math::PI * 0.5f) + ((float)(r - cap_rings - 1) / (float)cap_rings) * (Math::PI * 0.5f);
+                    y_offset = -half_body;
+                }
+                const float sin_phi = std::sin(phi);
+                const float cos_phi = std::cos(phi);
+                const float v = (float)r / (float)total_rings;
+
+                for (uint32_t s = 0; s <= segments; ++s)
+                {
+                    const float u = (float)s / (float)segments;
+                    const float theta = u * Math::TWO_PI;
+                    const Math::Vec3 n(sin_phi * std::cos(theta), cos_phi, sin_phi * std::sin(theta));
+                    const Math::Vec3 p(n.x * radius, y_offset + n.y * radius, n.z * radius);
+                    Vertex vert = makeVertex(p, Math::normalize(n), Math::Vec2(u, v));
+                    Math::Vec3 t(-std::sin(theta), 0.0f, std::cos(theta));
+                    if (Math::lengthSquared(t) < 1e-6f) t = Math::Vec3(1.0f, 0.0f, 0.0f);
+                    setVec3(vert.tangent, Math::normalize(t));
+                    vert.tangent[3] = -1.0f;
+                    mesh.vertices.push_back(vert);
+                }
+            }
+
+            const uint32_t stride = segments + 1;
+            for (uint32_t y = 0; y < total_rings; ++y)
+            {
+                for (uint32_t x = 0; x < segments; ++x)
+                {
+                    const uint32_t i0 = y * stride + x;
+                    const uint32_t i1 = i0 + 1;
+                    const uint32_t i2 = i0 + stride;
+                    const uint32_t i3 = i2 + 1;
+                    if (y != 0) mesh.indices.insert(mesh.indices.end(), {i0, i1, i2});
+                    if (y != total_rings - 1) mesh.indices.insert(mesh.indices.end(), {i1, i3, i2});
+                }
+            }
+
+            mesh.has_normals = true;
+            mesh.has_tangents = true;
+            mesh.computeBounds();
+            return mesh;
+        }
+
         std::shared_ptr<ModelData> wrapMesh(const MeshData &mesh, const MaterialData &material, const std::string &name)
         {
             auto model = std::make_shared<ModelData>();

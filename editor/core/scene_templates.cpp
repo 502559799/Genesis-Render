@@ -1,0 +1,515 @@
+/*
+ * Genesis Render Editor - Built-in Scene Templates & 1:1 `3d particles` Replica
+ */
+#include "editor/core/scene_templates.hpp"
+#include "editor/core/component_registry.hpp"
+#include "particles/particle_system.hpp"
+#include "resource/resource_types.hpp"
+
+#include <cmath>
+
+namespace Genesis
+{
+    namespace Editor
+    {
+        namespace
+        {
+            ECS::Entity createTaggedNode(ECS::World &world, UidGenerator &uids,
+                                         const std::string &name, EditorNodeKind kind,
+                                         const Math::Vec3 &pos = Math::Vec3(0.0f))
+            {
+                ECS::Entity e = world.createEntity(name);
+                auto &tc = world.addComponent<ECS::TransformComponent>(e);
+                tc.setPosition(pos);
+                auto &meta = world.addComponent<EditorMetaComponent>(e);
+                meta.uid = uids.next();
+                meta.kind = kind;
+                meta.visible = true;
+                return e;
+            }
+        } // namespace
+
+        void SceneTemplates::resetSceneClean(Engine &engine, UidGenerator &uids)
+        {
+            if (engine.device()) engine.device()->waitIdle();
+            engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
+                if (sc.language == ECS::ScriptLanguage::Lua && engine.hasScript())
+                    engine.script().unloadComponentScript(sc);
+            });
+            engine.render().clearCommandBuffers();
+            engine.render().clearDebugLines();
+            engine.world().clear();
+            uids.reset(0);
+        }
+
+        EditorCameraPersistState SceneTemplates::buildEmptyStarterScene(Engine &engine, UidGenerator &uids)
+        {
+            resetSceneClean(engine, uids);
+            ECS::World &world = engine.world();
+
+            // MainCamera
+            {
+                ECS::Entity cam_e = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D, Math::Vec3(0.0f, 2.2f, 7.5f));
+                auto &cam = world.addComponent<ECS::CameraComponent>(cam_e);
+                cam.fov_degrees = 55.0f;
+                cam.active = true;
+                auto &ctrl = world.addComponent<ECS::CameraControllerComponent>(cam_e);
+                ctrl.orbit_target = Math::Vec3(0.0f, 1.0f, 0.0f);
+                ctrl.orbit_distance = 8.0f;
+                ctrl.orbit_yaw_degrees = 24.0f;
+                ctrl.orbit_pitch_degrees = 18.0f;
+            }
+
+            // Directional Sun
+            {
+                ECS::Entity sun_e = createTaggedNode(world, uids, "Sun", EditorNodeKind::DirectionalLight3D, Math::Vec3(0.0f, 6.0f, 0.0f));
+                const float el = Math::toRadians(45.0f), az = Math::toRadians(35.0f);
+                const Math::Vec3 dir(std::cos(el) * std::sin(az), -std::sin(el), std::cos(el) * std::cos(az));
+                auto *tc = world.getComponent<ECS::TransformComponent>(sun_e);
+                tc->rotation = Math::Quat::lookRotation(dir, Math::Vec3(0.0f, 1.0f, 0.0f));
+                tc->local_dirty = true;
+                auto &lc = world.addComponent<ECS::LightComponent>(sun_e);
+                lc.type = ECS::LightType::Directional;
+                lc.intensity = 3.8f;
+                lc.color = Math::Color(1.0f, 0.96f, 0.90f, 1.0f);
+                lc.cast_shadow = true;
+            }
+
+            // Environment
+            {
+                ECS::Entity env_e = createTaggedNode(world, uids, "WorldEnvironment", EditorNodeKind::WorldEnvironment);
+                auto &env = world.addComponent<ECS::EnvironmentComponent>(env_e);
+                env.hdr_equirect_path = "textures/sky_equirect.hdr";
+                env.env_intensity = 1.05f;
+                env.show_skybox = true;
+                env.ibl_dirty = true;
+            }
+
+            // Ground Plane
+            {
+                ECS::Entity g = createTaggedNode(world, uids, "Ground", EditorNodeKind::MeshInstance3D);
+                setEntityPrimitiveMesh(engine, g, "plane", 16.0f, 16);
+                auto mat = makeEntityMaterialUnique(engine, g, "StarterGroundMat");
+                if (mat)
+                {
+                    mat->base_color = Math::Color(0.16f, 0.19f, 0.23f, 1.0f);
+                    mat->roughness = 0.88f;
+                    mat->touch();
+                }
+                auto &rb = world.addComponent<ECS::RigidBodyComponent>(g);
+                rb.type = ECS::BodyType::Static;
+                auto &col = world.addComponent<ECS::ColliderComponent>(g);
+                col.shape = ECS::ColliderShape::Plane;
+            }
+
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 1.0f, 0.0f);
+            st.orbit_distance = 8.0f;
+            st.orbit_yaw_deg = 24.0f;
+            st.orbit_pitch_deg = 18.0f;
+            return st;
+        }
+
+        EditorCameraPersistState SceneTemplates::buildAuroraShowcase(Engine &engine, UidGenerator &uids)
+        {
+            EditorCameraPersistState st = buildEmptyStarterScene(engine, uids);
+            ECS::World &world = engine.world();
+
+            // Pedestal Cylinder + Golden Torus Crown + Capsule Pillars
+            {
+                ECS::Entity ped = createTaggedNode(world, uids, "Altar Pedestal", EditorNodeKind::MeshInstance3D, Math::Vec3(0.0f, 0.35f, 0.0f));
+                setEntityPrimitiveMesh(engine, ped, "cylinder", 1.8f, 36);
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(ped))
+                    tc->setScale(Math::Vec3(1.2f, 0.4f, 1.2f));
+                if (auto mat = makeEntityMaterialUnique(engine, ped, "AltarStoneMat"))
+                {
+                    mat->base_color = Math::Color(0.22f, 0.25f, 0.31f, 1.0f);
+                    mat->roughness = 0.45f;
+                    mat->metallic = 0.25f;
+                    mat->setTexture(Render::TextureSlot::BaseColor, "textures/checker_albedo.png");
+                    mat->setTexture(Render::TextureSlot::Normal, "textures/panel_normal.png");
+                    mat->touch();
+                }
+
+                ECS::Entity ring = createTaggedNode(world, uids, "Gyro Torus", EditorNodeKind::MeshInstance3D, Math::Vec3(0.0f, 1.65f, 0.0f));
+                setEntityPrimitiveMesh(engine, ring, "torus", 1.15f, 36);
+                if (auto mat = makeEntityMaterialUnique(engine, ring, "GyroGoldMat"))
+                {
+                    mat->base_color = Math::Color(0.96f, 0.76f, 0.34f, 1.0f);
+                    mat->metallic = 0.92f;
+                    mat->roughness = 0.18f;
+                    mat->emissive = Math::Color(0.35f, 0.20f, 0.04f, 1.0f);
+                    mat->emissive_strength = 1.4f;
+                    mat->touch();
+                }
+                if (auto *m = metaOf(world, ring))
+                {
+                    m->motion.enabled = true;
+                    m->motion.center = Math::Vec3(0.0f, 1.65f, 0.0f);
+                    m->motion.radius_x = 0.0f;
+                    m->motion.bob_amplitude = 0.12f;
+                    m->motion.bob_speed = 1.6f;
+                    m->motion.yaw_deg_per_sec = 42.0f;
+                }
+            }
+
+            // Two Capsule Obelisks + Warm Point Light
+            for (int i = 0; i < 2; ++i)
+            {
+                const float sx = (i == 0) ? -2.6f : 2.6f;
+                ECS::Entity cap = createTaggedNode(world, uids, i == 0 ? "Obelisk West" : "Obelisk East",
+                                                   EditorNodeKind::MeshInstance3D, Math::Vec3(sx, 1.15f, -1.2f));
+                setEntityPrimitiveMesh(engine, cap, "capsule", 1.0f, 28);
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(cap))
+                    tc->setScale(Math::Vec3(0.55f, 1.35f, 0.55f));
+                if (auto mat = makeEntityMaterialUnique(engine, cap, i == 0 ? "ObeliskMatW" : "ObeliskMatE"))
+                {
+                    mat->base_color = Math::Color(0.30f, 0.36f, 0.46f, 1.0f);
+                    mat->metallic = 0.6f;
+                    mat->roughness = 0.32f;
+                    mat->touch();
+                }
+            }
+
+            {
+                ECS::Entity core_fire = createTaggedNode(world, uids, "Ember Core Plume", EditorNodeKind::ParticleEmitter3D, Math::Vec3(0.0f, 0.62f, 0.0f));
+                ECS::ParticleEmitterComponent pe;
+                Particles::applyPreset(pe, Particles::ParticlePreset::Fire);
+                pe.texture = "textures/particle_soft.png";
+                pe.emission_rate = 95.0f;
+                pe.prewarm = 0.6f;
+                world.addComponent<ECS::ParticleEmitterComponent>(core_fire, pe);
+
+                ECS::Entity magic_orb = createTaggedNode(world, uids, "Aurora Orbit Sparks", EditorNodeKind::ParticleEmitter3D, Math::Vec3(1.8f, 1.35f, 0.0f));
+                ECS::ParticleEmitterComponent pm;
+                Particles::applyPreset(pm, Particles::ParticlePreset::Magic);
+                pm.texture = "textures/particle_soft.png";
+                pm.prewarm = 0.5f;
+                world.addComponent<ECS::ParticleEmitterComponent>(magic_orb, pm);
+                if (auto *m = metaOf(world, magic_orb))
+                {
+                    m->motion.enabled = true;
+                    m->motion.center = Math::Vec3(0.0f, 1.35f, 0.0f);
+                    m->motion.radius_x = 2.0f;
+                    m->motion.radius_z = 2.0f;
+                    m->motion.angular_speed = 1.15f;
+                    m->motion.bob_amplitude = 0.22f;
+                    m->motion.bob_speed = 2.2f;
+                }
+            }
+
+            {
+                ECS::Entity pt = createTaggedNode(world, uids, "Ember Warm Light", EditorNodeKind::OmniLight3D, Math::Vec3(0.0f, 2.2f, 0.4f));
+                auto &l = world.addComponent<ECS::LightComponent>(pt);
+                l.type = ECS::LightType::Point;
+                l.color = Math::Color(1.0f, 0.62f, 0.24f, 1.0f);
+                l.intensity = 7.5f;
+                l.range = 10.0f;
+            }
+
+            // 2D CanvasItem HUD Title (validates mixed 2D + 3D workflow & .gpkg export!)
+            {
+                ECS::Entity hud = createTaggedNode(world, uids, "HUD Studio Banner", EditorNodeKind::Label2D);
+                if (auto *m = metaOf(world, hud))
+                {
+                    m->canvas_pos = Math::Vec2(32.0f, 28.0f);
+                    m->canvas_size = Math::Vec2(360.0f, 36.0f);
+                    m->canvas_text = "Aurora Ember Studio (3D + 2D Hybrid)";
+                    m->canvas_font_size = 22.0f;
+                    m->canvas_color = Math::Color(0.82f, 0.92f, 1.0f, 0.92f);
+                }
+            }
+
+            st.orbit_target = Math::Vec3(0.0f, 1.3f, 0.0f);
+            st.orbit_distance = 8.4f;
+            st.orbit_yaw_deg = 26.0f;
+            st.orbit_pitch_deg = 19.0f;
+            return st;
+        }
+
+        EditorCameraPersistState SceneTemplates::buildOriginalParticlesReplica(Engine &engine,
+                                                                               UidGenerator &uids,
+                                                                               const std::string &asset_root)
+        {
+            resetSceneClean(engine, uids);
+            ECS::World &world = engine.world();
+
+            // Match `GenesisDemo::buildParticleScene()` render settings
+            auto &rsettings = engine.render().settings();
+            rsettings.ambient_intensity = 1.15f;
+            rsettings.draw_text_components = true;
+
+            // 1. MainCamera (exact match to `buildMinimalRig` + `buildParticleScene`)
+            {
+                const float yaw_r = Math::toRadians(22.0f);
+                const float pitch_r = Math::toRadians(18.0f);
+                const Math::Vec3 target(0.0f, 1.2f, 0.0f);
+                const float dist = 9.0f;
+                const Math::Vec3 eye = target + Math::Vec3(
+                    std::cos(pitch_r) * std::sin(yaw_r) * dist,
+                    std::sin(pitch_r) * dist,
+                    std::cos(pitch_r) * std::cos(yaw_r) * dist);
+
+                ECS::Entity cam_e = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D, eye);
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(cam_e))
+                {
+                    tc->rotation = Math::Quat::lookRotation(Math::normalize(target - eye), Math::Vec3(0.0f, 1.0f, 0.0f));
+                    tc->local_dirty = true;
+                }
+                auto &cam = world.addComponent<ECS::CameraComponent>(cam_e);
+                cam.fov_degrees = 55.0f;
+                cam.far_plane = 300.0f;
+                cam.active = true;
+
+                auto &ctrl = world.addComponent<ECS::CameraControllerComponent>(cam_e);
+                ctrl.mode = ECS::CameraControllerComponent::Mode::Orbit;
+                ctrl.orbit_target = target;
+                ctrl.orbit_distance = dist;
+                ctrl.orbit_yaw_degrees = 22.0f;
+                ctrl.orbit_pitch_degrees = 18.0f;
+            }
+
+            // 2. Sun (elevation 45 deg, azimuth 35 deg, intensity 4.0, warm white)
+            {
+                ECS::Entity sun_e = createTaggedNode(world, uids, "Sun", EditorNodeKind::DirectionalLight3D, Math::Vec3(0.0f, 6.0f, 0.0f));
+                const float el = Math::toRadians(45.0f), az = Math::toRadians(35.0f);
+                const Math::Vec3 dir(std::cos(el) * std::sin(az), -std::sin(el), std::cos(el) * std::cos(az));
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(sun_e))
+                {
+                    tc->rotation = Math::Quat::lookRotation(dir, Math::Vec3(0.0f, 1.0f, 0.0f));
+                    tc->local_dirty = true;
+                }
+                auto &l = world.addComponent<ECS::LightComponent>(sun_e);
+                l.type = ECS::LightType::Directional;
+                l.intensity = 4.0f;
+                l.color = Math::Color(1.0f, 0.96f, 0.90f, 1.0f);
+            }
+
+            // 3. Environment (`textures/sky_equirect.hdr`)
+            {
+                ECS::Entity env_e = createTaggedNode(world, uids, "Environment", EditorNodeKind::WorldEnvironment);
+                auto &env = world.addComponent<ECS::EnvironmentComponent>(env_e);
+                const std::string hdr_phys = ResourceIO::joinPath(asset_root, "textures/sky_equirect.hdr");
+                env.hdr_equirect_path = ResourceIO::fileExists(hdr_phys) ? "textures/sky_equirect.hdr" : "";
+                env.env_intensity = 1.0f;
+                env.show_skybox = true;
+                env.ibl_dirty = true;
+            }
+
+            // 4. Particle Ground (20x20 Plane + Static Plane Collider)
+            {
+                ECS::Entity ground = createTaggedNode(world, uids, "Particle Ground", EditorNodeKind::MeshInstance3D, Math::Vec3(0.0f));
+                setEntityPrimitiveMesh(engine, ground, "plane", 20.0f, 16);
+                if (auto mat = makeEntityMaterialUnique(engine, ground, "Particle ground"))
+                {
+                    mat->base_color = Math::Color(0.12f, 0.15f, 0.19f, 1.0f);
+                    mat->roughness = 0.92f;
+                    mat->metallic = 0.0f;
+                    mat->touch();
+                }
+                ECS::RigidBodyComponent rb;
+                rb.type = ECS::BodyType::Static;
+                world.addComponent<ECS::RigidBodyComponent>(ground, rb);
+                ECS::ColliderComponent col;
+                col.shape = ECS::ColliderShape::Plane;
+                world.addComponent<ECS::ColliderComponent>(ground, col);
+            }
+
+            // 5. Two Particle Occlusion Pillars (`Particle Occluder 0` & `Particle Occluder 1`)
+            for (int i = 0; i < 2; ++i)
+            {
+                const Math::Vec3 pos(i ? 0.9f : -0.9f, 0.9f, i ? -0.4f : 0.3f);
+                ECS::Entity pillar = createTaggedNode(world, uids, "Particle Occluder " + std::to_string(i),
+                                                      EditorNodeKind::MeshInstance3D, pos);
+                setEntityPrimitiveMesh(engine, pillar, "box", 1.0f, 16);
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(pillar))
+                    tc->setScale(Math::Vec3(0.45f, 1.8f, 0.45f));
+                if (auto mat = makeEntityMaterialUnique(engine, pillar, "Particle occlusion pillar " + std::to_string(i)))
+                {
+                    mat->base_color = Math::Color(0.32f, 0.36f, 0.42f, 1.0f);
+                    mat->roughness = 0.70f;
+                    mat->metallic = 0.0f;
+                    mat->touch();
+                }
+                ECS::RigidBodyComponent rb;
+                rb.type = ECS::BodyType::Static;
+                world.addComponent<ECS::RigidBodyComponent>(pillar, rb);
+                ECS::ColliderComponent col;
+                col.shape = ECS::ColliderShape::Box;
+                col.half_extents = Math::Vec3(0.5f);
+                world.addComponent<ECS::ColliderComponent>(pillar, col);
+            }
+
+            const std::string soft_tex = "textures/particle_soft.png";
+
+            // 6. Particle Fountain (-2.2, 0.12, 0.0) + 3D SDF Label "collision + additive"
+            {
+                ECS::Entity e = createTaggedNode(world, uids, "Particle Fountain",
+                                                 EditorNodeKind::ParticleEmitter3D, Math::Vec3(-2.2f, 0.12f, 0.0f));
+                ECS::ParticleEmitterComponent fountain;
+                fountain.capacity = 1400;
+                fountain.emission_rate = 150.0f;
+                fountain.shape = ECS::EmissionShape::Cone;
+                fountain.shape_radius = 0.08f;
+                fountain.shape_angle = 32.0f;
+                fountain.lifetime_min = 1.6f;
+                fountain.lifetime_max = 2.8f;
+                fountain.speed_min = 2.8f;
+                fountain.speed_max = 4.8f;
+                fountain.gravity = Math::Vec3(0.0f, -4.6f, 0.0f);
+                fountain.damping = 0.08f;
+                fountain.base_size = 0.16f;
+                fountain.texture = soft_tex;
+                fountain.blend_mode = ECS::BlendMode::Additive;
+                fountain.additive = true;
+                fountain.color_gradient = {
+                    {0.0f,  {1.0f, 0.75f, 0.25f, 0.95f}},
+                    {0.55f, {1.0f, 0.25f, 0.05f, 0.75f}},
+                    {1.0f,  {0.5f, 0.02f, 0.01f, 0.0f}},
+                };
+                fountain.size_curve = {{0.0f, 0.65f}, {0.25f, 1.0f}, {1.0f, 0.05f}};
+                fountain.collision_enabled = true;
+                fountain.collision_radius = 0.035f;
+                fountain.bounce = 0.38f;
+                fountain.friction = 0.18f;
+                fountain.seed = 1337;
+                fountain.prewarm = 0.45f;
+                world.addComponent<ECS::ParticleEmitterComponent>(e, fountain);
+
+                ECS::TextComponent lbl;
+                lbl.text = "collision + additive";
+                lbl.size = 0.20f;
+                lbl.color = Math::Color(1.0f, 0.65f, 0.25f, 1.0f);
+                lbl.offset = Math::Vec3(0.0f, 2.5f, 0.0f);
+                lbl.outline = 0.18f;
+                lbl.outline_color = Math::Color(0.0f, 0.0f, 0.0f, 0.85f);
+                world.addComponent<ECS::TextComponent>(e, lbl);
+            }
+
+            // 7. Particle One Shot (0.0, 1.2, -1.7)
+            {
+                ECS::Entity e = createTaggedNode(world, uids, "Particle One Shot",
+                                                 EditorNodeKind::ParticleEmitter3D, Math::Vec3(0.0f, 1.2f, -1.7f));
+                ECS::ParticleEmitterComponent burst;
+                burst.capacity = 128;
+                burst.one_shot = true;
+                burst.emission_rate = 0.0f;
+                burst.shape = ECS::EmissionShape::SphereSurface;
+                burst.shape_radius = 0.12f;
+                burst.lifetime_min = 0.8f;
+                burst.lifetime_max = 1.4f;
+                burst.speed_min = 1.5f;
+                burst.speed_max = 3.2f;
+                burst.direction = Math::Vec3(0.0f, 1.0f, 0.0f);
+                burst.spread = 180.0f;
+                burst.gravity = Math::Vec3(0.0f, -1.8f, 0.0f);
+                burst.base_size = 0.13f;
+                burst.texture = soft_tex;
+                burst.color_gradient = {
+                    {0.0f, {0.20f, 0.90f, 1.0f, 1.0f}},
+                    {1.0f, {0.05f, 0.10f, 0.8f, 0.0f}},
+                };
+                burst.size_curve = {{0.0f, 1.0f}, {1.0f, 0.0f}};
+                burst.seed = 77;
+                world.addComponent<ECS::ParticleEmitterComponent>(e, burst);
+            }
+
+            // 8. Particle Moving Local (2.0, 1.0, 0.0) + exact sine motion + 3D SDF Label "local-space follower"
+            {
+                ECS::Entity e = createTaggedNode(world, uids, "Particle Moving Local",
+                                                 EditorNodeKind::ParticleEmitter3D, Math::Vec3(2.0f, 1.0f, 0.0f));
+                ECS::ParticleEmitterComponent local;
+                local.capacity = 400;
+                local.emission_rate = 65.0f;
+                local.shape = ECS::EmissionShape::Box;
+                local.shape_extents = Math::Vec3(0.12f);
+                local.local_coords = true;
+                local.lifetime_min = 1.8f;
+                local.lifetime_max = 1.8f;
+                local.speed_min = 0.15f;
+                local.speed_max = 0.45f;
+                local.direction = Math::Vec3(0.0f, 1.0f, 0.0f);
+                local.spread = 45.0f;
+                local.base_size = 0.10f;
+                local.texture = soft_tex;
+                local.color_gradient = {
+                    {0.0f, {0.85f, 0.35f, 1.0f, 0.90f}},
+                    {1.0f, {0.20f, 0.05f, 0.60f, 0.0f}},
+                };
+                local.size_curve = {{0.0f, 1.0f}, {1.0f, 0.0f}};
+                local.seed = 912;
+                world.addComponent<ECS::ParticleEmitterComponent>(e, local);
+
+                ECS::TextComponent lbl;
+                lbl.text = "local-space follower";
+                lbl.size = 0.20f;
+                lbl.color = Math::Color(0.80f, 0.45f, 1.0f, 1.0f);
+                lbl.offset = Math::Vec3(0.0f, 1.4f, 0.0f);
+                lbl.outline = 0.18f;
+                lbl.outline_color = Math::Color(0.0f, 0.0f, 0.0f, 0.85f);
+                world.addComponent<ECS::TextComponent>(e, lbl);
+
+                if (auto *m = metaOf(world, e))
+                {
+                    // Exact match to `2.0 + sin(t * 1.2) * 0.8`, `1.0 + sin(t * 1.7) * 0.2`, `0.0`!
+                    m->motion.enabled = true;
+                    m->motion.center = Math::Vec3(2.0f, 1.0f, 0.0f);
+                    m->motion.radius_x = 0.8f;
+                    m->motion.radius_z = 0.0f;
+                    m->motion.angular_speed = 1.2f;
+                    m->motion.phase = 0.0f;
+                    m->motion.bob_amplitude = 0.2f;
+                    m->motion.bob_speed = 1.7f;
+                    m->motion.bob_phase = 0.0f;
+                    m->motion.yaw_deg_per_sec = 0.0f;
+                }
+            }
+
+            // 9. Particle World Ring (0.0, 2.5, 1.6) + 0.35 rad/s Y-axis spin
+            {
+                ECS::Entity e = createTaggedNode(world, uids, "Particle World Ring",
+                                                 EditorNodeKind::ParticleEmitter3D, Math::Vec3(0.0f, 2.5f, 1.6f));
+                ECS::ParticleEmitterComponent world_emitter;
+                world_emitter.capacity = 500;
+                world_emitter.emission_rate = 80.0f;
+                world_emitter.shape = ECS::EmissionShape::Ring;
+                world_emitter.shape_radius = 0.55f;
+                world_emitter.lifetime_min = 1.0f;
+                world_emitter.lifetime_max = 2.0f;
+                world_emitter.speed_min = 0.2f;
+                world_emitter.speed_max = 0.7f;
+                world_emitter.direction = Math::Vec3(0.0f, 1.0f, 0.0f);
+                world_emitter.spread = 25.0f;
+                world_emitter.base_size = 0.09f;
+                world_emitter.texture = soft_tex;
+                world_emitter.local_coords = false;
+                world_emitter.color_gradient = {
+                    {0.0f, {0.35f, 1.0f, 0.55f, 0.85f}},
+                    {1.0f, {0.05f, 0.25f, 0.10f, 0.0f}},
+                };
+                world_emitter.size_curve = {{0.0f, 0.5f}, {0.3f, 1.0f}, {1.0f, 0.0f}};
+                world_emitter.seed = 445;
+                world.addComponent<ECS::ParticleEmitterComponent>(e, world_emitter);
+
+                if (auto *m = metaOf(world, e))
+                {
+                    m->motion.enabled = true;
+                    m->motion.center = Math::Vec3(0.0f, 2.5f, 1.6f);
+                    m->motion.radius_x = 0.0f;
+                    m->motion.radius_z = 0.0f;
+                    m->motion.bob_amplitude = 0.0f;
+                    m->motion.yaw_deg_per_sec = Math::toDegrees(0.35f);
+                }
+            }
+
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 1.2f, 0.0f);
+            st.orbit_distance = 9.0f;
+            st.orbit_yaw_deg = 22.0f;
+            st.orbit_pitch_deg = 18.0f;
+            st.fov_deg = 55.0f;
+            return st;
+        }
+
+    } // namespace Editor
+} // namespace Genesis

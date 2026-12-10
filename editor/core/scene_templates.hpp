@@ -1,0 +1,48 @@
+/*
+ * Genesis Render Editor - Built-in Scene Templates & 1:1 `3d particles` Replica
+ */
+#ifndef __GENESIS_EDITOR_CORE_SCENE_TEMPLATES_HPP__
+#define __GENESIS_EDITOR_CORE_SCENE_TEMPLATES_HPP__
+
+#include "editor/bridge/scene_io_bridge.hpp"
+#include "editor/core/editor_meta.hpp"
+#include "engine/engine.hpp"
+
+#include <string>
+
+namespace Genesis
+{
+    namespace Editor
+    {
+        class SceneTemplates
+        {
+        public:
+            // Clears `engine.world()` + `engine.render().scene()` safely after GPU waitIdle.
+            static void resetSceneClean(Engine &engine, UidGenerator &uids);
+
+            // Minimal clean starter scene (Camera + Sun + Environment + Ground Plane).
+            static EditorCameraPersistState buildEmptyStarterScene(Engine &engine, UidGenerator &uids);
+
+            // Rich default editor showcase ("Aurora Ember Studio"): 3D PBR stage +
+            // multi-emitter VFX + point lights + 2D HUD overlay (demonstrates mixed 2D+3D!).
+            static EditorCameraPersistState buildAuroraShowcase(Engine &engine, UidGenerator &uids);
+
+            // Exact 1:1 replication of `GenesisDemo::buildParticleScene()` (`--scene particles`,
+            // `demo/demo_feature_scenes.cpp:107-226`), including:
+            //   - MainCamera (Orbit target (0,1.2,0), dist 9.0, yaw 22, pitch 18, fov 55)
+            //   - Sun (45 deg elevation, 35 deg azimuth, intensity 4.0) + Environment HDR
+            //   - Particle Ground (20x20 plane + Static Plane Collider)
+            //   - Particle Occluder 0 & 1 (scaled boxes + Static Box Colliders)
+            //   - Particle Fountain (1400 cap, cone 32 deg, additive, world collision + label)
+            //   - Particle One Shot (128 cap, sphere surface burst + periodic 2.2s replay burst)
+            //   - Particle Moving Local (400 cap, local-space box + sine motion + label)
+            //   - Particle World Ring (500 cap, world-space ring + 0.35 rad/s Y-axis spin)
+            static EditorCameraPersistState buildOriginalParticlesReplica(Engine &engine,
+                                                                          UidGenerator &uids,
+                                                                          const std::string &asset_root = "assets");
+        };
+
+    } // namespace Editor
+} // namespace Genesis
+
+#endif /* __GENESIS_EDITOR_CORE_SCENE_TEMPLATES_HPP__ */

@@ -96,6 +96,10 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
   - **全链路热路径性能优化（P1–P8）**：`ModelData::flattenedNodes()` 惰性缓存、带内容指纹的线程安全模型零拷贝共享缓存、骨骼拓扑预计算与静止脏跳过、`ECS::TransformSystem` 层级版本号缓存、`PhysicsSystem` $O(1)$ 刚体索引与保守扫掠 AABB 粗筛、`PipelineKey` 着色器内容哈希、`FrameGraph` 节点对象池与 `FrameExecutor` 跨帧草稿缓冲、管线/VB/IB 绑定去重及 `PipelineGraph` 瞬态 RT 生命周期 Ping-Pong 复用；优化前后 4 后端黄金图逐像素 `0.00000 / 255` 零误差。
   - **AI Native 对话式场景生成工作台（`--scene ai_studio`）**：自动对接本机 TTADK `llmbox/gpt-6.1-sol`（支持 Codex `/responses` SSE 流式与 `/v1/chat/completions` 双协议及 TLS 连接池复用），在内置中英双语 Chat UI 中输入场景描述即可在独立无竞争后台线程生成完整 **Schema v2 `.scene.json` 场景资产**并立即加载渲染；支持多轮增量微调与 ECS 世界反向导出。
   - **可视化拖拽式 Graph 流水线编辑器（`--scene graph_studio`）**：12 类渲染/后处理节点与 6 类类型化端口，支持从组件库 **Drag & Drop 拖入画布**、贝塞尔端口连线、自动防环与死节点裁剪、节点内实时 GPU 渲染缩略图、`[S]` 单节点 Solo 全屏调试、4 套管线预设与 `.graph.json` 持久化，四大后端严格对齐（详见 [`docs/ENGINE_OPTIMIZATION_PLAN.md`](docs/ENGINE_OPTIMIZATION_PLAN.md)、[`docs/OPTIMIZATION_AND_V8_REPORT.md`](docs/OPTIMIZATION_AND_V8_REPORT.md)）。
+  - **Godot 4 风格独立 3D / 2D / VFX 场景编辑器（`editor/` → `build/bin/genesis_editor`）**：
+    1. **严格源码隔离与 100% 单源复用**：全部编辑器代码位于独立目录 `editor/`，单向依赖 `GenesisEngine` 公共 API；`FileSystem` 与 `Import` 面板 100% 直连 `engine.assets()`，场景保存/加载 100% 复用引擎原生 Schema v2 `.scene.json`（`Scene::saveToText / loadFromText` + 顶层 `"editor"` 扩展元数据），`Pipeline` 页签直连 `engine.render().pipelineGraph()`，底部 `AI Copilot` 直连 `Genesis::AI::AiSceneGenerator`；
+    2. **全量组件动态编辑与零污染材质工作流**：支持全部 **18 种 ECS 组件**动态 `+ Add Component...` 与标题栏右侧红色 **`[X]` 一键移除**（含 JSON 快照无损 Undo/Redo），完整支持 **6 种程序化基础几何体**（`Box / Sphere / Cylinder / Capsule / Plane / Torus`）、独立材质克隆与 PBR 5 大纹理槽位拖拽/下拉赋图；左侧 `Scene` 树支持 17 类节点创建、防环改父级及每行右对齐 `[眼睛 visible]` / `[锁 locked]` 控制；
+    3. **双缓冲离屏视口、确定性 VFX 时间轴与 `.gpkg` 全闭环打包**：`3D` 视口采用独立 `EditorCamera3D` + 离屏 `HDR -> ACES Tonemap -> LDR` 双缓冲与 94px 屏幕恒定尺寸 Gizmo，`2D` 视口提供像素标尺画布，底部 `VFX Timeline` 支持 0~30s 确定性时间轴 Scrubbing；支持 2D+3D 混合场景一键零报错导出标准 `GENPKG01` `.gpkg`（含 1:1 复刻原版 `3d particles` 的 `assets/packages/particles_replica.gpkg`），可在 `GenesisDemo` 的 `Asset Package Browser` 中直接加载还原或重导回编辑器二次编辑（详见 [`docs/EDITOR.md`](docs/EDITOR.md)、[`docs/PARTICLE_SCENE_REPLICATION.md`](docs/PARTICLE_SCENE_REPLICATION.md)、[`docs/EDITOR_MAC_ACCEPTANCE.md`](docs/EDITOR_MAC_ACCEPTANCE.md)）。
 
 ## 效果展示
 
@@ -365,6 +369,9 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/VISION.md`](docs/VISION.md) | **v8** MediaPipe 7 模型进程内推理引擎、macOS 摄像头采集、手势/表情双粒子特效与四后端验证 |
 | [`docs/AUDIO.md`](docs/AUDIO.md) | **v8** Godot 风格音频子系统（多级拓扑总线 DAG、严格 Solo、17 种 DSP 特效、WAV/MP3/合成流、1D/2D/3D 多普勒声学、FFT 与音画同步 3D 粒子工作台） |
 | [`docs/ASSET_PIPELINE.md`](docs/ASSET_PIPELINE.md) | **v8** Godot 风格运行时资产管线（`res://` 虚拟文件系统、`AnyFile`/`EngineImportable` 19 种导入资源类型、`.import` 侧车与 `.gdignore`、四后端 `Tex2DArray`/`Tex3D`、实时热重载与 FileSystem/Import 面板） |
+| [`docs/EDITOR.md`](docs/EDITOR.md) | **独立编辑器** Godot 4 风格 `genesis_editor` 架构设计、单源复用机制、18 类组件动态编辑、四工作区与快捷键手册 |
+| [`docs/PARTICLE_SCENE_REPLICATION.md`](docs/PARTICLE_SCENE_REPLICATION.md) | **独立编辑器** 1:1 复刻原版 `3d particles` 场景并导出 `.gpkg` 在 `GenesisDemo` 加载验收完整步骤 |
+| [`docs/EDITOR_MAC_ACCEPTANCE.md`](docs/EDITOR_MAC_ACCEPTANCE.md) | **独立编辑器** macOS 四后端（Metal / OpenGL / Vulkan / WebGPU）编译、自测与人工交互验收指南 |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |
 | [`docs/RAY_TRACING.md`](docs/RAY_TRACING.md) | 跨后端 GPU 光线追踪实现与扩展点 |
 | [`docs/ENCODER_DECODER.md`](docs/ENCODER_DECODER.md) | 硬件编解码能力探测、软件回退与 API |
@@ -406,6 +413,7 @@ assets/vision/                       7 个官方 MediaPipe .tflite 模型 + test
 assets/audio/                        内置无缝循环 MP3 / WAV 音源资产与 default_bus_layout.json 默认混音台布局
 src/genesis/{ecs,engine,platform_layer,foundation_layer}
 demo/                               main.cpp · demo_app.{hpp,cpp} · demo_ui.cpp
+editor/                             独立 Godot 4 风格 3D/2D/VFX 编辑器（core/ · bridge/ · ui/ · tests/）
 tests/                              CPU + GPU(三后端) + 跨后端比对
 docs/images/                        showcase 图、features/ 与 v4/ 功能截图
 ```

@@ -1,0 +1,391 @@
+/*
+ * Genesis Render Editor - Bottom Dock Panels
+ */
+#include "editor/ui/bottom_panels.hpp"
+#include "editor/bridge/scene_io_bridge.hpp"
+#include "editor/core/editor_meta.hpp"
+#include "editor/ui/editor_theme.hpp"
+#include "particles/particle_system.hpp"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+
+namespace Genesis
+{
+    namespace Editor
+    {
+        void BottomPanels::initialize(Engine *engine, SelectionManager *selection, UndoRedoManager *undo_redo)
+        {
+            engine_ = engine;
+            selection_ = selection;
+            undo_redo_ = undo_redo;
+            frame_ms_ring_.assign(160, 16.6f);
+            if (engine_ && engine_->device())
+            {
+                addLog(LogSeverity::Info, "Genesis Editor initialized on RHI backend: " +
+                                              std::string(RHI::backendTypeName(engine_->device()->backend())));
+            }
+        }
+
+        void BottomPanels::shutdown()
+        {
+            ai_gen_.waitIdle();
+            engine_ = nullptr;
+        }
+
+        void BottomPanels::addLog(LogSeverity sev, const std::string &msg)
+        {
+            std::time_t t = std::time(nullptr);
+            std::tm tm_val{};
+#if defined(_WIN32)
+            localtime_s(&tm_val, &t);
+#else
+            localtime_r(&t, &tm_val);
+#endif
+            char ts[16];
+            std::snprintf(ts, sizeof(ts), "%02d:%02d:%02d", tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
+            logs_.push_back({sev, ts, msg});
+            if (logs_.size() > 500) logs_.pop_front();
+        }
+
+        void BottomPanels::applyParametricMotionsAt(float t_seconds)
+        {
+            if (!engine_) return;
+            ECS::World &world = engine_->world();
+            for (ECS::Entity e : world.entities())
+            {
+                const auto *m = metaOf(world, e);
+                auto *tc = world.getComponent<ECS::TransformComponent>(e);
+                if (!m || !tc || !m->motion.enabled) continue;
+
+                const float ang = t_seconds * m->motion.angular_speed + m->motion.phase;
+                const float bob = std::sin(t_seconds * m->motion.bob_speed + m->motion.bob_phase) * m->motion.bob_amplitude;
+                tc->position = Math::Vec3(
+                    m->motion.center.x + std::sin(ang) * m->motion.radius_x,
+                    m->motion.center.y + bob,
+                    m->motion.center.z + std::cos(ang) * m->motion.radius_z);
+                if (std::fabs(m->motion.yaw_deg_per_sec) > 1e-4f)
+                    tc->setEulerDegrees(0.0f, m->motion.yaw_deg_per_sec * t_seconds, 0.0f);
+                tc->local_dirty = true;
+            }
+        }
+
+        void BottomPanels::tick(float dt, bool simulation_playing)
+        {
+            if (!engine_) return;
+            if (!frame_ms_ring_.empty())
+            {
+                frame_ms_ring_[frame_ms_head_] = (float)engine_->frameTimeMs();
+                frame_ms_head_ = (frame_ms_head_ + 1) % frame_ms_ring_.size();
+            }
+
+            if (simulation_playing)
+            {
+                timeline_time_ += dt;
+                if (timeline_loop_ && timeline_time_ > timeline_duration_)
+                    scrubTimelineTo(0.0f);
+                else
+                    applyParametricMotionsAt(timeline_time_);
+            }
+
+            AI::SceneGenerationResult ai_res;
+            if (ai_gen_.pollCompleted(ai_res))
+            {
+                if (ai_res.ok && !ai_res.scene_json.empty())
+                {
+                    ai_status_msg_ = ai_res.summary + " (" + ai_res.model_used + ", " +
+                                     std::to_string((int)ai_res.elapsed_ms) + " ms)";
+                    addLog(LogSeverity::Success, "AI Copilot synthesized '" + ai_res.scene_name +
+                                                     "' (" + std::to_string(ai_res.entity_count) + " entities)");
+                    if (onApplyAiScene) onApplyAiScene(ai_res.scene_json);
+                }
+                else
+                {
+                    ai_status_msg_ = "Error: " + ai_res.error;
+                    addLog(LogSeverity::Error, "AI Copilot error: " + ai_res.error);
+                }
+            }
+        }
+
+        void BottomPanels::scrubTimelineTo(float target_seconds)
+        {
+            if (!engine_) return;
+            target_seconds = std::clamp(target_seconds, 0.0f, 30.0f);
+            timeline_time_ = target_seconds;
+
+            ECS::World &world = engine_->world();
+            applyParametricMotionsAt(0.0f);
+            for (ECS::Entity e : world.entities())
+            {
+                if (world.hasComponent<ECS::ParticleEmitterComponent>(e))
+                    engine_->particles().restart(world, e);
+            }
+
+            const float kStep = 1.0f / 60.0f;
+            float sim_t = 0.0f;
+            while (sim_t + 1e-5f < target_seconds)
+            {
+                const float dt = std::min(kStep, target_seconds - sim_t);
+                sim_t += dt;
+                applyParametricMotionsAt(sim_t);
+                // Refresh world matrices so local/world emitters track motion accurately!
+                for (ECS::Entity e : world.entities())
+                {
+                    if (auto *tc = world.getComponent<ECS::TransformComponent>(e))
+                    {
+                        tc->refreshLocalMatrix();
+                        tc->world_matrix = computeEntityWorldMatrix(world, e);
+                    }
+                }
+                engine_->particles().update(world, dt);
+            }
+            applyParametricMotionsAt(target_seconds);
+        }
+
+        void BottomPanels::draw(bool &io_simulation_playing, std::function<void()> on_restart_sim)
+        {
+            drawOutputConsole();
+            drawVfxTimeline(io_simulation_playing, on_restart_sim);
+            drawHistoryPanel();
+            drawDebuggerPanel();
+            drawAiCopilotPanel();
+        }
+
+        void BottomPanels::drawOutputConsole()
+        {
+            if (!ImGui::Begin("Output"))
+            {
+                ImGui::End();
+                return;
+            }
+            if (ImGui::SmallButton("Clear")) logs_.clear();
+            ImGui::SameLine();
+            ImGui::Checkbox("Auto-scroll", &auto_scroll_log_);
+            ImGui::SameLine();
+            char fbuf[128] = {};
+            std::snprintf(fbuf, sizeof(fbuf), "%s", log_filter_.c_str());
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::InputTextWithHint("##log_flt", "Filter logs...", fbuf, sizeof(fbuf)))
+                log_filter_ = fbuf;
+
+            ImGui::Separator();
+            ImGui::BeginChild("##log_scroll", ImVec2(0, 0), false);
+            for (const auto &entry : logs_)
+            {
+                if (!log_filter_.empty() && entry.message.find(log_filter_) == std::string::npos)
+                    continue;
+                ImU32 col = Theme::kText;
+                if (entry.severity == LogSeverity::Success) col = Theme::kSuccess;
+                else if (entry.severity == LogSeverity::Warning) col = Theme::kWarning;
+                else if (entry.severity == LogSeverity::Error) col = Theme::kDanger;
+
+                ImGui::TextDisabled("[%s]", entry.timestamp.c_str());
+                ImGui::SameLine();
+                ImGui::TextColored(Theme::vec4(col), "%s", entry.message.c_str());
+            }
+            if (auto_scroll_log_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 10.0f)
+                ImGui::SetScrollHereY(1.0f);
+            ImGui::EndChild();
+            ImGui::End();
+        }
+
+        void BottomPanels::drawHistoryPanel()
+        {
+            if (!ImGui::Begin("History"))
+            {
+                ImGui::End();
+                return;
+            }
+            if (!undo_redo_)
+            {
+                ImGui::End();
+                return;
+            }
+
+            ImGui::BeginDisabled(!undo_redo_->canUndo());
+            if (ImGui::Button("Undo (Cmd+Z)")) undo_redo_->undo();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!undo_redo_->canRedo());
+            if (ImGui::Button("Redo (Cmd+Shift+Z)")) undo_redo_->redo();
+            ImGui::EndDisabled();
+            ImGui::Separator();
+
+            ImGui::BeginChild("##hist_list", ImVec2(0, 0), false);
+            const size_t cur = undo_redo_->cursor();
+            if (ImGui::Selectable("0. Initial Scene State", cur == 0))
+                undo_redo_->jumpTo(0);
+
+            const auto &entries = undo_redo_->entries();
+            for (size_t i = 0; i < entries.size(); ++i)
+            {
+                const size_t target_cur = i + 1;
+                const bool is_current = (cur == target_cur);
+                const bool undone = (target_cur > cur);
+                if (undone) ImGui::PushStyleColor(ImGuiCol_Text, Theme::kTextDisabled);
+                char row[256];
+                std::snprintf(row, sizeof(row), "%zu. %s", target_cur, entries[i].label.c_str());
+                if (ImGui::Selectable(row, is_current))
+                    undo_redo_->jumpTo(target_cur);
+                if (undone) ImGui::PopStyleColor();
+            }
+            ImGui::EndChild();
+            ImGui::End();
+        }
+
+        void BottomPanels::drawVfxTimeline(bool &io_playing, std::function<void()> on_restart_sim)
+        {
+            if (!ImGui::Begin("VFX Timeline"))
+            {
+                ImGui::End();
+                return;
+            }
+
+            if (Theme::iconToolbarButton("##tl_play", io_playing ? EditorIcon::Pause : EditorIcon::Play,
+                                         io_playing, io_playing ? "Pause Simulation" : "Play Simulation", 24.0f))
+            {
+                io_playing = !io_playing;
+            }
+            ImGui::SameLine();
+            if (Theme::iconToolbarButton("##tl_restart", EditorIcon::Restart, false, "Restart VFX & Motions (t = 0)", 24.0f))
+            {
+                timeline_time_ = 0.0f;
+                if (on_restart_sim) on_restart_sim();
+                scrubTimelineTo(0.0f);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("+1/60s"))
+            {
+                io_playing = false;
+                scrubTimelineTo(timeline_time_ + (1.0f / 60.0f));
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Loop", &timeline_loop_);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::DragFloat("Duration", &timeline_duration_, 0.25f, 1.0f, 30.0f, "%.1f s");
+
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(std::max(140.0f, ImGui::GetContentRegionAvail().x - 16.0f));
+            float scrub = timeline_time_;
+            if (ImGui::SliderFloat("##vfx_scrub", &scrub, 0.0f, timeline_duration_, "Scrub  t = %.2f s"))
+            {
+                io_playing = false;
+                scrubTimelineTo(scrub);
+            }
+
+            ImGui::Separator();
+            ImGui::BeginChild("##tl_tracks", ImVec2(0, 0), false);
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &pe) {
+                const std::string nm = engine_->world().entityName(e);
+                const ImVec2 rpos = ImGui::GetCursorScreenPos();
+                const float avail_w = ImGui::GetContentRegionAvail().x;
+                const float label_w = 185.0f;
+                const float bar_w = std::max(80.0f, avail_w - label_w - 8.0f);
+
+                const bool sel = selection_ && selection_->containsEntity(engine_->world(), e);
+                if (ImGui::Selectable((nm + " (" + std::to_string(pe.alive_count) + ")##trk_" +
+                                       std::to_string(e.id)).c_str(),
+                                      sel, 0, ImVec2(label_w - 6.0f, 18.0f)))
+                {
+                    if (selection_) selection_->selectEntity(engine_->world(), e, false);
+                }
+
+                const ImVec2 b0(rpos.x + label_w, rpos.y + 2.0f);
+                const ImVec2 b1(b0.x + bar_w, rpos.y + 18.0f);
+                dl->AddRectFilled(b0, b1, Theme::kBgDarkest, 3.0f);
+                const float clip_end = pe.one_shot ? std::min(pe.lifetime_max, timeline_duration_) : timeline_duration_;
+                const float fill_w = bar_w * std::clamp(clip_end / std::max(0.1f, timeline_duration_), 0.0f, 1.0f);
+                dl->AddRectFilled(b0, ImVec2(b0.x + fill_w, b1.y), IM_COL32(235, 155, 62, 115), 3.0f);
+                const float playhead_x = b0.x + bar_w * std::clamp(timeline_time_ / std::max(0.1f, timeline_duration_), 0.0f, 1.0f);
+                dl->AddLine(ImVec2(playhead_x, b0.y - 1.0f), ImVec2(playhead_x, b1.y + 1.0f), Theme::kAccentBright, 2.0f);
+                dl->AddRect(b0, b1, Theme::kBorder, 3.0f);
+            });
+            ImGui::EndChild();
+            ImGui::End();
+        }
+
+        void BottomPanels::drawDebuggerPanel()
+        {
+            if (!ImGui::Begin("Debugger"))
+            {
+                ImGui::End();
+                return;
+            }
+            if (!engine_)
+            {
+                ImGui::End();
+                return;
+            }
+
+            const auto &st = engine_->render().stats();
+            ImGui::Text("RHI Backend: %s (%s)",
+                        RHI::backendTypeName(engine_->device()->backend()),
+                        engine_->device()->info().device_name.c_str());
+            ImGui::SameLine(0.0f, 24.0f);
+            ImGui::Text("FPS: %.1f  (%.2f ms)  |  Draw Calls: %u  |  Triangles: %u  |  Entities: %zu",
+                        engine_->fps(), engine_->frameTimeMs(), st.draw_calls, st.triangles,
+                        engine_->world().entityCount());
+
+            if (!frame_ms_ring_.empty())
+            {
+                ImGui::PlotLines("Frame Time (ms)",
+                                 frame_ms_ring_.data(),
+                                 (int)frame_ms_ring_.size(),
+                                 (int)frame_ms_head_,
+                                 nullptr, 0.0f, 33.3f, ImVec2(-1.0f, 70.0f));
+            }
+            ImGui::End();
+        }
+
+        void BottomPanels::drawAiCopilotPanel()
+        {
+            if (!ImGui::Begin("AI Copilot"))
+            {
+                ImGui::End();
+                return;
+            }
+
+            Theme::drawIcon(ImGui::GetWindowDrawList(), EditorIcon::Sparkles,
+                            ImVec2(ImGui::GetCursorScreenPos().x + 9.0f, ImGui::GetCursorScreenPos().y + 9.0f),
+                            15.0f, Theme::kAccentBright);
+            ImGui::Dummy(ImVec2(20.0f, 18.0f));
+            ImGui::SameLine();
+            ImGui::TextColored(Theme::vec4(Theme::kAccentBright),
+                               "Genesis AI Scene Copilot (Single-Source AiSceneGenerator -> Schema v2 .scene.json)");
+            ImGui::SameLine();
+            ImGui::Checkbox("Refine Current Scene", &ai_refine_current_);
+
+            ImGui::SetNextItemWidth(std::max(160.0f, ImGui::GetContentRegionAvail().x - 150.0f));
+            ImGui::InputTextWithHint("##ai_prompt", "Describe a 3D / VFX scene in natural language...",
+                                     ai_prompt_buf_, sizeof(ai_prompt_buf_));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(ai_gen_.isBusy());
+            if (ImGui::Button(ai_gen_.isBusy() ? "Synthesizing..." : "Generate Scene", ImVec2(140.0f, 0.0f)))
+            {
+                AI::SceneGenerationRequest req;
+                req.prompt = ai_prompt_buf_;
+                req.asset_root = asset_root_;
+                req.mode = AI::GenerationBackendMode::Auto; // LLMBox if available, otherwise local semantic synthesizer!
+                if (ai_refine_current_ && engine_)
+                    req.existing_scene_json = SceneIoBridge::serializeSceneToText(*engine_, "CurrentScene", asset_root_);
+                ai_status_msg_ = "Generating scene...";
+                ai_gen_.startAsync(req);
+            }
+            ImGui::EndDisabled();
+
+            if (!ai_status_msg_.empty())
+                ImGui::TextDisabled("Status: %s", ai_status_msg_.c_str());
+            else
+                ImGui::TextDisabled("Uses live TTADK LLMBox when configured, with automatic deterministic local semantic fallback.");
+
+            ImGui::End();
+        }
+
+    } // namespace Editor
+} // namespace Genesis

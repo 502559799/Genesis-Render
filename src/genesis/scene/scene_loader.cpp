@@ -147,8 +147,9 @@ namespace Genesis
                 if (k == "sphere" || k == "ball" || k == "orb") return "sphere";
                 if (k == "plane" || k == "floor" || k == "ground" || k == "quad") return "plane";
                 if (k == "torus" || k == "ring" || k == "donut") return "torus";
-                if (k == "box" || k == "cube" || k == "cylinder" || k == "capsule" ||
-                    k == "pillar" || k == "column" || k == "cone" || k == "pyramid")
+                if (k == "cylinder" || k == "pillar" || k == "column") return "cylinder";
+                if (k == "capsule") return "capsule";
+                if (k == "box" || k == "cube" || k == "cone" || k == "pyramid")
                 {
                     return "box";
                 }
@@ -332,6 +333,7 @@ namespace Genesis
                         light.range = f(j, "range", light.range);
                         light.spot_inner_degrees = f(j, "inner_angle", light.spot_inner_degrees);
                         light.spot_outer_degrees = f(j, "outer_angle", light.spot_outer_degrees);
+                        light.cast_shadow = b(j, "cast_shadow", light.cast_shadow);
                         light.active = b(j, "active", true);
                         world.addComponent<ECS::LightComponent>(entity, light);
                     }
@@ -447,6 +449,14 @@ namespace Genesis
                         world.addComponent<ECS::ScriptComponent>(entity, sc);
                         ++result.scripts;
                     }
+                    if (c.contains("audio_listener_2d") && c["audio_listener_2d"].is_object())
+                    {
+                        const Json &j = c["audio_listener_2d"];
+                        ECS::AudioListener2DComponent l2;
+                        l2.current = b(j, "current", true);
+                        l2.pan_range = f(j, "pan_range", l2.pan_range);
+                        world.addComponent<ECS::AudioListener2DComponent>(entity, l2);
+                    }
                     if (c.contains("audio_listener_3d") && c["audio_listener_3d"].is_object())
                     {
                         const Json &j = c["audio_listener_3d"];
@@ -467,6 +477,42 @@ namespace Genesis
                         ap.autoplay = b(j, "autoplay", false);
                         ap.loop = b(j, "loop", false);
                         world.addComponent<ECS::AudioStreamPlayerComponent>(entity, ap);
+                    }
+                    if (c.contains("audio_player_2d") && c["audio_player_2d"].is_object())
+                    {
+                        const Json &j = c["audio_player_2d"];
+                        ECS::AudioStreamPlayer2DComponent ap2;
+                        const std::string sp = s(j, "stream");
+                        if (!sp.empty()) ap2.stream_path = resolve(root, sp);
+                        ap2.bus = s(j, "bus", "SFX");
+                        ap2.volume_db = f(j, "volume_db", 0.0f);
+                        ap2.pitch_scale = f(j, "pitch_scale", 1.0f);
+                        ap2.max_distance = f(j, "max_distance", ap2.max_distance);
+                        ap2.attenuation = f(j, "attenuation", ap2.attenuation);
+                        ap2.panning_strength = f(j, "panning_strength", ap2.panning_strength);
+                        ap2.autoplay = b(j, "autoplay", false);
+                        ap2.loop = b(j, "loop", false);
+                        world.addComponent<ECS::AudioStreamPlayer2DComponent>(entity, ap2);
+                    }
+                    if (c.contains("sprite") && c["sprite"].is_object())
+                    {
+                        const Json &j = c["sprite"];
+                        ECS::SpriteAnimationComponent sp;
+                        const std::string tex = s(j, "texture");
+                        if (!tex.empty())
+                            sp.texture = (tex.rfind("builtin:", 0) == 0) ? tex : resolve(root, tex);
+                        sp.columns = (uint32_t)std::max(1.0f, f(j, "columns", (float)sp.columns));
+                        sp.rows = (uint32_t)std::max(1.0f, f(j, "rows", (float)sp.rows));
+                        sp.frame_count = (uint32_t)std::max(1.0f, f(j, "frame_count", (float)sp.frame_count));
+                        sp.fps = f(j, "fps", sp.fps);
+                        sp.loop = b(j, "loop", sp.loop);
+                        sp.playing = b(j, "playing", sp.playing);
+                        sp.screen_space = b(j, "screen_space", sp.screen_space);
+                        sp.size = f(j, "size", sp.size);
+                        sp.screen_position = vec3(j, "screen_position", sp.screen_position);
+                        sp.tint = color(j, "tint", sp.tint);
+                        sp.depth_test = b(j, "depth_test", sp.depth_test);
+                        world.addComponent<ECS::SpriteAnimationComponent>(entity, sp);
                     }
                     if (c.contains("audio_player_3d") && c["audio_player_3d"].is_object())
                     {
@@ -497,68 +543,79 @@ namespace Genesis
                         world.addComponent<ECS::AudioReactiveComponent>(entity, ar);
                     }
                     const char *pe_key = c.contains("particle_emitter") ? "particle_emitter"
-                                         : (c.contains("particles") ? "particles" : nullptr);
+                                         : (c.contains("particles") ? "particles"
+                                         : (c.contains("particle") ? "particle" : nullptr));
                     if (pe_key && c[pe_key].is_object())
                     {
                         const Json &j = c[pe_key];
                         ECS::ParticleEmitterComponent emitter;
-                        Particles::applyPreset(emitter, particlePresetFrom(s(j, "preset", "fountain")));
-                        // Accept full Particles::saveEmitterConfig schema if present:
-                        if (j.contains("color_gradient") || j.contains("size_curve") || j.contains("bursts"))
+                        const bool is_full_config = j.contains("version") || j.contains("color_gradient") ||
+                                                    j.contains("size_curve") || j.contains("bursts");
+                        if (is_full_config)
                         {
-                            Particles::loadEmitterConfig(j.dump(), emitter);
+                            Json cfg = j;
+                            if (!cfg.contains("version")) cfg["version"] = 1;
+                            Particles::loadEmitterConfig(cfg.dump(), emitter);
                         }
-                        emitter.enabled = b(j, "enabled", emitter.enabled);
-                        emitter.emitting = b(j, "emitting", emitter.emitting);
-                        emitter.capacity = (uint32_t)std::max(1.0f, f(j, "capacity", (float)emitter.capacity));
-                        emitter.emission_rate = f(j, "emission_rate", f(j, "rate", emitter.emission_rate));
-                        emitter.lifetime_min = f(j, "lifetime_min", emitter.lifetime_min);
-                        emitter.lifetime_max = std::max(emitter.lifetime_min, f(j, "lifetime_max", emitter.lifetime_max));
-                        emitter.speed_min = f(j, "speed_min", emitter.speed_min);
-                        emitter.speed_max = std::max(emitter.speed_min, f(j, "speed_max", emitter.speed_max));
-                        emitter.direction = vec3(j, "direction", emitter.direction);
-                        emitter.spread = f(j, "spread", emitter.spread);
-                        emitter.gravity = vec3(j, "gravity", emitter.gravity);
-                        emitter.damping = f(j, "damping", emitter.damping);
-                        emitter.turbulence = f(j, "turbulence", emitter.turbulence);
-                        emitter.turbulence_frequency = f(j, "turbulence_frequency", emitter.turbulence_frequency);
-                        if (j.contains("shape") && j["shape"].is_string())
-                            emitter.shape = emissionShapeFrom(j["shape"].get<std::string>(), emitter.shape);
-                        emitter.shape_extents = vec3(j, "shape_extents", vec3(j, "extents", emitter.shape_extents));
-                        emitter.shape_radius = f(j, "shape_radius", f(j, "radius", emitter.shape_radius));
-                        emitter.shape_angle = f(j, "shape_angle", f(j, "cone_angle", emitter.shape_angle));
-                        emitter.local_coords = b(j, "local_coords", emitter.local_coords);
-                        emitter.one_shot = b(j, "one_shot", emitter.one_shot);
-                        emitter.prewarm = f(j, "prewarm", emitter.prewarm > 0.0f ? emitter.prewarm : 1.2f);
-                        emitter.seed = (uint32_t)std::max(1.0f, f(j, "seed", (float)(entity.id + 1)));
-                        emitter.base_size = f(j, "base_size", f(j, "size", emitter.base_size));
-                        emitter.additive = b(j, "additive", emitter.additive);
-                        emitter.blend_mode = emitter.additive ? ECS::BlendMode::Additive : ECS::BlendMode::Alpha;
-                        emitter.collision_enabled = b(j, "collision_enabled", b(j, "collision", emitter.collision_enabled));
-                        emitter.bounce = f(j, "bounce", emitter.bounce);
-                        if (j.contains("start_color") || j.contains("end_color"))
+                        else
                         {
-                            const Math::Color sc_col = color(j, "start_color", Math::Color(1.0f, 0.8f, 0.35f, 0.95f));
-                            Math::Color ec_col = color(j, "end_color", Math::Color(sc_col.r, sc_col.g * 0.5f, sc_col.b * 0.25f, 0.0f));
-                            if (j.contains("end_color") && j["end_color"].is_array() && j["end_color"].size() == 3)
-                                ec_col.a = 0.0f;
-                            Math::Color mid = Math::Color(
-                                (sc_col.r + ec_col.r) * 0.5f,
-                                (sc_col.g + ec_col.g) * 0.5f,
-                                (sc_col.b + ec_col.b) * 0.5f,
-                                sc_col.a * 0.65f);
-                            emitter.color_gradient = {{0.0f, sc_col}, {0.55f, mid}, {1.0f, ec_col}};
+                            Particles::applyPreset(emitter, particlePresetFrom(s(j, "preset", "fountain")));
+                            emitter.enabled = b(j, "enabled", emitter.enabled);
+                            emitter.emitting = b(j, "emitting", emitter.emitting);
+                            emitter.capacity = (uint32_t)std::max(1.0f, f(j, "capacity", (float)emitter.capacity));
+                            emitter.emission_rate = f(j, "emission_rate", f(j, "rate", emitter.emission_rate));
+                            emitter.lifetime_min = f(j, "lifetime_min", emitter.lifetime_min);
+                            emitter.lifetime_max = std::max(emitter.lifetime_min, f(j, "lifetime_max", emitter.lifetime_max));
+                            emitter.speed_min = f(j, "speed_min", emitter.speed_min);
+                            emitter.speed_max = std::max(emitter.speed_min, f(j, "speed_max", emitter.speed_max));
+                            emitter.direction = vec3(j, "direction", emitter.direction);
+                            emitter.spread = f(j, "spread", emitter.spread);
+                            emitter.gravity = vec3(j, "gravity", emitter.gravity);
+                            emitter.damping = f(j, "damping", emitter.damping);
+                            emitter.turbulence = f(j, "turbulence", emitter.turbulence);
+                            emitter.turbulence_frequency = f(j, "turbulence_frequency", emitter.turbulence_frequency);
+                            if (j.contains("shape") && j["shape"].is_string())
+                                emitter.shape = emissionShapeFrom(j["shape"].get<std::string>(), emitter.shape);
+                            emitter.shape_extents = vec3(j, "shape_extents", vec3(j, "extents", emitter.shape_extents));
+                            emitter.shape_radius = f(j, "shape_radius", f(j, "radius", emitter.shape_radius));
+                            emitter.shape_angle = f(j, "shape_angle", f(j, "cone_angle", emitter.shape_angle));
+                            emitter.local_coords = b(j, "local_coords", emitter.local_coords);
+                            emitter.one_shot = b(j, "one_shot", emitter.one_shot);
+                            emitter.prewarm = f(j, "prewarm", emitter.prewarm > 0.0f ? emitter.prewarm : 1.2f);
+                            emitter.seed = (uint32_t)std::max(1.0f, f(j, "seed", (float)(entity.id + 1)));
+                            emitter.base_size = f(j, "base_size", f(j, "size", emitter.base_size));
+                            emitter.additive = b(j, "additive", emitter.additive);
+                            emitter.blend_mode = emitter.additive ? ECS::BlendMode::Additive : ECS::BlendMode::Alpha;
+                            emitter.collision_enabled = b(j, "collision_enabled", b(j, "collision", emitter.collision_enabled));
+                            emitter.bounce = f(j, "bounce", emitter.bounce);
+                            if (j.contains("start_color") || j.contains("end_color"))
+                            {
+                                const Math::Color sc_col = color(j, "start_color", Math::Color(1.0f, 0.8f, 0.35f, 0.95f));
+                                Math::Color ec_col = color(j, "end_color", Math::Color(sc_col.r, sc_col.g * 0.5f, sc_col.b * 0.25f, 0.0f));
+                                if (j.contains("end_color") && j["end_color"].is_array() && j["end_color"].size() == 3)
+                                    ec_col.a = 0.0f;
+                                Math::Color mid = Math::Color(
+                                    (sc_col.r + ec_col.r) * 0.5f,
+                                    (sc_col.g + ec_col.g) * 0.5f,
+                                    (sc_col.b + ec_col.b) * 0.5f,
+                                    sc_col.a * 0.65f);
+                                emitter.color_gradient = {{0.0f, sc_col}, {0.55f, mid}, {1.0f, ec_col}};
+                            }
+                            if (j.contains("start_size") || j.contains("end_size"))
+                            {
+                                const float s0 = f(j, "start_size", 1.0f);
+                                const float s1 = f(j, "end_size", 0.2f);
+                                emitter.size_curve = {{0.0f, s0}, {1.0f, s1}};
+                            }
+                            if (j.contains("texture") && j["texture"].is_string())
+                                emitter.texture = j["texture"].get<std::string>();
                         }
-                        if (j.contains("start_size") || j.contains("end_size"))
-                        {
-                            const float s0 = f(j, "start_size", 1.0f);
-                            const float s1 = f(j, "end_size", 0.2f);
-                            emitter.size_curve = {{0.0f, s0}, {1.0f, s1}};
-                        }
-                        if (j.contains("texture") && j["texture"].is_string())
-                            emitter.texture = j["texture"].get<std::string>();
                         if (emitter.texture.empty())
                             emitter.texture = "builtin:soft";
+                        else if (emitter.texture.rfind("builtin:", 0) != 0 && emitter.texture.rfind("rt:", 0) != 0)
+                            emitter.texture = resolve(root, emitter.texture);
+                        emitter.initialized = false;
+                        emitter.prewarm_remaining = emitter.prewarm;
                         world.addComponent<ECS::ParticleEmitterComponent>(entity, emitter);
                         ++result.particle_emitters;
                     }
@@ -1070,6 +1127,7 @@ namespace Genesis
                                           {"range", light->range},
                                           {"inner_angle", light->spot_inner_degrees},
                                           {"outer_angle", light->spot_outer_degrees},
+                                          {"cast_shadow", light->cast_shadow},
                                           {"active", light->active}};
                 }
                 if (const auto *env = world.getComponent<ECS::EnvironmentComponent>(e))
@@ -1104,15 +1162,56 @@ namespace Genesis
                                              {"is_trigger", col->is_trigger},
                                              {"debug_draw", col->debug_draw}};
                 }
+                if (const auto *hinge = world.getComponent<ECS::HingeJointComponent>(e))
+                {
+                    comps["hinge"] = Json{{"other", (int64_t)hinge->other},
+                                          {"anchor", toJsonVec3(hinge->anchor)},
+                                          {"axis", toJsonVec3(hinge->axis)},
+                                          {"enable_limit", hinge->enable_limit},
+                                          {"min_angle", hinge->min_angle_degrees},
+                                          {"max_angle", hinge->max_angle_degrees},
+                                          {"enable_motor", hinge->enable_motor},
+                                          {"motor_speed", hinge->motor_speed},
+                                          {"motor_force", hinge->motor_force}};
+                }
                 if (const auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(e))
                 {
                     try
                     {
-                        comps["particle_emitter"] = Json::parse(Particles::saveEmitterConfig(*pe, 0));
+                        Json pej = Json::parse(Particles::saveEmitterConfig(*pe, 0));
+                        if (pej.contains("texture") && pej["texture"].is_string())
+                        {
+                            const std::string tpath = pej["texture"].get<std::string>();
+                            if (!tpath.empty() && tpath.rfind("builtin:", 0) != 0 && tpath.rfind("rt:", 0) != 0)
+                                pej["texture"] = makeRelative(tpath, asset_root);
+                        }
+                        comps["particle_emitter"] = std::move(pej);
                     }
                     catch (...)
                     {
                     }
+                }
+                if (const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e))
+                {
+                    const std::string sp_tex = (sp->texture.rfind("builtin:", 0) == 0 || sp->texture.rfind("rt:", 0) == 0)
+                                                   ? sp->texture
+                                                   : makeRelative(sp->texture, asset_root);
+                    comps["sprite"] = Json{{"texture", sp_tex},
+                                           {"columns", sp->columns},
+                                           {"rows", sp->rows},
+                                           {"frame_count", sp->frame_count},
+                                           {"fps", sp->fps},
+                                           {"loop", sp->loop},
+                                           {"playing", sp->playing},
+                                           {"screen_space", sp->screen_space},
+                                           {"size", sp->size},
+                                           {"screen_position", toJsonVec3(sp->screen_position)},
+                                           {"tint", toJsonColor(sp->tint)},
+                                           {"depth_test", sp->depth_test}};
+                }
+                if (const auto *l2 = world.getComponent<ECS::AudioListener2DComponent>(e))
+                {
+                    comps["audio_listener_2d"] = Json{{"current", l2->current}, {"pan_range", l2->pan_range}};
                 }
                 if (const auto *l3 = world.getComponent<ECS::AudioListener3DComponent>(e))
                 {
@@ -1128,6 +1227,19 @@ namespace Genesis
                         {"pan", ap->pan},
                         {"autoplay", ap->autoplay},
                         {"loop", ap->loop}};
+                }
+                if (const auto *ap2 = world.getComponent<ECS::AudioStreamPlayer2DComponent>(e))
+                {
+                    comps["audio_player_2d"] = Json{
+                        {"stream", makeRelative(ap2->stream_path, asset_root)},
+                        {"bus", ap2->bus},
+                        {"volume_db", ap2->volume_db},
+                        {"pitch_scale", ap2->pitch_scale},
+                        {"max_distance", ap2->max_distance},
+                        {"attenuation", ap2->attenuation},
+                        {"panning_strength", ap2->panning_strength},
+                        {"autoplay", ap2->autoplay},
+                        {"loop", ap2->loop}};
                 }
                 if (const auto *ap3 = world.getComponent<ECS::AudioStreamPlayer3DComponent>(e))
                 {

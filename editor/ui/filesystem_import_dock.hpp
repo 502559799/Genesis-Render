@@ -1,0 +1,49 @@
+/*
+ * Genesis Render Editor - FileSystem (AssetPipeline VFS) & Schema-Driven Import Sidecar Dock
+ */
+#ifndef __GENESIS_EDITOR_UI_FILESYSTEM_IMPORT_DOCK_HPP__
+#define __GENESIS_EDITOR_UI_FILESYSTEM_IMPORT_DOCK_HPP__
+
+#include "editor/bridge/asset_pipeline_bridge.hpp"
+#include "engine/engine.hpp"
+
+#include <functional>
+#include <string>
+
+namespace Genesis
+{
+    namespace Editor
+    {
+        class FileSystemImportDock
+        {
+        public:
+            void initialize(Engine *engine, AssetPipelineBridge *asset_bridge);
+
+            void drawFileSystemDock();
+            void drawImportDock();
+
+            const std::string &selectedAssetVPath() const { return selected_vpath_; }
+            void selectAssetVPath(const std::string &vpath);
+
+            std::function<void(const std::string &scene_abs_path)> onOpenSceneRequested;
+            std::function<void(const std::string &gpkg_abs_path)> onImportGpkgRequested;
+            std::function<void(const std::string &model_vpath)> onInstantiateModelRequested;
+            std::function<void(const std::string &msg)> onLog;
+
+        private:
+            Engine *engine_ = nullptr;
+            AssetPipelineBridge *bridge_ = nullptr;
+
+            std::string current_dir_ = "res://";
+            std::string search_filter_;
+            std::string selected_vpath_;
+
+            Assets::ImportResourceType import_type_ = Assets::ImportResourceType::Keep;
+            nlohmann::json import_params_ = nlohmann::json::object();
+            bool import_loaded_ = false;
+        };
+
+    } // namespace Editor
+} // namespace Genesis
+
+#endif /* __GENESIS_EDITOR_UI_FILESYSTEM_IMPORT_DOCK_HPP__ */

@@ -1,0 +1,1451 @@
+{
+  "editor": {
+    "generator": "Genesis Editor 2.0",
+    "nodes": {
+      "Environment": {
+        "expanded": true,
+        "kind": "WorldEnvironment",
+        "locked": false,
+        "uid": 3,
+        "visible": true
+      },
+      "MainCamera": {
+        "expanded": true,
+        "kind": "Camera3D",
+        "locked": false,
+        "uid": 1,
+        "visible": true
+      },
+      "Particle Fountain": {
+        "expanded": true,
+        "kind": "ParticleEmitter3D",
+        "locked": false,
+        "uid": 7,
+        "visible": true
+      },
+      "Particle Ground": {
+        "expanded": true,
+        "kind": "MeshInstance3D",
+        "locked": false,
+        "uid": 4,
+        "visible": true
+      },
+      "Particle Moving Local": {
+        "expanded": true,
+        "kind": "ParticleEmitter3D",
+        "locked": false,
+        "motion": {
+          "angular_speed": 1.2000000476837158,
+          "bob_amplitude": 0.20000000298023224,
+          "bob_phase": 0.0,
+          "bob_speed": 1.7000000476837158,
+          "center": [
+            2.0,
+            1.0,
+            0.0
+          ],
+          "enabled": true,
+          "phase": 0.0,
+          "radius_x": 0.800000011920929,
+          "radius_z": 0.0,
+          "yaw_deg_per_sec": 0.0
+        },
+        "uid": 9,
+        "visible": true
+      },
+      "Particle Occluder 0": {
+        "expanded": true,
+        "kind": "MeshInstance3D",
+        "locked": false,
+        "uid": 5,
+        "visible": true
+      },
+      "Particle Occluder 1": {
+        "expanded": true,
+        "kind": "MeshInstance3D",
+        "locked": false,
+        "uid": 6,
+        "visible": true
+      },
+      "Particle One Shot": {
+        "expanded": true,
+        "kind": "ParticleEmitter3D",
+        "locked": false,
+        "uid": 8,
+        "visible": true
+      },
+      "Particle World Ring": {
+        "expanded": true,
+        "kind": "ParticleEmitter3D",
+        "locked": false,
+        "motion": {
+          "angular_speed": 1.2000000476837158,
+          "bob_amplitude": 0.0,
+          "bob_phase": 0.0,
+          "bob_speed": 1.7000000476837158,
+          "center": [
+            0.0,
+            2.5,
+            1.600000023841858
+          ],
+          "enabled": true,
+          "phase": 0.0,
+          "radius_x": 0.0,
+          "radius_z": 0.0,
+          "yaw_deg_per_sec": 20.05352210998535
+        },
+        "uid": 10,
+        "visible": true
+      },
+      "Sun": {
+        "expanded": true,
+        "kind": "DirectionalLight3D",
+        "locked": false,
+        "uid": 2,
+        "visible": true
+      }
+    },
+    "viewport": {
+      "canvas2d_pan": [
+        40.0,
+        40.0
+      ],
+      "canvas2d_zoom": 1.0,
+      "fov": 55.0,
+      "orbit_distance": 9.0,
+      "orbit_pitch": 18.0,
+      "orbit_target": [
+        0.0,
+        1.2000000476837158,
+        0.0
+      ],
+      "orbit_yaw": 22.0,
+      "ortho_size": 6.0,
+      "orthographic": false,
+      "workspace": 0
+    }
+  },
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "clear_color": [
+            0.05999999865889549,
+            0.07000000029802322,
+            0.09000000357627869,
+            1.0
+          ],
+          "far": 300.0,
+          "fov": 55.0,
+          "near": 0.05000000074505806,
+          "ortho_size": 10.0,
+          "orthographic": false
+        },
+        "controller": {
+          "distance": 9.0,
+          "mode": "orbit",
+          "move_speed": 4.0,
+          "pitch": 18.0,
+          "target": [
+            0.0,
+            1.2000000476837158,
+            0.0
+          ],
+          "yaw": 22.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          3.2064483165740967,
+          3.9811530113220215,
+          7.936238765716553
+        ],
+        "rotation": [
+          -0.1535603255033493,
+          0.18845981359481812,
+          0.029849102720618248,
+          0.9695417284965515
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "active": true,
+          "cast_shadow": false,
+          "color": [
+            1.0,
+            0.9599999785423279,
+            0.8999999761581421,
+            1.0
+          ],
+          "inner_angle": 25.0,
+          "intensity": 4.0,
+          "outer_angle": 35.0,
+          "range": 25.0,
+          "type": "directional"
+        }
+      },
+      "name": "Sun",
+      "transform": {
+        "position": [
+          0.0,
+          6.0,
+          0.0
+        ],
+        "rotation": [
+          0.11507511138916016,
+          0.8811196088790894,
+          0.36497166752815247,
+          -0.27781590819358826
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "environment": {
+          "hdr": "textures/sky_equirect.hdr",
+          "ibl": true,
+          "intensity": 1.0,
+          "rotation": 0.0,
+          "skybox": true
+        }
+      },
+      "name": "Environment",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "debug_draw": true,
+          "half_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "height": 1.0,
+          "is_trigger": false,
+          "radius": 0.5,
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "allow_sleep": true,
+          "angular_damping": 0.07999999821186066,
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.550000011920929,
+          "gravity_scale": 1.0,
+          "linear_damping": 0.03999999910593033,
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": 1.0,
+          "restitution": 0.30000001192092896,
+          "type": "static",
+          "use_gravity": true
+        }
+      },
+      "material": "Particle ground",
+      "mesh": {
+        "detail": 16,
+        "kind": "plane",
+        "size": 20.0
+      },
+      "name": "Particle Ground",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "debug_draw": true,
+          "half_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "height": 1.0,
+          "is_trigger": false,
+          "radius": 0.5,
+          "shape": "box"
+        },
+        "rigidbody": {
+          "allow_sleep": true,
+          "angular_damping": 0.07999999821186066,
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.550000011920929,
+          "gravity_scale": 1.0,
+          "linear_damping": 0.03999999910593033,
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": 1.0,
+          "restitution": 0.30000001192092896,
+          "type": "static",
+          "use_gravity": true
+        }
+      },
+      "material": "Particle occlusion pillar 0",
+      "mesh": {
+        "detail": 16,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "Particle Occluder 0",
+      "transform": {
+        "position": [
+          -0.8999999761581421,
+          0.8999999761581421,
+          0.30000001192092896
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          0.44999998807907104,
+          1.7999999523162842,
+          0.44999998807907104
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "debug_draw": true,
+          "half_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "height": 1.0,
+          "is_trigger": false,
+          "radius": 0.5,
+          "shape": "box"
+        },
+        "rigidbody": {
+          "allow_sleep": true,
+          "angular_damping": 0.07999999821186066,
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "friction": 0.550000011920929,
+          "gravity_scale": 1.0,
+          "linear_damping": 0.03999999910593033,
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": 1.0,
+          "restitution": 0.30000001192092896,
+          "type": "static",
+          "use_gravity": true
+        }
+      },
+      "material": "Particle occlusion pillar 1",
+      "mesh": {
+        "detail": 16,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "Particle Occluder 1",
+      "transform": {
+        "position": [
+          0.8999999761581421,
+          0.8999999761581421,
+          -0.4000000059604645
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          0.44999998807907104,
+          1.7999999523162842,
+          0.44999998807907104
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "angular_velocity": 0.0,
+          "base_size": 0.1599999964237213,
+          "blend_mode": 1,
+          "bounce": 0.3799999952316284,
+          "capacity": 1400,
+          "collision_enabled": true,
+          "collision_radius": 0.03500000014901161,
+          "color_gradient": [
+            {
+              "color": [
+                1.0,
+                0.75,
+                0.25,
+                0.949999988079071
+              ],
+              "time": 0.0
+            },
+            {
+              "color": [
+                1.0,
+                0.25,
+                0.05000000074505806,
+                0.75
+              ],
+              "time": 0.550000011920929
+            },
+            {
+              "color": [
+                0.5,
+                0.019999999552965164,
+                0.009999999776482582,
+                0.0
+              ],
+              "time": 1.0
+            }
+          ],
+          "damping": 0.07999999821186066,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "emission_rate": 150.0,
+          "emitting": true,
+          "enabled": true,
+          "fixed_fps": 60.0,
+          "friction": 0.18000000715255737,
+          "gravity": [
+            0.0,
+            -4.599999904632568,
+            0.0
+          ],
+          "kill_on_collision": false,
+          "lifetime_max": 2.799999952316284,
+          "lifetime_min": 1.600000023841858,
+          "local_coords": false,
+          "one_shot": false,
+          "prewarm": 0.44999998807907104,
+          "seed": 1337,
+          "shape": 4,
+          "shape_angle": 32.0,
+          "shape_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "shape_radius": 0.07999999821186066,
+          "size_curve": [
+            {
+              "size": 0.6499999761581421,
+              "time": 0.0
+            },
+            {
+              "size": 1.0,
+              "time": 0.25
+            },
+            {
+              "size": 0.05000000074505806,
+              "time": 1.0
+            }
+          ],
+          "speed_max": 4.800000190734863,
+          "speed_min": 2.799999952316284,
+          "spread": 0.0,
+          "texture": "textures/particle_soft.png",
+          "turbulence": 0.0,
+          "turbulence_frequency": 1.5,
+          "version": 1
+        },
+        "text": {
+          "billboard": true,
+          "color": [
+            1.0,
+            0.6499999761581421,
+            0.25,
+            1.0
+          ],
+          "depth_test": true,
+          "offset": [
+            0.0,
+            2.5,
+            0.0
+          ],
+          "outline": 0.18000000715255737,
+          "outline_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.8500000238418579
+          ],
+          "screen_space": false,
+          "size": 0.20000000298023224,
+          "text": "collision + additive",
+          "visible": true
+        }
+      },
+      "name": "Particle Fountain",
+      "transform": {
+        "position": [
+          -2.200000047683716,
+          0.11999999731779099,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "angular_velocity": 0.0,
+          "base_size": 0.12999999523162842,
+          "blend_mode": 0,
+          "bounce": 0.5,
+          "capacity": 128,
+          "collision_enabled": false,
+          "collision_radius": 0.05000000074505806,
+          "color_gradient": [
+            {
+              "color": [
+                0.20000000298023224,
+                0.8999999761581421,
+                1.0,
+                1.0
+              ],
+              "time": 0.0
+            },
+            {
+              "color": [
+                0.05000000074505806,
+                0.10000000149011612,
+                0.800000011920929,
+                0.0
+              ],
+              "time": 1.0
+            }
+          ],
+          "damping": 0.0,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "emission_rate": 0.0,
+          "emitting": true,
+          "enabled": true,
+          "fixed_fps": 60.0,
+          "friction": 0.0,
+          "gravity": [
+            0.0,
+            -1.7999999523162842,
+            0.0
+          ],
+          "kill_on_collision": false,
+          "lifetime_max": 1.399999976158142,
+          "lifetime_min": 0.800000011920929,
+          "local_coords": false,
+          "one_shot": true,
+          "prewarm": 0.0,
+          "seed": 77,
+          "shape": 2,
+          "shape_angle": 30.0,
+          "shape_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "shape_radius": 0.11999999731779099,
+          "size_curve": [
+            {
+              "size": 1.0,
+              "time": 0.0
+            },
+            {
+              "size": 0.0,
+              "time": 1.0
+            }
+          ],
+          "speed_max": 3.200000047683716,
+          "speed_min": 1.5,
+          "spread": 180.0,
+          "texture": "textures/particle_soft.png",
+          "turbulence": 0.0,
+          "turbulence_frequency": 1.5,
+          "version": 1
+        }
+      },
+      "name": "Particle One Shot",
+      "transform": {
+        "position": [
+          0.0,
+          1.2000000476837158,
+          -1.7000000476837158
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "angular_velocity": 0.0,
+          "base_size": 0.10000000149011612,
+          "blend_mode": 0,
+          "bounce": 0.5,
+          "capacity": 400,
+          "collision_enabled": false,
+          "collision_radius": 0.05000000074505806,
+          "color_gradient": [
+            {
+              "color": [
+                0.8500000238418579,
+                0.3499999940395355,
+                1.0,
+                0.8999999761581421
+              ],
+              "time": 0.0
+            },
+            {
+              "color": [
+                0.20000000298023224,
+                0.05000000074505806,
+                0.6000000238418579,
+                0.0
+              ],
+              "time": 1.0
+            }
+          ],
+          "damping": 0.0,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "emission_rate": 65.0,
+          "emitting": true,
+          "enabled": true,
+          "fixed_fps": 60.0,
+          "friction": 0.0,
+          "gravity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "kill_on_collision": false,
+          "lifetime_max": 1.7999999523162842,
+          "lifetime_min": 1.7999999523162842,
+          "local_coords": true,
+          "one_shot": false,
+          "prewarm": 0.0,
+          "seed": 912,
+          "shape": 3,
+          "shape_angle": 30.0,
+          "shape_extents": [
+            0.11999999731779099,
+            0.11999999731779099,
+            0.11999999731779099
+          ],
+          "shape_radius": 1.0,
+          "size_curve": [
+            {
+              "size": 1.0,
+              "time": 0.0
+            },
+            {
+              "size": 0.0,
+              "time": 1.0
+            }
+          ],
+          "speed_max": 0.44999998807907104,
+          "speed_min": 0.15000000596046448,
+          "spread": 45.0,
+          "texture": "textures/particle_soft.png",
+          "turbulence": 0.0,
+          "turbulence_frequency": 1.5,
+          "version": 1
+        },
+        "text": {
+          "billboard": true,
+          "color": [
+            0.800000011920929,
+            0.44999998807907104,
+            1.0,
+            1.0
+          ],
+          "depth_test": true,
+          "offset": [
+            0.0,
+            1.399999976158142,
+            0.0
+          ],
+          "outline": 0.18000000715255737,
+          "outline_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.8500000238418579
+          ],
+          "screen_space": false,
+          "size": 0.20000000298023224,
+          "text": "local-space follower",
+          "visible": true
+        }
+      },
+      "name": "Particle Moving Local",
+      "transform": {
+        "position": [
+          2.0,
+          1.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "angular_velocity": 0.0,
+          "base_size": 0.09000000357627869,
+          "blend_mode": 0,
+          "bounce": 0.5,
+          "capacity": 500,
+          "collision_enabled": false,
+          "collision_radius": 0.05000000074505806,
+          "color_gradient": [
+            {
+              "color": [
+                0.3499999940395355,
+                1.0,
+                0.550000011920929,
+                0.8500000238418579
+              ],
+              "time": 0.0
+            },
+            {
+              "color": [
+                0.05000000074505806,
+                0.25,
+                0.10000000149011612,
+                0.0
+              ],
+              "time": 1.0
+            }
+          ],
+          "damping": 0.0,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "emission_rate": 80.0,
+          "emitting": true,
+          "enabled": true,
+          "fixed_fps": 60.0,
+          "friction": 0.0,
+          "gravity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "kill_on_collision": false,
+          "lifetime_max": 2.0,
+          "lifetime_min": 1.0,
+          "local_coords": false,
+          "one_shot": false,
+          "prewarm": 0.0,
+          "seed": 445,
+          "shape": 5,
+          "shape_angle": 30.0,
+          "shape_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "shape_radius": 0.550000011920929,
+          "size_curve": [
+            {
+              "size": 0.5,
+              "time": 0.0
+            },
+            {
+              "size": 1.0,
+              "time": 0.30000001192092896
+            },
+            {
+              "size": 0.0,
+              "time": 1.0
+            }
+          ],
+          "speed_max": 0.699999988079071,
+          "speed_min": 0.20000000298023224,
+          "spread": 25.0,
+          "texture": "textures/particle_soft.png",
+          "turbulence": 0.0,
+          "turbulence_frequency": 1.5,
+          "version": 1
+        }
+      },
+      "name": "Particle World Ring",
+      "transform": {
+        "position": [
+          0.0,
+          2.5,
+          1.600000023841858
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    }
+  ],
+  "materials": [
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.7400000095367432,
+        0.7699999809265137,
+        0.8399999737739563,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.05000000074505806,
+      "name": "Particle Ground_Mat",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.46000000834465027,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "plane_material",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.5,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.11999999731779099,
+        0.15000000596046448,
+        0.1899999976158142,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "Particle ground",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.9200000166893005,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.7400000095367432,
+        0.7699999809265137,
+        0.8399999737739563,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.05000000074505806,
+      "name": "Particle Occluder 0_Mat",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.46000000834465027,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "box_material",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.5,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.3199999928474426,
+        0.36000001430511475,
+        0.41999998688697815,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "Particle occlusion pillar 0",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.699999988079071,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.7400000095367432,
+        0.7699999809265137,
+        0.8399999737739563,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.05000000074505806,
+      "name": "Particle Occluder 1_Mat",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.46000000834465027,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "box_material",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.5,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "alpha_cutoff": 0.5,
+      "base_color": [
+        0.3199999928474426,
+        0.36000001430511475,
+        0.41999998688697815,
+        1.0
+      ],
+      "blend": "opaque",
+      "cull": "back",
+      "depth_test": true,
+      "depth_write": true,
+      "double_sided": false,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 1.0,
+      "metallic": 0.0,
+      "name": "Particle occlusion pillar 1",
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "roughness": 0.699999988079071,
+      "shading": "default",
+      "sheen": 0.0,
+      "sheen_color": [
+        0.8999999761581421,
+        0.8799999952316284,
+        0.8500000238418579,
+        1.0
+      ],
+      "sheen_roughness": 0.6000000238418579,
+      "subsurface": 0.0,
+      "subsurface_color": [
+        1.0,
+        0.44999998807907104,
+        0.3499999940395355,
+        1.0
+      ],
+      "thickness": 1.0,
+      "uv_offset": [
+        0.0,
+        0.0
+      ],
+      "uv_scale": [
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "name": "3D Particles Replica",
+  "physics": {
+    "debug_draw": false,
+    "enabled": true,
+    "fixed_timestep": 0.008333333767950535,
+    "gravity": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "iterations": 8,
+    "sleeping": true
+  },
+  "render": {
+    "ambient": [
+      0.029999999329447746,
+      0.03500000014901161,
+      0.04500000178813934,
+      1.0
+    ],
+    "ambient_intensity": 1.149999976158142,
+    "bloom": true,
+    "bloom_intensity": 0.550000011920929,
+    "bloom_threshold": 1.0,
+    "env_intensity": 1.0,
+    "env_rotation": 0.0,
+    "exposure": 1.0,
+    "framegraph": false,
+    "frustum_culling": true,
+    "gamma": 2.200000047683716,
+    "ground_tint": [
+      0.10000000149011612,
+      0.09000000357627869,
+      0.07999999821186066,
+      1.0
+    ],
+    "ibl": true,
+    "post_effect": "none",
+    "post_params": [
+      1.0,
+      2.0,
+      0.0,
+      0.0
+    ],
+    "post_tint": [
+      1.0,
+      0.8500000238418579,
+      0.6000000238418579,
+      1.0
+    ],
+    "saturation": 1.0,
+    "shading": "cook_torrance",
+    "shadow_strength": 0.8500000238418579,
+    "shadows": true,
+    "sky_tint": [
+      0.3499999940395355,
+      0.550000011920929,
+      0.949999988079071,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "ssao_intensity": 1.600000023841858,
+    "ssao_radius": 0.3499999940395355,
+    "text_components": true,
+    "tonemap": "aces",
+    "vignette": 0.0
+  },
+  "version": 2
+}

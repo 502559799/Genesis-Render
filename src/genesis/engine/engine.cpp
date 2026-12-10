@@ -217,7 +217,12 @@ namespace Genesis
         // ---- UI ---------------------------------------------------------
         if (config_.enable_ui)
         {
-            if (!ui_.initialize(device_, render_, window_.handle()))
+            float ui_dpi = 1.0f;
+            if (config_.ui_font_dpi_scale && window_.width() > 0)
+                ui_dpi = std::max(1.0f, (float)window_.drawableWidth() / (float)window_.width());
+            if (!ui_.initialize(device_, render_, window_.handle(),
+                                config_.ui_font_path, config_.ui_font_size,
+                                ui_dpi, config_.ui_enable_docking))
             {
                 GEN_LOG_WARN("[Engine] UI initialisation failed - continuing without ImGui");
                 config_.enable_ui = false;
@@ -327,7 +332,7 @@ namespace Genesis
         }
 
         if (window_.shouldClose() || quit_requested_) { GS_FRAME_MARK; return false; }
-        if (input_.escapePressed() && !input_.ui_wants_keyboard) { GS_FRAME_MARK; return false; }
+        if (config_.quit_on_escape && input_.escapePressed() && !input_.ui_wants_keyboard) { GS_FRAME_MARK; return false; }
 
         // ---- resize -----------------------------------------------------
         if (!config_.headless && window_.isMinimized())

@@ -31,6 +31,13 @@ namespace Genesis
         MeshData makeTorus(float major_radius = 1.0f, float minor_radius = 0.3f,
                            uint32_t major_segments = 48, uint32_t minor_segments = 24);
 
+        // Capped cylinder along the Y axis, centred at the origin.
+        MeshData makeCylinder(float radius = 0.5f, float height = 1.0f, uint32_t segments = 32);
+
+        // Capsule along the Y axis (`total_height` includes both hemispherical caps).
+        MeshData makeCapsule(float radius = 0.3f, float total_height = 1.0f,
+                             uint32_t segments = 32, uint32_t cap_rings = 8);
+
         // A "material preview" grid: N spheres in a row, roughness/metallic
         // ramped across them.  Handy for eyeballing the PBR response and for
         // pixel tests that need a known layout.

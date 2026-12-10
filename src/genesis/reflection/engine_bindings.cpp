@@ -163,10 +163,12 @@ namespace Genesis
             if (kind == "sphere") mesh = Procedural::makeSphere(size * 0.5f, (uint32_t)detail, (uint32_t)std::max(4, detail / 2));
             else if (kind == "plane") mesh = Procedural::makePlane(size, size, 1);
             else if (kind == "torus") mesh = Procedural::makeTorus(size * 0.5f, size * 0.18f, (uint32_t)detail, (uint32_t)std::max(8, detail / 2));
+            else if (kind == "cylinder") mesh = Procedural::makeCylinder(size * 0.5f, size, (uint32_t)detail);
+            else if (kind == "capsule") mesh = Procedural::makeCapsule(size * 0.3f, size, (uint32_t)detail, (uint32_t)std::max(4, detail / 4));
             else if (kind == "box" || kind == "cube") mesh = Procedural::makeBox(size, size, size);
             else
             {
-                GEN_LOG_WARN("[Reflect] unknown mesh kind '%s' (sphere | box | plane | torus)", kind.c_str());
+                GEN_LOG_WARN("[Reflect] unknown mesh kind '%s' (sphere | box | plane | torus | cylinder | capsule)", kind.c_str());
                 return nullptr;
             }
             MaterialData mat;

@@ -1,0 +1,1182 @@
+/*
+ * Genesis Render Editor - Godot 4 Style Full-Featured Inspector Dock
+ */
+#include "editor/ui/inspector_dock.hpp"
+#include "editor/ui/editor_theme.hpp"
+#include "particles/particle_system.hpp"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+
+namespace Genesis
+{
+    namespace Editor
+    {
+        namespace
+        {
+            bool icontainsIns(const std::string &hay, const std::string &needle)
+            {
+                if (needle.empty()) return true;
+                auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(),
+                                      [](char a, char b) {
+                                          return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+                                      });
+                return it != hay.end();
+            }
+
+            std::string stripResPrefix(const std::string &path)
+            {
+                if (path.rfind("res://", 0) == 0) return path.substr(6);
+                return path;
+            }
+
+            bool drawColoredVec3(const char *id, Math::Vec3 &v, float speed, float reset_val)
+            {
+                bool changed = false;
+                ImGui::PushID(id);
+                const float total_w = ImGui::CalcItemWidth();
+                const float btn_w = 18.0f;
+                const float field_w = std::max(32.0f, (total_w - btn_w * 3.0f - 12.0f) / 3.0f);
+
+                struct AxisSpec { const char *lbl; float *val; ImU32 col; };
+                AxisSpec axes[3] = {
+                    {"X", &v.x, Theme::kAxisX},
+                    {"Y", &v.y, Theme::kAxisY},
+                    {"Z", &v.z, Theme::kAxisZ},
+                };
+                for (int i = 0; i < 3; ++i)
+                {
+                    if (i > 0) ImGui::SameLine(0.0f, 4.0f);
+                    ImGui::PushStyleColor(ImGuiCol_Button, axes[i].col);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, axes[i].col);
+                    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(16, 18, 22, 255));
+                    if (ImGui::Button(axes[i].lbl, ImVec2(btn_w, 0.0f)))
+                    {
+                        *axes[i].val = reset_val;
+                        changed = true;
+                    }
+                    ImGui::PopStyleColor(3);
+                    ImGui::SameLine(0.0f, 1.0f);
+                    ImGui::SetNextItemWidth(field_w);
+                    char fid[16]; std::snprintf(fid, sizeof(fid), "##v%d", i);
+                    if (ImGui::DragFloat(fid, axes[i].val, speed, 0.0f, 0.0f, "%.2f"))
+                        changed = true;
+                }
+                ImGui::PopID();
+                return changed;
+            }
+        } // namespace
+
+        void InspectorDock::initialize(Engine *engine,
+                                       AssetPipelineBridge *asset_bridge,
+                                       SelectionManager *selection,
+                                       UndoRedoManager *undo_redo)
+        {
+            engine_ = engine;
+            bridge_ = asset_bridge;
+            selection_ = selection;
+            undo_redo_ = undo_redo;
+        }
+
+        void InspectorDock::beginCompEditIfActivated(const ComponentDescriptor &desc, ECS::Entity entity)
+        {
+            if (ImGui::IsItemActivated() && engine_)
+            {
+                active_edit_uid_ = uidOf(engine_->world(), entity);
+                active_comp_id_ = desc.id;
+                active_before_json_ = desc.capture_json(*engine_, entity).dump();
+            }
+        }
+
+        void InspectorDock::commitCompEditIfDeactivated(const ComponentDescriptor &desc,
+                                                        ECS::Entity entity,
+                                                        const char *action_label)
+        {
+            if (ImGui::IsItemDeactivatedAfterEdit() && engine_ && undo_redo_)
+            {
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                if (active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty())
+                {
+                    const std::string before = active_before_json_;
+                    const std::string after = desc.capture_json(*engine_, entity).dump();
+                    if (before != after)
+                    {
+                        Engine *eng = engine_;
+                        const std::string cid = desc.id;
+                        undo_redo_->push(
+                            action_label ? action_label : ("Modify " + desc.display_name),
+                            [eng, uid, cid, before]() {
+                                ECS::Entity c = findEntityByUid(eng->world(), uid);
+                                if (const auto *d = findComponentDescriptor(cid))
+                                    if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(before, nullptr, false));
+                            },
+                            [eng, uid, cid, after]() {
+                                ECS::Entity c = findEntityByUid(eng->world(), uid);
+                                if (const auto *d = findComponentDescriptor(cid))
+                                    if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(after, nullptr, false));
+                            });
+                    }
+                }
+                active_before_json_.clear();
+            }
+        }
+
+        void InspectorDock::draw()
+        {
+            if (!ImGui::Begin("Inspector"))
+            {
+                ImGui::End();
+                return;
+            }
+            if (!engine_ || !selection_ || selection_->empty())
+            {
+                ImGui::Spacing();
+                ImGui::TextDisabled("Select a node in the Scene tree or Viewport to edit its properties.");
+                ImGui::End();
+                return;
+            }
+
+            ECS::World &world = engine_->world();
+            ECS::Entity entity = selection_->primaryEntity(world);
+            auto *meta = metaOf(world, entity);
+            if (!entity.valid() || !world.isAlive(entity) || !meta)
+            {
+                ImGui::TextDisabled("Selected node is no longer valid.");
+                ImGui::End();
+                return;
+            }
+
+            if (selection_->count() > 1)
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright),
+                                   "%zu nodes selected (inspecting primary node)", selection_->count());
+                ImGui::Separator();
+            }
+
+            drawNodeHeader(entity, *meta);
+            ImGui::Separator();
+
+            if (isNodeKind2D(meta->kind))
+                drawCanvasItem2DSection(entity, *meta);
+            else
+                drawTransform3DSection(entity);
+
+            if (!isNodeKind2D(meta->kind))
+                drawParametricMotionSection(entity, *meta);
+
+            // Render all attached ECS components with right-aligned `[X]` remove button!
+            for (const auto &desc : allComponentDescriptors())
+            {
+                if (!desc.has(*engine_, entity)) continue;
+                ImGui::PushID(desc.id.c_str());
+                bool removed = false;
+                const bool open = drawComponentHeader(desc, entity, removed);
+                if (!removed && open)
+                {
+                    ImGui::Indent(6.0f);
+                    drawComponentBody(desc, entity);
+                    ImGui::Unindent(6.0f);
+                    ImGui::Spacing();
+                }
+                ImGui::PopID();
+                if (removed) break;
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::kAccent);
+            if (ImGui::Button("+  Add Component...", ImVec2(-1.0f, 30.0f)))
+            {
+                add_comp_search_.clear();
+                ImGui::OpenPopup("##add_component_popup");
+            }
+            ImGui::PopStyleColor(2);
+
+            drawAddComponentPopup(entity);
+            ImGui::End();
+        }
+
+        void InspectorDock::drawNodeHeader(ECS::Entity entity, EditorMetaComponent &meta)
+        {
+            ECS::World &world = engine_->world();
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImVec2 ipos = ImGui::GetCursorScreenPos();
+            Theme::drawIcon(dl, Theme::iconForNodeKind(meta.kind),
+                            ImVec2(ipos.x + 11.0f, ipos.y + 11.0f), 17.0f, Theme::colorForNodeKind(meta.kind));
+            ImGui::Dummy(ImVec2(22.0f, 22.0f));
+            ImGui::SameLine();
+
+            std::string cur_name = world.entityName(entity);
+            char nbuf[128] = {};
+            std::snprintf(nbuf, sizeof(nbuf), "%s", cur_name.c_str());
+            ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 114.0f));
+            if (ImGui::InputText("##node_name", nbuf, sizeof(nbuf), ImGuiInputTextFlags_EnterReturnsTrue))
+            {
+                const std::string next_name = nbuf[0] ? nbuf : "Node";
+                if (next_name != cur_name)
+                {
+                    world.setEntityName(entity, next_name);
+                    const uint64_t u = meta.uid;
+                    Engine *eng = engine_;
+                    undo_redo_->push(
+                        "Rename Node",
+                        [eng, u, cur_name]() {
+                            ECS::Entity c = findEntityByUid(eng->world(), u);
+                            if (c.valid()) eng->world().setEntityName(c, cur_name);
+                        },
+                        [eng, u, next_name]() {
+                            ECS::Entity c = findEntityByUid(eng->world(), u);
+                            if (c.valid()) eng->world().setEntityName(c, next_name);
+                        });
+                }
+            }
+            ImGui::SameLine();
+            bool vis = meta.visible;
+            if (ImGui::Checkbox("Vis", &vis))
+            {
+                meta.visible = vis;
+                syncVisibilityRecursive(world, entity);
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Lock", &meta.locked);
+            ImGui::TextDisabled("%s  |  UID #%llu", nodeKindName(meta.kind), (unsigned long long)meta.uid);
+        }
+
+        void InspectorDock::drawTransform3DSection(ECS::Entity entity)
+        {
+            ECS::World &world = engine_->world();
+            auto *tc = world.getComponent<ECS::TransformComponent>(entity);
+            if (!tc) return;
+
+            if (!ImGui::CollapsingHeader("Transform 3D", ImGuiTreeNodeFlags_DefaultOpen))
+                return;
+
+            ImGui::Indent(6.0f);
+            const Math::Vec3 prev_pos = tc->position;
+            const Math::Quat prev_rot = tc->rotation;
+            const Math::Vec3 prev_scl = tc->scale;
+
+            auto trackTrsStart = [&]() {
+                if (ImGui::IsItemActivated() && !trs_editing_)
+                {
+                    trs_editing_ = true;
+                    trs_before_pos_ = prev_pos;
+                    trs_before_rot_ = prev_rot;
+                    trs_before_scl_ = prev_scl;
+                }
+            };
+
+            ImGui::TextDisabled("Position");
+            if (drawColoredVec3("pos3d", tc->position, 0.05f, 0.0f))
+                tc->local_dirty = true;
+            trackTrsStart();
+
+            Math::Vec3 euler = tc->eulerAnglesDegrees();
+            ImGui::TextDisabled("Rotation (deg)");
+            if (drawColoredVec3("rot3d", euler, 0.5f, 0.0f))
+                tc->setEulerDegrees(euler.x, euler.y, euler.z);
+            trackTrsStart();
+
+            ImGui::TextDisabled("Scale");
+            if (drawColoredVec3("scl3d", tc->scale, 0.02f, 1.0f))
+                tc->local_dirty = true;
+            trackTrsStart();
+
+            if (trs_editing_ && !ImGui::IsAnyItemActive())
+            {
+                trs_editing_ = false;
+                const uint64_t uid = uidOf(world, entity);
+                const Math::Vec3 bp = trs_before_pos_, ap = tc->position;
+                const Math::Quat br = trs_before_rot_, ar = tc->rotation;
+                const Math::Vec3 bs = trs_before_scl_, as = tc->scale;
+                const float qdot = br.x * ar.x + br.y * ar.y + br.z * ar.z + br.w * ar.w;
+                if (Math::lengthSquared(bp - ap) > 1e-7f ||
+                    Math::lengthSquared(bs - as) > 1e-7f ||
+                    std::fabs(qdot) < 0.99999f)
+                {
+                    Engine *eng = engine_;
+                    undo_redo_->push(
+                        "Edit Transform",
+                        [eng, uid, bp, br, bs]() {
+                            if (auto *t = eng->world().getComponent<ECS::TransformComponent>(findEntityByUid(eng->world(), uid)))
+                            { t->position = bp; t->rotation = br; t->scale = bs; t->local_dirty = true; }
+                        },
+                        [eng, uid, ap, ar, as]() {
+                            if (auto *t = eng->world().getComponent<ECS::TransformComponent>(findEntityByUid(eng->world(), uid)))
+                            { t->position = ap; t->rotation = ar; t->scale = as; t->local_dirty = true; }
+                        });
+                }
+            }
+            ImGui::Unindent(6.0f);
+            ImGui::Spacing();
+        }
+
+        void InspectorDock::drawCanvasItem2DSection(ECS::Entity /*entity*/, EditorMetaComponent &meta)
+        {
+            if (!ImGui::CollapsingHeader("CanvasItem 2D", ImGuiTreeNodeFlags_DefaultOpen))
+                return;
+            ImGui::Indent(6.0f);
+            ImGui::DragFloat2("Position (px)", &meta.canvas_pos.x, 1.0f);
+            ImGui::DragFloat("Rotation (deg)", &meta.canvas_rot_deg, 0.5f, -360.0f, 360.0f);
+            ImGui::DragFloat2("Size (px)", &meta.canvas_size.x, 1.0f, 4.0f, 4096.0f);
+            ImGui::DragFloat2("Scale", &meta.canvas_scale.x, 0.02f, 0.05f, 20.0f);
+            ImGui::DragInt("Z Index", &meta.z_index, 1, -100, 100);
+            ImGui::ColorEdit4("Modulate Color", &meta.canvas_color.r);
+
+            if (meta.kind == EditorNodeKind::Label2D)
+            {
+                char tbuf[256] = {};
+                std::snprintf(tbuf, sizeof(tbuf), "%s", meta.canvas_text.c_str());
+                if (ImGui::InputText("HUD Text", tbuf, sizeof(tbuf)))
+                    meta.canvas_text = tbuf;
+                ImGui::SliderFloat("Font Size", &meta.canvas_font_size, 10.0f, 96.0f);
+            }
+            else if (meta.kind == EditorNodeKind::Sprite2D)
+            {
+                char pbuf[256] = {};
+                std::snprintf(pbuf, sizeof(pbuf), "%s", meta.canvas_texture.c_str());
+                if (ImGui::InputText("Sprite Texture", pbuf, sizeof(pbuf)))
+                    meta.canvas_texture = pbuf;
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                        meta.canvas_texture = stripResPrefix(std::string((const char *)pl->Data));
+                    ImGui::EndDragDropTarget();
+                }
+            }
+            ImGui::Unindent(6.0f);
+            ImGui::Spacing();
+        }
+
+        void InspectorDock::drawParametricMotionSection(ECS::Entity /*entity*/, EditorMetaComponent &meta)
+        {
+            const ImGuiTreeNodeFlags flags = meta.motion.enabled ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+            if (!ImGui::CollapsingHeader("Parametric Motion (Runtime Track)", flags))
+                return;
+            ImGui::Indent(6.0f);
+            ImGui::Checkbox("Enable Parametric Motion", &meta.motion.enabled);
+            if (meta.motion.enabled)
+            {
+                ImGui::DragFloat3("Center / Base Pos", &meta.motion.center.x, 0.05f);
+                ImGui::DragFloat("Radius X", &meta.motion.radius_x, 0.05f, -50.0f, 50.0f);
+                ImGui::DragFloat("Radius Z", &meta.motion.radius_z, 0.05f, -50.0f, 50.0f);
+                ImGui::DragFloat("Angular Speed (rad/s)", &meta.motion.angular_speed, 0.05f, -20.0f, 20.0f);
+                ImGui::DragFloat("Bob Y Amplitude", &meta.motion.bob_amplitude, 0.02f, -20.0f, 20.0f);
+                ImGui::DragFloat("Bob Y Speed (rad/s)", &meta.motion.bob_speed, 0.05f, 0.0f, 30.0f);
+                ImGui::DragFloat("Yaw Spin (deg/s)", &meta.motion.yaw_deg_per_sec, 1.0f, -720.0f, 720.0f);
+            }
+            ImGui::Unindent(6.0f);
+            ImGui::Spacing();
+        }
+
+        bool InspectorDock::drawComponentHeader(const ComponentDescriptor &desc,
+                                                ECS::Entity entity,
+                                                bool &out_removed)
+        {
+            out_removed = false;
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            const ImVec2 header_pos = ImGui::GetCursorScreenPos();
+
+            const bool open = ImGui::CollapsingHeader(
+                desc.display_name.c_str(),
+                ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowItemOverlap);
+
+            // Right-aligned `[X]` direct component removal button!
+            ImGui::SetCursorScreenPos(ImVec2(header_pos.x + avail_w - 24.0f, header_pos.y + 2.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(58, 34, 38, 195));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Theme::kDanger);
+            if (ImGui::Button("X##rm_comp", ImVec2(20.0f, 19.0f)))
+            {
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                const std::string cid = desc.id;
+                const std::string cname = desc.display_name;
+                const std::string snap_json = desc.capture_json(*engine_, entity).dump();
+
+                desc.remove(*engine_, entity);
+                out_removed = true;
+
+                Engine *eng = engine_;
+                undo_redo_->push(
+                    "Remove " + cname,
+                    [eng, uid, cid, snap_json]() {
+                        ECS::Entity c = findEntityByUid(eng->world(), uid);
+                        if (const auto *d = findComponentDescriptor(cid))
+                            if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(snap_json, nullptr, false));
+                    },
+                    [eng, uid, cid]() {
+                        ECS::Entity c = findEntityByUid(eng->world(), uid);
+                        if (const auto *d = findComponentDescriptor(cid))
+                            if (c.valid()) d->remove(*eng, c);
+                    });
+                if (onLog) onLog("Removed component '" + cname + "'");
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Remove %s component (Cmd+Z to restore)", desc.display_name.c_str());
+            ImGui::PopStyleColor(2);
+            return open;
+        }
+
+        void InspectorDock::drawComponentBody(const ComponentDescriptor &desc, ECS::Entity entity)
+        {
+            ECS::World &world = engine_->world();
+            auto track = [&](const char *lbl = nullptr) {
+                beginCompEditIfActivated(desc, entity);
+                commitCompEditIfDeactivated(desc, entity, lbl);
+            };
+
+            if (desc.id == "mesh")
+            {
+                drawMeshAndMaterialEditor(entity);
+            }
+            else if (desc.id == "light")
+            {
+                auto *l = world.getComponent<ECS::LightComponent>(entity);
+                if (!l) return;
+                const char *types[] = {"Directional", "Point", "Spot"};
+                int ti = (int)l->type;
+                if (ImGui::Combo("Light Type", &ti, types, 3)) l->type = (ECS::LightType)ti;
+                ImGui::ColorEdit3("Light Color", &l->color.r); track();
+                ImGui::DragFloat("Intensity", &l->intensity, 0.05f, 0.0f, 100.0f); track();
+                ImGui::Checkbox("Cast Shadow", &l->cast_shadow);
+                if (l->type != ECS::LightType::Directional)
+                {
+                    ImGui::DragFloat("Range", &l->range, 0.1f, 0.1f, 250.0f); track();
+                }
+                if (l->type == ECS::LightType::Spot)
+                {
+                    ImGui::SliderFloat("Inner Cone (deg)", &l->spot_inner_degrees, 1.0f, 89.0f); track();
+                    ImGui::SliderFloat("Outer Cone (deg)", &l->spot_outer_degrees, 1.0f, 89.0f); track();
+                }
+            }
+            else if (desc.id == "camera")
+            {
+                auto *c = world.getComponent<ECS::CameraComponent>(entity);
+                if (!c) return;
+                ImGui::Checkbox("Active Game Camera", &c->active);
+                ImGui::Checkbox("Orthographic", &c->orthographic);
+                if (!c->orthographic)
+                {
+                    ImGui::SliderFloat("FOV (deg)", &c->fov_degrees, 15.0f, 130.0f); track();
+                }
+                else
+                {
+                    ImGui::DragFloat("Ortho Size", &c->ortho_size, 0.1f, 0.1f, 500.0f); track();
+                }
+                ImGui::DragFloat("Near Plane", &c->near_plane, 0.01f, 0.005f, 50.0f); track();
+                ImGui::DragFloat("Far Plane", &c->far_plane, 1.0f, 1.0f, 10000.0f); track();
+                ImGui::DragFloat("Exposure", &c->exposure, 0.05f, 0.05f, 10.0f); track();
+            }
+            else if (desc.id == "camera_controller")
+            {
+                auto *cc = world.getComponent<ECS::CameraControllerComponent>(entity);
+                if (!cc) return;
+                const char *modes[] = {"Orbit", "Fly", "None"};
+                int mi = (int)cc->mode;
+                if (ImGui::Combo("Mode", &mi, modes, 3))
+                    cc->mode = (ECS::CameraControllerComponent::Mode)mi;
+                ImGui::DragFloat3("Orbit Target", &cc->orbit_target.x, 0.05f); track();
+                ImGui::DragFloat("Orbit Distance", &cc->orbit_distance, 0.1f, 0.2f, 300.0f); track();
+                ImGui::DragFloat("Orbit Yaw (deg)", &cc->orbit_yaw_degrees, 0.5f, -360.0f, 360.0f); track();
+                ImGui::DragFloat("Orbit Pitch (deg)", &cc->orbit_pitch_degrees, 0.5f, -89.0f, 89.0f); track();
+                ImGui::DragFloat("Move Speed", &cc->move_speed, 0.1f, 0.1f, 100.0f); track();
+            }
+            else if (desc.id == "particles")
+            {
+                if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(entity))
+                    drawParticleEmitterEditor(entity, *pe);
+            }
+            else if (desc.id == "environment")
+            {
+                auto *env = world.getComponent<ECS::EnvironmentComponent>(entity);
+                if (!env) return;
+                ImGui::Checkbox("Show Skybox", &env->show_skybox);
+                ImGui::SameLine();
+                ImGui::Checkbox("Use IBL", &env->use_ibl);
+                ImGui::DragFloat("IBL Intensity", &env->env_intensity, 0.02f, 0.0f, 10.0f); track();
+                ImGui::DragFloat("Sky Rotation (deg)", &env->env_rotation_degrees, 0.5f, -360.0f, 360.0f); track();
+
+                char hbuf[256] = {};
+                std::snprintf(hbuf, sizeof(hbuf), "%s", env->hdr_equirect_path.c_str());
+                if (ImGui::InputText("HDR Equirect", hbuf, sizeof(hbuf), ImGuiInputTextFlags_EnterReturnsTrue))
+                {
+                    env->hdr_equirect_path = hbuf;
+                    env->ibl_dirty = true;
+                }
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    {
+                        env->hdr_equirect_path = stripResPrefix(std::string((const char *)pl->Data));
+                        env->ibl_dirty = true;
+                    }
+                    ImGui::EndDragDropTarget();
+                }
+            }
+            else if (desc.id == "rigidbody")
+            {
+                auto *rb = world.getComponent<ECS::RigidBodyComponent>(entity);
+                if (!rb) return;
+                const char *btypes[] = {"Static", "Dynamic", "Kinematic"};
+                int bi = (int)rb->type;
+                if (ImGui::Combo("Body Type", &bi, btypes, 3)) rb->type = (ECS::BodyType)bi;
+                ImGui::DragFloat("Mass", &rb->mass, 0.05f, 0.001f, 1000.0f); track();
+                ImGui::SliderFloat("Friction", &rb->friction, 0.0f, 2.0f); track();
+                ImGui::SliderFloat("Restitution", &rb->restitution, 0.0f, 1.0f); track();
+                ImGui::Checkbox("Use Gravity", &rb->use_gravity);
+            }
+            else if (desc.id == "collider")
+            {
+                auto *col = world.getComponent<ECS::ColliderComponent>(entity);
+                if (!col) return;
+                const char *shapes[] = {"Sphere", "Box", "Plane", "Capsule"};
+                int si = (int)col->shape;
+                if (ImGui::Combo("Shape", &si, shapes, 4)) col->shape = (ECS::ColliderShape)si;
+                ImGui::DragFloat3("Half Extents", &col->half_extents.x, 0.05f, 0.01f, 500.0f); track();
+                ImGui::DragFloat("Radius", &col->radius, 0.02f, 0.01f, 200.0f); track();
+                ImGui::DragFloat("Height", &col->height, 0.05f, 0.01f, 200.0f); track();
+                ImGui::DragFloat3("Center Offset", &col->center.x, 0.02f); track();
+                ImGui::Checkbox("Is Trigger", &col->is_trigger);
+            }
+            else if (desc.id == "hinge")
+            {
+                auto *hj = world.getComponent<ECS::HingeJointComponent>(entity);
+                if (!hj) return;
+                ImGui::DragFloat3("World Anchor", &hj->anchor.x, 0.02f);
+                ImGui::DragFloat3("Hinge Axis", &hj->axis.x, 0.02f);
+                ImGui::Checkbox("Enable Limits", &hj->enable_limit);
+                if (hj->enable_limit)
+                {
+                    ImGui::DragFloat("Min Angle (deg)", &hj->min_angle_degrees, 1.0f, -180.0f, 180.0f);
+                    ImGui::DragFloat("Max Angle (deg)", &hj->max_angle_degrees, 1.0f, -180.0f, 180.0f);
+                }
+                ImGui::Checkbox("Enable Motor", &hj->enable_motor);
+                if (hj->enable_motor)
+                {
+                    ImGui::DragFloat("Motor Speed", &hj->motor_speed, 0.1f);
+                    ImGui::DragFloat("Motor Force", &hj->motor_force, 0.1f, 0.0f, 1000.0f);
+                }
+            }
+            else if (desc.id == "text")
+            {
+                auto *txt = world.getComponent<ECS::TextComponent>(entity);
+                if (!txt) return;
+                char tbuf[256] = {};
+                std::snprintf(tbuf, sizeof(tbuf), "%s", txt->text.c_str());
+                if (ImGui::InputText("Text", tbuf, sizeof(tbuf))) txt->text = tbuf;
+                ImGui::ColorEdit4("Color", &txt->color.r); track();
+                ImGui::DragFloat("Size", &txt->size, 0.02f, 0.02f, 120.0f); track();
+                ImGui::SliderFloat("Outline Width", &txt->outline, 0.0f, 0.4f); track();
+                ImGui::Checkbox("Screen Space (2D)", &txt->screen_space);
+                ImGui::SameLine();
+                ImGui::Checkbox("Billboard", &txt->billboard);
+                ImGui::DragFloat3("Offset", &txt->offset.x, 0.05f);
+            }
+            else if (desc.id == "sprite")
+            {
+                auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(entity);
+                if (!sp) return;
+                char pbuf[256] = {};
+                std::snprintf(pbuf, sizeof(pbuf), "%s", sp->texture.c_str());
+                if (ImGui::InputText("Atlas Texture", pbuf, sizeof(pbuf))) sp->texture = pbuf;
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                        sp->texture = stripResPrefix(std::string((const char *)pl->Data));
+                    ImGui::EndDragDropTarget();
+                }
+                int cols = (int)sp->columns, rows = (int)sp->rows, fcnt = (int)sp->frame_count;
+                if (ImGui::DragInt("Columns", &cols, 1, 1, 64)) sp->columns = (uint32_t)std::max(1, cols);
+                if (ImGui::DragInt("Rows", &rows, 1, 1, 64)) sp->rows = (uint32_t)std::max(1, rows);
+                if (ImGui::DragInt("Frame Count", &fcnt, 1, 1, 256)) sp->frame_count = (uint32_t)std::max(1, fcnt);
+                ImGui::DragFloat("FPS", &sp->fps, 0.5f, 0.0f, 120.0f);
+                ImGui::DragFloat("Size", &sp->size, 1.0f, 0.05f, 2048.0f);
+                ImGui::Checkbox("Loop", &sp->loop);
+                ImGui::SameLine();
+                ImGui::Checkbox("Playing", &sp->playing);
+                ImGui::SameLine();
+                ImGui::Checkbox("Screen Space", &sp->screen_space);
+                ImGui::ColorEdit4("Tint", &sp->tint.r);
+            }
+            else if (desc.id == "script")
+            {
+                auto *sc = world.getComponent<ECS::ScriptComponent>(entity);
+                if (!sc) return;
+                char sbuf[256] = {};
+                std::snprintf(sbuf, sizeof(sbuf), "%s", sc->script_path.c_str());
+                if (ImGui::InputText("Script Path", sbuf, sizeof(sbuf)))
+                {
+                    sc->script_path = sbuf;
+                    sc->loaded = false;
+                }
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    {
+                        sc->script_path = stripResPrefix(std::string((const char *)pl->Data));
+                        sc->loaded = false;
+                    }
+                    ImGui::EndDragDropTarget();
+                }
+                ImGui::Checkbox("Enabled", &sc->enabled);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reload Script")) sc->loaded = false;
+            }
+            else if (desc.id == "audio_player_3d")
+            {
+                auto *ap = world.getComponent<ECS::AudioStreamPlayer3DComponent>(entity);
+                if (!ap) return;
+                char abuf[256] = {};
+                std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
+                if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                        ap->stream_path = stripResPrefix(std::string((const char *)pl->Data));
+                    ImGui::EndDragDropTarget();
+                }
+                ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
+                ImGui::DragFloat("Pitch Scale", &ap->pitch_scale, 0.02f, 0.1f, 4.0f);
+                ImGui::DragFloat("Unit Size", &ap->unit_size, 0.2f, 0.1f, 200.0f);
+                ImGui::DragFloat("Max Distance", &ap->max_distance, 0.5f, 0.0f, 500.0f);
+                ImGui::Checkbox("Autoplay", &ap->autoplay);
+                ImGui::SameLine();
+                ImGui::Checkbox("Loop", &ap->loop);
+                ImGui::SameLine();
+                ImGui::Checkbox("Playing", &ap->playing);
+            }
+            else if (desc.id == "audio_player_2d")
+            {
+                auto *ap = world.getComponent<ECS::AudioStreamPlayer2DComponent>(entity);
+                if (!ap) return;
+                char abuf[256] = {};
+                std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
+                if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
+                ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
+                ImGui::DragFloat("Max Distance (px)", &ap->max_distance, 5.0f, 10.0f, 10000.0f);
+                ImGui::Checkbox("Autoplay", &ap->autoplay);
+                ImGui::SameLine();
+                ImGui::Checkbox("Loop", &ap->loop);
+            }
+            else if (desc.id == "audio_player")
+            {
+                auto *ap = world.getComponent<ECS::AudioStreamPlayerComponent>(entity);
+                if (!ap) return;
+                char abuf[256] = {};
+                std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
+                if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
+                ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
+                ImGui::SliderFloat("Pan", &ap->pan, -1.0f, 1.0f);
+                ImGui::Checkbox("Autoplay", &ap->autoplay);
+                ImGui::SameLine();
+                ImGui::Checkbox("Loop", &ap->loop);
+            }
+            else if (desc.id == "audio_listener_3d")
+            {
+                auto *al = world.getComponent<ECS::AudioListener3DComponent>(entity);
+                if (al) ImGui::Checkbox("Current Active Listener", &al->current);
+            }
+            else if (desc.id == "audio_reactive")
+            {
+                auto *ar = world.getComponent<ECS::AudioReactiveComponent>(entity);
+                if (!ar) return;
+                ImGui::Checkbox("Enabled", &ar->enabled);
+                ImGui::DragFloat("Gain", &ar->gain, 0.05f, 0.0f, 20.0f);
+                ImGui::SliderFloat("Smoothing", &ar->smoothing, 0.0f, 0.99f);
+                ImGui::Checkbox("Drive Particles", &ar->drive_particles);
+                ImGui::Checkbox("Burst On Beat", &ar->burst_on_beat);
+                ImGui::Checkbox("Drive Transform Scale", &ar->drive_scale);
+            }
+            else if (desc.id == "tag")
+            {
+                auto *tg = world.getComponent<ECS::TagComponent>(entity);
+                if (!tg) return;
+                char tbuf[128] = {};
+                std::snprintf(tbuf, sizeof(tbuf), "%s", tg->tag.c_str());
+                if (ImGui::InputText("Tag", tbuf, sizeof(tbuf))) tg->tag = tbuf;
+            }
+        }
+
+        void InspectorDock::drawMeshAndMaterialEditor(ECS::Entity entity)
+        {
+            ECS::World &world = engine_->world();
+            auto *mc = world.getComponent<ECS::MeshComponent>(entity);
+            if (!mc) return;
+            const auto *mesh_desc = findComponentDescriptor("mesh");
+
+            // ---- 6 Primitives + External Model Drop -------------------------
+            const char *prims[] = {"box", "sphere", "cylinder", "capsule", "plane", "torus"};
+            int prim_idx = -1;
+            for (int i = 0; i < 6; ++i)
+                if (mc->source_kind == prims[i]) prim_idx = i;
+
+            if (ImGui::Combo("Primitive Shape", &prim_idx, prims, 6))
+            {
+                const std::string before = mesh_desc->capture_json(*engine_, entity).dump();
+                const float sz = (std::string(prims[prim_idx]) == "plane") ? 10.0f : 1.0f;
+                setEntityPrimitiveMesh(*engine_, entity, prims[prim_idx], sz, 32);
+                const std::string after = mesh_desc->capture_json(*engine_, entity).dump();
+                const uint64_t uid = uidOf(world, entity);
+                Engine *eng = engine_;
+                undo_redo_->push("Change Primitive Shape",
+                    [eng, uid, before]() { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                    [eng, uid, after]()  { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+            }
+
+            char mbuf[256] = {};
+            std::snprintf(mbuf, sizeof(mbuf), "%s", mc->source_path.c_str());
+            if (ImGui::InputTextWithHint("Model Asset", "Drop .glb / .gltf / .obj from FileSystem...", mbuf, sizeof(mbuf),
+                                         ImGuiInputTextFlags_EnterReturnsTrue))
+            {
+                if (mbuf[0]) setEntityModelMesh(*engine_, entity, mbuf, true);
+            }
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                {
+                    const std::string vp((const char *)pl->Data);
+                    const std::string before = mesh_desc->capture_json(*engine_, entity).dump();
+                    if (setEntityModelMesh(*engine_, entity, vp, true))
+                    {
+                        const std::string after = mesh_desc->capture_json(*engine_, entity).dump();
+                        const uint64_t uid = uidOf(world, entity);
+                        Engine *eng = engine_;
+                        undo_redo_->push("Assign Model Mesh",
+                            [eng, uid, before]() { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                            [eng, uid, after]()  { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+
+            ImGui::Checkbox("Cast Shadow", &mc->cast_shadow);
+            ImGui::SameLine();
+            ImGui::Checkbox("Receive Shadow", &mc->receive_shadow);
+            ImGui::SameLine();
+            ImGui::Checkbox("Wireframe", &mc->wireframe);
+
+            // ---- Dedicated PBR Material Instance Editor ---------------------
+            ImGui::Separator();
+            Render::MaterialPtr mat = activeEntityMaterial(*engine_, entity);
+            if (!mat) mat = makeEntityMaterialUnique(*engine_, entity);
+            if (!mat) return;
+
+            ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Material: %s", mat->name.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Make Unique"))
+                mat = makeEntityMaterialUnique(*engine_, entity);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Clone an isolated material instance so edits never bleed onto other meshes");
+
+            auto trackMat = [&](const char *lbl = "Edit Material") {
+                beginCompEditIfActivated(*mesh_desc, entity);
+                commitCompEditIfDeactivated(*mesh_desc, entity, lbl);
+            };
+
+            const char *smodels[] = {"Renderer Default", "Cook-Torrance PBR", "Blinn-Phong", "Unlit", "Subsurface", "Cloth"};
+            int sm = (int)mat->shading;
+            if (ImGui::Combo("Shading Model", &sm, smodels, 6))
+            { mat->shading = (Render::MaterialShading)sm; mat->touch(); }
+
+            const char *bmodes[] = {"Opaque", "Alpha Masked", "Transparent", "Additive"};
+            int bm = (int)mat->blend;
+            if (ImGui::Combo("Blend Mode", &bm, bmodes, 4))
+            { mat->blend = (Render::MaterialBlend)bm; mat->touch(); }
+
+            if (ImGui::ColorEdit4("Base Color", &mat->base_color.r)) mat->touch();
+            trackMat("Edit Base Color");
+            if (ImGui::SliderFloat("Metallic", &mat->metallic, 0.0f, 1.0f)) mat->touch();
+            trackMat("Edit Metallic");
+            if (ImGui::SliderFloat("Roughness", &mat->roughness, 0.0f, 1.0f)) mat->touch();
+            trackMat("Edit Roughness");
+            if (ImGui::ColorEdit3("Emissive", &mat->emissive.r)) mat->touch();
+            trackMat("Edit Emissive");
+            if (ImGui::DragFloat("Emissive Strength", &mat->emissive_strength, 0.05f, 0.0f, 50.0f)) mat->touch();
+            trackMat("Edit Emissive");
+
+            if (ImGui::Checkbox("Double Sided", &mat->double_sided)) mat->touch();
+            if (ImGui::SliderFloat("Normal Scale", &mat->normal_scale, 0.0f, 3.0f)) mat->touch();
+            trackMat();
+            if (ImGui::SliderFloat("AO Strength", &mat->occlusion_strength, 0.0f, 1.0f)) mat->touch();
+            trackMat();
+            if (ImGui::DragFloat2("UV Scale", &mat->uv_scale.x, 0.05f)) mat->touch();
+            trackMat();
+
+            if (mat->shading == Render::MaterialShading::Subsurface)
+            {
+                if (ImGui::SliderFloat("Subsurface", &mat->subsurface, 0.0f, 1.0f)) mat->touch();
+                if (ImGui::ColorEdit3("Subsurface Tint", &mat->subsurface_color.r)) mat->touch();
+                if (ImGui::SliderFloat("Thickness", &mat->thickness, 0.0f, 1.0f)) mat->touch();
+            }
+            else if (mat->shading == Render::MaterialShading::Cloth)
+            {
+                if (ImGui::SliderFloat("Sheen", &mat->sheen, 0.0f, 1.0f)) mat->touch();
+                if (ImGui::ColorEdit3("Sheen Color", &mat->sheen_color.r)) mat->touch();
+                if (ImGui::SliderFloat("Sheen Roughness", &mat->sheen_roughness, 0.04f, 1.0f)) mat->touch();
+            }
+
+            // ---- 5 PBR Texture Slots (Dropdown + Drag-Drop + Clear + Undo) --
+            if (ImGui::TreeNodeEx("Material Texture Maps (5 Slots)", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                drawMaterialTextureSlot("Albedo / BaseColor", entity, Render::TextureSlot::BaseColor);
+                drawMaterialTextureSlot("Metallic-Roughness", entity, Render::TextureSlot::MetallicRoughness);
+                drawMaterialTextureSlot("Normal Map", entity, Render::TextureSlot::Normal);
+                drawMaterialTextureSlot("Occlusion (AO)", entity, Render::TextureSlot::Occlusion);
+                drawMaterialTextureSlot("Emissive Map", entity, Render::TextureSlot::Emissive);
+                ImGui::TreePop();
+            }
+        }
+
+        void InspectorDock::drawMaterialTextureSlot(const char *label,
+                                                    ECS::Entity entity,
+                                                    Render::TextureSlot slot_kind)
+        {
+            ImGui::PushID((int)slot_kind);
+            const auto *mesh_desc = findComponentDescriptor("mesh");
+            Render::MaterialPtr mat = activeEntityMaterial(*engine_, entity);
+            if (!mat) { ImGui::PopID(); return; }
+
+            auto assignSlotTexture = [&](const std::string &vpath_or_rel) {
+                const std::string before = mesh_desc->capture_json(*engine_, entity).dump();
+                Render::MaterialPtr u_mat = makeEntityMaterialUnique(*engine_, entity);
+                if (!u_mat) return;
+
+                if (vpath_or_rel.empty())
+                {
+                    u_mat->clearTexture(slot_kind);
+                }
+                else
+                {
+                    const std::string rel = stripResPrefix(vpath_or_rel);
+                    if (!u_mat->setTexture(slot_kind, rel) && bridge_)
+                        u_mat->setTexture(slot_kind, bridge_->toPhysical(vpath_or_rel));
+                }
+
+                const std::string after = mesh_desc->capture_json(*engine_, entity).dump();
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                Engine *eng = engine_;
+                undo_redo_->push(
+                    std::string("Set ") + label + " Texture",
+                    [eng, uid, before]() { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                    [eng, uid, after]()  { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+            };
+
+            bool en = mat->slots[(size_t)slot_kind].enabled;
+            if (ImGui::Checkbox("##en", &en))
+                mat->setTextureEnabled(slot_kind, en);
+            ImGui::SameLine();
+            ImGui::Text("%s", label);
+
+            const std::string src = mat->textureSource(slot_kind);
+            const std::string disp = src.empty() ? "<None - Drop or Pick>" : src;
+            const float btn_w = std::max(80.0f, ImGui::GetContentRegionAvail().x - 32.0f);
+            if (ImGui::Button((disp + "##pick_btn").c_str(), ImVec2(btn_w, 22.0f)))
+            {
+                tex_picker_search_.clear();
+                ImGui::OpenPopup("##tex_slot_popup");
+            }
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    assignSlotTexture(std::string((const char *)pl->Data));
+                ImGui::EndDragDropTarget();
+            }
+
+            ImGui::SameLine();
+            if (ImGui::Button("X##clr_tex", ImVec2(24.0f, 22.0f)))
+                assignSlotTexture("");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear texture slot");
+
+            if (ImGui::BeginPopup("##tex_slot_popup"))
+            {
+                char sbuf[128] = {};
+                std::snprintf(sbuf, sizeof(sbuf), "%s", tex_picker_search_.c_str());
+                ImGui::SetNextItemWidth(250.0f);
+                if (ImGui::InputTextWithHint("##tp_s", "Filter project textures...", sbuf, sizeof(sbuf)))
+                    tex_picker_search_ = sbuf;
+                ImGui::Separator();
+                ImGui::BeginChild("##tp_list", ImVec2(270.0f, 200.0f), false);
+                if (ImGui::Selectable("<None / Clear>", src.empty()))
+                {
+                    assignSlotTexture("");
+                    ImGui::CloseCurrentPopup();
+                }
+                if (bridge_)
+                {
+                    for (const auto &rec : bridge_->queryTextures(false))
+                    {
+                        if (!icontainsIns(rec.virtual_path, tex_picker_search_)) continue;
+                        if (ImGui::Selectable(rec.virtual_path.c_str(), false))
+                        {
+                            assignSlotTexture(rec.virtual_path);
+                            ImGui::CloseCurrentPopup();
+                        }
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::EndPopup();
+            }
+
+            ImGui::PopID();
+        }
+
+        void InspectorDock::drawParticleEmitterEditor(ECS::Entity entity, ECS::ParticleEmitterComponent &pe)
+        {
+            const auto *pdesc = findComponentDescriptor("particles");
+            auto track = [&](const char *lbl = "Edit Particle Emitter") {
+                beginCompEditIfActivated(*pdesc, entity);
+                commitCompEditIfDeactivated(*pdesc, entity, lbl);
+            };
+
+            ImGui::TextColored(Theme::vec4(Theme::kNodeVfx), "Alive: %u / %u", pe.alive_count, pe.capacity);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Restart"))
+                engine_->particles().restart(engine_->world(), entity);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Burst +35"))
+                engine_->particles().burst(engine_->world(), entity, 35);
+
+            ImGui::TextDisabled("Presets:");
+            const Particles::ParticlePreset presets[] = {
+                Particles::ParticlePreset::Fountain, Particles::ParticlePreset::Fire,
+                Particles::ParticlePreset::Smoke,    Particles::ParticlePreset::Sparks,
+                Particles::ParticlePreset::Snow,     Particles::ParticlePreset::Magic,
+            };
+            for (int i = 0; i < 6; ++i)
+            {
+                if (i > 0 && i != 3) ImGui::SameLine();
+                const char *pname = Particles::particlePresetName(presets[i]);
+                if (ImGui::SmallButton(pname))
+                {
+                    const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                    Particles::applyPreset(pe, presets[i]);
+                    engine_->particles().restart(engine_->world(), entity);
+                    const std::string after = pdesc->capture_json(*engine_, entity).dump();
+                    const uint64_t uid = uidOf(engine_->world(), entity);
+                    Engine *eng = engine_;
+                    undo_redo_->push(std::string("Apply VFX Preset ") + pname,
+                        [eng, uid, before]() { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                        [eng, uid, after]()  { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+                }
+            }
+
+            ImGui::Separator();
+            ImGui::Checkbox("Enabled", &pe.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Emitting", &pe.emitting);
+            ImGui::SameLine();
+            ImGui::Checkbox("One Shot", &pe.one_shot);
+            ImGui::SameLine();
+            ImGui::Checkbox("Local Space", &pe.local_coords);
+
+            int cap = (int)pe.capacity;
+            if (ImGui::DragInt("Capacity", &cap, 4, 1, 20000))
+                pe.capacity = (uint32_t)std::max(1, cap);
+            track();
+            ImGui::DragFloat("Emission Rate (/s)", &pe.emission_rate, 0.5f, 0.0f, 5000.0f); track();
+            ImGui::DragFloat("Prewarm (s)", &pe.prewarm, 0.05f, 0.0f, 10.0f); track();
+
+            const char *blends[] = {"Alpha Blend", "Additive Glow"};
+            int bl_i = (int)pe.blend_mode;
+            if (ImGui::Combo("Blend Mode", &bl_i, blends, 2))
+            {
+                pe.blend_mode = (ECS::BlendMode)bl_i;
+                pe.additive = (pe.blend_mode == ECS::BlendMode::Additive);
+            }
+
+            char tbuf[256] = {};
+            std::snprintf(tbuf, sizeof(tbuf), "%s", pe.texture.c_str());
+            if (ImGui::InputText("Sprite Texture", tbuf, sizeof(tbuf))) pe.texture = tbuf;
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    pe.texture = stripResPrefix(std::string((const char *)pl->Data));
+                ImGui::EndDragDropTarget();
+            }
+
+            ImGui::DragFloat2("Lifetime Min/Max", &pe.lifetime_min, 0.02f, 0.02f, 30.0f); track();
+            ImGui::DragFloat2("Speed Min/Max", &pe.speed_min, 0.05f, 0.0f, 100.0f); track();
+            ImGui::DragFloat("Base Size", &pe.base_size, 0.005f, 0.005f, 20.0f); track();
+            ImGui::DragFloat3("Direction", &pe.direction.x, 0.05f); track();
+            ImGui::SliderFloat("Spread (deg)", &pe.spread, 0.0f, 180.0f); track();
+            ImGui::DragFloat3("Gravity", &pe.gravity.x, 0.1f, -50.0f, 50.0f); track();
+            ImGui::SliderFloat("Damping", &pe.damping, 0.0f, 10.0f); track();
+            ImGui::DragFloat("Turbulence", &pe.turbulence, 0.05f, 0.0f, 30.0f); track();
+
+            const char *shapes[] = {"Point", "Sphere", "SphereSurface", "Box", "Cone", "Ring"};
+            int sh_i = (int)pe.shape;
+            if (ImGui::Combo("Emission Shape", &sh_i, shapes, 6)) pe.shape = (ECS::EmissionShape)sh_i;
+            if (pe.shape == ECS::EmissionShape::Box)
+            {
+                ImGui::DragFloat3("Box Extents", &pe.shape_extents.x, 0.02f, 0.01f, 100.0f); track();
+            }
+            else if (pe.shape != ECS::EmissionShape::Point)
+            {
+                ImGui::DragFloat("Shape Radius", &pe.shape_radius, 0.02f, 0.0f, 100.0f); track();
+                if (pe.shape == ECS::EmissionShape::Cone)
+                {
+                    ImGui::SliderFloat("Cone Angle", &pe.shape_angle, 0.5f, 120.0f); track();
+                }
+            }
+
+            if (ImGui::TreeNodeEx("Color Over Lifetime Gradient", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                const ImVec2 g0 = ImGui::GetCursorScreenPos();
+                const float gw = std::max(80.0f, ImGui::GetContentRegionAvail().x);
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                const int segs = 32;
+                for (int i = 0; i < segs; ++i)
+                {
+                    const float t0 = (float)i / (float)segs;
+                    const float t1 = (float)(i + 1) / (float)segs;
+                    const Math::Color c0 = Particles::ParticleSystem::evaluateColor(pe, t0);
+                    const Math::Color c1 = Particles::ParticleSystem::evaluateColor(pe, t1);
+                    const ImU32 u0 = ImGui::ColorConvertFloat4ToU32(ImVec4(c0.r, c0.g, c0.b, 1.0f));
+                    const ImU32 u1 = ImGui::ColorConvertFloat4ToU32(ImVec4(c1.r, c1.g, c1.b, 1.0f));
+                    dl->AddRectFilledMultiColor(
+                        ImVec2(g0.x + gw * t0, g0.y), ImVec2(g0.x + gw * t1, g0.y + 16.0f), u0, u1, u1, u0);
+                }
+                dl->AddRect(g0, ImVec2(g0.x + gw, g0.y + 16.0f), Theme::kBorder);
+                ImGui::Dummy(ImVec2(gw, 18.0f));
+
+                for (size_t i = 0; i < pe.color_gradient.size(); ++i)
+                {
+                    ImGui::PushID((int)i);
+                    ImGui::SetNextItemWidth(68.0f);
+                    ImGui::SliderFloat("##gt", &pe.color_gradient[i].time, 0.0f, 1.0f, "t=%.2f");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 30.0f));
+                    ImGui::ColorEdit4("##gc", &pe.color_gradient[i].color.r);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("X"))
+                    {
+                        pe.color_gradient.erase(pe.color_gradient.begin() + (ptrdiff_t)i);
+                        ImGui::PopID();
+                        break;
+                    }
+                    ImGui::PopID();
+                }
+                if (ImGui::SmallButton("+ Add Color Stop"))
+                    pe.color_gradient.push_back({0.5f, Math::Color(1.0f, 0.8f, 0.3f, 1.0f)});
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNode("Size Curve Over Lifetime"))
+            {
+                const ImVec2 c0 = ImGui::GetCursorScreenPos();
+                const float cw = std::max(80.0f, ImGui::GetContentRegionAvail().x);
+                const float ch = 44.0f;
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(c0, ImVec2(c0.x + cw, c0.y + ch), Theme::kBgDarkest, 3.0f);
+                const float bsz = std::max(1e-4f, pe.base_size);
+                ImVec2 prev(c0.x, c0.y + ch - std::clamp(Particles::ParticleSystem::evaluateSize(pe, 0.0f) / (bsz * 2.0f), 0.0f, 1.0f) * ch);
+                for (int i = 1; i <= 28; ++i)
+                {
+                    const float t = (float)i / 28.0f;
+                    const float y = c0.y + ch - std::clamp(Particles::ParticleSystem::evaluateSize(pe, t) / (bsz * 2.0f), 0.0f, 1.0f) * ch;
+                    const ImVec2 cur(c0.x + cw * t, y);
+                    dl->AddLine(prev, cur, Theme::kAccentBright, 2.0f);
+                    prev = cur;
+                }
+                dl->AddRect(c0, ImVec2(c0.x + cw, c0.y + ch), Theme::kBorder, 3.0f);
+                ImGui::Dummy(ImVec2(cw, ch + 4.0f));
+
+                for (size_t i = 0; i < pe.size_curve.size(); ++i)
+                {
+                    ImGui::PushID((int)(1000 + i));
+                    ImGui::SetNextItemWidth(76.0f);
+                    ImGui::SliderFloat("##st", &pe.size_curve[i].time, 0.0f, 1.0f, "t=%.2f");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(96.0f);
+                    ImGui::DragFloat("##sv", &pe.size_curve[i].size, 0.02f, 0.0f, 4.0f, "s=%.2f");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("X"))
+                    {
+                        pe.size_curve.erase(pe.size_curve.begin() + (ptrdiff_t)i);
+                        ImGui::PopID();
+                        break;
+                    }
+                    ImGui::PopID();
+                }
+                if (ImGui::SmallButton("+ Add Size Key"))
+                    pe.size_curve.push_back({0.5f, 1.0f});
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNode("Collision & Bounce"))
+            {
+                ImGui::Checkbox("Enable World Collision", &pe.collision_enabled);
+                ImGui::DragFloat("Particle Radius", &pe.collision_radius, 0.005f, 0.005f, 2.0f);
+                ImGui::SliderFloat("Bounce", &pe.bounce, 0.0f, 1.0f);
+                ImGui::SliderFloat("Friction", &pe.friction, 0.0f, 1.0f);
+                ImGui::Checkbox("Kill On Impact", &pe.kill_on_collision);
+                ImGui::TreePop();
+            }
+        }
+
+        void InspectorDock::drawAddComponentPopup(ECS::Entity entity)
+        {
+            ImGui::SetNextWindowSize(ImVec2(320.0f, 380.0f), ImGuiCond_Appearing);
+            if (!ImGui::BeginPopup("##add_component_popup"))
+                return;
+
+            char sbuf[128] = {};
+            std::snprintf(sbuf, sizeof(sbuf), "%s", add_comp_search_.c_str());
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputTextWithHint("##ac_s", "Search 18 engine components...", sbuf, sizeof(sbuf)))
+                add_comp_search_ = sbuf;
+            ImGui::Separator();
+
+            ImGui::BeginChild("##ac_list", ImVec2(0.0f, 0.0f), false);
+            std::string cur_cat;
+            for (const auto &desc : allComponentDescriptors())
+            {
+                if (desc.has(*engine_, entity)) continue;
+                if (!icontainsIns(desc.display_name, add_comp_search_) &&
+                    !icontainsIns(desc.category, add_comp_search_))
+                    continue;
+
+                if (cur_cat != desc.category)
+                {
+                    cur_cat = desc.category;
+                    ImGui::Spacing();
+                    ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", cur_cat.c_str());
+                }
+
+                if (ImGui::Selectable(("  " + desc.display_name).c_str()))
+                {
+                    desc.add_default(*engine_, entity);
+                    const std::string snap = desc.capture_json(*engine_, entity).dump();
+                    const uint64_t uid = uidOf(engine_->world(), entity);
+                    const std::string cid = desc.id;
+                    const std::string cname = desc.display_name;
+                    Engine *eng = engine_;
+
+                    undo_redo_->push(
+                        "Add " + cname,
+                        [eng, uid, cid]() {
+                            ECS::Entity c = findEntityByUid(eng->world(), uid);
+                            if (const auto *d = findComponentDescriptor(cid))
+                                if (c.valid()) d->remove(*eng, c);
+                        },
+                        [eng, uid, cid, snap]() {
+                            ECS::Entity c = findEntityByUid(eng->world(), uid);
+                            if (const auto *d = findComponentDescriptor(cid))
+                                if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(snap, nullptr, false));
+                        });
+                    if (onLog) onLog("Added component '" + cname + "'");
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            ImGui::EndChild();
+            ImGui::EndPopup();
+        }
+
+    } // namespace Editor
+} // namespace Genesis
