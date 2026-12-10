@@ -9,6 +9,7 @@
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
 #include "renderer/render_system.hpp"
@@ -1283,6 +1284,7 @@ namespace Genesis
                     .readonly("audio", [](Engine &e) { return &e.audio(); })
                     .readonly("assets", [](Engine &e) { return &e.assets(); })
                     .readonly("storage", [](Engine &e) { return &e.storage(); })
+                    .readonly("game_ui", [](Engine &e) { return &e.gameUI(); })
                     .method("quit", [](Engine &e) { e.requestQuit(); })
                     .method("screenshot", [](Engine &e, std::string path) { return e.saveScreenshot(path); })
                     .method("loadScene", [](Engine &e, std::string path, Value clear_world, Value asset_root)
@@ -1320,6 +1322,52 @@ namespace Genesis
                             })
                     .method("load", [](GS &s) { return s.load(); })
                     .method("flush", [](GS &s) { return s.flush(); });
+
+                using GUI = Game::GameUI;
+                registerClass<GUI>("GameUI", "Lightweight 4-backend in-game 2D UI canvas (menus, HUD, buttons, bars)")
+                    .readonly("hovered_any", [](GUI &u) { return u.hoveredAny(); })
+                    .readonly("clicked_id", [](GUI &u) { return u.clickedId(); })
+                    .readonly("widget_count", [](GUI &u) { return (int64_t)u.widgetCount(); })
+                    .method("begin", [](GUI &u) { u.begin(); }, "begins a UI frame and snapshots pointer state")
+                    .method("clear", [](GUI &u) { u.clear(); }, "clears all UI draw commands and widgets")
+                    .method("panel", [](GUI &u, float x, float y, float w, float h, Value bg, Value border, Value border_px)
+                            {
+                                u.panel(x, y, w, h,
+                                        colorArg(bg, Math::Color(0.08f, 0.10f, 0.15f, 0.85f)),
+                                        colorArg(border, Math::Color(0.30f, 0.45f, 0.72f, 0.90f)),
+                                        floatArg(border_px, 2.0f));
+                            }, "(x, y, w, h, [bg_color], [border_color], [border_px=2])")
+                    .method("label", [](GUI &u, std::string text, float x, float y, Value size, Value col, Value align, Value outline)
+                            {
+                                u.label(text, x, y, floatArg(size, 22.0f),
+                                        colorArg(col, Math::Color::white()),
+                                        alignArg(align, Text::TextAlign::Left),
+                                        floatArg(outline, 0.12f));
+                            }, "(text, x, y, [size=22], [color], [align: left|center|right], [outline=0.12])")
+                    .method("button", [](GUI &u, std::string id, std::string text, float x, float y, float w, float h,
+                                         Value bg, Value hover_bg, Value text_col, Value font_size)
+                            {
+                                return u.button(id, text, x, y, w, h,
+                                                colorArg(bg, Math::Color(0.16f, 0.24f, 0.38f, 0.94f)),
+                                                colorArg(hover_bg, Math::Color(0.24f, 0.38f, 0.58f, 0.98f)),
+                                                colorArg(text_col, Math::Color::white()),
+                                                floatArg(font_size, 20.0f));
+                            }, "(id, label, x, y, w, h, [bg], [hover_bg], [text_color], [font_size=20]) -> bool clicked")
+                    .method("image", [](GUI &u, std::string path, float x, float y, float w, float h, Value tint, Value uv0, Value uv1)
+                            {
+                                u.image(path, x, y, w, h,
+                                        uv0.isNil() ? Math::Vec2(0.0f, 0.0f) : uv0.asVec2(),
+                                        uv1.isNil() ? Math::Vec2(1.0f, 1.0f) : uv1.asVec2(),
+                                        colorArg(tint, Math::Color::white()));
+                            }, "(asset_path, x, y, w, h, [tint], [vec2 uv0], [vec2 uv1])")
+                    .method("progressBar", [](GUI &u, float x, float y, float w, float h, float ratio, Value fill, Value bg, Value border)
+                            {
+                                u.progressBar(x, y, w, h, ratio,
+                                              colorArg(fill, Math::Color(0.22f, 0.82f, 0.45f, 1.0f)),
+                                              colorArg(bg, Math::Color(0.12f, 0.14f, 0.18f, 0.90f)),
+                                              colorArg(border, Math::Color(0.35f, 0.40f, 0.50f, 0.95f)));
+                            }, "(x, y, w, h, ratio_0_1, [fill_color], [bg_color], [border_color])")
+                    .method("widgetsJson", [](GUI &u) { return u.widgetsJson(); }, "JSON snapshot of active UI widgets for playtest");
 
                 using In = Platform::InputSystem;
                 registerClass<In>("Input", "Keyboard / mouse state of the current frame")

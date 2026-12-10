@@ -11,6 +11,7 @@
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
 #include "physics/physics.hpp"
 #include "renderer/render_system.hpp"
 
@@ -893,6 +894,11 @@ mat4 = M4
                 {
                     pushValue(L, Reflect::refRaw(&ctx.engine->storage()));
                     lua_setglobal(L, "storage");
+                }
+                if (ctx.engine->hasGameUI())
+                {
+                    pushValue(L, Reflect::refRaw(&ctx.engine->gameUI()));
+                    lua_setglobal(L, "game_ui");
                 }
             }
             if (ctx.world) { pushValue(L, Reflect::refRaw(ctx.world)); lua_setglobal(L, "world"); }

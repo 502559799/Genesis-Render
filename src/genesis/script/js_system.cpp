@@ -7,6 +7,7 @@
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
 #include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "resource/resource_types.hpp"
@@ -907,6 +908,8 @@ namespace Genesis
                     setGlobal(context, "audio", toJs(Reflect::refRaw(&ctx.engine->audio())));
                 if (ctx.engine->hasStorage())
                     setGlobal(context, "storage", toJs(Reflect::refRaw(&ctx.engine->storage())));
+                if (ctx.engine->hasGameUI())
+                    setGlobal(context, "game_ui", toJs(Reflect::refRaw(&ctx.engine->gameUI())));
             }
             if (ctx.world) setGlobal(context, "world", toJs(Reflect::refRaw(ctx.world)));
             if (ctx.render)

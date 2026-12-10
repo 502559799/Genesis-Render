@@ -18,6 +18,7 @@
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "resource/asset_package.hpp"
@@ -117,6 +118,7 @@ namespace
             {"physics", "Physics"},
             {"audio", "AudioServer"},
             {"storage", "Storage"},
+            {"game_ui", "GameUI"},
         };
         root["builtin_functions"] = Json::array({
             Json{{"name", "entity"}, {"signature", "(int id) -> Entity"}, {"description", "look up entity by numeric id"}},
@@ -597,8 +599,10 @@ namespace
                         engine->js().unloadComponentScript(sc);
                 });
                 if (engine->hasScript()) engine->script().clearModuleCache();
+                if (engine->hasJS()) engine->js().clearModuleCache();
             }
             engine->world().clear();
+            if (engine->hasGameUI()) engine->gameUI().clear();
             engine->render().clearCommandBuffers();
             engine->render().clearDebugLines();
             engine->clearScriptErrors();
@@ -625,6 +629,17 @@ namespace
             out["active_voices"] = engine->hasAudio() ? engine->audio().activeVoiceCount() : 0;
             out["last_scene_error"] = engine->lastSceneError();
             out["script_errors"] = engine->collectScriptErrors();
+            if (engine->hasGameUI())
+            {
+                try
+                {
+                    out["ui_widgets"] = Json::parse(engine->gameUI().widgetsJson());
+                }
+                catch (...)
+                {
+                    out["ui_widgets"] = Json::array();
+                }
+            }
 
             Json ents = Json::array();
             const auto all_ents = engine->world().entities();
@@ -703,6 +718,35 @@ namespace
                     for (int f = 0; f < hold_frames; ++f) engine->tick();
                     engine->input().injectMouseButton(btn, false, x, y);
                     engine->tick();
+                }
+                else if (type == "click_button")
+                {
+                    const std::string target_id = a.value("id", std::string());
+                    const std::string target_label = a.value("label", std::string());
+                    bool matched = false;
+                    if (engine->hasGameUI())
+                    {
+                        for (const Game::UiWidgetInfo &w : engine->gameUI().widgets())
+                        {
+                            if (w.kind != "button") continue;
+                            if ((!target_id.empty() && w.id == target_id) ||
+                                (!target_label.empty() && w.label == target_label))
+                            {
+                                const float cx = w.x + w.w * 0.5f;
+                                const float cy = w.y + w.h * 0.5f;
+                                engine->input().injectMouseMove(cx, cy);
+                                engine->input().injectMouseButton(0, true, cx, cy);
+                                engine->tick();
+                                engine->input().injectMouseButton(0, false, cx, cy);
+                                engine->tick();
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched)
+                        return Json{{"ok", false}, {"error", "click_button target not found: " +
+                                                             (!target_id.empty() ? target_id : target_label)}};
                 }
                 else if (type == "wheel")
                 {

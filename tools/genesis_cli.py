@@ -13,8 +13,12 @@ import argparse
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import tempfile
+import zlib
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -498,12 +502,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     (proj_dir / "scripts" / "lib").mkdir(parents=True, exist_ok=True)
     lang = args.lang
     script_rel = "scripts/main.js" if lang == "js" else "scripts/main.lua"
+    archetype = args.archetype
 
     manifest = {
         "schema_version": 1,
         "name": args.name,
         "version": "0.1.0",
-        "archetype": args.archetype,
+        "archetype": archetype,
         "entry_scene": "scenes/main.scene.json",
         "scenes": {"main": "scenes/main.scene.json"},
         "asset_root": ".",
@@ -522,35 +527,60 @@ def cmd_init(args: argparse.Namespace) -> int:
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    scene = {
-        "name": args.name,
-        "render": {
-            "tonemap": "aces",
-            "exposure": 1.1,
-            "skybox": True,
-            "ibl": True,
-        },
-        "entities": [
-            {
-                "name": "MainCamera",
-                "transform": {"position": [0, 2.2, 6.0], "euler": [-15, 0, 0]},
-                "components": {"camera": {"fov": 50, "near": 0.1, "far": 200}},
+    if archetype in ("2d_arcade", "2d_ui_card"):
+        scene = {
+            "name": args.name,
+            "render": {
+                "tonemap": "aces",
+                "exposure": 1.0,
+                "skybox": False,
+                "ibl": False,
+                "sky_tint": [0.05, 0.07, 0.12, 1.0],
+                "ground_tint": [0.04, 0.05, 0.09, 1.0],
             },
-            {
-                "name": "Sun",
-                "transform": {"euler": [-45, -35, 0]},
-                "components": {"light": {"type": "directional", "color": [1.0, 0.97, 0.92], "intensity": 4.5}},
-            },
-            {
-                "name": "Hero",
-                "transform": {"position": [0, 0.5, 0]},
-                "mesh": {"kind": "box", "size": 1.0},
-                "components": {
-                    "script": {"path": script_rel, "language": lang},
+            "entities": [
+                {
+                    "name": "MainCamera",
+                    "transform": {"position": [0, 0, 5]},
+                    "components": {"camera": {"fov": 50, "near": 0.1, "far": 100}},
                 },
+                {
+                    "name": "GameController",
+                    "transform": {"position": [0, 0, 0]},
+                    "components": {"script": {"path": script_rel, "language": lang}},
+                },
+            ],
+        }
+    else:
+        scene = {
+            "name": args.name,
+            "render": {
+                "tonemap": "aces",
+                "exposure": 1.1,
+                "skybox": True,
+                "ibl": True,
             },
-        ],
-    }
+            "entities": [
+                {
+                    "name": "MainCamera",
+                    "transform": {"position": [0, 2.2, 6.0], "euler": [-15, 0, 0]},
+                    "components": {"camera": {"fov": 50, "near": 0.1, "far": 200}},
+                },
+                {
+                    "name": "Sun",
+                    "transform": {"euler": [-45, -35, 0]},
+                    "components": {"light": {"type": "directional", "color": [1.0, 0.97, 0.92], "intensity": 4.5}},
+                },
+                {
+                    "name": "Hero",
+                    "transform": {"position": [0, 0.5, 0]},
+                    "mesh": {"kind": "box", "size": 1.0},
+                    "components": {
+                        "script": {"path": script_rel, "language": lang},
+                    },
+                },
+            ],
+        }
     (proj_dir / "scenes" / "main.scene.json").write_text(
         json.dumps(scene, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -623,7 +653,198 @@ return M
 """
         (proj_dir / "scripts" / "lib" / "math_util.lua").write_text(helper_lua, encoding="utf-8")
 
-        main_lua = """local math_util = require("lib.math_util")
+        if archetype == "2d_ui_card":
+            main_lua = """local math_util = require("lib.math_util")
+local state = {
+    phase = "title",
+    turn = 1,
+    player_hp = 30,
+    player_max_hp = 30,
+    player_shield = 0,
+    enemy_hp = 24,
+    enemy_max_hp = 24,
+    seed = 42,
+    log = "Welcome to Duel Arena",
+}
+
+local function reset_run()
+    state.phase = "play"
+    state.turn = 1
+    state.player_hp = state.player_max_hp
+    state.player_shield = 0
+    state.enemy_hp = state.enemy_max_hp
+    state.log = "Choose a card!"
+end
+
+local function enemy_turn()
+    if state.enemy_hp <= 0 then
+        state.phase = "victory"
+        local wins = storage:get("wins", 0) + 1
+        storage:set("wins", wins)
+        storage:flush()
+        state.log = "Victory!"
+        return
+    end
+    local dmg = math.max(0, 5 - state.player_shield)
+    state.player_shield = 0
+    state.player_hp = math_util.clamp(state.player_hp - dmg, 0, state.player_max_hp)
+    state.turn = state.turn + 1
+    if state.player_hp <= 0 then
+        state.phase = "defeat"
+        state.log = "Defeated!"
+    end
+end
+
+__GENESIS_PLAYTEST__ = {
+    snapshot = function()
+        return {
+            phase = state.phase,
+            turn = state.turn,
+            player_hp = state.player_hp,
+            player_shield = state.player_shield,
+            enemy_hp = state.enemy_hp,
+            wins = storage:get("wins", 0),
+            seed = state.seed,
+        }
+    end,
+    reset = function()
+        state.phase = "title"
+        state.turn = 1
+        state.player_hp = state.player_max_hp
+        state.enemy_hp = state.enemy_max_hp
+    end,
+    setSeed = function(s)
+        state.seed = s or 42
+        math.randomseed(state.seed)
+    end,
+}
+
+function tick(dt, id)
+    local w = renderer.width
+    local h = renderer.height
+    game_ui:begin()
+    game_ui:panel(16, 16, w - 32, h - 32, color(0.08, 0.10, 0.16, 0.94), color(0.32, 0.48, 0.78, 0.95), 2)
+
+    if state.phase == "title" then
+        game_ui:label("GENESIS CARD DUEL", w * 0.5, h * 0.28, 30, color(1, 0.90, 0.45, 1), "center")
+        if game_ui:button("start", "Start Duel", w * 0.5 - 90, h * 0.52, 180, 46) then
+            reset_run()
+        end
+        return
+    end
+
+    game_ui:label(string.format("Player HP %d/%d  Shield %d", state.player_hp, state.player_max_hp, state.player_shield), 36, 34, 18, color(0.65, 0.95, 0.72, 1))
+    game_ui:progressBar(36, 60, w * 0.42, 18, state.player_hp / state.player_max_hp, color(0.24, 0.84, 0.46, 1))
+    game_ui:label(string.format("Enemy HP %d/%d", state.enemy_hp, state.enemy_max_hp), w * 0.54, 34, 18, color(1.0, 0.62, 0.56, 1))
+    game_ui:progressBar(w * 0.54, 60, w * 0.40, 18, state.enemy_hp / state.enemy_max_hp, color(0.90, 0.28, 0.28, 1))
+    game_ui:label(state.log, w * 0.5, h * 0.42, 20, color(0.92, 0.95, 1.0, 1), "center")
+
+    if state.phase == "play" then
+        local bw = math.max(96, (w - 112) / 3)
+        local by = h - 96
+        if game_ui:button("card_strike", "Strike (8)", 36, by, bw, 50) then
+            state.enemy_hp = math_util.clamp(state.enemy_hp - 8, 0, state.enemy_max_hp)
+            state.log = "Dealt 8 damage!"
+            enemy_turn()
+        end
+        if game_ui:button("card_guard", "Guard (+6)", 56 + bw, by, bw, 50) then
+            state.player_shield = state.player_shield + 6
+            state.log = "Raised +6 shield!"
+            enemy_turn()
+        end
+        if game_ui:button("card_heal", "Heal (+6)", 76 + bw * 2, by, bw, 50) then
+            state.player_hp = math_util.clamp(state.player_hp + 6, 0, state.player_max_hp)
+            state.log = "Healed +6 HP!"
+            enemy_turn()
+        end
+    else
+        if game_ui:button("retry", "Play Again", w * 0.5 - 90, h - 96, 180, 46) then
+            reset_run()
+        end
+    end
+end
+"""
+        elif archetype == "2d_arcade":
+            main_lua = """local math_util = require("lib.math_util")
+local state = { phase = "title", px = 160, py = 120, tx = 240, ty = 90, score = 0, seed = 42 }
+local canvas = nil
+
+local function start_run()
+    state.phase = "play"
+    state.px = renderer.width * 0.3
+    state.py = renderer.height * 0.5
+    state.tx = renderer.width * 0.72
+    state.ty = renderer.height * 0.5
+    state.score = 0
+end
+
+__GENESIS_PLAYTEST__ = {
+    snapshot = function()
+        return {
+            phase = state.phase,
+            px = state.px,
+            py = state.py,
+            score = state.score,
+            best = storage:get("best_score", 0),
+            seed = state.seed,
+        }
+    end,
+    reset = function()
+        state.phase = "title"
+        state.score = 0
+    end,
+    setSeed = function(s)
+        state.seed = s or 42
+        math.randomseed(state.seed)
+    end,
+}
+
+function start(id)
+    canvas = CommandBuffer.new("arcade_2d")
+    renderer:addCommandBuffer("after_post", canvas)
+end
+
+function tick(dt, id)
+    local w = renderer.width
+    local h = renderer.height
+    canvas:clear()
+    canvas:drawRect(0, 0, w, h, color(0.06, 0.08, 0.14, 1.0))
+
+    game_ui:begin()
+    if state.phase == "title" then
+        game_ui:panel(w * 0.5 - 140, h * 0.5 - 70, 280, 140)
+        game_ui:label("2D ARCADE RUNNER", w * 0.5, h * 0.5 - 52, 22, color(1, 0.9, 0.4, 1), "center")
+        if game_ui:button("start", "Start Game", w * 0.5 - 75, h * 0.5, 150, 42) or input:keyPressed("space") then
+            start_run()
+        end
+        return
+    end
+
+    local spd = 190.0 * dt
+    if input:key("d") or input:key("right") then state.px = math_util.clamp(state.px + spd, 20, w - 20) end
+    if input:key("a") or input:key("left") then state.px = math_util.clamp(state.px - spd, 20, w - 20) end
+    if input:key("s") or input:key("down") then state.py = math_util.clamp(state.py + spd, 20, h - 20) end
+    if input:key("w") or input:key("up") then state.py = math_util.clamp(state.py - spd, 20, h - 20) end
+
+    local dx = state.px - state.tx
+    local dy = state.py - state.ty
+    if (dx * dx + dy * dy) < (28 * 28) or input:keyPressed("space") then
+        state.score = state.score + 10
+        state.tx = 40 + ((state.score * 37) % math.max(80, math.floor(w - 80)))
+        state.ty = 50 + ((state.score * 23) % math.max(80, math.floor(h - 90)))
+        if state.score > storage:get("best_score", 0) then
+            storage:set("best_score", state.score)
+            storage:flush()
+        end
+    end
+
+    canvas:drawRect(state.tx - 10, state.ty - 10, 20, 20, color(1.0, 0.78, 0.22, 1.0))
+    canvas:drawRect(state.px - 12, state.py - 12, 24, 24, color(0.28, 0.85, 1.0, 1.0))
+    game_ui:label(string.format("Score: %d   Best: %d", state.score, storage:get("best_score", 0)), 18, 14, 18, color(1, 0.95, 0.65, 1))
+end
+"""
+        else:
+            main_lua = """local math_util = require("lib.math_util")
 local state = { score = 0, x = 0.0, jumps = 0, seed = 42 }
 local hud = nil
 
@@ -681,6 +902,95 @@ end
     return 0
 
 
+def cmd_pack(args: argparse.Namespace) -> int:
+    proj_dir = Path(args.project).resolve()
+    manifest_file = proj_dir / "genesis.project.json"
+    if not manifest_file.is_file():
+        print(f"ERROR: genesis.project.json not found in {proj_dir}", file=sys.stderr)
+        return 1
+    mdoc = json.loads(manifest_file.read_text(encoding="utf-8"))
+    asset_root = (proj_dir / mdoc.get("asset_root", ".")).resolve()
+    out_gpkg = Path(args.output).resolve() if args.output else (proj_dir / f"{proj_dir.name}.gpkg")
+    out_gpkg.parent.mkdir(parents=True, exist_ok=True)
+
+    staging = Path(tempfile.mkdtemp(prefix="genesis_pack_stage_"))
+    try:
+        stage_src = staging / "pkg"
+        shutil.copytree(
+            asset_root,
+            stage_src,
+            ignore=shutil.ignore_patterns(".*", "*.gpkg", "__pycache__"),
+        )
+        pkg_json = stage_src / "package.json"
+        if not pkg_json.is_file():
+            pkg_meta = {
+                "name": mdoc.get("name", proj_dir.name),
+                "version": mdoc.get("version", "0.1.0"),
+                "format": "genesis-gpkg",
+                "scene": mdoc.get("entry_scene", "scenes/main.scene.json"),
+                "archetype": mdoc.get("archetype", "custom"),
+                "script_language": mdoc.get("script_language", "lua"),
+            }
+            pkg_json.write_text(json.dumps(pkg_meta, indent=2) + "\n", encoding="utf-8")
+
+        # Ensure canonical GENPKG01 directories required by genesis_pack.py validate
+        mat_dir = stage_src / "materials"
+        if not mat_dir.is_dir() or not list(mat_dir.glob("*.json")):
+            mat_dir.mkdir(parents=True, exist_ok=True)
+            (mat_dir / "default.material.json").write_text(
+                json.dumps({"name": "default", "base_color": [1, 1, 1, 1], "metallic": 0.0, "roughness": 0.6}, indent=2)
+                + "\n",
+                encoding="utf-8",
+            )
+        cfg_dir = stage_src / "config"
+        if not cfg_dir.is_dir() or not any(cfg_dir.iterdir()):
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            (cfg_dir / "game.json").write_text(
+                json.dumps({"name": mdoc.get("name", proj_dir.name), "archetype": mdoc.get("archetype", "custom")}, indent=2)
+                + "\n",
+                encoding="utf-8",
+            )
+        tex_dir = stage_src / "textures"
+        if not tex_dir.is_dir() or not any(tex_dir.iterdir()):
+            tex_dir.mkdir(parents=True, exist_ok=True)
+            # Minimal valid 1x1 white RGBA PNG
+            def _png_chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+            ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+            idat = zlib.compress(b"\x00\xff\xff\xff\xff")
+            png_bytes = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+            (tex_dir / "white_1x1.png").write_bytes(png_bytes)
+        sh_dir = stage_src / "shaders"
+        if not sh_dir.is_dir() or not any(sh_dir.rglob("*")):
+            (sh_dir / "scene").mkdir(parents=True, exist_ok=True)
+            (sh_dir / "generated").mkdir(parents=True, exist_ok=True)
+            src_shaders = REPO_ROOT / "src" / "genesis" / "renderer" / "shaders"
+            for rel in (
+                "scene/pbr_mesh.vert",
+                "scene/pbr_mesh.frag",
+                "generated/scene_pbr_mesh_vert.spv",
+                "generated/scene_pbr_mesh_frag.spv",
+                "generated/scene_pbr_mesh_vert.metal",
+                "generated/scene_pbr_mesh_frag.metal",
+            ):
+                sp = src_shaders / rel
+                if sp.is_file():
+                    dst = sh_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(sp, dst)
+
+        pack_script = REPO_ROOT / "tools" / "genesis_pack.py"
+        subprocess.run(
+            [sys.executable, str(pack_script), "build", str(stage_src), "-o", str(out_gpkg)],
+            check=True,
+        )
+        print(f"Packed {proj_dir} -> {out_gpkg}")
+        return 0
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Genesis Render Game CLI & Validator")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -704,6 +1014,11 @@ def main() -> int:
     p_init.add_argument("--archetype", default="3d_physics_arcade")
     p_init.add_argument("--lang", choices=("lua", "js"), default="lua")
     p_init.set_defaults(func=cmd_init)
+
+    p_pack = sub.add_parser("pack", help="Pack a Genesis project directory into a single .gpkg package")
+    p_pack.add_argument("project", help="Project directory containing genesis.project.json")
+    p_pack.add_argument("-o", "--output", default=None, help="Output .gpkg file path")
+    p_pack.set_defaults(func=cmd_pack)
 
     args = parser.parse_args()
     return args.func(args)

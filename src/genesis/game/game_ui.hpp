@@ -1,0 +1,102 @@
+/*
+ * Genesis Render - lightweight immediate-mode in-game 2D UI canvas (`GameUI`)
+ *
+ * Separate from editor ImGui: renders game menus, HUD panels, clickable
+ * buttons, textured icons, and progress bars through a lazily attached
+ * RHI-neutral Overlay CommandBuffer (pixel-identical on OpenGL, Vulkan, Metal,
+ * and WebGPU).
+ *
+ * Zero overhead when unused: no CommandBuffer is allocated or attached until a
+ * script calls `game_ui:begin()`. Records widget bounding boxes each frame so
+ * automated Playtest (`genesis_player --playtest-ipc`) can inspect and click
+ * buttons semantically by id or label.
+ */
+#ifndef __GENESIS_GAME_UI_HPP__
+#define __GENESIS_GAME_UI_HPP__
+
+#include "foundation_layer/math/math.hpp"
+#include "renderer/command_buffer.hpp"
+#include "text/font.hpp"
+
+#include <string>
+#include <vector>
+
+namespace Genesis
+{
+    class Engine;
+    namespace Platform { class InputSystem; }
+    namespace Render { class RenderSystem; }
+
+    namespace Game
+    {
+        struct UiWidgetInfo
+        {
+            std::string id;
+            std::string kind;
+            std::string label;
+            float x = 0.0f;
+            float y = 0.0f;
+            float w = 0.0f;
+            float h = 0.0f;
+            bool hovered = false;
+            bool clicked = false;
+        };
+
+        class GameUI
+        {
+        public:
+            GameUI() = default;
+
+            void bind(Render::RenderSystem *render, Platform::InputSystem *input, Engine *engine);
+            void clear();
+            void detach();
+
+            void begin();
+            void panel(float x, float y, float w, float h,
+                       const Math::Color &bg = Math::Color(0.08f, 0.10f, 0.15f, 0.85f),
+                       const Math::Color &border = Math::Color(0.30f, 0.45f, 0.72f, 0.90f),
+                       float border_px = 2.0f);
+            void label(const std::string &text, float x, float y, float size = 22.0f,
+                       const Math::Color &color = Math::Color::white(),
+                       Text::TextAlign align = Text::TextAlign::Left, float outline = 0.12f);
+            bool button(const std::string &id, const std::string &text, float x, float y, float w, float h,
+                        const Math::Color &bg = Math::Color(0.16f, 0.24f, 0.38f, 0.94f),
+                        const Math::Color &hover_bg = Math::Color(0.24f, 0.38f, 0.58f, 0.98f),
+                        const Math::Color &text_color = Math::Color::white(),
+                        float font_size = 20.0f);
+            void image(const std::string &asset_path, float x, float y, float w, float h,
+                       const Math::Vec2 &uv0 = Math::Vec2(0.0f, 0.0f),
+                       const Math::Vec2 &uv1 = Math::Vec2(1.0f, 1.0f),
+                       const Math::Color &tint = Math::Color::white());
+            void progressBar(float x, float y, float w, float h, float ratio,
+                             const Math::Color &fill = Math::Color(0.22f, 0.82f, 0.45f, 1.0f),
+                             const Math::Color &bg = Math::Color(0.12f, 0.14f, 0.18f, 0.90f),
+                             const Math::Color &border = Math::Color(0.35f, 0.40f, 0.50f, 0.95f));
+
+            bool hoveredAny() const { return hovered_any_; }
+            const std::string &clickedId() const { return clicked_id_; }
+            size_t widgetCount() const { return widgets_.size(); }
+            const std::vector<UiWidgetInfo> &widgets() const { return widgets_; }
+            std::string widgetsJson() const;
+
+        private:
+            void ensureAttached();
+            std::string resolveTexturePath(const std::string &path) const;
+            bool pointInRect(float px, float py, float x, float y, float w, float h) const;
+
+            Render::RenderSystem *render_ = nullptr;
+            Platform::InputSystem *input_ = nullptr;
+            Engine *engine_ = nullptr;
+            Render::CommandBufferPtr cb_;
+
+            Math::Vec2 mouse_pos_ = Math::Vec2(-1.0f, -1.0f);
+            bool mouse_down_ = false;
+            bool mouse_pressed_ = false;
+            bool hovered_any_ = false;
+            std::string clicked_id_;
+            std::vector<UiWidgetInfo> widgets_;
+        };
+    } // namespace Game
+} // namespace Genesis
+
+#endif /* __GENESIS_GAME_UI_HPP__ */

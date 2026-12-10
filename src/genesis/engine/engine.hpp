@@ -66,6 +66,7 @@ namespace Genesis
     namespace Game
     {
         class GameStorage;
+        class GameUI;
     }
     using AssetPackagePtr = std::shared_ptr<AssetPackage>;
 
@@ -148,6 +149,9 @@ namespace Genesis
         Game::GameStorage &storage() { return *storage_; }
         const Game::GameStorage &storage() const { return *storage_; }
         bool hasStorage() const { return storage_ != nullptr; }
+        Game::GameUI &gameUI() { return *game_ui_; }
+        const Game::GameUI &gameUI() const { return *game_ui_; }
+        bool hasGameUI() const { return game_ui_ != nullptr; }
         Platform::InputSystem &input() { return input_; }
         Platform::WindowSystem &window() { return window_; }
         RHI::RHIDevice *device() { return device_; }
@@ -222,6 +226,7 @@ namespace Genesis
         std::unique_ptr<Audio::AudioServer> audio_server_;
         std::unique_ptr<Assets::AssetPipeline> assets_;
         std::unique_ptr<Game::GameStorage> storage_;
+        std::unique_ptr<Game::GameUI> game_ui_;
         void onAssetReimported(const Assets::AssetRecord &record);
         Physics::PhysicsSystem *physics_ = nullptr;
         ECS::TransformSystem *transform_system_ = nullptr;

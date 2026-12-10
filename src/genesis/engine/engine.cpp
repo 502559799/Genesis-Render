@@ -8,6 +8,7 @@
 #include "assets/assets.hpp"
 #include "audio/audio.hpp"
 #include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
@@ -171,6 +172,8 @@ namespace Genesis
         audio_server_ = std::make_unique<Audio::AudioServer>();
         storage_ = std::make_unique<Game::GameStorage>();
         storage_->configure(config_.asset_dir, config_.app_name);
+        game_ui_ = std::make_unique<Game::GameUI>();
+        game_ui_->bind(render_, &input_, this);
         if (config_.enable_audio)
         {
             Audio::AudioServerConfig aconf;
@@ -296,6 +299,11 @@ namespace Genesis
         {
             if (storage_->dirty()) storage_->flush();
             storage_.reset();
+        }
+        if (game_ui_)
+        {
+            game_ui_->detach();
+            game_ui_.reset();
         }
 
         ray_tracing_.reset();
@@ -627,6 +635,7 @@ namespace Genesis
                 if (js_) js_->clearModuleCache();
             }
             world_->clear();
+            if (game_ui_) game_ui_->clear();
             render_->clearCommandBuffers();
             render_->clearDebugLines();
         }

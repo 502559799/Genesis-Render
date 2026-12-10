@@ -1,0 +1,43 @@
+---
+name: genesis-game-studio
+description: End-to-end AI game production workflow for the Genesis-Render C++ engine (archetype scaffolding, GDD, modular Lua/JS scripting, Seed Debug Protocol validation, 4-backend headless playtesting, and .gpkg packaging).
+---
+
+# Genesis Game Studio Skill
+
+Follow this deterministic 5-phase pipeline when creating or iterating on a game for **Genesis-Render**:
+
+## Phase 1: Classify & Scaffold
+1. Choose the closest physics/interaction archetype (see `references/archetypes.md`):
+   - `2d_arcade`: 2D action, top-down shooter, runner, bullet-hell.
+   - `2d_ui_card`: Card battle, turn-based RPG, quiz, strategy, visual novel.
+   - `3d_physics_arcade`: 3D rigid-body physics, launcher, platformer, sandbox.
+2. Call `genesis_init_project(dir, name, archetype, lang="lua")` (use `"lua"` for full Desktop + WebGPU parity; `"js"` when targeting V8 desktop builds).
+3. Call `genesis_get_api_schema(out_dir=...)` once to inspect exact reflected types, properties, and methods. **Never invent engine API names.**
+
+## Phase 2: Compact GDD
+Write `GAME_DESIGN.md` inside the project with:
+- Core loop, controls, win/loss/retry conditions.
+- Scene list (`genesis.project.json` -> `scenes`).
+- Asset manifest (textures, models, audio relative to `asset_root`).
+- Script module decomposition (`scripts/main.lua` + `scripts/lib/*.lua`).
+- `__GENESIS_PLAYTEST__` snapshot fields to verify gameplay state.
+
+## Phase 3: Implement Modular Gameplay
+- Keep helpers in `scripts/lib/*.lua` and load them via sandboxed `require("lib.xxx")`.
+- Use `game_ui:begin()` + `game_ui:panel/label/button/progressBar/image` for all Title/HUD/Pause/GameOver screens so Playtest can inspect and click buttons semantically via `click_button`.
+- Always expose `__GENESIS_PLAYTEST__ = { snapshot = ..., reset = ..., setSeed = ... }`.
+- Use `storage:set/get/flush` for high scores or save progression.
+- Use `engine:loadScene("scenes/...", true)` for safe deferred scene transitions.
+
+## Phase 4: Proactive Static Validation (Seed Debug Protocol)
+1. Run `genesis_validate_project(target=project_dir)` before launching the engine.
+2. Fix every `[UNKNOWN_API]`, `[ASSET_MISSING]`, `[REQUIRE_MISSING]`, and `[SCENE_SCHEMA]` error until `ok == true` and `errors == []`.
+3. Consult `references/debug_protocol.md` for common Genesis-Render invariants.
+
+## Phase 5: Headless Playtest & Packaging
+1. Call `genesis_playtest_open(project=project_dir, backend="metal", headless=true)`.
+2. Verify `script_errors == []` and inspect `ui_widgets` + `snapshot`.
+3. Drive real gameplay with `genesis_playtest_act`: click the Start button (`{"type":"click_button","id":"start"}`), send keyboard/mouse inputs, verify `snapshot` state changes (movement, score, damage, win/loss/retry).
+4. Call `genesis_playtest_capture` on Title and active gameplay frames; confirm `is_blank == false` and inspect the PNG visually.
+5. Close the session (`genesis_playtest_close`) and package with `genesis_pack_gpkg`.
