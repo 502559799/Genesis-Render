@@ -167,6 +167,17 @@ namespace Genesis
             void resize(uint32_t width, uint32_t height);
             uint32_t width() const { return settings_.hdr_width; }
             uint32_t height() const { return settings_.hdr_height; }
+            // Optional logical viewport override reported to scripts (`renderer.width/height`)
+            // when an embedded preview viewport (e.g. Editor Game Tab) hosts the game.
+            // Pass (0, 0) to restore the main render target dimensions.
+            void setLogicalViewportSize(uint32_t w, uint32_t h) { logical_w_ = w; logical_h_ = h; }
+            bool hasLogicalViewportOverride() const { return logical_w_ > 0 && logical_h_ > 0; }
+            uint32_t logicalWidth() const { return logical_w_ ? logical_w_ : (hdr_target_ ? hdr_target_->width() : settings_.hdr_width); }
+            uint32_t logicalHeight() const { return logical_h_ ? logical_h_ : (hdr_target_ ? hdr_target_->height() : settings_.hdr_height); }
+            // When true, suppresses built-in AfterPost/Overlay execution on the main present target
+            // (used by Editor when overlays are routed into an offscreen Game Preview viewport).
+            void setSuppressPresentOverlays(bool suppress) { suppress_present_overlays_ = suppress; }
+            bool suppressPresentOverlays() const { return suppress_present_overlays_; }
 
             const char *name() const override { return "RenderSystem"; }
             int32_t order() const override { return 200; }
@@ -415,6 +426,9 @@ namespace Genesis
 
             PostPresentCallback post_present_callback_ = nullptr;
             void *post_present_user_ = nullptr;
+            uint32_t logical_w_ = 0;
+            uint32_t logical_h_ = 0;
+            bool suppress_present_overlays_ = false;
 
             // Debug lines
             struct DebugVertex

@@ -32,6 +32,24 @@ namespace Genesis
             clicked_id_.clear();
         }
 
+        void GameUI::setViewportInputOverride(bool hovered, const Math::Vec2 &mouse_pos, bool mouse_down, bool mouse_pressed)
+        {
+            viewport_override_enabled_ = true;
+            viewport_override_hovered_ = hovered;
+            viewport_override_pos_ = mouse_pos;
+            viewport_override_down_ = hovered && mouse_down;
+            viewport_override_pressed_ = hovered && mouse_pressed;
+        }
+
+        void GameUI::clearViewportInputOverride()
+        {
+            viewport_override_enabled_ = false;
+            viewport_override_hovered_ = false;
+            viewport_override_pos_ = Math::Vec2(-1.0f, -1.0f);
+            viewport_override_down_ = false;
+            viewport_override_pressed_ = false;
+        }
+
         void GameUI::detach()
         {
             if (render_ && cb_)
@@ -83,7 +101,22 @@ namespace Genesis
             widgets_.clear();
             hovered_any_ = false;
             clicked_id_.clear();
-            if (input_ && !input_->ui_wants_mouse)
+            if (viewport_override_enabled_)
+            {
+                if (viewport_override_hovered_)
+                {
+                    mouse_pos_ = viewport_override_pos_;
+                    mouse_down_ = viewport_override_down_;
+                    mouse_pressed_ = viewport_override_pressed_;
+                }
+                else
+                {
+                    mouse_pos_ = Math::Vec2(-1.0f, -1.0f);
+                    mouse_down_ = false;
+                    mouse_pressed_ = false;
+                }
+            }
+            else if (input_ && !input_->ui_wants_mouse)
             {
                 mouse_pos_ = input_->mousePosition();
                 mouse_down_ = input_->mouseDown(0);

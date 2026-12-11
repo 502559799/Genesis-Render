@@ -3,6 +3,7 @@
  */
 #include "editor/ui/viewport_3d.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "game/game_ui.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -98,6 +99,8 @@ namespace Genesis
         {
             if (engine_)
             {
+                engine_->render().setLogicalViewportSize(0, 0);
+                if (engine_->hasGameUI()) engine_->gameUI().clearViewportInputOverride();
                 if (engine_->device()) engine_->device()->waitIdle();
                 if (offscreen_cb_)
                     engine_->render().removeCommandBuffer(Render::CameraEvent::BeforeScene, offscreen_cb_);
@@ -212,7 +215,25 @@ namespace Genesis
             }
 
             if (!game_preview_mode)
+            {
+                engine_->render().setLogicalViewportSize(0, 0);
+                if (engine_->hasGameUI()) engine_->gameUI().clearViewportInputOverride();
                 handleCameraNavigation(vp_pos, vp_size, hovered, active);
+            }
+            else
+            {
+                // Route game logical dimensions & viewport-local mouse events to scripts + GameUI
+                engine_->render().setLogicalViewportSize(pw, ph);
+                if (engine_->hasGameUI())
+                {
+                    const Math::Vec2 local_mouse((io.MousePos.x - vp_pos.x) * sx,
+                                                 (io.MousePos.y - vp_pos.y) * sy);
+                    engine_->gameUI().setViewportInputOverride(
+                        hovered, local_mouse,
+                        ImGui::IsMouseDown(ImGuiMouseButton_Left),
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+                }
+            }
 
             recordOffscreenScene(pw, ph, game_preview_mode);
 
@@ -330,6 +351,15 @@ namespace Genesis
                                 Math::Vec4(1.0f, 1.0f, 0.0f, 0.0f),
                                 Math::Color::white(),
                                 /*tonemap=*/true);
+
+            if (game_preview_mode)
+            {
+                // Replay script-submitted AfterPost (2D canvases) & Overlay (GameUI / HUD)
+                // directly onto the offscreen LDR preview target (4-backend parity).
+                const Render::RenderTargetId ldr_id = Render::RenderTargetId::of(ldr_rt_);
+                offscreen_cb_->executeEvent(Render::CameraEvent::AfterPost, ldr_id);
+                offscreen_cb_->executeEvent(Render::CameraEvent::Overlay, ldr_id);
+            }
         }
 
         void Viewport3D::drawWorldGrid(Render::CommandBuffer &cb, float vp_height)
@@ -696,31 +726,46 @@ namespace Genesis
 
         void Viewport3D::drawTopLeftHud(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size, bool game_preview_mode)
         {
-            const std::string mode_badge = game_preview_mode
-                                               ? "Game Camera Preview"
-                                               : (camera_.orthographic ? "Orthogonal [5]" : "Perspective [5]");
-            const ImVec2 b_min(vp_pos.x + 10.0f, vp_pos.y + 10.0f);
-            const ImVec2 t_sz = ImGui::CalcTextSize(mode_badge.c_str());
-            const ImVec2 b_max(b_min.x + t_sz.x + 16.0f, b_min.y + t_sz.y + 8.0f);
-            dl->AddRectFilled(b_min, b_max, IM_COL32(20, 24, 30, 195), 4.0f);
-            dl->AddRect(b_min, b_max, game_preview_mode ? Theme::kSuccess : Theme::kBorder, 4.0f);
-            dl->AddText(ImVec2(b_min.x + 8.0f, b_min.y + 4.0f),
-                        game_preview_mode ? Theme::kSuccess : Theme::kText, mode_badge.c_str());
-
-            if (game_preview_mode)
+            bool has_game_overlay = false;
+            if (game_preview_mode && engine_)
             {
-                bool has_cam = false;
-                engine_->world().each<ECS::CameraComponent>([&](ECS::Entity e, ECS::CameraComponent &) {
-                    if (isVisibleInTree(engine_->world(), e)) has_cam = true;
-                });
-                if (!has_cam)
+                for (const auto &cb : engine_->render().commandBuffers(Render::CameraEvent::AfterPost))
+                    if (cb && !cb->empty()) { has_game_overlay = true; break; }
+                if (!has_game_overlay)
                 {
-                    const char *msg = "No Camera3D in scene (falling back to Editor Camera)";
-                    const ImVec2 msz = ImGui::CalcTextSize(msg);
-                    dl->AddRectFilled(ImVec2(vp_pos.x + 10.0f, b_max.y + 6.0f),
-                                      ImVec2(vp_pos.x + 26.0f + msz.x, b_max.y + 14.0f + msz.y),
-                                      IM_COL32(45, 32, 18, 210), 4.0f);
-                    dl->AddText(ImVec2(vp_pos.x + 18.0f, b_max.y + 10.0f), Theme::kWarning, msg);
+                    for (const auto &cb : engine_->render().commandBuffers(Render::CameraEvent::Overlay))
+                        if (cb && !cb->empty()) { has_game_overlay = true; break; }
+                }
+            }
+
+            if (!game_preview_mode || !has_game_overlay)
+            {
+                const std::string mode_badge = game_preview_mode
+                                                   ? "Game Camera Preview"
+                                                   : (camera_.orthographic ? "Orthogonal [5]" : "Perspective [5]");
+                const ImVec2 b_min(vp_pos.x + 10.0f, vp_pos.y + 10.0f);
+                const ImVec2 t_sz = ImGui::CalcTextSize(mode_badge.c_str());
+                const ImVec2 b_max(b_min.x + t_sz.x + 16.0f, b_min.y + t_sz.y + 8.0f);
+                dl->AddRectFilled(b_min, b_max, IM_COL32(20, 24, 30, 195), 4.0f);
+                dl->AddRect(b_min, b_max, game_preview_mode ? Theme::kSuccess : Theme::kBorder, 4.0f);
+                dl->AddText(ImVec2(b_min.x + 8.0f, b_min.y + 4.0f),
+                            game_preview_mode ? Theme::kSuccess : Theme::kText, mode_badge.c_str());
+
+                if (game_preview_mode)
+                {
+                    bool has_cam = false;
+                    engine_->world().each<ECS::CameraComponent>([&](ECS::Entity e, ECS::CameraComponent &) {
+                        if (isVisibleInTree(engine_->world(), e)) has_cam = true;
+                    });
+                    if (!has_cam)
+                    {
+                        const char *msg = "No Camera3D in scene (falling back to Editor Camera)";
+                        const ImVec2 msz = ImGui::CalcTextSize(msg);
+                        dl->AddRectFilled(ImVec2(vp_pos.x + 10.0f, b_max.y + 6.0f),
+                                          ImVec2(vp_pos.x + 26.0f + msz.x, b_max.y + 14.0f + msz.y),
+                                          IM_COL32(45, 32, 18, 210), 4.0f);
+                        dl->AddText(ImVec2(vp_pos.x + 18.0f, b_max.y + 10.0f), Theme::kWarning, msg);
+                    }
                 }
             }
 

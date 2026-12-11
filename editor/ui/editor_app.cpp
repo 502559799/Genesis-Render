@@ -6,6 +6,9 @@
 #include "editor/core/scene_templates.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
+#include "game/game_storage.hpp"
+#include "game/game_ui.hpp"
+#include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
 
@@ -42,11 +45,63 @@ namespace Genesis
                 }
                 return "assets";
             }
+
+            std::string trimWhitespace(const std::string &in)
+            {
+                size_t a = 0;
+                while (a < in.size() && std::isspace((unsigned char)in[a])) ++a;
+                size_t b = in.size();
+                while (b > a && std::isspace((unsigned char)in[b - 1])) --b;
+                return in.substr(a, b - a);
+            }
+
+            bool detectProjectRootForScene(const std::string &scene_path,
+                                           std::string &out_root,
+                                           std::string &out_storage_ns)
+            {
+                std::error_code ec;
+                fs::path p = fs::weakly_canonical(fs::path(scene_path), ec);
+                if (ec) p = fs::path(scene_path);
+                fs::path dir = p.has_parent_path() ? p.parent_path() : fs::current_path();
+                for (int depth = 0; depth < 3 && !dir.empty(); ++depth)
+                {
+                    const fs::path manifest_path = dir / "genesis.project.json";
+                    if (fs::exists(manifest_path, ec) && fs::is_regular_file(manifest_path, ec))
+                    {
+                        Game::ProjectManifest manifest;
+                        if (Game::ProjectManifest::loadFromFile(manifest_path.string(), manifest))
+                        {
+                            out_root = manifest.resolvedAssetRoot();
+                            out_storage_ns = !manifest.storage_namespace.empty() ? manifest.storage_namespace : manifest.name;
+                            return true;
+                        }
+                        out_root = dir.string();
+                        out_storage_ns = dir.filename().string();
+                        return true;
+                    }
+                    if (!dir.has_parent_path() || dir.parent_path() == dir) break;
+                    dir = dir.parent_path();
+                }
+                // Fallback: <project>/scenes/<name>.scene.json with sibling scripts/ folder
+                fs::path scene_dir = p.has_parent_path() ? p.parent_path() : fs::path();
+                if (scene_dir.filename() == "scenes" && scene_dir.has_parent_path())
+                {
+                    const fs::path parent = scene_dir.parent_path();
+                    if (fs::is_directory(parent / "scripts", ec))
+                    {
+                        out_root = parent.string();
+                        out_storage_ns = parent.filename().string();
+                        return true;
+                    }
+                }
+                return false;
+            }
         } // namespace
 
         bool EditorApp::initializeEngine(const EditorLaunchOptions &options)
         {
             asset_root_ = locateAssetRoot(options.asset_root);
+            const std::string builtin_assets = locateAssetRoot("");
 
             EngineConfig cfg;
             cfg.app_name = "Genesis Editor — Godot 4 Style 3D / 2D / VFX Studio";
@@ -57,16 +112,30 @@ namespace Genesis
             cfg.enable_validation = options.validation;
             cfg.vsync = !options.headless;
             cfg.enable_ui = !options.run_selftest && options.make_particles_gpkg.empty();
+            cfg.asset_dir = asset_root_;
             cfg.quit_on_escape = false;      // Esc cancels Gizmo drags rather than quitting!
             cfg.ui_enable_docking = true;    // Enable native ImGui DockSpace!
             cfg.ui_font_size = 15.0f;
             cfg.ui_font_dpi_scale = true;
 
-            const std::string roboto = ResourceIO::joinPath(asset_root_, "fonts/Roboto-Regular.ttf");
-            if (ResourceIO::fileExists(roboto))
+            auto findFont = [&](const char *rel) -> std::string {
+                const std::string p1 = ResourceIO::joinPath(asset_root_, rel);
+                if (ResourceIO::fileExists(p1)) return p1;
+                const std::string p2 = ResourceIO::joinPath(builtin_assets, rel);
+                if (ResourceIO::fileExists(p2)) return p2;
+                return {};
+            };
+            const std::string roboto = findFont("fonts/Roboto-Regular.ttf");
+            const std::string dejavu = findFont("fonts/DejaVuSans.ttf");
+            if (!roboto.empty())
             {
                 cfg.sdf_font_path = roboto;
                 cfg.ui_font_path = roboto;
+            }
+            else if (!dejavu.empty())
+            {
+                cfg.sdf_font_path = dejavu;
+                cfg.ui_font_path = dejavu;
             }
 
             if (!engine_.initialize(cfg))
@@ -74,10 +143,22 @@ namespace Genesis
 
             if (engine_.hasAssets())
                 engine_.assets().mountRoot(asset_root_);
+            if (engine_.hasStorage())
+            {
+                const std::string manifest_file = ResourceIO::joinPath(asset_root_, "genesis.project.json");
+                Game::ProjectManifest manifest;
+                if (ResourceIO::fileExists(manifest_file) && Game::ProjectManifest::loadFromFile(manifest_file, manifest))
+                {
+                    const std::string ns = !manifest.storage_namespace.empty() ? manifest.storage_namespace : manifest.name;
+                    engine_.storage().configure(asset_root_, ns);
+                    engine_.storage().load();
+                }
+            }
 
             // Use Forward mode with our offscreen Viewport3D BeforeScene CommandBuffer;
             // disable main backbuffer redundant 3D pass clear noise behind the full-screen DockSpace.
             engine_.render().settings().shadows_enabled = true;
+            engine_.render().setSuppressPresentOverlays(cfg.enable_ui);
 
             asset_bridge_.bind(&engine_);
             viewport_3d_.initialize(&engine_, &selection_, &undo_redo_);
@@ -203,23 +284,85 @@ namespace Genesis
             return true;
         }
 
+        void EditorApp::switchProjectRoot(const std::string &new_root, const std::string &storage_ns)
+        {
+            if (new_root.empty()) return;
+            std::error_code ec;
+            const std::string canonical = fs::exists(new_root, ec)
+                                              ? fs::weakly_canonical(new_root, ec).string()
+                                              : new_root;
+            if (canonical != asset_root_)
+            {
+                asset_root_ = canonical;
+                engine_.setAssetDir(asset_root_);
+                if (engine_.hasAssets())
+                    engine_.assets().mountRoot(asset_root_);
+                scene_tree_.setAssetRoot(asset_root_);
+                bottom_panels_.setAssetRoot(asset_root_);
+                bottom_panels_.addLog(LogSeverity::Info, "Switched project root -> " + asset_root_);
+            }
+            if (engine_.hasStorage() && !storage_ns.empty())
+            {
+                engine_.storage().configure(asset_root_, storage_ns);
+                engine_.storage().load();
+            }
+        }
+
+        void EditorApp::autoSelectWorkspaceForLoadedScene()
+        {
+            ECS::World &world = engine_.world();
+            bool has_scripts = false;
+            bool has_3d_visuals = false;
+            bool has_2d_canvas = false;
+            world.each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &) { has_scripts = true; });
+            world.each<ECS::MeshComponent>([&](ECS::Entity, ECS::MeshComponent &) { has_3d_visuals = true; });
+            world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &) { has_3d_visuals = true; });
+            world.each<EditorMetaComponent>([&](ECS::Entity, EditorMetaComponent &m) {
+                if (!m.hidden_internal && isNodeKind2D(m.kind)) has_2d_canvas = true;
+            });
+
+            if (has_scripts && !has_3d_visuals && !has_2d_canvas)
+            {
+                workspace_ = WorkspaceTab::GamePreview;
+                if (viewport_3d_.lastWidth() > 0 && viewport_3d_.lastHeight() > 0)
+                    engine_.render().setLogicalViewportSize(viewport_3d_.lastWidth(), viewport_3d_.lastHeight());
+                bottom_panels_.addLog(LogSeverity::Info, "Script-driven 2D game detected: switched to Game preview tab");
+            }
+        }
+
         bool EditorApp::openSceneFrom(const std::string &path)
         {
+            const std::string clean_path = trimWhitespace(path);
+            if (clean_path.empty()) return false;
+            if (clean_path.size() >= 5)
+            {
+                std::string ext = clean_path.substr(clean_path.size() - 5);
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                if (ext == ".gpkg")
+                    return importGpkgForEditing(clean_path);
+            }
+
+            std::string detected_root;
+            std::string detected_ns;
+            if (detectProjectRootForScene(clean_path, detected_root, detected_ns))
+                switchProjectRoot(detected_root, detected_ns);
+
             std::string loaded_name;
             EditorCameraPersistState st;
             std::string err;
-            if (!SceneIoBridge::loadSceneFromFile(engine_, path, asset_root_, uids_, &loaded_name, &st, &err))
+            if (!SceneIoBridge::loadSceneFromFile(engine_, clean_path, asset_root_, uids_, &loaded_name, &st, &err))
             {
                 bottom_panels_.addLog(LogSeverity::Error, "Open scene failed: " + err);
                 return false;
             }
-            current_scene_path_ = path;
-            current_scene_name_ = loaded_name.empty() ? fs::path(path).stem().string() : loaded_name;
+            current_scene_path_ = clean_path;
+            current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
             selection_.clear();
             undo_redo_.clear();
             bottom_panels_.resetTimeline();
             applyCameraPersistState(st);
-            bottom_panels_.addLog(LogSeverity::Success, "Opened scene '" + current_scene_name_ + "' from " + path);
+            autoSelectWorkspaceForLoadedScene();
+            bottom_panels_.addLog(LogSeverity::Success, "Opened scene '" + current_scene_name_ + "' from " + clean_path);
             return true;
         }
 
@@ -250,20 +393,24 @@ namespace Genesis
 
         bool EditorApp::importGpkgForEditing(const std::string &gpkg_path)
         {
+            const std::string clean_path = trimWhitespace(gpkg_path);
+            if (clean_path.empty()) return false;
             std::string loaded_name;
             EditorCameraPersistState st;
             std::string err;
-            if (!PackageExporter::importGpkgIntoEditor(engine_, gpkg_path, uids_, &loaded_name, &st, &err))
+            if (!PackageExporter::importGpkgIntoEditor(engine_, clean_path, uids_, &loaded_name, &st, &err))
             {
                 bottom_panels_.addLog(LogSeverity::Error, "Import .gpkg failed: " + err);
                 return false;
             }
-            current_scene_name_ = loaded_name.empty() ? fs::path(gpkg_path).stem().string() : loaded_name;
+            current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
             current_scene_path_.clear();
             selection_.clear();
             undo_redo_.clear();
+            bottom_panels_.resetTimeline();
             applyCameraPersistState(st);
-            bottom_panels_.addLog(LogSeverity::Success, "Imported .gpkg into Editor: " + gpkg_path);
+            autoSelectWorkspaceForLoadedScene();
+            bottom_panels_.addLog(LogSeverity::Success, "Imported .gpkg into Editor: " + clean_path);
             return true;
         }
 
@@ -531,6 +678,12 @@ namespace Genesis
                     open_save_dialog_ = true;
                 }
                 ImGui::Separator();
+                if (ImGui::MenuItem("Import Runtime Package (.gpkg)...", "Cmd+I"))
+                {
+                    const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
+                    std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
+                    open_import_gpkg_dialog_ = true;
+                }
                 if (ImGui::MenuItem("Export Runtime Package (.gpkg)...", "Cmd+E"))
                 {
                     const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
@@ -704,6 +857,11 @@ namespace Genesis
             }
 
             const ImVec2 avail = ImGui::GetContentRegionAvail();
+            if (workspace_ != WorkspaceTab::GamePreview)
+            {
+                engine_.render().setLogicalViewportSize(0, 0);
+                if (engine_.hasGameUI()) engine_.gameUI().clearViewportInputOverride();
+            }
             if (workspace_ == WorkspaceTab::Space3D)
                 viewport_3d_.draw(avail, /*game_preview_mode=*/false);
             else if (workspace_ == WorkspaceTab::GamePreview)
@@ -879,6 +1037,7 @@ namespace Genesis
         {
             if (open_save_dialog_) { ImGui::OpenPopup("Save Scene (.scene.json)"); open_save_dialog_ = false; }
             if (open_load_dialog_) { ImGui::OpenPopup("Open Scene (.scene.json)"); open_load_dialog_ = false; }
+            if (open_import_gpkg_dialog_) { ImGui::OpenPopup("Import Runtime Asset Package (.gpkg)"); open_import_gpkg_dialog_ = false; }
             if (open_export_dialog_) { ImGui::OpenPopup("Export Runtime Asset Package (.gpkg)"); open_export_dialog_ = false; }
             if (open_about_dialog_) { ImGui::OpenPopup("About Genesis Editor"); open_about_dialog_ = false; }
 
@@ -897,10 +1056,28 @@ namespace Genesis
 
             if (ImGui::BeginPopupModal("Open Scene (.scene.json)", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             {
-                ImGui::InputText("Scene File Path", dialog_path_buf_, sizeof(dialog_path_buf_));
+                ImGui::SetNextItemWidth(440.0f);
+                ImGui::InputText("Scene or .gpkg Path", dialog_path_buf_, sizeof(dialog_path_buf_));
                 if (ImGui::Button("Open", ImVec2(120.0f, 0.0f)))
                 {
                     openSceneFrom(dialog_path_buf_);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f))) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+
+            if (ImGui::BeginPopupModal("Import Runtime Asset Package (.gpkg)", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright),
+                                   "Extracts GENPKG01 into cache and opens its entry scene (Game Preview ready):");
+                ImGui::SetNextItemWidth(440.0f);
+                ImGui::InputText("Package (.gpkg) Path", dialog_path_buf_, sizeof(dialog_path_buf_));
+                ImGui::Spacing();
+                if (ImGui::Button("Import & Open", ImVec2(150.0f, 0.0f)))
+                {
+                    importGpkgForEditing(dialog_path_buf_);
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::SameLine();
@@ -1000,17 +1177,24 @@ namespace Genesis
                     open_save_dialog_ = true;
                 }
             }
+            else if (mod && inp.keyPressed(SDL_SCANCODE_I))
+            {
+                const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
+                std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
+                open_import_gpkg_dialog_ = true;
+            }
             else if (mod && inp.keyPressed(SDL_SCANCODE_E))
             {
                 const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
                 std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
                 open_export_dialog_ = true;
             }
-            else if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))
+            else if (workspace_ != WorkspaceTab::GamePreview &&
+                     (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)))
             {
                 scene_tree_.deleteSelection();
             }
-            else if (ImGui::IsKeyPressed(ImGuiKey_Space))
+            else if (workspace_ != WorkspaceTab::GamePreview && ImGui::IsKeyPressed(ImGuiKey_Space))
             {
                 simulation_playing_ = !simulation_playing_;
             }

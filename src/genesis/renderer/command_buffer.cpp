@@ -124,6 +124,13 @@ namespace Genesis
         void CommandBuffer::drawScene() { push(DrawCommand::Type::DrawScene); }
         void CommandBuffer::drawSkybox() { push(DrawCommand::Type::DrawSkybox); }
 
+        void CommandBuffer::executeEvent(CameraEvent event, const RenderTargetId &target)
+        {
+            DrawCommand &c = push(DrawCommand::Type::ExecuteEvent);
+            c.u0 = static_cast<uint32_t>(event);
+            c.target = target;
+        }
+
         void CommandBuffer::blit(const RenderTargetId &source, const RenderTargetId &destination, PostEffect effect,
                                  const Math::Vec4 &params, const Math::Color &tint, bool tonemap)
         {

@@ -121,6 +121,7 @@ namespace Genesis
                 DrawQuad3D,
                 DrawText3D,
                 SetDepthTest3D,
+                ExecuteEvent,
             };
             Type type = Type::DrawRect;
 
@@ -176,6 +177,9 @@ namespace Genesis
             void drawEntity(ECS::Entity entity);
             void drawScene();   // every visible mesh entity, culled for the current view
             void drawSkybox();
+            // Replays all CommandBuffers registered at `event` (except BeforeScene)
+            // onto `target`. Used by offscreen preview viewports (e.g. Editor Game Tab).
+            void executeEvent(CameraEvent event, const RenderTargetId &target);
 
             // Fullscreen pass `source` -> `destination` with a post effect.
             // params: x strength, y radius / size (px), zw effect specific.

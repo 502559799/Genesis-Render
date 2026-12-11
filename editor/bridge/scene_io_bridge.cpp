@@ -3,7 +3,11 @@
  */
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "assets/asset_pipeline.hpp"
+#include "audio/audio_server.hpp"
 #include "editor/core/component_registry.hpp"
+#include "game/game_ui.hpp"
+#include "script/js_system.hpp"
+#include "script/script_system.hpp"
 
 #include "json.hpp"
 #include "renderer/pipeline_graph.hpp"
@@ -433,11 +437,17 @@ namespace Genesis
             }
 
             if (engine.device()) engine.device()->waitIdle();
+            if (engine.hasAudio()) engine.audio().stopAll();
             engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
                 if (sc.language == ECS::ScriptLanguage::Lua && engine.hasScript())
                     engine.script().unloadComponentScript(sc);
+                if (sc.language == ECS::ScriptLanguage::JavaScript && engine.hasJS())
+                    engine.js().unloadComponentScript(sc);
             });
+            if (engine.hasScript()) engine.script().clearModuleCache();
+            if (engine.hasJS()) engine.js().clearModuleCache();
             engine.world().clear();
+            if (engine.hasGameUI()) engine.gameUI().clear();
             engine.render().clearCommandBuffers();
             engine.render().clearDebugLines();
 

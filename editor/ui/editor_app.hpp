@@ -77,6 +77,8 @@ namespace Genesis
 
             bool saveCurrentSceneTo(const std::string &path);
             bool openSceneFrom(const std::string &path);
+            void switchProjectRoot(const std::string &new_root, const std::string &storage_ns = "");
+            void autoSelectWorkspaceForLoadedScene();
             bool exportCurrentSceneGpkg(const std::string &gpkg_path,
                                         const std::string &staging_dir = "");
             bool importGpkgForEditing(const std::string &gpkg_path);
@@ -109,6 +111,7 @@ namespace Genesis
             // Modal dialog state
             bool open_save_dialog_ = false;
             bool open_load_dialog_ = false;
+            bool open_import_gpkg_dialog_ = false;
             bool open_export_dialog_ = false;
             bool open_about_dialog_ = false;
             char dialog_path_buf_[512] = {};

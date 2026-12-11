@@ -156,6 +156,7 @@ namespace Genesis
         Platform::WindowSystem &window() { return window_; }
         RHI::RHIDevice *device() { return device_; }
         const EngineConfig &config() const { return config_; }
+        void setAssetDir(const std::string &dir) { config_.asset_dir = dir; }
         bool isInitialized() const { return initialized_; }
 
         // Demo / editor hook: called every frame between ImGui::NewFrame and

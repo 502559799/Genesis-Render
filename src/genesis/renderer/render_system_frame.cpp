@@ -1343,6 +1343,19 @@ namespace Genesis
                     break;
                 case T::DrawQuad3D: quad3D(c.m0, Math::Vec2(c.v0.x, c.v0.y), c.c0, c.b1); break;
                 case T::DrawText3D: text3D(c.text, c.m0, c.f0, c.c0, c.b1, (Text::TextAlign)c.u0, c.f1, c.c1); break;
+                case T::ExecuteEvent:
+                {
+                    const CameraEvent ev = static_cast<CameraEvent>(c.u0);
+                    if (ev == CameraEvent::BeforeScene || ev >= CameraEvent::Count || executing_nested_event_) break;
+                    TargetRef dst = resolve(c.target);
+                    if (!dst.valid()) break;
+                    flushBatch();
+                    executing_nested_event_ = true;
+                    runEvent(ev, dst);
+                    executing_nested_event_ = false;
+                    setTarget(dst);
+                    break;
+                }
                 }
             }
 
@@ -1393,12 +1406,15 @@ namespace Genesis
                 clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
                 setMainView();
                 blit(camera, present_, s.post_effect, s.post_params, s.post_tint, true, s.vignette, s.saturation);
-                runEvent(CameraEvent::AfterPost, present_);
-                setTarget(present_);
-                setMainView();
-                drawTextComponents(true);
-                runEvent(CameraEvent::Overlay, present_);
-                flushBatch();
+                if (!rs_.suppressPresentOverlays())
+                {
+                    runEvent(CameraEvent::AfterPost, present_);
+                    setTarget(present_);
+                    setMainView();
+                    drawTextComponents(true);
+                    runEvent(CameraEvent::Overlay, present_);
+                    flushBatch();
+                }
                 rs_.stats_.present_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
             }
 
@@ -1510,6 +1526,7 @@ namespace Genesis
             uint32_t lights_offset_ = 0;
             uint32_t env_offset_ = 0;
             bool depth3d_ = true;
+            bool executing_nested_event_ = false;
 
             std::vector<BatchVertex> &vertices_ = rs_.exec_scratch_.vertices;
             std::vector<uint32_t> &indices_ = rs_.exec_scratch_.indices;
@@ -1854,12 +1871,15 @@ namespace Genesis
                 std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
 
             // ---- overlay / 2D text / injected events on present --------
-            runEvent(CameraEvent::AfterPost, present_);
-            setTarget(present_);
-            setMainView();
-            drawTextComponents(true);
-            runEvent(CameraEvent::Overlay, present_);
-            flushBatch();
+            if (!rs_.suppressPresentOverlays())
+            {
+                runEvent(CameraEvent::AfterPost, present_);
+                setTarget(present_);
+                setMainView();
+                drawTextComponents(true);
+                runEvent(CameraEvent::Overlay, present_);
+                flushBatch();
+            }
             rs_.stats_.present_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
         }
@@ -2607,12 +2627,15 @@ namespace Genesis
             rs_.stats_.scene_ms =
                 std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
 
-            runEvent(CameraEvent::AfterPost, present_);
-            setTarget(present_);
-            setMainView();
-            drawTextComponents(true);
-            runEvent(CameraEvent::Overlay, present_);
-            flushBatch();
+            if (!rs_.suppressPresentOverlays())
+            {
+                runEvent(CameraEvent::AfterPost, present_);
+                setTarget(present_);
+                setMainView();
+                drawTextComponents(true);
+                runEvent(CameraEvent::Overlay, present_);
+                flushBatch();
+            }
             rs_.stats_.present_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
         }

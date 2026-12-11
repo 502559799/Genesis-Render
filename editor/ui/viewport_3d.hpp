@@ -38,6 +38,9 @@ namespace Genesis
             bool showStatsOverlay = true;
 
             void focusSelection();
+            uint32_t lastWidth() const { return rt_w_; }
+            uint32_t lastHeight() const { return rt_h_; }
+            const Render::RenderTexturePtr &ldrTarget() const { return ldr_rt_; }
 
             // Optional callback invoked when a `.glb/.gltf/.obj` or `.scene.json`
             // payload is dropped from `FileSystemDock` onto the 3D viewport.
