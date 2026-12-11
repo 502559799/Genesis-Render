@@ -172,6 +172,18 @@ namespace Genesis
             busy_.store(false);
         }
 
+        void AiSceneGenerator::setProgressMessage(const std::string &msg)
+        {
+            std::lock_guard<std::mutex> lock(result_mutex_);
+            progress_message_ = msg;
+        }
+
+        std::string AiSceneGenerator::progressMessage() const
+        {
+            std::lock_guard<std::mutex> lock(result_mutex_);
+            return progress_message_;
+        }
+
         std::string AiSceneGenerator::buildSystemPrompt(const std::string &asset_root)
         {
             const std::vector<std::string> models = discoverModelAssets(asset_root);
@@ -431,7 +443,8 @@ namespace Genesis
 
         std::string AiSceneGenerator::synthesizeSemanticSceneJson(const std::string &prompt,
                                                                   const std::string &asset_root,
-                                                                  const std::string &existing_scene_json)
+                                                                  const std::string &existing_scene_json,
+                                                                  const std::string &forced_hero_model)
         {
             const std::string pl = toLower(prompt);
             const std::vector<std::string> models = discoverModelAssets(asset_root);
@@ -724,7 +737,16 @@ namespace Genesis
             });
 
             // Hero centerpiece asset
-            if (want_mech && hasModel("models/eva-0.glb"))
+            if (!forced_hero_model.empty())
+            {
+                entities.push_back(Json{
+                    {"name", "Hero_External3D"},
+                    {"transform", {{"position", {0.0f, 0.24f, 0.0f}}, {"euler", {0.0f, 18.0f, 0.0f}}}},
+                    {"mesh", {{"model", forced_hero_model}, {"auto_normalize_size", 3.2f}, {"ground_align", true}}},
+                    {"components", {{"text", {{"text", title}, {"size", 0.30f}, {"offset", {0.0f, 3.35f, 0.0f}}, {"color", accent_a}}}}}
+                });
+            }
+            else if (want_mech && hasModel("models/eva-0.glb"))
             {
                 entities.push_back(Json{
                     {"name", "Hero_Mecha_EVA0"},
@@ -874,7 +896,8 @@ namespace Genesis
         }
 
         SceneGenerationResult AiSceneGenerator::generateWithClient(LlmClient &client,
-                                                                   const SceneGenerationRequest &req)
+                                                                   const SceneGenerationRequest &req,
+                                                                   std::function<void(const std::string &)> status_cb)
         {
             const auto t0 = std::chrono::steady_clock::now();
             SceneGenerationResult out;
@@ -885,11 +908,62 @@ namespace Genesis
                 return out;
             }
 
+            std::string ext_model_rel;
+            std::string ext_note;
+            if (req.generate_external_hero)
+            {
+                if (!External3DProvider::isConfigured())
+                {
+                    ext_note = "External 3D provider skipped (configure ~/.config/genesis-render/providers.local.json).";
+                    GEN_LOG_WARN("[AI] %s", ext_note.c_str());
+                }
+                else
+                {
+                    std::string slug_scene = makeSafeSlug(req.prompt);
+                    std::string stem = slug_scene;
+                    const size_t dot = stem.find(".scene.json");
+                    if (dot != std::string::npos) stem = stem.substr(0, dot);
+                    const std::string glb_rel = "models/ai_generated/" + stem + ".glb";
+                    const std::string glb_abs = ResourceIO::joinPath(req.asset_root, glb_rel);
+
+                    External3DProvider ext_prov;
+                    External3DRequest ereq;
+                    ereq.prompt = req.prompt;
+                    ereq.out_glb_path = glb_abs;
+                    ereq.capability = req.external_3d_capability;
+                    ereq.face_limit = req.external_3d_face_limit > 0 ? req.external_3d_face_limit : 40000;
+                    ereq.max_credits = req.external_3d_max_credits > 0 ? req.external_3d_max_credits : 100;
+
+                    if (status_cb) status_cb("Contacting configured external 3D asset provider...");
+                    External3DResult eres = ext_prov.generate3DModel(
+                        ereq,
+                        [&](int /*pct*/, const std::string &stage)
+                        {
+                            if (status_cb) status_cb(stage);
+                        });
+                    if (eres.ok)
+                    {
+                        ext_model_rel = glb_rel;
+                        out.generated_glb_rel = glb_rel;
+                        out.external_3d_credits = eres.credits_quoted;
+                        out.external_3d_triangles = eres.triangles;
+                        ext_note = "External 3D provider generated 2K PBR GLB -> `" + glb_rel + "` (" +
+                                   std::to_string(eres.triangles) + " tris)";
+                    }
+                    else
+                    {
+                        ext_note = "External 3D fallback (" + eres.error + ")";
+                        GEN_LOG_WARN("[AI] %s", ext_note.c_str());
+                    }
+                }
+            }
+
             std::string raw_json_candidate;
             std::string llm_summary;
 
             if (req.mode != GenerationBackendMode::LocalSynthesizer)
             {
+                if (status_cb) status_cb("Authoring .scene.json via remote LLM gateway...");
                 client.autoDiscover();
                 if (LlmClient::httpSupported() && (client.hasCredentials() ||
                     client.config().base_url.find("127.0.0.1") != std::string::npos ||
@@ -902,6 +976,12 @@ namespace Genesis
                         msgs.push_back(req.chat_history[i]);
 
                     std::string user_msg = "User Scene Request:\n" + req.prompt;
+                    if (!ext_model_rel.empty())
+                    {
+                        user_msg += "\n\nMANDATORY HERO 3D ASSET: A bespoke 2K PBR GLB was just generated at \"" +
+                                    ext_model_rel +
+                                    "\". Mount it as the main centerpiece entity with auto_normalize_size: 3.2 and ground_align: true.";
+                    }
                     if (!req.existing_scene_json.empty())
                     {
                         user_msg += "\n\nCurrent Active Scene Asset JSON (modify/extend this scene as requested and return the complete updated JSON):\n";
@@ -918,42 +998,43 @@ namespace Genesis
                                                         &err_tmp, &llm_summary))
                         {
                             raw_json_candidate = std::move(clean_tmp);
-                            out.used_llmbox = true;
-                            out.model_used = resp.resolved_model + " (TTADK LLMBox/" + resp.wire_used + ")";
+                            out.used_remote_llm = true;
+                            out.model_used = resp.resolved_model + " (Remote/" + resp.wire_used + ")";
                         }
-                        else if (req.mode == GenerationBackendMode::LlmBoxStrict)
+                        else if (req.mode == GenerationBackendMode::RemoteStrict)
                         {
-                            out.error = "LLMBox returned invalid scene JSON: " + err_tmp;
+                            out.error = "Remote LLM returned invalid scene JSON: " + err_tmp;
                             return out;
                         }
                         else
                         {
-                            GEN_LOG_WARN("[AI] LLMBox output sanitization failed (%s), falling back to semantic synthesizer",
+                            GEN_LOG_WARN("[AI] Remote LLM output sanitization failed (%s), falling back to semantic synthesizer",
                                          err_tmp.c_str());
                         }
                     }
-                    else if (req.mode == GenerationBackendMode::LlmBoxStrict)
+                    else if (req.mode == GenerationBackendMode::RemoteStrict)
                     {
-                        out.error = "LLMBox request failed: " + resp.error;
+                        out.error = "Remote LLM request failed: " + resp.error;
                         return out;
                     }
                     else
                     {
-                        GEN_LOG_WARN("[AI] TTADK LLMBox unavailable (%s); using built-in Semantic Scene Synthesizer",
+                        GEN_LOG_WARN("[AI] Remote LLM unavailable (%s); using built-in Semantic Scene Synthesizer",
                                      resp.error.c_str());
                     }
                 }
-                else if (req.mode == GenerationBackendMode::LlmBoxStrict)
+                else if (req.mode == GenerationBackendMode::RemoteStrict)
                 {
-                    out.error = "No TTADK LLMBox credentials found (checked env & ~/.ttadk/auth.json)";
+                    out.error = "No remote LLM credentials found (check env, ~/.config/genesis-render/providers.local.json, or ~/.codex/auth.json)";
                     return out;
                 }
             }
 
             if (raw_json_candidate.empty())
             {
+                if (status_cb) status_cb("Composing 3D scene asset...");
                 const std::string synth = synthesizeSemanticSceneJson(
-                    req.prompt, req.asset_root, req.existing_scene_json);
+                    req.prompt, req.asset_root, req.existing_scene_json, ext_model_rel);
                 std::string err_tmp;
                 if (!extractAndSanitizeSceneJson(synth, req.asset_root, raw_json_candidate, out.scene_name,
                                                  out.entity_count, out.material_count,
@@ -962,9 +1043,33 @@ namespace Genesis
                     out.error = "Semantic synthesizer error: " + err_tmp;
                     return out;
                 }
-                out.used_llmbox = false;
+                out.used_remote_llm = false;
                 out.model_used = "genesis-semantic-synthesizer-v2 (Offline Fallback)";
             }
+
+            // Guarantee freshly generated external 3D GLB is mounted even if the LLM omitted it
+            if (!ext_model_rel.empty() && raw_json_candidate.find(ext_model_rel) == std::string::npos)
+            {
+                try
+                {
+                    Json doc = Json::parse(raw_json_candidate);
+                    if (doc.contains("entities") && doc["entities"].is_array())
+                    {
+                        doc["entities"].push_back(Json{
+                            {"name", "Hero_External3D"},
+                            {"transform", {{"position", {0.0f, 0.24f, 0.0f}}, {"euler", {0.0f, 18.0f, 0.0f}}}},
+                            {"mesh", {{"model", ext_model_rel}, {"auto_normalize_size", 3.2f}, {"ground_align", true}}}
+                        });
+                        out.entity_count = doc["entities"].size();
+                        raw_json_candidate = doc.dump(2);
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+            if (!ext_model_rel.empty())
+                out.model_used += " + External3D";
 
             // Persist `.scene.json` asset to disk
             std::error_code ec;
@@ -1010,6 +1115,8 @@ namespace Genesis
                               std::to_string(out.entity_count) + " 个实体、" +
                               std::to_string(out.material_count) + " 种材质），已自动加载至视口渲染。";
             }
+            if (!ext_note.empty())
+                out.summary += "\n" + ext_note;
 
             const auto t1 = std::chrono::steady_clock::now();
             out.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1029,12 +1136,19 @@ namespace Genesis
             worker_client_.config() = client_.config();
             has_result_.store(false);
             busy_.store(true);
+            setProgressMessage(req.generate_external_hero
+                                   ? "Starting External 3D + Scene Studio generation..."
+                                   : "Requesting remote LLM & authoring .scene.json asset...");
             worker_ = std::thread([this, req]()
             {
-                SceneGenerationResult r = generateWithClient(worker_client_, req);
+                SceneGenerationResult r = generateWithClient(
+                    worker_client_,
+                    req,
+                    [this](const std::string &stage) { setProgressMessage(stage); });
                 {
                     std::lock_guard<std::mutex> lock(result_mutex_);
                     pending_result_ = std::move(r);
+                    progress_message_.clear();
                 }
                 has_result_.store(true);
                 busy_.store(false);

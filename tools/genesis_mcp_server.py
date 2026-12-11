@@ -194,7 +194,9 @@ TOOLS: List[Dict[str, Any]] = [
                 "kind": {"type": "string", "enum": ["sprite", "background", "tileset_3x3"], "default": "sprite"},
                 "frames": {"type": "integer", "default": 1},
                 "remove_bg": {"type": "boolean", "default": True},
-                "provider": {"type": "string", "enum": ["auto", "procedural"], "default": "auto"},
+                "provider": {"type": "string", "enum": ["auto", "external", "procedural"], "default": "auto"},
+                "capability": {"type": "string", "default": ""},
+                "max_credits": {"type": "integer", "default": 30},
             },
             "additionalProperties": False,
         },
@@ -280,7 +282,11 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "genesis_generate_3d_asset",
-        "description": "Generate a 3D GLB model via configured external 3D provider (or list reusable built-in GLBs).",
+        "description": (
+            "Generate a 2K PBR 3D GLB model via a user-configured external 3D provider CLI "
+            "(~/.config/genesis-render/providers.local.json or GENESIS_3D_API_URL), "
+            "or list reusable built-in GLBs."
+        ),
         "inputSchema": {
             "type": "object",
             "required": ["prompt", "out_glb"],
@@ -288,6 +294,12 @@ TOOLS: List[Dict[str, Any]] = [
                 "prompt": {"type": "string"},
                 "out_glb": {"type": "string"},
                 "project_dir": {"type": "string"},
+                "image_path": {"type": "string", "description": "Optional reference PNG/JPG for image->3D"},
+                "face_limit": {"type": "integer", "default": 40000},
+                "max_credits": {"type": "integer", "default": 100},
+                "capability": {"type": "string", "default": ""},
+                "project_id": {"type": "integer"},
+                "provider": {"type": "string", "enum": ["auto", "external", "custom_url"], "default": "auto"},
             },
             "additionalProperties": False,
         },
@@ -528,6 +540,8 @@ class GenesisMcpServer:
                 remove_bg=bool(args.get("remove_bg", True)),
                 provider=args.get("provider", "auto"),
                 project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+                capability=args.get("capability", ""),
+                max_credits=int(args.get("max_credits", 30)),
             )
 
         if name == "genesis_process_spritesheet":
@@ -595,6 +609,12 @@ class GenesisMcpServer:
                 prompt=args["prompt"],
                 out_glb=Path(args["out_glb"]),
                 project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+                image_path=Path(args["image_path"]) if args.get("image_path") else None,
+                face_limit=int(args.get("face_limit", 40000)),
+                max_credits=int(args.get("max_credits", 100)),
+                capability=args.get("capability", ""),
+                project_id=int(args["project_id"]) if args.get("project_id") is not None else None,
+                provider=args.get("provider", "auto"),
             )
 
         if name == "genesis_list_project_assets":

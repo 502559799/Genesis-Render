@@ -25,11 +25,23 @@ Write `GAME_DESIGN.md` inside the project with:
 - `__GENESIS_PLAYTEST__` snapshot fields to verify gameplay state.
 
 ## Phase 3: Implement Modular Gameplay
+### Asset & Scene Layering Specification (Mandatory Boundary)
+Follow this 4-layer architecture so every game stays Editor-inspectable, lightweight, and 4-backend deterministic:
+1. **Persistent Named World Objects -> Real ECS Nodes + Components (`.scene.json`)**:
+   - All 3D stages, props, lights, cameras, rigged `.glb` characters (`Skeleton` + `AnimationPlayer`), procedural PBR meshes, `RigidBody`/`Collider`, and named interactive actors (e.g., board, stones, pipes, player, bowls) MUST be real ECS entities in `scenes/*.scene.json` (or spawned via `world:create` + `setMesh/setMaterial` and cleaned up on `reset()`), so Genesis Editor can directly inspect, select, and edit them in the scene hierarchy.
+   - For 2D archetypes (`2d_platformer`, `2d_arcade`), keeping `MainCamera` + `GameController` is permitted for ultra-lightweight 2D tilemaps/sprites; when Editor-editable 2D staging is desired, mount `SpriteAnimation` / `Text` components on named scene nodes.
+2. **High-Frequency Transient FX -> Lua Object Pools + `CommandBuffer`**:
+   - Ephemeral/high-count objects (bullet curtains, hit sparks, dash ghosts, floating damage/score popups, 3D aiming guide lines, particle trails) stay in Lua pools rendered via a single pre-created `CommandBuffer` (`after_post` or `after_transparent`), never polluting the Editor scene tree.
+3. **All UI / Title / HUD / End Screens -> `game_ui`**:
+   - Render Title, HUD, Pause, Victory, Game Over, and interactive action buttons exclusively via `game_ui:begin()` + `panel/label/button/progressBar/image` with semantic button IDs (`start`, `retry`, `menu`, action IDs) for cross-backend pixel parity and Playtest/Bench `click_button` automation.
+4. **Gameplay Logic & Playtest Probe -> Modular Lua (`scripts/main.lua` + `scripts/lib/*.lua`)**:
+   - Keep Lua 5.4 modules sandboxed under `scripts/lib/*.lua`, drive ECS transforms/components cleanly, accumulate deterministic `dt` (never wall-clock `engine.time` for reset-sensitive visuals), and expose `__GENESIS_PLAYTEST__ = { snapshot, reset, setSeed }`.
+
 - **Never ship plain colored rectangles when real art & audio fit**:
-  - Call `genesis_generate_image` (`kind="sprite"|"background"|"tileset_3x3"`, `frames=N`, `remove_bg=true`) for 2D sprites/backgrounds/tilesets, or `genesis_process_spritesheet` (`remove_bg`/`grid_split`/`video_to_sheet`).
+  - Call `genesis_generate_image` (`kind="sprite"|"background"|"tileset_3x3"`, `frames=N`, `remove_bg=true`) for 2D sprites/backgrounds/tilesets, or `genesis_process_spritesheet` (`remove_bg`/`grid_split`/`video_to_sheet`). Pass `provider="external"` when a local external image provider is configured in `~/.config/genesis-render/providers.local.json`.
   - Call `genesis_generate_tilemap` (3x3 -> 7x7 47-tile blob + ASCII map) for 2D platformer/top-down levels.
   - Call `genesis_generate_audio` for SFX presets (`jump`, `coin`, `laser`, `hit`, `explosion`, `victory`, etc.) and looping ABC-notation BGM.
-  - For 3D games, call `genesis_search_assets(media_type="model", copy_to_project=...)` to reuse high-quality built-in GLBs, or `genesis_generate_3d_asset` when a remote 3D provider is configured.
+  - For 3D games, call `genesis_generate_3d_asset(prompt=..., out_glb=..., project_dir=...)` to generate real 2K PBR GLB models via any configured external 3D provider (`~/.config/genesis-render/providers.local.json` or `GENESIS_3D_API_URL`), or `genesis_search_assets(media_type="model", copy_to_project=...)` to reuse built-in GLBs.
 - Keep helpers in `scripts/lib/*.lua` (`sprite_anim`, `tilemap`, `juice`, `math_util`) and load them via sandboxed `require("lib.xxx")`.
 - Use `game_ui:begin()` + `game_ui:panel/label/button/progressBar/image` for all Title/HUD/Pause/GameOver screens so Playtest can inspect and click buttons semantically via `click_button`.
 - Always expose `__GENESIS_PLAYTEST__ = { snapshot = ..., reset = ..., setSeed = ... }`.

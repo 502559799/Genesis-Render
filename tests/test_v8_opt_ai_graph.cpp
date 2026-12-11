@@ -1,5 +1,5 @@
 /*
- * Genesis Render - V8 Optimization, AI Native Studio (TTADK LLMBox 6.1 sol),
+ * Genesis Render - V8 Optimization, AI Native Studio (OpenAI/Responses LLM),
  * Scene Asset v2 Roundtrip, and Visual Pipeline Graph Test Suite.
  */
 #include "test_framework.hpp"
@@ -205,26 +205,25 @@ TEST(opt_v8, pipeline_key_content_hash_stability)
 }
 
 //==========================================================================
-// 2. AI Native Studio & TTADK LLMBox (6.1 sol) Client + Mock Server Tests
+// 2. AI Native Studio & OpenAI/Responses LLM Client + Mock Server Tests
 //==========================================================================
 
-TEST(ai_studio, llm_model_selection_prefers_61_sol)
+TEST(ai_studio, llm_model_selection_prefers_flagship)
 {
-    CHECK(AI::LlmClient::normalizeModelId("llmbox/gpt-6.1-sol") == "gpt-6.1-sol");
-    CHECK(AI::LlmClient::normalizeModelId("6.1 sol") == "gpt-6.1-sol");
+    CHECK(AI::LlmClient::normalizeModelId("  gpt-5  ") == "gpt-5");
+    CHECK(AI::LlmClient::normalizeModelId("") == "gpt-4.1");
 
     std::vector<std::string> catalog = {
         "gpt-4o-mini",
         "claude-4-sonnet",
-        "gpt-5.6-sol",
-        "gpt-6.1-sol-high",
-        "gpt-6.2-astra"
+        "gpt-4.1",
+        "gpt-5"
     };
-    const std::string chosen = AI::LlmClient::selectBest61SolModel(catalog);
-    CHECK(chosen == "gpt-6.1-sol-high");
+    const std::string chosen = AI::LlmClient::selectBestModel(catalog);
+    CHECK(chosen == "gpt-5");
 }
 
-TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
+TEST(ai_studio, mock_responses_wire_and_scene_generation)
 {
     if (!AI::LlmClient::httpSupported()) return;
 
@@ -247,7 +246,6 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
     const uint16_t port = ntohs(addr.sin_port);
 
     std::atomic<bool> stop_server{false};
-    std::atomic<bool> saw_ttadk_header{false};
     std::atomic<bool> saw_bearer_header{false};
     std::atomic<int> responses_hits{0};
 
@@ -293,23 +291,20 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
                 }
             }
 
-            if (req.find("x-source: ttadk") != std::string::npos ||
-                req.find("X-Source: ttadk") != std::string::npos)
-                saw_ttadk_header.store(true);
-            if (req.find("Authorization: Bearer test-sso-61sol-token") != std::string::npos)
+            if (req.find("Authorization: Bearer test-local-bearer-token") != std::string::npos)
                 saw_bearer_header.store(true);
 
             std::string http_resp;
             if (req.rfind("GET /v1/models", 0) == 0)
             {
-                const std::string body = R"({"data":[{"id":"gpt-5-mini"},{"id":"gpt-6.1-sol"}]})";
+                const std::string body = R"({"data":[{"id":"gpt-4o-mini"},{"id":"gpt-5"}]})";
                 http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
             }
             else if (req.rfind("POST /v1/chat/completions", 0) == 0)
             {
-                // Simulate Codex-only 6.1-sol endpoint returning 404 on chat/completions
-                const std::string body = R"({"error":{"message":"use /v1/responses for gpt-6.1-sol"}})";
+                // Simulate Responses-only endpoint returning 404 on chat/completions
+                const std::string body = R"({"error":{"message":"use /v1/responses"}})";
                 http_resp = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: " +
                             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
             }
@@ -319,7 +314,7 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
                 const std::string scene_doc =
                     "```json\n"
                     "{\n"
-                    "  \"name\": \"LLMBox 6.1 Sol Neon Shrine\",\n"
+                    "  \"name\": \"Mock Responses Neon Shrine\",\n"
                     "  \"render\": {\"framegraph\": true, \"bloom\": true, \"ssao\": true, \"exposure\": 1.2},\n"
                     "  \"materials\": [\n"
                     "    {\"name\": \"SolGold\", \"base_color\": [1.0, 0.8, 0.3, 1.0], \"metallic\": 1.0, \"roughness\": 0.15}\n"
@@ -360,17 +355,17 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
     AI::AiSceneGenerator gen;
     AI::LlmConfig &cfg = gen.client().config();
     cfg.base_url = "http://127.0.0.1:" + std::to_string(port);
-    cfg.api_key = "test-sso-61sol-token";
-    cfg.model = "llmbox/gpt-6.1-sol";
+    cfg.api_key = "test-local-bearer-token";
+    cfg.model = "gpt-5";
     cfg.protocol = AI::WireProtocol::Auto;
     cfg.allow_fallback_domains = false;
-    cfg.allow_ttadk_auth_file = false;
+    cfg.allow_local_config = false;
     cfg.timeout_seconds = 10;
 
     std::vector<std::string> discovered;
-    std::string best_sol;
-    CHECK(gen.client().listModels(discovered, &best_sol));
-    CHECK(best_sol == "gpt-6.1-sol");
+    std::string best_model;
+    CHECK(gen.client().listModels(discovered, &best_model));
+    CHECK(best_model == "gpt-5");
 
     const std::string out_dir = "/tmp/genesis_v8_ai_test_scenes";
     std::error_code ec;
@@ -380,7 +375,7 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
     req.prompt = "Create a golden neon shrine with magic particles";
     req.asset_root = GENESIS_ASSET_DIR;
     req.output_dir = out_dir;
-    req.mode = AI::GenerationBackendMode::LlmBoxStrict;
+    req.mode = AI::GenerationBackendMode::RemoteStrict;
 
     AI::SceneGenerationResult res = gen.generate(req);
     stop_server.store(true);
@@ -388,8 +383,7 @@ TEST(ai_studio, mock_ttadk_llmbox_responses_wire_and_scene_generation)
     ::close(listen_fd);
 
     CHECK(res.ok);
-    CHECK(res.used_llmbox);
-    CHECK(saw_ttadk_header.load());
+    CHECK(res.used_remote_llm);
     CHECK(saw_bearer_header.load());
     CHECK(responses_hits.load() == 1);
     CHECK(res.entity_count >= 5);
@@ -426,7 +420,7 @@ TEST(ai_studio, local_host_gateway_discovery_and_live_generation)
     CHECK(ResourceIO::fileExists(res.saved_path));
     std::fprintf(stdout,
                  "  [AI-LiveGen] used_remote=%d model='%s' elapsed=%.1fms entities=%zu mats=%zu path='%s'\n",
-                 res.used_llmbox ? 1 : 0, res.model_used.c_str(), res.elapsed_ms,
+                 res.used_remote_llm ? 1 : 0, res.model_used.c_str(), res.elapsed_ms,
                  res.entity_count, res.material_count, res.saved_path.c_str());
 }
 

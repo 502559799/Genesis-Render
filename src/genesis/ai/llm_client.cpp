@@ -1,5 +1,5 @@
 /*
- * Genesis Render - TTADK / LLMBox (6.1 sol) HTTP client implementation
+ * Genesis Render - OpenAI-Compatible & Responses-API LLM HTTP client implementation
  */
 #include "ai/llm_client.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -73,66 +73,7 @@ namespace Genesis
                 return v;
             }
 
-            // Reads ByteDance SSO token from `~/.ttadk/auth.json` (both v1 nested
-            // `credentials.BYTEDANCE_SSO_TOKEN.value` and flat string formats).
-            std::string readTtadkAuthToken(std::string &source_out)
-            {
-                const char *home = std::getenv("HOME");
-                if (!home || home[0] == '\0') return {};
-
-                const std::string auth_path = std::string(home) + "/.ttadk/auth.json";
-                std::string text;
-                if (!ResourceIO::readFileText(auth_path, text) || text.empty()) return {};
-
-                try
-                {
-                    Json doc = Json::parse(text);
-                    if (doc.contains("credentials") && doc["credentials"].is_object())
-                    {
-                        const Json &creds = doc["credentials"];
-                        for (const char *key : {"BYTEDANCE_SSO_TOKEN", "LLMBOX_API_KEY", "OPENAI_API_KEY"})
-                        {
-                            if (creds.contains(key))
-                            {
-                                if (creds[key].is_string() && !creds[key].get<std::string>().empty())
-                                {
-                                    source_out = std::string("~/.ttadk/auth.json:credentials.") + key;
-                                    return creds[key].get<std::string>();
-                                }
-                                if (creds[key].is_object() && creds[key].contains("value") &&
-                                    creds[key]["value"].is_string())
-                                {
-                                    std::string tok = creds[key]["value"].get<std::string>();
-                                    if (!tok.empty())
-                                    {
-                                        source_out = std::string("~/.ttadk/auth.json:credentials.") + key;
-                                        return tok;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for (const char *key : {"BYTEDANCE_SSO_TOKEN", "llmbox_api_key", "api_key", "token", "access_token"})
-                    {
-                        if (doc.contains(key) && doc[key].is_string())
-                        {
-                            std::string tok = doc[key].get<std::string>();
-                            if (!tok.empty())
-                            {
-                                source_out = std::string("~/.ttadk/auth.json:") + key;
-                                return tok;
-                            }
-                        }
-                    }
-                }
-                catch (...)
-                {
-                }
-                return {};
-            }
-
-            // Reads OpenAI/Codex access token from `~/.codex/auth.json` when TTADK
-            // configures `requires_openai_auth = true` on its LLMBox provider.
+            // Reads OpenAI/Codex access token from `~/.codex/auth.json`.
             std::string readCodexAccessToken(std::string &source_out)
             {
                 const char *home = std::getenv("HOME");
@@ -171,21 +112,61 @@ namespace Genesis
                 return {};
             }
 
-            struct TtadkProviderDiscovery
+            struct LocalProviderDiscovery
             {
                 bool found = false;
                 std::string base_url;
                 std::string wire_api;
                 std::string default_model;
+                std::string api_key;
+                std::string auth_source;
                 bool requires_openai_auth = false;
                 std::vector<std::pair<std::string, std::string>> headers;
             };
 
-            // Parses `~/.codex/config.toml` for `[model_providers.ttadk_app]` or
-            // `[model_providers.llmbox]` and its `.http_headers` table managed by TTADK.
-            TtadkProviderDiscovery discoverCodexProviderToml()
+            // Optional user-local LLM profile in `~/.config/genesis-render/providers.local.json`.
+            LocalProviderDiscovery discoverLocalProvidersJson()
             {
-                TtadkProviderDiscovery out;
+                LocalProviderDiscovery out;
+                const char *home = std::getenv("HOME");
+                if (!home || home[0] == '\0') return out;
+                const char *ov = std::getenv("GENESIS_PROVIDERS_CONFIG");
+                const std::string path = (ov && ov[0] != '\0')
+                                             ? std::string(ov)
+                                             : (std::string(home) + "/.config/genesis-render/providers.local.json");
+                std::string text;
+                if (!ResourceIO::readFileText(path, text) || text.empty()) return out;
+                try
+                {
+                    Json doc = Json::parse(text);
+                    if (doc.contains("llm") && doc["llm"].is_object())
+                    {
+                        const Json &l = doc["llm"];
+                        out.base_url = trimTrailingSlash(l.value("base_url", ""));
+                        out.wire_api = toLowerCopy(l.value("wire_api", ""));
+                        out.default_model = trimWhitespace(l.value("model", ""));
+                        out.api_key = trimWhitespace(l.value("api_key", ""));
+                        if (!out.api_key.empty()) out.auth_source = "providers.local.json:llm.api_key";
+                        if (l.contains("extra_headers") && l["extra_headers"].is_object())
+                        {
+                            for (auto it = l["extra_headers"].begin(); it != l["extra_headers"].end(); ++it)
+                                if (it.value().is_string())
+                                    out.headers.emplace_back(it.key(), it.value().get<std::string>());
+                        }
+                        out.found = (!out.base_url.empty() || !out.api_key.empty() || !out.default_model.empty());
+                    }
+                }
+                catch (...)
+                {
+                }
+                return out;
+            }
+
+            // Generically parses `~/.codex/config.toml` for the user's active
+            // `model_provider` section `[model_providers.<name>]` and `.http_headers`.
+            LocalProviderDiscovery discoverCodexProviderToml()
+            {
+                LocalProviderDiscovery out;
                 const char *home = std::getenv("HOME");
                 if (!home || home[0] == '\0') return out;
 
@@ -193,15 +174,38 @@ namespace Genesis
                 std::string text;
                 if (!ResourceIO::readFileText(path, text) || text.empty()) return out;
 
+                // First pass: find top-level `model_provider` and `model`
+                std::string configured_provider;
+                {
+                    std::istringstream p1(text);
+                    std::string line;
+                    while (std::getline(p1, line))
+                    {
+                        const size_t hash_pos = line.find('#');
+                        if (hash_pos != std::string::npos && line.find('"') == std::string::npos)
+                            line = line.substr(0, hash_pos);
+                        line = trimWhitespace(line);
+                        if (line.empty()) continue;
+                        if (line.front() == '[') break;
+                        const size_t eq = line.find('=');
+                        if (eq == std::string::npos) continue;
+                        const std::string k = trimWhitespace(line.substr(0, eq));
+                        const std::string v = unquoteTomlString(line.substr(eq + 1));
+                        if (k == "model_provider" && !v.empty()) configured_provider = v;
+                        else if (k == "model" && !v.empty()) out.default_model = v;
+                    }
+                }
+
                 std::istringstream iss(text);
                 std::string line;
                 std::string current_section;
                 std::string active_provider_prefix;
+                const std::string target_section =
+                    configured_provider.empty() ? std::string() : ("model_providers." + toLowerCopy(configured_provider));
 
                 while (std::getline(iss, line))
                 {
                     const size_t hash_pos = line.find('#');
-                    // Only strip '#' comments outside quotes
                     if (hash_pos != std::string::npos && line.find('"') == std::string::npos)
                         line = line.substr(0, hash_pos);
                     line = trimWhitespace(line);
@@ -211,7 +215,17 @@ namespace Genesis
                     {
                         current_section = trimWhitespace(line.substr(1, line.size() - 2));
                         const std::string low_sec = toLowerCopy(current_section);
-                        if (low_sec == "model_providers.ttadk_app" || low_sec == "model_providers.llmbox")
+                        if (!target_section.empty())
+                        {
+                            if (low_sec == target_section)
+                            {
+                                active_provider_prefix = current_section;
+                                out.found = true;
+                            }
+                        }
+                        else if (active_provider_prefix.empty() &&
+                                 low_sec.rfind("model_providers.", 0) == 0 &&
+                                 low_sec.find(".http_headers") == std::string::npos)
                         {
                             active_provider_prefix = current_section;
                             out.found = true;
@@ -219,19 +233,7 @@ namespace Genesis
                         continue;
                     }
 
-                    if (current_section.empty())
-                    {
-                        const size_t eq_top = line.find('=');
-                        if (eq_top != std::string::npos)
-                        {
-                            const std::string k = trimWhitespace(line.substr(0, eq_top));
-                            const std::string v = unquoteTomlString(line.substr(eq_top + 1));
-                            if (k == "model" && !v.empty()) out.default_model = v;
-                        }
-                        continue;
-                    }
-
-                    if (active_provider_prefix.empty()) continue;
+                    if (current_section.empty() || active_provider_prefix.empty()) continue;
 
                     const size_t eq = line.find('=');
                     if (eq == std::string::npos) continue;
@@ -442,50 +444,23 @@ namespace Genesis
         std::string LlmClient::normalizeModelId(const std::string &model)
         {
             std::string m = trimWhitespace(model);
-            const std::string low = toLowerCopy(m);
-            if (low.rfind("llmbox/", 0) == 0)
-                m = m.substr(7);
-            if (m == "6.1sol" || m == "6.1-sol" || m == "6.1 sol")
-                return "gpt-6.1-sol";
-            return m.empty() ? "gpt-6.1-sol" : m;
+            return m.empty() ? "gpt-4.1" : m;
         }
 
-        std::string LlmClient::selectBest61SolModel(const std::vector<std::string> &models,
-                                                    const std::string &fallback)
+        std::string LlmClient::selectBestModel(const std::vector<std::string> &models,
+                                               const std::string &fallback)
         {
             if (models.empty()) return fallback;
             auto scoreModel = [](const std::string &id) -> int
             {
                 const std::string l = toLowerCopy(id);
                 int score = 0;
-                if (l.find("6.1") != std::string::npos && l.find("sol") != std::string::npos)
-                {
-                    score = 1000;
-                    if (l == "llmbox/gpt-6.1-sol") score += 80;
-                    else if (l == "gpt-6.1-sol" || l == "6.1-sol") score += 50;
-                    if (l.find("high") != std::string::npos) score += 30;
-                }
-                else if (l.find("6") != std::string::npos && l.find("sol") != std::string::npos)
-                {
-                    score = 800;
-                }
-                else if (l.find("sol") != std::string::npos)
-                {
-                    score = 650;
-                    if (l.find("5.6") != std::string::npos) score += 40;
-                }
-                else if (l.find("gpt-6") != std::string::npos)
-                {
-                    score = 500;
-                }
-                else if (l.find("gpt-5") != std::string::npos)
-                {
-                    score = 400;
-                }
-                else if (l.find("claude") != std::string::npos || l.find("sonnet") != std::string::npos)
-                {
-                    score = 300;
-                }
+                if (l.find("gpt-5") != std::string::npos) score = 600;
+                else if (l.find("gpt-4.1") != std::string::npos) score = 500;
+                else if (l.find("gpt-4o") != std::string::npos) score = 450;
+                else if (l.find("claude") != std::string::npos || l.find("sonnet") != std::string::npos) score = 400;
+                else if (l.find("mini") == std::string::npos) score = 200;
+                else score = 100;
                 return score;
             };
 
@@ -509,7 +484,7 @@ namespace Genesis
             discovered_ = true;
             const char *url_env_name = nullptr;
             const std::string env_url = envFirstNonEmpty(
-                {"GENESIS_LLM_BASE_URL", "TTADK_LLMBOX_URL", "LLMBOX_BASE_URL", "OPENAI_BASE_URL"}, &url_env_name);
+                {"GENESIS_LLM_BASE_URL", "OPENAI_BASE_URL"}, &url_env_name);
             const bool explicit_url = !env_url.empty() ||
                                       cfg_.base_url.find("127.0.0.1") != std::string::npos ||
                                       cfg_.base_url.find("localhost") != std::string::npos;
@@ -521,30 +496,41 @@ namespace Genesis
 
             const char *model_env_name = nullptr;
             const std::string env_model = envFirstNonEmpty(
-                {"GENESIS_LLM_MODEL", "TTADK_MODEL", "LLMBOX_MODEL"}, &model_env_name);
+                {"GENESIS_LLM_MODEL", "OPENAI_MODEL"}, &model_env_name);
             if (!env_model.empty())
                 cfg_.model = normalizeModelId(env_model);
 
-            // Discover TTADK-managed LLMBox provider & headers from ~/.codex/config.toml
-            TtadkProviderDiscovery codex_prov;
-            if (cfg_.allow_ttadk_auth_file &&
+            // Discover local LLM gateway config from ~/.config/genesis-render/providers.local.json
+            // or active provider in ~/.codex/config.toml.
+            LocalProviderDiscovery local_prov;
+            if (cfg_.allow_local_config &&
                 cfg_.base_url.find("127.0.0.1") == std::string::npos &&
                 cfg_.base_url.find("localhost") == std::string::npos)
             {
-                codex_prov = discoverCodexProviderToml();
-                if (codex_prov.found)
+                local_prov = discoverLocalProvidersJson();
+                if (!local_prov.found)
+                    local_prov = discoverCodexProviderToml();
+                if (local_prov.found)
                 {
-                    if (!explicit_url && !codex_prov.base_url.empty() &&
-                        (cfg_.base_url.empty() || cfg_.base_url == "https://llmbox.bytedance.net"))
+                    if (!explicit_url && !local_prov.base_url.empty() &&
+                        (cfg_.base_url.empty() || cfg_.base_url == "https://api.openai.com/v1"))
                     {
-                        cfg_.base_url = codex_prov.base_url;
+                        cfg_.base_url = local_prov.base_url;
                         cfg_.allow_fallback_domains = false;
-                        if (env_model.empty() && cfg_.model == "gpt-6.1-sol")
-                            cfg_.model = "llmbox/gpt-6.1-sol";
                     }
-                    if (cfg_.extra_headers.empty() && !codex_prov.headers.empty())
+                    if (env_model.empty() && !local_prov.default_model.empty() &&
+                        (cfg_.model.empty() || cfg_.model == "gpt-4.1"))
                     {
-                        cfg_.extra_headers = codex_prov.headers;
+                        cfg_.model = local_prov.default_model;
+                    }
+                    if (local_prov.wire_api == "responses")
+                    {
+                        cfg_.protocol = WireProtocol::Responses;
+                        cfg_.prefer_stream_responses = true;
+                    }
+                    if (cfg_.extra_headers.empty() && !local_prov.headers.empty())
+                    {
+                        cfg_.extra_headers = local_prov.headers;
                     }
                 }
             }
@@ -553,29 +539,22 @@ namespace Genesis
             {
                 const char *key_env_name = nullptr;
                 const std::string env_key = envFirstNonEmpty(
-                    {"GENESIS_LLM_API_KEY", "LLMBOX_API_KEY", "TTADK_API_KEY", "BYTEDANCE_SSO_TOKEN", "OPENAI_API_KEY"},
+                    {"GENESIS_LLM_API_KEY", "OPENAI_API_KEY"},
                     &key_env_name);
                 if (!env_key.empty())
                 {
                     cfg_.api_key = env_key;
                     cfg_.auth_source = std::string("env:") + (key_env_name ? key_env_name : "API_KEY");
                 }
-                else if (cfg_.allow_ttadk_auth_file)
+                else if (cfg_.allow_local_config)
                 {
-                    std::string sso_src, codex_src;
-                    std::string sso_tok = readTtadkAuthToken(sso_src);
+                    std::string codex_src;
                     std::string codex_tok = readCodexAccessToken(codex_src);
 
-                    if (codex_prov.requires_openai_auth && !codex_tok.empty())
+                    if (!local_prov.api_key.empty())
                     {
-                        cfg_.api_key = std::move(codex_tok);
-                        cfg_.auth_source = std::move(codex_src);
-                        cfg_.secondary_bearer_token = std::move(sso_tok);
-                    }
-                    else if (!sso_tok.empty())
-                    {
-                        cfg_.api_key = std::move(sso_tok);
-                        cfg_.auth_source = std::move(sso_src);
+                        cfg_.api_key = local_prov.api_key;
+                        cfg_.auth_source = local_prov.auth_source;
                         cfg_.secondary_bearer_token = std::move(codex_tok);
                     }
                     else if (!codex_tok.empty())
@@ -617,20 +596,16 @@ namespace Genesis
                 headers = curl_slist_append(headers, "Content-Type: application/json");
                 headers = curl_slist_append(headers, "Accept: application/json");
 
-                bool has_x_source = false;
                 const bool is_local = (url.find("127.0.0.1") != std::string::npos ||
                                        url.find("localhost") != std::string::npos);
                 if (!is_local)
                 {
                     for (const auto &kv : cfg_.extra_headers)
                     {
-                        if (toLowerCopy(kv.first) == "x-source") has_x_source = true;
                         const std::string hline = kv.first + ": " + kv.second;
                         headers = curl_slist_append(headers, hline.c_str());
                     }
                 }
-                if (!has_x_source)
-                    headers = curl_slist_append(headers, "x-source: ttadk");
 
                 if (!token.empty())
                 {
@@ -696,7 +671,7 @@ namespace Genesis
         }
 
         bool LlmClient::listModels(std::vector<std::string> &models_out,
-                                   std::string *preferred_61_sol_out,
+                                   std::string *preferred_model_out,
                                    std::string *error_out)
         {
             models_out.clear();
@@ -725,7 +700,7 @@ namespace Genesis
             if (!raw.transport_ok || raw.status_code < 200 || raw.status_code >= 300)
             {
                 // Fallback to ~/.codex/models_cache.json when the Responses gateway does not expose GET /models
-                if (cfg_.allow_ttadk_auth_file &&
+            if (cfg_.allow_local_config &&
                     base.find("127.0.0.1") == std::string::npos &&
                     base.find("localhost") == std::string::npos)
                 {
@@ -755,8 +730,8 @@ namespace Genesis
                     }
                     if (!models_out.empty())
                     {
-                        if (preferred_61_sol_out)
-                            *preferred_61_sol_out = selectBest61SolModel(models_out, cfg_.model);
+                        if (preferred_model_out)
+                            *preferred_model_out = selectBestModel(models_out, cfg_.model);
                         return true;
                     }
                 }
@@ -799,8 +774,8 @@ namespace Genesis
                 if (error_out) *error_out = "gateway returned 0 models";
                 return false;
             }
-            if (preferred_61_sol_out)
-                *preferred_61_sol_out = selectBest61SolModel(models_out, normalizeModelId(cfg_.model));
+                if (preferred_model_out)
+                    *preferred_model_out = selectBestModel(models_out, normalizeModelId(cfg_.model));
             return true;
         }
 
@@ -866,12 +841,12 @@ namespace Genesis
 
             auto tryResponsesApi = [&]() -> bool
             {
-                const bool is_llmbox_global = (base.find("llmbox-global.byteintl.net") != std::string::npos);
+                const bool use_stream = cfg_.prefer_stream_responses;
                 Json payload;
                 payload["model"] = model_id;
                 payload["store"] = false;
-                payload["stream"] = is_llmbox_global;
-                if (is_llmbox_global)
+                payload["stream"] = use_stream;
+                if (use_stream)
                     payload["reasoning"] = Json{{"effort", "low"}};
                 std::string instructions;
                 Json input_arr = Json::array();
@@ -895,7 +870,7 @@ namespace Genesis
                 std::vector<std::string> eps;
                 if (endsWithV1(base))
                     eps = {base + "/responses"};
-                else if (base.find("llmbox-global.byteintl.net") != std::string::npos)
+                else if (cfg_.prefer_stream_responses)
                     eps = {base + "/responses", base + "/v1/responses"};
                 else
                     eps = {base + "/v1/responses", base + "/responses"};
@@ -966,10 +941,7 @@ namespace Genesis
                 return out;
             }
 
-            // WireProtocol::Auto: on llmbox-global (Codex wire_api="responses"), try
-            // Responses first then ChatCompletions; on standard gateways try ChatCompletions
-            // first then Responses.
-            const bool prefer_responses = (base.find("llmbox-global.byteintl.net") != std::string::npos);
+            const bool prefer_responses = cfg_.prefer_stream_responses;
             if (prefer_responses)
             {
                 if (tryResponsesApi()) return out;
@@ -1001,34 +973,11 @@ namespace Genesis
 
             std::vector<std::string> candidate_gateways;
             candidate_gateways.push_back(trimTrailingSlash(cfg_.base_url));
-            if (cfg_.allow_fallback_domains &&
-                cfg_.base_url.find("127.0.0.1") == std::string::npos &&
-                cfg_.base_url.find("localhost") == std::string::npos)
-            {
-                for (const char *alt : {"https://llmbox-global.byteintl.net",
-                                        "https://llmbox.bytedance.net",
-                                        "https://llmbox.tiktok-row.net"})
-                {
-                    if (std::find(candidate_gateways.begin(), candidate_gateways.end(), alt) ==
-                        candidate_gateways.end())
-                    {
-                        candidate_gateways.push_back(alt);
-                    }
-                }
-            }
 
             LlmResponse last;
             for (const std::string &gw : candidate_gateways)
             {
-                const bool is_llmbox_global = (gw.find("llmbox-global.byteintl.net") != std::string::npos);
                 std::string requested_model = normalized_model;
-                if (is_llmbox_global)
-                {
-                    if (toLowerCopy(raw_trimmed_model).rfind("llmbox/", 0) == 0)
-                        requested_model = raw_trimmed_model;
-                    else if (normalized_model == "gpt-6.1-sol")
-                        requested_model = "llmbox/gpt-6.1-sol";
-                }
                 last = completeAgainstGateway(gw, requested_model, messages);
                 if (last.ok)
                 {
@@ -1058,9 +1007,8 @@ namespace Genesis
                     else if (gw.find("127.0.0.1") == std::string::npos &&
                              gw.find("localhost") == std::string::npos)
                     {
-                        // Try known TTADK Sol / GPT-6 model slugs (plus ~/.codex/config.toml model) when /models is not exposed
-                        std::vector<std::string> alt_models = {"gpt-6.1-sol-high", "6.1-sol", "gpt-5.6-sol", "gpt-6.2-astra"};
-                        const TtadkProviderDiscovery toml_disc = discoverCodexProviderToml();
+                        std::vector<std::string> alt_models = {"gpt-4.1", "gpt-4o"};
+                        const LocalProviderDiscovery toml_disc = discoverCodexProviderToml();
                         if (!toml_disc.default_model.empty())
                             alt_models.insert(alt_models.begin(), toml_disc.default_model);
                         for (const std::string &alt_m : alt_models)

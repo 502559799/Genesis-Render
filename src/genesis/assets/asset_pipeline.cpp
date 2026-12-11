@@ -1972,7 +1972,7 @@ namespace Genesis
                         "fonts/DejaVuSans.ttf", "scripts/demo_anim.lua",
                         "vision/hand_detector.tflite"
                     }},
-                    {"ai_studio", "AI Native Scene Studio (LLMBox 6.1 sol + .scene.json)", {
+                    {"ai_studio", "AI Native Scene Studio (LLM + .scene.json)", {
                         "scenes/ai_generated/neon_bugatti_showroom.scene.json",
                         "scenes/ai_generated/emerald_bonfire_sanctuary.scene.json",
                         "models/bugadi.glb", "textures/sky_equirect.hdr"

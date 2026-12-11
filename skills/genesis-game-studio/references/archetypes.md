@@ -19,7 +19,7 @@
 - **Playtest hooks**: `phase`, `turn`, `player_hp`, `enemy_hp`, `wins`, `seed`.
 
 ## 3. `3d_physics_arcade`
-- **Use for**: 3D physics launchers, bowling/knockdown, rolling ball, 3D obstacle/platformer games.
-- **Rendering**: PBR 3D scene (`MainCamera`, `Sun`, procedural meshes or `.glb` models, `RigidBody` + `Collider`) + `game_ui` / `CommandBuffer` overlay HUD.
-- **Controls**: Keyboard/mouse + `physics:applyImpulse` / `physics:rayCast` / `physics:contactsFor`.
-- **Playtest hooks**: `score`, `x`, `jumps`, `best`, `seed`.
+- **Use for**: 3D physics launchers, bowling/knockdown, rolling ball, 3D obstacle/platformer games, 3D board games, 3D fighting/action arenas.
+- **Scene & Layering**: All persistent world actors (arena/board, props, characters, obstacles, collectibles, lights, camera) MUST be real ECS nodes with PBR materials/meshes/models in `scenes/main.scene.json` (or cleanly spawned/destroyed via `world:create`/`world:destroy`), directly editable in Genesis Editor. Use `CommandBuffer` only for transient FX/guides (`drawLine3D`, hit sparks, popups) and `game_ui` for all menus/HUD.
+- **Controls**: Keyboard/mouse + `Transform` / `AnimationPlayer` / `physics:applyImpulse` / `physics:rayCast`.
+- **Playtest hooks**: `phase`, `score`, `best`, `seed`, plus archetype-specific actor/turn/round telemetry.

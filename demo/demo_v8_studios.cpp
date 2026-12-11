@@ -1,6 +1,6 @@
 /*
  * Genesis Render - V8 Interactive Studios:
- *   1. AI Native Scene Studio (TTADK LLMBox 6.1 sol chat -> .scene.json -> live render)
+ *   1. AI Native Scene Studio (LLM + pluggable external 3D providers -> .scene.json -> live render)
  *   2. Visual Pipeline Graph Studio (Drag-and-drop node graph editor -> live GPU DAG)
  */
 #include "demo_app.hpp"
@@ -96,7 +96,7 @@ namespace Demo
     } // namespace
 
     //======================================================================
-    // 1. AI Native Scene Studio (TTADK LLMBox 6.1 sol)
+    // 1. AI Native Scene Studio
     //======================================================================
 
     void DemoApp::refreshAiSavedScenes()
@@ -222,10 +222,12 @@ namespace Demo
         req.prompt = prompt;
         req.asset_root = options.asset_dir;
         req.output_dir = force_sync ? "/tmp/genesis_selftest_ai_scenes" : asset("scenes/ai_generated");
+        req.generate_external_hero = (!force_sync && ai_use_external_3d_);
+        req.external_3d_max_credits = ai_ext3d_max_credits_;
         if (ai_refine_current_ && !ai_active_scene_json_.empty())
             req.existing_scene_json = ai_active_scene_json_;
 
-        if (ai_mode_index_ == 1) req.mode = AI::GenerationBackendMode::LlmBoxStrict;
+        if (ai_mode_index_ == 1) req.mode = AI::GenerationBackendMode::RemoteStrict;
         else if (ai_mode_index_ == 2) req.mode = AI::GenerationBackendMode::LocalSynthesizer;
         else req.mode = AI::GenerationBackendMode::Auto;
 
@@ -264,7 +266,7 @@ namespace Demo
         }
 
         ai_status_ = "Generating .scene.json via " +
-                     std::string(ai_mode_index_ == 2 ? "Semantic Synthesizer..." : "TTADK LLMBox 6.1 sol...");
+                     std::string(ai_mode_index_ == 2 ? "Semantic Synthesizer..." : "Remote LLM...");
         return ai_generator_.startAsync(req);
     }
 
@@ -277,15 +279,17 @@ namespace Demo
             const AI::LlmConfig &cfg = ai_generator_.client().config();
             std::snprintf(ai_base_url_buf_, sizeof(ai_base_url_buf_), "%s", cfg.base_url.c_str());
             std::snprintf(ai_model_buf_, sizeof(ai_model_buf_), "%s", cfg.model.c_str());
+            ai_use_external_3d_ = AI::External3DProvider::isConfigured();
 
             AiChatEntry welcome;
             welcome.role = "assistant";
-            welcome.badge = cfg.api_key.empty() ? "Ready (Local Fallback)" : ("TTADK Ready (" + cfg.model + ")");
+            welcome.badge = cfg.api_key.empty() ? "Ready (Local Fallback)" : ("LLM Ready (" + cfg.model + ")");
             welcome.text =
                 "Welcome to Genesis AI Native Scene Studio!\n"
-                "Enter any 3D scene description in Chinese or English. Genesis invokes TTADK LLMBox (6.1 sol) "
-                "to generate a complete Schema v2 .scene.json asset (PBR materials, GLB models, lights, FrameGraph "
-                "effects, and 3D particles) and immediately loads & renders it.";
+                "Enter any 3D scene description in Chinese or English. Genesis invokes your configured "
+                "OpenAI/Responses LLM gateway plus any optional local 3D asset provider "
+                "(~/.config/genesis-render/providers.local.json) to build complete Schema v2 .scene.json "
+                "assets and immediately render them.";
             ai_chat_history_.push_back(std::move(welcome));
         }
 
@@ -322,7 +326,7 @@ namespace Demo
                 {
                     AiChatEntry bmsg;
                     bmsg.role = "assistant";
-                    bmsg.badge = "llmbox/gpt-6.1-sol (TTADK LLMBox/responses)";
+                    bmsg.badge = "Remote LLM";
                     bmsg.asset_path = p;
                     bmsg.text = ssum + "\nAsset: " + ResourceIO::pathFilename(p);
                     ai_chat_history_.push_back(std::move(bmsg));
@@ -339,9 +343,9 @@ namespace Demo
             if (loadGeneratedSceneAsset(ai_active_scene_path_)) return;
         }
 
-        // Prefer the pre-generated TTADK LLMBox 6.1-sol showcase asset if present on disk
-        const std::string sol_asset = asset("scenes/ai_generated/neon_bugatti_showroom.scene.json");
-        if (ResourceIO::fileExists(sol_asset))
+        // Prefer the pre-generated showcase asset if present on disk
+        const std::string showcase_asset = asset("scenes/ai_generated/neon_bugatti_showroom.scene.json");
+        if (ResourceIO::fileExists(showcase_asset))
         {
             if (ai_chat_history_.size() == 1)
             {
@@ -353,12 +357,12 @@ namespace Demo
 
                 AiChatEntry bmsg;
                 bmsg.role = "assistant";
-                bmsg.badge = "llmbox/gpt-6.1-sol (TTADK LLMBox)";
-                bmsg.asset_path = sol_asset;
+                bmsg.badge = "AI Scene Architect";
+                bmsg.asset_path = showcase_asset;
                 bmsg.text = "已生成完整场景资产 `neon_bugatti_showroom.scene.json`（霓虹脉冲 · 布加迪展厅），并自动加载渲染。";
                 ai_chat_history_.push_back(std::move(bmsg));
             }
-            if (loadGeneratedSceneAsset(sol_asset)) return;
+            if (loadGeneratedSceneAsset(showcase_asset)) return;
         }
 
         // Generate the default studio showcase asset file on first visit so the scene
@@ -425,29 +429,58 @@ namespace Demo
         ImGui::SetNextWindowPos(ImVec2(10.0f, 32.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(435.0f, std::max(420.0f, io.DisplaySize.y - 44.0f)), ImGuiCond_FirstUseEver);
 
-        if (!ImGui::Begin("AI Native Scene Studio (TTADK LLMBox 6.1 sol)", &show_ai_studio_))
+        if (!ImGui::Begin("AI Native Scene Studio", &show_ai_studio_))
         {
             ImGui::End();
             return;
         }
 
-        const bool has_sso = ai_generator_.client().hasCredentials();
+        if (!ai_initialized_config_)
+        {
+            ai_initialized_config_ = true;
+            ai_generator_.client().autoDiscover();
+            const AI::LlmConfig &cfg = ai_generator_.client().config();
+            std::snprintf(ai_base_url_buf_, sizeof(ai_base_url_buf_), "%s", cfg.base_url.c_str());
+            std::snprintf(ai_model_buf_, sizeof(ai_model_buf_), "%s", cfg.model.c_str());
+            ai_use_external_3d_ = AI::External3DProvider::isConfigured();
+        }
+
+        const bool has_llm_key = ai_generator_.client().hasCredentials();
+        const bool has_ext3d = AI::External3DProvider::isConfigured();
 
         // ---- Header Badge Bar ----
         ImGui::BeginGroup();
-        if (has_sso)
-            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.58f, 1.0f), "[TTADK SSO Ready]");
+        if (has_llm_key)
+            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.58f, 1.0f), "[LLM Auth Ready]");
         else
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.30f, 1.0f), "[No SSO Token - Local Fallback]");
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.30f, 1.0f), "[No API Key - Local Fallback]");
         ImGui::SameLine();
-        ImGui::TextDisabled("| Model: %s | Entities: %zu", ai_model_buf_, engine.world().entityCount());
+        if (has_ext3d)
+            ImGui::TextColored(ImVec4(0.28f, 0.92f, 1.0f, 1.0f), "[External 3D Ready]");
+        else
+            ImGui::TextColored(ImVec4(1.0f, 0.68f, 0.30f, 1.0f), "[3D Provider: Unconfigured]");
+        ImGui::TextDisabled("Model: %s | Entities: %zu | Quota: %s",
+                            ai_model_buf_,
+                            engine.world().entityCount(),
+                            ai_ext3d_quota_ >= 0 ? std::to_string(ai_ext3d_quota_).c_str() : "click Check");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Check Quota"))
+        {
+            AI::External3DProvider ext;
+            std::string qerr;
+            if (ext.getQuota(ai_ext3d_quota_, &qerr))
+                ai_ext3d_status_ = "3D Provider Quota: " + std::to_string(ai_ext3d_quota_) + " credits";
+            else
+                ai_ext3d_status_ = "3D Provider Quota check failed: " + qerr;
+            ai_status_ = ai_ext3d_status_;
+        }
         ImGui::EndGroup();
 
-        if (ImGui::CollapsingHeader("LLMBox 6.1 sol Endpoint & Settings"))
+        if (ImGui::CollapsingHeader("LLM Endpoint & Settings"))
         {
             const char *modes[] = {
-                "Auto (TTADK LLMBox 6.1-sol -> Local Fallback)",
-                "LLMBox 6.1-sol Strict (Remote Only)",
+                "Auto (Remote LLM -> Local Fallback)",
+                "Remote LLM Strict (Remote Only)",
                 "Local Semantic Synthesizer (Instant Offline)"
             };
             ImGui::SetNextItemWidth(-1.0f);
@@ -463,11 +496,11 @@ namespace Demo
                 if (ai_base_url_buf_[0] != '\0') probe_cfg.base_url = ai_base_url_buf_;
                 probe_cfg.timeout_seconds = 10;
                 AI::LlmClient probe_client(probe_cfg);
-                std::string best_sol, perr;
-                if (probe_client.listModels(ai_discovered_models_, &best_sol, &perr))
+                std::string best_model, perr;
+                if (probe_client.listModels(ai_discovered_models_, &best_model, &perr))
                 {
-                    if (!best_sol.empty())
-                        std::snprintf(ai_model_buf_, sizeof(ai_model_buf_), "%s", best_sol.c_str());
+                    if (!best_model.empty())
+                        std::snprintf(ai_model_buf_, sizeof(ai_model_buf_), "%s", best_model.c_str());
                     ai_status_ = "Discovered " + std::to_string(ai_discovered_models_.size()) +
                                  " models; selected '" + ai_model_buf_ + "'";
                 }
@@ -553,8 +586,11 @@ namespace Demo
             {
                 const char spinner[] = "|/-\\";
                 const char c = spinner[(int)(ImGui::GetTime() * 8.0) & 3];
+                const std::string pmsg = ai_generator_.progressMessage();
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
-                                   "[%c] Requesting LLMBox 6.1 sol & authoring .scene.json asset...", c);
+                                   "[%c] %s",
+                                   c,
+                                   pmsg.empty() ? "Requesting remote LLM & authoring .scene.json asset..." : pmsg.c_str());
             }
             if (ai_scroll_to_bottom_)
             {
@@ -572,6 +608,11 @@ namespace Demo
 
         ImGui::Checkbox("Refine Current Scene", &ai_refine_current_);
         ImGui::SameLine();
+        ImGui::Checkbox("External 3D Hero", &ai_use_external_3d_);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(72.0f);
+        ImGui::InputInt("MaxCr", &ai_ext3d_max_credits_, 0, 0);
+        if (ai_ext3d_max_credits_ < 10) ai_ext3d_max_credits_ = 10;
         const bool busy = ai_generator_.isBusy();
         if (busy) ImGui::BeginDisabled();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.56f, 0.34f, 1.0f));

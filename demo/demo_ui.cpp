@@ -162,7 +162,7 @@ namespace Demo
                                     "Vision FX Studio (Camera + MediaPipe + Particles)",
                                     "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)",
                                     "Asset Pipeline & Import Studio (Godot-style VFS + Import Dock)",
-                                    "AI Native Scene Studio (LLMBox 6.1 sol)",
+                                    "AI Native Scene Studio",
                                     "Visual Pipeline Graph Studio (Drag & Drop)"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
@@ -198,7 +198,7 @@ namespace Demo
             ImGui::MenuItem("Encoder / Decoder lab", nullptr, &show_codec_);
             ImGui::MenuItem("Engine APIs (4)", nullptr, &show_apis_);
             ImGui::MenuItem("FrameGraph / PBR lab", nullptr, &show_framegraph_);
-            ImGui::MenuItem("AI Scene Studio (LLMBox 6.1 sol)", nullptr, &show_ai_studio_);
+            ImGui::MenuItem("AI Scene Studio", nullptr, &show_ai_studio_);
             ImGui::MenuItem("Visual Pipeline Graph Editor", nullptr, &show_graph_studio_);
             ImGui::MenuItem("Profiler / Tracy", nullptr, &show_profiler_);
             ImGui::MenuItem("Media player", nullptr, &show_media_);
@@ -260,7 +260,7 @@ namespace Demo
                                 "Vision FX Studio (Camera + MediaPipe)",
                                 "Audio Reactive Studio (MP3 + DAW + Particles)",
                                 "Asset Pipeline & Import Studio",
-                                "AI Native Scene Studio (LLMBox 6.1 sol)",
+                                "AI Native Scene Studio",
                                 "Visual Pipeline Graph Studio (Drag & Drop)"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");

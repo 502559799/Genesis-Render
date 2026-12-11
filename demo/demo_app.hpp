@@ -72,7 +72,7 @@ namespace Demo
         Vision,            // macOS camera + MediaPipe 7-model vision + gesture/expression particles
         Audio,             // Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles
         AssetPipelineLab,  // Godot-style runtime Asset Pipeline + FileSystem & Import verification stage
-        AiSceneStudio,     // AI Native chat-to-scene studio powered by TTADK LLMBox 6.1 sol
+        AiSceneStudio,     // AI Native chat-to-scene studio (LLM + pluggable external 3D providers)
         GraphStudio,       // Visual drag-and-drop node graph pipeline editor
         Count
     };
@@ -442,7 +442,7 @@ namespace Demo
         char console_[2048] = "";
         std::vector<std::string> console_history_;
 
-        // AI Native Scene Studio (TTADK LLMBox 6.1 sol)
+        // AI Native Scene Studio (LLM + pluggable external 3D providers)
         struct AiChatEntry
         {
             std::string role;
@@ -457,9 +457,13 @@ namespace Demo
         char ai_prompt_buf_[2048] =
             "赛博朋克霓虹超跑展厅，中央停放 Bugatti 跑车，两侧悬浮发光能量环与黄金铬金材质球，空中飘散火花与魔法粒子";
         char ai_base_url_buf_[256] = "";
-        char ai_model_buf_[128] = "llmbox/gpt-6.1-sol";
-        int ai_mode_index_ = 0; // 0 Auto (LLMBox 6.1-sol + fallback), 1 LLMBox Strict, 2 Local Semantic Synthesizer
+        char ai_model_buf_[128] = "gpt-4.1";
+        int ai_mode_index_ = 0; // 0 Auto (Remote LLM + fallback), 1 Remote Strict, 2 Local Semantic Synthesizer
         bool ai_refine_current_ = false;
+        bool ai_use_external_3d_ = false;
+        int ai_ext3d_max_credits_ = 100;
+        int ai_ext3d_quota_ = -1;
+        std::string ai_ext3d_status_;
         bool ai_show_json_preview_ = false;
         bool ai_initialized_config_ = false;
         std::vector<std::string> ai_discovered_models_;

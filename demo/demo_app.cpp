@@ -115,7 +115,7 @@ namespace Demo
             out = SceneKind::AssetPipelineLab;
             return true;
         }
-        if (name == "ai" || name == "ai_scene" || name == "llm" || name == "llmbox" || name == "chat")
+        if (name == "ai" || name == "ai_scene" || name == "llm" || name == "chat")
         {
             out = SceneKind::AiSceneStudio;
             return true;
@@ -208,7 +208,7 @@ namespace Demo
         else if (options.lab == "codec") show_codec_ = true;
         else if (options.lab == "apis") show_apis_ = true;
         else if (options.lab == "framegraph" || options.lab == "fg") show_framegraph_ = true;
-        else if (options.lab == "ai" || options.lab == "llmbox" || options.lab == "ai_studio") show_ai_studio_ = true;
+        else if (options.lab == "ai" || options.lab == "ai_studio") show_ai_studio_ = true;
         else if (options.lab == "graph_studio" || options.lab == "nodes" || options.lab == "pipeline_graph") show_graph_studio_ = true;
         else if (options.lab == "profiler" || options.lab == "tracy") show_profiler_ = true;
         else if (options.lab == "media" || options.lab == "player") show_media_ = true;

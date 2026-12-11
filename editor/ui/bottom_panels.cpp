@@ -371,7 +371,7 @@ namespace Genesis
                 AI::SceneGenerationRequest req;
                 req.prompt = ai_prompt_buf_;
                 req.asset_root = asset_root_;
-                req.mode = AI::GenerationBackendMode::Auto; // LLMBox if available, otherwise local semantic synthesizer!
+                req.mode = AI::GenerationBackendMode::Auto; // Remote LLM if configured, otherwise local semantic synthesizer!
                 if (ai_refine_current_ && engine_)
                     req.existing_scene_json = SceneIoBridge::serializeSceneToText(*engine_, "CurrentScene", asset_root_);
                 ai_status_msg_ = "Generating scene...";
@@ -382,7 +382,7 @@ namespace Genesis
             if (!ai_status_msg_.empty())
                 ImGui::TextDisabled("Status: %s", ai_status_msg_.c_str());
             else
-                ImGui::TextDisabled("Uses live TTADK LLMBox when configured, with automatic deterministic local semantic fallback.");
+                ImGui::TextDisabled("Uses configured OpenAI/Responses LLM when available, with deterministic local semantic fallback.");
 
             ImGui::End();
         }

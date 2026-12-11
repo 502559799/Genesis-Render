@@ -34,6 +34,42 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw
 
+DEFAULT_PROVIDERS_CONFIG = Path.home() / ".config" / "genesis-render" / "providers.local.json"
+
+
+def _load_external_provider_cfg(kind: str) -> Optional[Dict[str, Any]]:
+    """Load optional user-local external provider CLI config (never checked into Git)."""
+    env_cmd = os.environ.get(
+        "GENESIS_3D_PROVIDER_CMD" if kind == "3d" else "GENESIS_IMAGE_PROVIDER_CMD", ""
+    ).strip()
+    if env_cmd:
+        return {"name": f"env:{kind}", "cmd": env_cmd.split()}
+
+    cfg_override = os.environ.get("GENESIS_PROVIDERS_CONFIG", "").strip()
+    cfg_path = Path(cfg_override).expanduser() if cfg_override else DEFAULT_PROVIDERS_CONFIG
+    if not cfg_path.is_file():
+        return None
+    try:
+        doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+        entry = doc.get(kind)
+        if isinstance(entry, dict) and entry.get("cmd"):
+            cmd = [str(Path(tok).expanduser()) if str(tok).startswith("~/") else str(tok) for tok in entry["cmd"]]
+            out = dict(entry)
+            out["cmd"] = cmd
+            return out
+    except Exception:
+        return None
+    return None
+
+
+def _run_external_provider(cmd: List[str], args: List[str], timeout: int = 480) -> Dict[str, Any]:
+    proc = subprocess.run(cmd + args, capture_output=True, text=True, timeout=timeout)
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    if proc.returncode != 0:
+        raise RuntimeError(stderr or stdout or f"provider exited with code {proc.returncode}")
+    return json.loads(stdout) if stdout else {"ok": True}
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILTIN_ASSETS_DIR = REPO_ROOT / "assets"
 
@@ -311,14 +347,46 @@ def generate_image(
     remove_bg: bool = True,
     provider: str = "auto",
     project_dir: Optional[Path] = None,
+    capability: str = "",
+    max_credits: int = 30,
 ) -> Dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     used_provider = "procedural"
     api_url = os.environ.get("GENESIS_IMAGE_API_URL", "").strip()
     api_key = os.environ.get("GENESIS_IMAGE_API_KEY", "").strip()
     api_model = os.environ.get("GENESIS_IMAGE_MODEL", "gpt-image-1").strip()
+    prefer_external = (
+        provider == "external"
+        or (provider == "auto" and os.environ.get("GENESIS_IMAGE_PROVIDER", "").strip().lower() == "external")
+    )
+    ext_cfg = _load_external_provider_cfg("image") if prefer_external else None
 
-    if provider != "procedural" and api_url and api_key:
+    if ext_cfg is not None:
+        try:
+            cli_args = [
+                "gen-image",
+                "--prompt",
+                prompt,
+                "--out",
+                str(out_path),
+                "--max-credits",
+                str(int(max_credits or ext_cfg.get("max_credits", 30))),
+            ]
+            cap = capability or str(ext_cfg.get("capability", "")).strip()
+            if cap:
+                cli_args.extend(["--capability", cap])
+            ai_res = _run_external_provider(ext_cfg["cmd"], cli_args, timeout=240)
+            if ai_res.get("ok") and out_path.is_file():
+                used_provider = str(ai_res.get("provider", ext_cfg.get("name", "external")))
+                if width > 0 and height > 0:
+                    im = Image.open(out_path).convert("RGBA")
+                    if im.size != (width, height):
+                        im = im.resize((width, height), Image.Resampling.LANCZOS)
+                        im.save(out_path)
+        except Exception:
+            img = _synthesize_procedural_image(prompt, width, height, kind=kind, frames=frames)
+            img.save(out_path)
+    elif provider != "procedural" and api_url and api_key:
         try:
             payload = json.dumps(
                 {
@@ -886,7 +954,59 @@ def generate_3d_asset(
     prompt: str,
     out_glb: Path,
     project_dir: Optional[Path] = None,
+    image_path: Optional[Path] = None,
+    face_limit: int = 40000,
+    max_credits: int = 100,
+    capability: str = "",
+    project_id: Optional[int] = None,
+    provider: str = "auto",
 ) -> Dict[str, Any]:
+    # 1. Preferred path: user-configured local external 3D provider CLI (~/.config/genesis-render/providers.local.json)
+    ext_cfg = _load_external_provider_cfg("3d") if provider in ("auto", "external") else None
+    if ext_cfg is not None:
+        try:
+            cli_args = [
+                "gen-3d",
+                "--prompt",
+                prompt,
+                "--out",
+                str(out_glb),
+                "--face-limit",
+                str(int(face_limit or ext_cfg.get("face_limit", 40000))),
+                "--max-credits",
+                str(int(max_credits or ext_cfg.get("max_credits", 100))),
+            ]
+            cap = capability or str(ext_cfg.get("capability", "")).strip()
+            if cap:
+                cli_args.extend(["--capability", cap])
+            if image_path is not None and image_path.is_file():
+                cli_args.extend(["--image", str(image_path)])
+            if project_id is not None:
+                cli_args.extend(["--project", str(int(project_id))])
+            ai_res = _run_external_provider(ext_cfg["cmd"], cli_args, timeout=600)
+            rel = str(out_glb.relative_to(project_dir)) if (project_dir and out_glb.is_relative_to(project_dir)) else str(out_glb)
+            register_project_asset(
+                project_dir,
+                "model",
+                rel,
+                {
+                    "prompt": prompt,
+                    "provider": ai_res.get("provider", ext_cfg.get("name", "external_3d")),
+                    "task_id": ai_res.get("task_id"),
+                    "asset_id": ai_res.get("asset_id"),
+                    "credits_quoted": ai_res.get("credits_quoted"),
+                    "validation": ai_res.get("validation"),
+                },
+            )
+            return {
+                **ai_res,
+                "relative_path": rel,
+                "recommended_scene_snippet": {"model": rel, "auto_normalize_size": 2.5, "ground_align": True},
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"External 3D provider failed: {exc}"}
+
+    # 2. Optional custom HTTP 3D endpoint via env
     api_url = os.environ.get("GENESIS_3D_API_URL", "").strip()
     api_key = os.environ.get("GENESIS_3D_API_KEY", "").strip()
     if not api_url or not api_key:
@@ -895,9 +1015,9 @@ def generate_3d_asset(
         return {
             "ok": False,
             "error": (
-                "GENESIS_3D_API_URL / GENESIS_3D_API_KEY not configured. "
-                "Use genesis_search_assets(media_type='model', copy_to_project=...) to reuse built-in GLBs "
-                "or procedural meshes in .scene.json."
+                "No external 3D provider configured (~/.config/genesis-render/providers.local.json or "
+                "GENESIS_3D_API_URL / GENESIS_3D_API_KEY). Configure a local provider CLI or use "
+                "genesis_search_assets(media_type='model', copy_to_project=...) to reuse built-in GLBs."
             ),
             "available_builtin_models": [s["relative_path"] for s in suggestions[:10]],
         }

@@ -82,7 +82,7 @@ namespace
             "           vision         macOS camera + MediaPipe 7-model vision + gesture/face particle FX\n"
             "           audio          Godot-style AudioServer + MP3/DSP/2D/3D spatial + audio-reactive particles\n"
             "           asset_pipeline Godot-style runtime Asset Pipeline + FileSystem & Import verification stage\n"
-            "           ai_studio      AI Native chat-to-scene studio (TTADK LLMBox 6.1 sol + .scene.json)\n"
+            "           ai_studio      AI Native chat-to-scene studio (LLM + .scene.json)\n"
             "           graph_studio   Visual drag-and-drop node graph pipeline editor\n"
             "           empty          camera, sun and sky only\n"
             "  --audio FILE.mp3|FILE.wav                   load audio file into Audio Studio (--scene audio)\n"

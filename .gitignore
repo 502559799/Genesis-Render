@@ -10,4 +10,9 @@ src/genesis/renderer/shaders/generated/.host-tools/
 build-web/
 assets/.package_cache/
 assets/.genesis/
+assets/.genesis_save/
+assets/models/ai_generated/
+local_providers/
+*.local.json
+*.aistudio.json
 __pycache__/
