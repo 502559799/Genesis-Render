@@ -1371,19 +1371,19 @@ namespace Genesis
 
                 using In = Platform::InputSystem;
                 registerClass<In>("Input", "Keyboard / mouse state of the current frame")
-                    .readonly("mouse", [](In &i) { return i.mousePosition(); }, "window points")
+                    .readonly("mouse", [](In &i) { return i.gameplayMousePosition(); }, "window or Game-viewport local points")
                     .readonly("mouse_delta", [](In &i) { return i.mouseDelta(); })
                     .readonly("wheel", [](In &i) { return i.wheelDelta(); })
-                    .readonly("ui_wants_mouse", [](In &i) { return i.ui_wants_mouse; })
+                    .readonly("ui_wants_mouse", [](In &i) { return i.hasViewportMouseMap() ? !i.viewportMouseHovered() : i.ui_wants_mouse; })
                     .readonly("ui_wants_keyboard", [](In &i) { return i.ui_wants_keyboard; })
                     .readonly("any_key_pressed", [](In &i) { return i.anyKeyPressed(); })
                     .readonly("text_input", [](In &i) { return i.textInput(); })
                     .method("key", [](In &i, std::string name) { return i.keyDown(keyArg(name)); }, "true while the key is held (SDL key names)")
                     .method("keyPressed", [](In &i, std::string name) { return i.keyPressed(keyArg(name)); }, "true on the frame the key went down")
                     .method("keyReleased", [](In &i, std::string name) { return i.keyReleased(keyArg(name)); }, "true on the frame the key went up")
-                    .method("button", [](In &i, int64_t button) { return i.mouseDown((int)button); }, "0 left, 1 middle, 2 right")
-                    .method("mousePressed", [](In &i, int64_t button) { return i.mousePressed((int)button); })
-                    .method("mouseReleased", [](In &i, int64_t button) { return i.mouseReleased((int)button); });
+                    .method("button", [](In &i, int64_t button) { return i.gameplayMouseDown((int)button); }, "0 left, 1 middle, 2 right")
+                    .method("mousePressed", [](In &i, int64_t button) { return i.gameplayMousePressed((int)button); })
+                    .method("mouseReleased", [](In &i, int64_t button) { return i.gameplayMouseReleased((int)button); });
             }
         } // namespace
 

@@ -401,6 +401,8 @@ namespace Genesis
             if (!PackageExporter::importGpkgIntoEditor(engine_, clean_path, uids_, &loaded_name, &st, &err))
             {
                 bottom_panels_.addLog(LogSeverity::Error, "Import .gpkg failed: " + err);
+                import_error_msg_ = err;
+                open_import_error_dialog_ = true;
                 return false;
             }
             current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
@@ -409,7 +411,23 @@ namespace Genesis
             undo_redo_.clear();
             bottom_panels_.resetTimeline();
             applyCameraPersistState(st);
-            autoSelectWorkspaceForLoadedScene();
+            // Runtime game .gpkg with gameplay scripts opens straight in Game tab so
+            // 2D and 3D+HUD games (e.g. cascade, billiards, neon_dodge) are immediately playable.
+            // Editor-exported VFX scenes (e.g. particles_replica) have no gameplay scripts after
+            // __EditorMotionDriver is stripped, so they stay in 3D editing tab.
+            bool has_scripts = false;
+            engine_.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &) { has_scripts = true; });
+            if (has_scripts)
+            {
+                workspace_ = WorkspaceTab::GamePreview;
+                if (viewport_3d_.lastWidth() > 0 && viewport_3d_.lastHeight() > 0)
+                    engine_.render().setLogicalViewportSize(viewport_3d_.lastWidth(), viewport_3d_.lastHeight());
+                bottom_panels_.addLog(LogSeverity::Info, "Imported runtime game .gpkg: switched to Game tab (switch to 3D tab to edit)");
+            }
+            else
+            {
+                autoSelectWorkspaceForLoadedScene();
+            }
             bottom_panels_.addLog(LogSeverity::Success, "Imported .gpkg into Editor: " + clean_path);
             return true;
         }
@@ -860,6 +878,7 @@ namespace Genesis
             if (workspace_ != WorkspaceTab::GamePreview)
             {
                 engine_.render().setLogicalViewportSize(0, 0);
+                engine_.input().clearViewportMouseMap();
                 if (engine_.hasGameUI()) engine_.gameUI().clearViewportInputOverride();
             }
             if (workspace_ == WorkspaceTab::Space3D)
@@ -1040,6 +1059,7 @@ namespace Genesis
             if (open_import_gpkg_dialog_) { ImGui::OpenPopup("Import Runtime Asset Package (.gpkg)"); open_import_gpkg_dialog_ = false; }
             if (open_export_dialog_) { ImGui::OpenPopup("Export Runtime Asset Package (.gpkg)"); open_export_dialog_ = false; }
             if (open_about_dialog_) { ImGui::OpenPopup("About Genesis Editor"); open_about_dialog_ = false; }
+            if (open_import_error_dialog_) { ImGui::OpenPopup("Cannot Import Package into Editor"); open_import_error_dialog_ = false; }
 
             if (ImGui::BeginPopupModal("Save Scene (.scene.json)", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             {
@@ -1114,6 +1134,20 @@ namespace Genesis
                 ImGui::BulletText("Gizmo Tools: Q Select | W Move | E Rotate | R Scale | X World/Local | Ctrl Snap | Esc Cancel");
                 ImGui::BulletText("Scene & History: Cmd+Z Undo | Cmd+Shift+Z Redo | Cmd+D Duplicate | Del Delete | Cmd+E Export .gpkg");
                 if (ImGui::Button("Close", ImVec2(120.0f, 0.0f))) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+
+            if (ImGui::BeginPopupModal("Cannot Import Package into Editor", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kWarning), "Package is not an editable ECS scene (.scene.json):");
+                ImGui::Spacing();
+                ImGui::PushTextWrapPos(480.0f);
+                ImGui::TextUnformatted(import_error_msg_.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                ImGui::TextDisabled("Tip: Run built-in mini-games with `genesis_player --package <file.gpkg>` or WebGPU Player.");
+                ImGui::Spacing();
+                if (ImGui::Button("OK", ImVec2(120.0f, 0.0f))) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
         }

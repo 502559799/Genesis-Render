@@ -100,6 +100,7 @@ namespace Genesis
             if (engine_)
             {
                 engine_->render().setLogicalViewportSize(0, 0);
+                engine_->input().clearViewportMouseMap();
                 if (engine_->hasGameUI()) engine_->gameUI().clearViewportInputOverride();
                 if (engine_->device()) engine_->device()->waitIdle();
                 if (offscreen_cb_)
@@ -217,13 +218,15 @@ namespace Genesis
             if (!game_preview_mode)
             {
                 engine_->render().setLogicalViewportSize(0, 0);
+                engine_->input().clearViewportMouseMap();
                 if (engine_->hasGameUI()) engine_->gameUI().clearViewportInputOverride();
                 handleCameraNavigation(vp_pos, vp_size, hovered, active);
             }
             else
             {
-                // Route game logical dimensions & viewport-local mouse events to scripts + GameUI
+                // Route game logical dimensions & viewport-local mouse events to Input + scripts + GameUI
                 engine_->render().setLogicalViewportSize(pw, ph);
+                engine_->input().setViewportMouseMap(true, hovered, Math::Vec2(vp_pos.x, vp_pos.y), Math::Vec2(sx, sy));
                 if (engine_->hasGameUI())
                 {
                     const Math::Vec2 local_mouse((io.MousePos.x - vp_pos.x) * sx,

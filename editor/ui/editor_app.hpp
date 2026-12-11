@@ -114,6 +114,8 @@ namespace Genesis
             bool open_import_gpkg_dialog_ = false;
             bool open_export_dialog_ = false;
             bool open_about_dialog_ = false;
+            bool open_import_error_dialog_ = false;
+            std::string import_error_msg_;
             char dialog_path_buf_[512] = {};
             char export_staging_buf_[512] = {};
 

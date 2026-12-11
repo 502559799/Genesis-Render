@@ -59,6 +59,34 @@ namespace Genesis
             Math::Vec2 mouseDelta() const { return mouse_delta_; }
             float wheelDelta() const { return wheel_delta_; }
 
+            // Optional embedded viewport mouse remap (used by Editor Game Preview so
+            // scripts reading `input.mouse` / `input:mousePressed` receive viewport-local
+            // pixel coordinates and ignore clicks outside the hovered Game viewport).
+            void setViewportMouseMap(bool active, bool hovered, const Math::Vec2 &origin,
+                                     const Math::Vec2 &scale = Math::Vec2(1.0f, 1.0f))
+            {
+                vp_mouse_active_ = active;
+                vp_mouse_hovered_ = hovered;
+                vp_mouse_origin_ = origin;
+                vp_mouse_scale_ = scale;
+            }
+            void clearViewportMouseMap()
+            {
+                vp_mouse_active_ = false;
+                vp_mouse_hovered_ = false;
+            }
+            bool hasViewportMouseMap() const { return vp_mouse_active_; }
+            bool viewportMouseHovered() const { return !vp_mouse_active_ || vp_mouse_hovered_; }
+            Math::Vec2 gameplayMousePosition() const
+            {
+                if (!vp_mouse_active_) return mouse_position_;
+                return Math::Vec2((mouse_position_.x - vp_mouse_origin_.x) * vp_mouse_scale_.x,
+                                  (mouse_position_.y - vp_mouse_origin_.y) * vp_mouse_scale_.y);
+            }
+            bool gameplayMouseDown(int button) const { return (!vp_mouse_active_ || vp_mouse_hovered_) && mouseDown(button); }
+            bool gameplayMousePressed(int button) const { return (!vp_mouse_active_ || vp_mouse_hovered_) && mousePressed(button); }
+            bool gameplayMouseReleased(int button) const { return (!vp_mouse_active_ || vp_mouse_hovered_) && mouseReleased(button); }
+
             // Synthetic input injection (headless playtest & automated QA).
             // Queued events are applied identically to SDL2 events on the next
             // flushSyntheticEvents() call (invoked by Engine::tick() right
@@ -117,6 +145,10 @@ namespace Genesis
             Math::Vec2 mouse_position_ = Math::Vec2(0.0f);
             Math::Vec2 mouse_delta_ = Math::Vec2(0.0f);
             float wheel_delta_ = 0.0f;
+            bool vp_mouse_active_ = false;
+            bool vp_mouse_hovered_ = false;
+            Math::Vec2 vp_mouse_origin_ = Math::Vec2(0.0f);
+            Math::Vec2 vp_mouse_scale_ = Math::Vec2(1.0f, 1.0f);
             bool any_key_pressed_ = false;
             std::string text_input_;
             std::vector<std::string> dropped_files_;

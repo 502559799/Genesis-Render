@@ -170,7 +170,9 @@ TEST_GPU(stage3_game_ui, game_preview_execute_event_and_override)
             "    cb:drawRect(8, 8, w - 16, h - 16, color(0.12, 0.42, 0.86, 1.0))\n"
             "    game_ui:begin()\n"
             "    if game_ui:button('go', 'GO', 20, 40, 80, 40) then\n"
-            "        entity(id).Tag.tag = string.format('HIT_%dx%d', w, h)\n"
+            "        local m = input.mouse\n"
+            "        local clicked = input:mousePressed(0) and (not input.ui_wants_mouse)\n"
+            "        entity(id).Tag.tag = string.format('HIT_%dx%d_M%d_%d_%s', w, h, math.floor(m.x + 0.5), math.floor(m.y + 0.5), clicked and 'OK' or 'NO')\n"
             "    end\n"
             "end\n";
         world.addComponent<ECS::ScriptComponent>(ent, sc);
@@ -178,13 +180,21 @@ TEST_GPU(stage3_game_ui, game_preview_execute_event_and_override)
 
     // Simulate ImGui capturing mouse globally, while Editor Game Tab forwards local viewport coords
     engine.input().ui_wants_mouse = true;
+    engine.input().injectMouseMove(360.0f, 160.0f);
+    engine.input().injectMouseButton(0, true, 360.0f, 160.0f);
+    engine.input().setViewportMouseMap(true, true, Math::Vec2(300.0f, 100.0f), Math::Vec2(1.0f, 1.0f));
     engine.gameUI().setViewportInputOverride(true, Math::Vec2(60.0f, 60.0f), true, true);
 
     CHECK(engine.tick());
     CHECK_EQ(engine.collectScriptErrors().size(), (size_t)0);
     const ECS::TagComponent *tag = world.getComponent<ECS::TagComponent>(ent);
     CHECK(tag != nullptr);
-    if (tag) CHECK_EQ(tag->tag, std::string("HIT_160x120"));
+    if (tag) CHECK_EQ(tag->tag, std::string("HIT_160x120_M60_60_OK"));
+
+    // Verify clicks outside the hovered viewport are suppressed
+    engine.input().setViewportMouseMap(true, false, Math::Vec2(300.0f, 100.0f), Math::Vec2(1.0f, 1.0f));
+    CHECK(!engine.input().gameplayMousePressed(0));
+    CHECK(!engine.input().viewportMouseHovered());
 
     gpu_test::Image img;
     CHECK(engine.captureFrame(img.rgba, img.width, img.height));
@@ -206,6 +216,7 @@ TEST_GPU(stage3_game_ui, game_preview_execute_event_and_override)
     }
 
     engine.gameUI().clearViewportInputOverride();
+    engine.input().clearViewportMouseMap();
     engine.render().setLogicalViewportSize(0, 0);
     engine.render().setSuppressPresentOverlays(false);
     engine.shutdown();
