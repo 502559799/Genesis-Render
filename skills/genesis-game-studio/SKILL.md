@@ -9,6 +9,7 @@ Follow this deterministic 5-phase pipeline when creating or iterating on a game 
 
 ## Phase 1: Classify & Scaffold
 1. Choose the closest physics/interaction archetype (see `references/archetypes.md`):
+   - `2d_platformer`: Side-view gravity platformer with 47-tile blob tilemap, sprite animation, coins/enemies, SFX/BGM.
    - `2d_arcade`: 2D action, top-down shooter, runner, bullet-hell.
    - `2d_ui_card`: Card battle, turn-based RPG, quiz, strategy, visual novel.
    - `3d_physics_arcade`: 3D rigid-body physics, launcher, platformer, sandbox.
@@ -24,7 +25,12 @@ Write `GAME_DESIGN.md` inside the project with:
 - `__GENESIS_PLAYTEST__` snapshot fields to verify gameplay state.
 
 ## Phase 3: Implement Modular Gameplay
-- Keep helpers in `scripts/lib/*.lua` and load them via sandboxed `require("lib.xxx")`.
+- **Never ship plain colored rectangles when real art & audio fit**:
+  - Call `genesis_generate_image` (`kind="sprite"|"background"|"tileset_3x3"`, `frames=N`, `remove_bg=true`) for 2D sprites/backgrounds/tilesets, or `genesis_process_spritesheet` (`remove_bg`/`grid_split`/`video_to_sheet`).
+  - Call `genesis_generate_tilemap` (3x3 -> 7x7 47-tile blob + ASCII map) for 2D platformer/top-down levels.
+  - Call `genesis_generate_audio` for SFX presets (`jump`, `coin`, `laser`, `hit`, `explosion`, `victory`, etc.) and looping ABC-notation BGM.
+  - For 3D games, call `genesis_search_assets(media_type="model", copy_to_project=...)` to reuse high-quality built-in GLBs, or `genesis_generate_3d_asset` when a remote 3D provider is configured.
+- Keep helpers in `scripts/lib/*.lua` (`sprite_anim`, `tilemap`, `juice`, `math_util`) and load them via sandboxed `require("lib.xxx")`.
 - Use `game_ui:begin()` + `game_ui:panel/label/button/progressBar/image` for all Title/HUD/Pause/GameOver screens so Playtest can inspect and click buttons semantically via `click_button`.
 - Always expose `__GENESIS_PLAYTEST__ = { snapshot = ..., reset = ..., setSeed = ... }`.
 - Use `storage:set/get/flush` for high scores or save progression.

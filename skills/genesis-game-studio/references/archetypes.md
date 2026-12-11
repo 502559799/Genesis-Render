@@ -1,5 +1,11 @@
 # Genesis-Render Archetype Templates
 
+## 0. `2d_platformer`
+- **Use for**: Side-scrolling action platformers, metroidvania, coin-rush jump games.
+- **Assets & Libs**: Ships `lib/sprite_anim.lua`, `lib/tilemap.lua` (7x7 47-tile blob collision + draw), `lib/juice.lua` (screen shake + floating popups), generated `textures/bg_sky.png`, `textures/hero_sheet.png`, `textures/coin_sheet.png`, `textures/terrain_7x7.png`, and WAV SFX/BGM (`jump`, `coin`, `victory`, `bgm`).
+- **Controls**: `A/D` or Arrows to move, `Space/W/Up` to jump.
+- **Playtest hooks**: `phase`, `px`, `py`, `score`, `on_ground`, `best`, `seed`.
+
 ## 1. `2d_arcade`
 - **Use for**: Top-down action, runner, twin-stick shooter, bullet-hell, dodge/collect games.
 - **Rendering**: `CommandBuffer` on `after_post` (`drawRect`, `drawTexture`, `drawLine`) + `game_ui` on `overlay` for Title/HUD/GameOver.

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string",
+      "description": "Optional relative path to a specific scene; defaults to project root"
+    }
+  },
+  "additionalProperties": false
+}

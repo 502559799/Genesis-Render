@@ -26,6 +26,9 @@ PLAYER_BIN = REPO_ROOT / "build" / "bin" / "genesis_player"
 CLI_PY = REPO_ROOT / "tools" / "genesis_cli.py"
 MAX_SESSIONS = 4
 
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import genesis_asset_hub as asset_hub  # noqa: E402
+
 
 TOOLS: List[Dict[str, Any]] = [
     {
@@ -60,7 +63,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "name": {"type": "string", "default": "GenesisGame"},
                 "archetype": {
                     "type": "string",
-                    "enum": ["2d_arcade", "2d_ui_card", "3d_physics_arcade"],
+                    "enum": ["2d_platformer", "2d_arcade", "2d_ui_card", "3d_physics_arcade"],
                     "default": "3d_physics_arcade",
                 },
                 "lang": {"type": "string", "enum": ["lua", "js"], "default": "lua"},
@@ -167,6 +170,133 @@ TOOLS: List[Dict[str, Any]] = [
             "type": "object",
             "required": ["session_id"],
             "properties": {"session_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_generate_image",
+        "description": (
+            "Generate a 2D game image, multi-frame sprite sheet, background, or 3x3 tileset "
+            "(uses remote API when GENESIS_IMAGE_API_URL/KEY are set, else shaded procedural pixel art) "
+            "with optional border flood-fill background removal."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["prompt", "out_path"],
+            "properties": {
+                "prompt": {"type": "string"},
+                "out_path": {"type": "string"},
+                "project_dir": {"type": "string"},
+                "width": {"type": "integer", "default": 256},
+                "height": {"type": "integer", "default": 256},
+                "kind": {"type": "string", "enum": ["sprite", "background", "tileset_3x3"], "default": "sprite"},
+                "frames": {"type": "integer", "default": 1},
+                "remove_bg": {"type": "boolean", "default": True},
+                "provider": {"type": "string", "enum": ["auto", "procedural"], "default": "auto"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_process_spritesheet",
+        "description": (
+            "Post-process 2D art: remove background ('remove_bg'), split a grid sprite sheet ('grid_split'), "
+            "or extract aligned frames from a video into a horizontal spritesheet ('video_to_sheet')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["mode", "src_path", "out_path"],
+            "properties": {
+                "mode": {"type": "string", "enum": ["remove_bg", "grid_split", "video_to_sheet"]},
+                "src_path": {"type": "string"},
+                "out_path": {"type": "string"},
+                "cols": {"type": "integer", "default": 4},
+                "rows": {"type": "integer", "default": 1},
+                "frame_count": {"type": "integer", "default": 6},
+                "frame_size": {"type": "integer", "default": 128},
+                "remove_bg": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_generate_tilemap",
+        "description": (
+            "Expand a 3x3 tileset into a 7x7 47-tile Blobset (optional) and compile an ASCII level layout "
+            "into an auto-tiled tilemap.json with object spawns."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["ascii_rows", "out_json", "tileset_texture"],
+            "properties": {
+                "ascii_rows": {"type": "array", "items": {"type": "string"}},
+                "out_json": {"type": "string"},
+                "tileset_texture": {"type": "string"},
+                "src_3x3_png": {"type": "string"},
+                "out_7x7_png": {"type": "string"},
+                "tile_size": {"type": "integer", "default": 32},
+                "solid_chars": {"type": "string", "default": "#="},
+                "project_dir": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_generate_audio",
+        "description": (
+            "Synthesize 44.1kHz stereo WAV game audio: 12 built-in SFX presets "
+            "(jump, coin, laser, hit, explosion, powerup, victory, gameover, heal, click, card, shield) "
+            "or looping BGM directly from ABC music notation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["out_wav"],
+            "properties": {
+                "out_wav": {"type": "string"},
+                "audio_type": {"type": "string", "enum": ["sfx", "bgm"], "default": "sfx"},
+                "preset": {"type": "string", "default": "coin"},
+                "abc_notation": {"type": "string", "default": ""},
+                "tempo": {"type": "number", "default": 128},
+                "pitch_scale": {"type": "number", "default": 1.0},
+                "project_dir": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_search_assets",
+        "description": "Search built-in Genesis-Render models/textures/audio and optionally copy matches into a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "default": ""},
+                "media_type": {"type": "string", "enum": ["all", "model", "texture", "audio"], "default": "all"},
+                "copy_to_project": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_generate_3d_asset",
+        "description": "Generate a 3D GLB model via configured external 3D provider (or list reusable built-in GLBs).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["prompt", "out_glb"],
+            "properties": {
+                "prompt": {"type": "string"},
+                "out_glb": {"type": "string"},
+                "project_dir": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_list_project_assets",
+        "description": "Read the project's registered multimodal asset manifest (.genesis-studio/assets.json).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["project_dir"],
+            "properties": {"project_dir": {"type": "string"}},
             "additionalProperties": False,
         },
     },
@@ -321,6 +451,89 @@ class GenesisMcpServer:
                 if args.get("frame"):
                     req["frame"] = int(args["frame"])
                 return self._send_ipc(proc, req)
+
+        if name == "genesis_generate_image":
+            return asset_hub.generate_image(
+                prompt=args["prompt"],
+                out_path=Path(args["out_path"]),
+                width=int(args.get("width", 256)),
+                height=int(args.get("height", 256)),
+                kind=args.get("kind", "sprite"),
+                frames=int(args.get("frames", 1)),
+                remove_bg=bool(args.get("remove_bg", True)),
+                provider=args.get("provider", "auto"),
+                project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+            )
+
+        if name == "genesis_process_spritesheet":
+            mode = args["mode"]
+            if mode == "remove_bg":
+                return asset_hub.remove_background(Path(args["src_path"]), Path(args["out_path"]))
+            if mode == "grid_split":
+                return asset_hub.split_sprite_grid(
+                    Path(args["src_path"]),
+                    Path(args["out_path"]),
+                    cols=int(args.get("cols", 4)),
+                    rows=int(args.get("rows", 1)),
+                    remove_bg=bool(args.get("remove_bg", False)),
+                )
+            if mode == "video_to_sheet":
+                return asset_hub.extract_video_to_spritesheet(
+                    Path(args["src_path"]),
+                    Path(args["out_path"]),
+                    frame_count=int(args.get("frame_count", 6)),
+                    frame_size=int(args.get("frame_size", 128)),
+                    do_remove_bg=bool(args.get("remove_bg", True)),
+                )
+            return {"ok": False, "error": f"unknown mode: {mode}"}
+
+        if name == "genesis_generate_tilemap":
+            expand_info = None
+            if args.get("src_3x3_png") and args.get("out_7x7_png"):
+                expand_info = asset_hub.expand_tileset_3x3_to_7x7(
+                    Path(args["src_3x3_png"]),
+                    Path(args["out_7x7_png"]),
+                    tile_size=int(args.get("tile_size", 32)),
+                )
+            res = asset_hub.generate_tilemap_from_ascii(
+                ascii_rows=args["ascii_rows"],
+                out_json=Path(args["out_json"]),
+                tileset_texture=args["tileset_texture"],
+                tile_size=int(args.get("tile_size", 32)),
+                solid_chars=args.get("solid_chars", "#="),
+                project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+            )
+            if expand_info:
+                res["tileset_7x7"] = expand_info
+            return res
+
+        if name == "genesis_generate_audio":
+            return asset_hub.generate_audio(
+                out_wav=Path(args["out_wav"]),
+                audio_type=args.get("audio_type", "sfx"),
+                preset=args.get("preset", "coin"),
+                abc_notation=args.get("abc_notation", ""),
+                tempo=float(args.get("tempo", 128)),
+                pitch_scale=float(args.get("pitch_scale", 1.0)),
+                project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+            )
+
+        if name == "genesis_search_assets":
+            return asset_hub.search_builtin_assets(
+                query=args.get("query", ""),
+                media_type=args.get("media_type", "all"),
+                copy_to_project=Path(args["copy_to_project"]) if args.get("copy_to_project") else None,
+            )
+
+        if name == "genesis_generate_3d_asset":
+            return asset_hub.generate_3d_asset(
+                prompt=args["prompt"],
+                out_glb=Path(args["out_glb"]),
+                project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
+            )
+
+        if name == "genesis_list_project_assets":
+            return asset_hub.list_project_assets(Path(args["project_dir"]))
 
         return {"ok": False, "error": f"unknown tool: {name}"}
 

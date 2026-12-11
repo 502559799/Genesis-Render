@@ -1,0 +1,71 @@
+{
+  "$schema": "https://www.ohmygame.ai/schema/plugin-2.json",
+  "id": "genesis/genesis-render",
+  "version": "0.1.0",
+  "engines": {
+    "ohmygame-api": ">=2.3.0"
+  },
+  "displayName": "Genesis-Render Engine",
+  "description": "Build, validate, playtest, and package 2D/3D games on the 4-backend C++ Genesis-Render engine.",
+  "longDescription": "Integrates the cross-platform Genesis-Render engine (OpenGL, Vulkan, Metal, WebGPU) into OhMyGame with headless native game_use playtesting, Seed Debug Protocol validation, and GENPKG01 .gpkg packaging.",
+  "categories": ["engine"],
+  "keywords": ["genesis-render", "cpp", "lua", "webgpu", "3d", "2d"],
+  "activation": {
+    "files": ["genesis.project.json"]
+  },
+  "entrypoints": {
+    "native": "./index.mjs"
+  },
+  "capabilities": {
+    "native": true,
+    "project.files": "write",
+    "processes": ["genesis_player", "python3"]
+  },
+  "configuration": {
+    "genesisRoot": {
+      "type": "path",
+      "title": "Genesis-Render Repository Path",
+      "description": "Path to the built Genesis-Render checkout containing build/bin/genesis_player and tools/genesis_cli.py",
+      "required": true
+    },
+    "backend": {
+      "type": "select",
+      "title": "Rendering Backend",
+      "default": "metal",
+      "options": ["metal", "gl", "vulkan", "webgpu"]
+    }
+  },
+  "contributes": {
+    "projectTypes": [
+      {
+        "id": "genesis-game",
+        "title": "Genesis-Render Game",
+        "description": "Native 4-backend 2D/3D game powered by Genesis-Render (Lua/JS + PBR + Physics + Audio + GameUI).",
+        "recognize": {
+          "files": ["genesis.project.json"]
+        },
+        "preview": "native",
+        "gameUse": {
+          "operations": ["inspect", "act", "capture", "captureFrame"],
+          "input": ["pointer", "keyboard"],
+          "maxFrame": 10000
+        }
+      }
+    ],
+    "skills": "./skills",
+    "tools": [
+      {
+        "name": "genesis_validate",
+        "description": "Run Genesis-Render Seed Debug Protocol static validation on the current project.",
+        "input": "./schemas/validate.input.json",
+        "timeoutSeconds": 60
+      },
+      {
+        "name": "genesis_pack",
+        "description": "Pack the current Genesis-Render project into a portable GENPKG01 .gpkg package.",
+        "input": "./schemas/pack.input.json",
+        "timeoutSeconds": 120
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "output": {
+      "type": "string",
+      "description": "Optional output .gpkg path relative to project root"
+    }
+  },
+  "additionalProperties": false
+}
