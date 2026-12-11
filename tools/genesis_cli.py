@@ -25,6 +25,35 @@ from typing import Dict, List, Optional, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PLAYER = REPO_ROOT / "build" / "bin" / "genesis_player"
+DEFAULT_WEB_RUNTIME_DIR = REPO_ROOT / "build-web" / "bin"
+
+
+def find_player_binary() -> Optional[Path]:
+    for cand in (DEFAULT_PLAYER, REPO_ROOT / "build" / "genesis_player"):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def validate_project(target: Path) -> Dict:
+    """Programmatic wrapper around `genesis_cli validate --json` for Bench / MCP callers."""
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "validate", str(target), "--json"],
+        capture_output=True,
+        text=True,
+    )
+    out = (proc.stdout or "").strip()
+    if out:
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError:
+            pass
+    return {
+        "ok": False,
+        "target": str(target),
+        "errors": [proc.stderr.strip() or proc.stdout.strip() or f"validate exited {proc.returncode}"],
+        "warnings": [],
+    }
 
 KNOWN_ARCHETYPES = {
     "custom",
@@ -1349,6 +1378,141 @@ def cmd_pack(args: argparse.Namespace) -> int:
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def export_web_bundle(
+    target: Path,
+    out_dir: Path,
+    runtime_dir: Optional[Path] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Dict:
+    """Publish any Genesis project or .gpkg as a zero-recompile WebGPU web bundle."""
+    src = target.resolve()
+    dst = out_dir.resolve()
+    dst.mkdir(parents=True, exist_ok=True)
+
+    title = src.stem
+    win_w = width or 960
+    win_h = height or 540
+
+    if src.is_file() and src.suffix.lower() == ".gpkg":
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", src.stem).strip("_") or "game"
+        gpkg_dst = dst / f"{slug}.gpkg"
+        if src != gpkg_dst:
+            shutil.copy2(src, gpkg_dst)
+    else:
+        proj_dir = src.parent if src.is_file() else src
+        manifest_path = proj_dir / "genesis.project.json"
+        if manifest_path.is_file():
+            try:
+                mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
+                title = (mdoc.get("window") or {}).get("title") or mdoc.get("name") or proj_dir.name
+                if width is None:
+                    win_w = int((mdoc.get("window") or {}).get("width", win_w))
+                if height is None:
+                    win_h = int((mdoc.get("window") or {}).get("height", win_h))
+            except Exception:
+                pass
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", proj_dir.name).strip("_") or "game"
+        gpkg_dst = dst / f"{slug}.gpkg"
+        pproc = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "pack", str(proj_dir), "-o", str(gpkg_dst)],
+            capture_output=True,
+            text=True,
+        )
+        if pproc.returncode != 0 or not gpkg_dst.is_file():
+            return {"ok": False, "error": f"Failed to pack project {proj_dir}: {pproc.stderr or pproc.stdout}"}
+
+    rt_dir = (runtime_dir or DEFAULT_WEB_RUNTIME_DIR).resolve()
+    shell_html = rt_dir / "genesis_web_player.html"
+    runtime_files = [
+        rt_dir / "genesis_web_player.js",
+        rt_dir / "genesis_web_player.wasm",
+        rt_dir / "genesis_web_player.data",
+    ]
+    runtime_bundled = shell_html.is_file() and all(p.is_file() for p in runtime_files[:2])
+    copied_runtime: List[str] = []
+
+    if runtime_bundled:
+        for rf in runtime_files:
+            if rf.is_file():
+                shutil.copy2(rf, dst / rf.name)
+                copied_runtime.append(rf.name)
+        html_text = shell_html.read_text(encoding="utf-8")
+        boot_cfg = (
+            f"<script>"
+            f"window.GENESIS_DEFAULT_PACKAGE={json.dumps('./' + gpkg_dst.name)};"
+            f"window.GENESIS_DEFAULT_WIDTH={int(win_w)};"
+            f"window.GENESIS_DEFAULT_HEIGHT={int(win_h)};"
+            f"</script>"
+        )
+        html_text = html_text.replace(
+            "<title>Genesis WebGPU Player</title>",
+            f"<title>{title} · Genesis WebGPU</title>",
+        )
+        html_text = html_text.replace("</head>", f"  {boot_cfg}\n</head>", 1)
+        (dst / "index.html").write_text(html_text, encoding="utf-8")
+    else:
+        fallback_html = (
+            "<!doctype html><html><head><meta charset='utf-8'/>"
+            f"<title>{title} · Genesis WebGPU</title></head><body style='background:#0b0f1a;color:#e2e8f0;font-family:sans-serif;padding:32px'>"
+            f"<h1>{title}</h1>"
+            f"<p>Game package <code>{gpkg_dst.name}</code> is ready, but the prebuilt Emscripten WebGPU runtime "
+            "(<code>genesis_web_player.js/.wasm</code>) was not found in <code>build-web/bin/</code>.</p>"
+            "<p>Build it once with: <code>bash scripts/build_web_player.sh</code>, then re-run <code>genesis_cli.py export-web</code>.</p>"
+            "</body></html>\n"
+        )
+        (dst / "index.html").write_text(fallback_html, encoding="utf-8")
+
+    serve_sh = dst / "serve.sh"
+    serve_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "PORT=\"${1:-8080}\"\n"
+        "echo \"Serving Genesis WebGPU game at http://localhost:${PORT}/\"\n"
+        "python3 -m http.server \"${PORT}\" --directory \"$(cd \"$(dirname \"$0\")\" && pwd)\"\n",
+        encoding="utf-8",
+    )
+    try:
+        os.chmod(serve_sh, 0o755)
+    except OSError:
+        pass
+
+    return {
+        "ok": True,
+        "out_dir": str(dst),
+        "index_html": str(dst / "index.html"),
+        "gpkg": str(gpkg_dst),
+        "gpkg_bytes": gpkg_dst.stat().st_size,
+        "runtime_bundled": runtime_bundled,
+        "runtime_files": copied_runtime,
+        "window": {"width": win_w, "height": win_h, "title": title},
+        "serve_command": f"python3 -m http.server 8080 --directory {dst}",
+    }
+
+
+def cmd_export_web(args: argparse.Namespace) -> int:
+    res = export_web_bundle(
+        Path(args.target),
+        Path(args.output),
+        runtime_dir=Path(args.runtime_dir) if args.runtime_dir else None,
+        width=args.width,
+        height=args.height,
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    bench_script = REPO_ROOT / "tools" / "genesis_bench.py"
+    cmd = [sys.executable, str(bench_script), "eval", args.target, "--backends", args.backends]
+    if args.all_backends:
+        cmd.append("--all-backends")
+    if args.out:
+        cmd.extend(["--out", args.out])
+    proc = subprocess.run(cmd)
+    return proc.returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Genesis Render Game CLI & Validator")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1377,6 +1541,21 @@ def main() -> int:
     p_pack.add_argument("project", help="Project directory containing genesis.project.json")
     p_pack.add_argument("-o", "--output", default=None, help="Output .gpkg file path")
     p_pack.set_defaults(func=cmd_pack)
+
+    p_web = sub.add_parser("export-web", help="Publish a Genesis project or .gpkg as a zero-recompile WebGPU web bundle")
+    p_web.add_argument("target", help="Project directory or .gpkg package")
+    p_web.add_argument("-o", "--output", required=True, help="Destination static web output directory")
+    p_web.add_argument("--runtime-dir", default=None, help="Directory with genesis_web_player.{html,js,wasm,data}")
+    p_web.add_argument("--width", type=int, default=None)
+    p_web.add_argument("--height", type=int, default=None)
+    p_web.set_defaults(func=cmd_export_web)
+
+    p_bench = sub.add_parser("bench", help="Run 6-dimension Genesis-Bench automated playability evaluation")
+    p_bench.add_argument("target", help="Project directory or .gpkg package")
+    p_bench.add_argument("--backends", default="metal")
+    p_bench.add_argument("--all-backends", action="store_true")
+    p_bench.add_argument("--out", default="")
+    p_bench.set_defaults(func=cmd_bench)
 
     args = parser.parse_args()
     return args.func(args)

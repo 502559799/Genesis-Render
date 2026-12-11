@@ -66,7 +66,7 @@ def main() -> int:
         client.notify("notifications/initialized")
         tools = client.request("tools/list")["result"]["tools"]
         names = {t["name"] for t in tools}
-        assert len(tools) == 16, f"expected 16 MCP tools, got {len(tools)}: {sorted(names)}"
+        assert len(tools) >= 16, f"expected >= 16 MCP tools, got {len(tools)}: {sorted(names)}"
         for req_t in (
             "genesis_generate_image",
             "genesis_process_spritesheet",

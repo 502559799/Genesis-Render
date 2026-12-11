@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Genesis WebGPU Player</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: rgba(13, 20, 36, 0.92);
+      --border: rgba(56, 189, 248, 0.35);
+      --accent: #38bdf8;
+      --accent-2: #a855f7;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(circle at 20% 20%, #101b33 0%, var(--bg) 65%);
+      color: var(--text);
+      font-family: "Space Grotesk", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    }
+    #canvas {
+      display: block; width: 100vw; height: 100vh; outline: none;
+      touch-action: none; object-fit: contain; background: #000;
+    }
+    .overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px; padding: 24px;
+      background: radial-gradient(1000px 680px at 50% 35%, rgba(22, 34, 62, 0.95) 0%, rgba(7, 11, 20, 0.97) 75%);
+      z-index: 20; transition: opacity 0.3s ease;
+    }
+    .overlay.hidden { opacity: 0; pointer-events: none; }
+    .card {
+      max-width: 520px; width: 100%; padding: 28px 30px; border-radius: 16px;
+      background: var(--surface); border: 1px solid var(--border);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); text-align: center;
+    }
+    .badge {
+      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--accent); background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28); margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 8px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+    p { margin: 0 0 18px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+    .spinner {
+      width: 34px; height: 34px; margin: 0 auto 14px; border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.2); border-top-color: var(--accent);
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #status { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 18px; border-radius: 10px; border: 1px solid rgba(56, 189, 248, 0.5);
+      background: linear-gradient(135deg, rgba(14, 116, 144, 0.9), rgba(56, 189, 248, 0.25));
+      color: #fff; font: 600 14px/1 inherit; cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: #7dd3fc; }
+    #hud-bar {
+      position: fixed; top: 10px; right: 12px; z-index: 15; display: flex; gap: 8px; align-items: center;
+      padding: 6px 10px; border-radius: 10px; background: rgba(7, 11, 20, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.22); backdrop-filter: blur(8px);
+      font: 500 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+    }
+    #hud-bar button {
+      background: rgba(56, 189, 248, 0.16); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 10px; font: 600 11px/1 inherit; cursor: pointer;
+    }
+    #hud-bar button:hover { background: rgba(56, 189, 248, 0.28); }
+    body.drag-over #canvas { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+
+  <div id="hud-bar">
+    <span id="pkg-label">WebGPU · Ready</span>
+    <button id="pick-btn" type="button">Load .gpkg</button>
+    <input id="file-input" type="file" accept=".gpkg" style="display:none" />
+  </div>
+
+  <div id="loading" class="overlay">
+    <div class="card">
+      <div class="spinner" id="spinner"></div>
+      <div class="badge">Genesis-Render · WebGPU</div>
+      <h1 id="title">Genesis WebGPU Player</h1>
+      <div id="status">Initializing WebGPU &amp; Lua 5.4 runtime...</div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="overlay hidden">
+    <div class="card">
+      <div class="badge">Zero-Recompile .gpkg Runtime</div>
+      <h1>Drop a Genesis Game Package</h1>
+      <p>Drag &amp; drop any <code>.gpkg</code> built by Genesis Studio or pass <code>?pkg=game.gpkg</code> in the URL to play directly on WebGPU.</p>
+      <button class="btn" id="drop-pick-btn" type="button">Choose .gpkg File</button>
+    </div>
+  </div>
+
+  <script>
+    window.__genesisError = null;
+    function setStatus(msg) {
+      var el = document.getElementById('status');
+      if (el) el.textContent = String(msg || '');
+    }
+    function setPkgLabel(name) {
+      var el = document.getElementById('pkg-label');
+      if (el) el.textContent = 'WebGPU · ' + name;
+    }
+    function recordFatal(msg) {
+      window.__genesisError = String(msg || 'unknown error');
+      window.__genesisPlayer = window.__genesisPlayer || {};
+      window.__genesisPlayer.error = window.__genesisError;
+      setStatus('Runtime error:\n' + window.__genesisError);
+      var l = document.getElementById('loading');
+      if (l) l.classList.remove('hidden');
+    }
+    window.addEventListener('error', function (e) { recordFatal(e.message || 'window error'); });
+    window.addEventListener('unhandledrejection', function (e) {
+      var r = e.reason;
+      recordFatal((r && (r.message || r.toString())) || 'unhandled rejection');
+    });
+
+    var query = new URLSearchParams(location.search);
+    var pkgUrl = query.get('pkg') || window.GENESIS_DEFAULT_PACKAGE || '';
+    var bootW = query.get('width') || window.GENESIS_DEFAULT_WIDTH || '960';
+    var bootH = query.get('height') || window.GENESIS_DEFAULT_HEIGHT || '540';
+    var bootArgs = ['--width', String(bootW), '--height', String(bootH)];
+    if (pkgUrl) bootArgs.push('--package', '/tmp/boot.gpkg');
+
+    function loadPackageBytes(bytes, label) {
+      if (!window.Module || !Module.FS || !Module.ccall) {
+        recordFatal('Engine runtime not ready yet');
+        return false;
+      }
+      try {
+        try { Module.FS.mkdir('/tmp'); } catch (e) {}
+        var target = '/tmp/runtime_' + Date.now() + '.gpkg';
+        Module.FS.writeFile(target, bytes);
+        window.__genesisPlayer = window.__genesisPlayer || {};
+        window.__genesisPlayer.loading = true;
+        window.__genesisPlayer.error = null;
+        setStatus('Loading ' + (label || 'game.gpkg') + '...');
+        var l = document.getElementById('loading');
+        if (l) l.classList.remove('hidden');
+        var ok = Module.ccall('genesis_web_load_package', 'number', ['string'], [target]);
+        if (ok) {
+          setPkgLabel(label || 'game.gpkg');
+          var cv = document.getElementById('canvas');
+          if (cv) cv.focus();
+          return true;
+        }
+        window.__genesisPlayer.loading = false;
+        recordFatal((window.__genesisPlayer && window.__genesisPlayer.error) || 'Failed to load .gpkg');
+        return false;
+      } catch (err) {
+        recordFatal(err && err.message ? err.message : String(err));
+        return false;
+      }
+    }
+
+    function handleFile(file) {
+      if (!file) return;
+      setStatus('Loading ' + file.name + '...');
+      file.arrayBuffer().then(function (buf) {
+        loadPackageBytes(new Uint8Array(buf), file.name);
+      });
+    }
+
+    document.getElementById('pick-btn').addEventListener('click', function () {
+      document.getElementById('file-input').click();
+    });
+    document.getElementById('drop-pick-btn').addEventListener('click', function () {
+      document.getElementById('file-input').click();
+    });
+    document.getElementById('file-input').addEventListener('change', function (e) {
+      if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
+      e.target.value = '';
+    });
+    window.addEventListener('dragover', function (e) { e.preventDefault(); document.body.classList.add('drag-over'); });
+    window.addEventListener('dragleave', function () { document.body.classList.remove('drag-over'); });
+    window.addEventListener('drop', function (e) {
+      e.preventDefault();
+      document.body.classList.remove('drag-over');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    var Module = {
+      canvas: document.getElementById('canvas'),
+      arguments: bootArgs,
+      print: function (t) { console.log('[genesis]', t); },
+      printErr: function (t) { console.warn('[genesis]', t); },
+      setStatus: setStatus,
+      preRun: [function () {
+        if (!pkgUrl) return;
+        Module.addRunDependency('boot-gpkg');
+        setStatus('Fetching ' + pkgUrl + '...');
+        fetch(pkgUrl).then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status + ' fetching ' + pkgUrl);
+          return res.arrayBuffer();
+        }).then(function (buf) {
+          try { Module.FS.mkdir('/tmp'); } catch (e) {}
+          Module.FS.writeFile('/tmp/boot.gpkg', new Uint8Array(buf));
+          setPkgLabel(pkgUrl.split('/').pop() || pkgUrl);
+          Module.removeRunDependency('boot-gpkg');
+        }).catch(function (err) {
+          recordFatal(err && err.message ? err.message : String(err));
+          Module.removeRunDependency('boot-gpkg');
+        });
+      }],
+      onRuntimeInitialized: function () {
+        window.__genesisRuntime = true;
+        window.__genesisLoadPackageBytes = loadPackageBytes;
+      }
+    };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

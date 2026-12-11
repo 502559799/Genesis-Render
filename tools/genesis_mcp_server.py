@@ -28,6 +28,8 @@ MAX_SESSIONS = 4
 
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 import genesis_asset_hub as asset_hub  # noqa: E402
+import genesis_bench  # noqa: E402
+import genesis_cli  # noqa: E402
 
 
 TOOLS: List[Dict[str, Any]] = [
@@ -300,6 +302,69 @@ TOOLS: List[Dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "genesis_export_web",
+        "description": (
+            "Publish a Genesis game project or .gpkg as a zero-recompile static WebGPU web bundle "
+            "(index.html + genesis_web_player.js/.wasm/.data + game .gpkg + serve.sh)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["target", "out_dir"],
+            "properties": {
+                "target": {"type": "string", "description": "Project directory or .gpkg file"},
+                "out_dir": {"type": "string", "description": "Destination web bundle directory"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_bench_evaluate",
+        "description": (
+            "Run the 6-dimension Genesis-Bench automated playability evaluator (0-100 score + grade): "
+            "Static/Contract, Boot Stability, Visual Richness, Input Responsiveness, Determinism/Reset, "
+            "and optional 4-backend (gl/vulkan/metal/webgpu) rendering parity."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+                "target": {"type": "string", "description": "Project directory or .gpkg file"},
+                "backends": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["metal", "gl", "vulkan", "webgpu"]},
+                    "default": ["metal"],
+                },
+                "all_backends": {"type": "boolean", "default": False},
+                "width": {"type": "integer", "default": 640},
+                "height": {"type": "integer", "default": 360},
+                "record_errors": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "genesis_debug_protocol",
+        "description": (
+            "Interact with the persistent self-evolving Debug Protocol: inspect rules, run proactive "
+            "pre-execution checks, diagnose error messages, record verified fixes (auto-promoting recurring "
+            "patterns into reusable rules), or reset to seed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {"type": "string", "enum": ["inspect", "proactive", "diagnose", "record", "reset"]},
+                "project_dir": {"type": "string"},
+                "errors": {"type": "array", "items": {"type": "string"}},
+                "fix_note": {"type": "string"},
+                "protocol_file": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -534,6 +599,51 @@ class GenesisMcpServer:
 
         if name == "genesis_list_project_assets":
             return asset_hub.list_project_assets(Path(args["project_dir"]))
+
+        if name == "genesis_export_web":
+            return genesis_cli.export_web_bundle(
+                target=Path(args["target"]),
+                out_dir=Path(args["out_dir"]),
+                width=args.get("width"),
+                height=args.get("height"),
+            )
+
+        if name == "genesis_bench_evaluate":
+            backends = (
+                ["gl", "vulkan", "metal", "webgpu"]
+                if args.get("all_backends")
+                else (args.get("backends") or ["metal"])
+            )
+            return genesis_bench.evaluate_project(
+                target=Path(args["target"]),
+                backends=backends,
+                width=int(args.get("width", 640)),
+                height=int(args.get("height", 360)),
+                record_to_protocol=bool(args.get("record_errors", False)),
+            )
+
+        if name == "genesis_debug_protocol":
+            pfile = Path(args["protocol_file"]) if args.get("protocol_file") else None
+            proto = genesis_bench.DebugProtocol(pfile)
+            action = args["action"]
+            if action == "inspect":
+                return {"ok": True, "protocol": proto.data, "protocol_path": str(proto.path)}
+            if action == "reset":
+                return {"ok": True, "protocol": proto.reset_to_seed(), "protocol_path": str(proto.path)}
+            if action == "proactive":
+                if not args.get("project_dir"):
+                    return {"ok": False, "error": "project_dir is required for proactive action"}
+                return proto.validate_proactive(Path(args["project_dir"]).resolve())
+            if action == "diagnose":
+                return {"ok": True, "diagnostics": proto.diagnose(args.get("errors") or [])}
+            if action == "record":
+                return proto.record_session(
+                    project_name=Path(args.get("project_dir") or "unnamed").name,
+                    errors=args.get("errors") or [],
+                    fixed=True,
+                    fix_note=args.get("fix_note", ""),
+                )
+            return {"ok": False, "error": f"unknown protocol action: {action}"}
 
         return {"ok": False, "error": f"unknown tool: {name}"}
 

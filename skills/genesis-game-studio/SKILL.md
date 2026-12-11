@@ -37,13 +37,15 @@ Write `GAME_DESIGN.md` inside the project with:
 - Use `engine:loadScene("scenes/...", true)` for safe deferred scene transitions.
 
 ## Phase 4: Proactive Static Validation (Seed Debug Protocol)
-1. Run `genesis_validate_project(target=project_dir)` before launching the engine.
-2. Fix every `[UNKNOWN_API]`, `[ASSET_MISSING]`, `[REQUIRE_MISSING]`, and `[SCENE_SCHEMA]` error until `ok == true` and `errors == []`.
-3. Consult `references/debug_protocol.md` for common Genesis-Render invariants.
+1. Run `genesis_debug_protocol(action="proactive", project_dir=project_dir)` (or `genesis_validate_project`) before launching the engine.
+2. Fix every `[UNKNOWN_API]`, `[ASSET_MISSING]`, `[REQUIRE_MISSING]`, `[SCENE_SCHEMA]`, and `NO_UNBOUNDED_CB_IN_TICK` error until `ok == true` and `errors == []`.
+3. Whenever you diagnose and resolve a recurring runtime/build bug, record it with `genesis_debug_protocol(action="record", ...)` so the protocol promotes recurring failures into reusable rules.
+4. Consult `references/debug_protocol.md` for common Genesis-Render invariants.
 
-## Phase 5: Headless Playtest & Packaging
+## Phase 5: Headless Playtest, Genesis-Bench & Multi-Platform Publishing
 1. Call `genesis_playtest_open(project=project_dir, backend="metal", headless=true)`.
 2. Verify `script_errors == []` and inspect `ui_widgets` + `snapshot`.
 3. Drive real gameplay with `genesis_playtest_act`: click the Start button (`{"type":"click_button","id":"start"}`), send keyboard/mouse inputs, verify `snapshot` state changes (movement, score, damage, win/loss/retry).
 4. Call `genesis_playtest_capture` on Title and active gameplay frames; confirm `is_blank == false` and inspect the PNG visually.
-5. Close the session (`genesis_playtest_close`) and package with `genesis_pack_gpkg`.
+5. Close the session (`genesis_playtest_close`) and run `genesis_bench_evaluate(target=project_dir, all_backends=true)` to confirm Playability Score >= 85 and 4-backend (OpenGL/Vulkan/Metal/WebGPU) parity.
+6. Package with `genesis_pack_gpkg` for desktop/Editor, and publish zero-recompile browser builds via `genesis_export_web(target=project_dir, out_dir=...)`.

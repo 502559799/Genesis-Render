@@ -698,6 +698,51 @@ if(GENESIS_BUILD_DEMO)
             target_link_options(GenesisDemo PRIVATE ${_gen_web_link_opts})
         endif()
     endif()
+
+    # Generic zero-recompile WebGPU .gpkg browser player (`genesis_web_player.html/.js/.wasm/.data`).
+    if(EMSCRIPTEN AND GENESIS_BUILD_TOOLS)
+        add_executable(GenesisWebPlayer
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_player.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/demo/flappy_bird.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/demo/gomoku.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/demo/builtin_game_runtime.cpp)
+        target_link_libraries(GenesisWebPlayer PRIVATE GenesisEngine)
+        target_include_directories(GenesisWebPlayer PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis
+            ${CMAKE_CURRENT_SOURCE_DIR}/demo)
+        target_compile_definitions(GenesisWebPlayer PRIVATE
+            GENESIS_ASSET_DIR="/assets")
+        set_target_properties(GenesisWebPlayer PROPERTIES
+            OUTPUT_NAME "genesis_web_player"
+            SUFFIX ".html")
+        set_property(TARGET GenesisWebPlayer APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/player_shell.html")
+        set(_gen_web_player_opts
+            "-sALLOW_MEMORY_GROWTH=1"
+            "-sINITIAL_MEMORY=128MB"
+            "-sSTACK_SIZE=5MB"
+            "-sFORCE_FILESYSTEM=1"
+            "-sFETCH=1"
+            "-sEXIT_RUNTIME=0"
+            "-sASYNCIFY=1"
+            "-sASYNCIFY_STACK_SIZE=1048576"
+            "-sEXPORTED_FUNCTIONS=['_main','_genesis_web_load_package']"
+            "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','UTF8ToString']"
+            "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/web/player_shell.html"
+        )
+        set(GENESIS_WEB_PLAYER_STAGE "${CMAKE_BINARY_DIR}/web-player-stage" CACHE PATH
+            "Minimal assets/ stage (fonts + audio bus layout) for GenesisWebPlayer")
+        if(IS_DIRECTORY "${GENESIS_WEB_PLAYER_STAGE}/assets")
+            list(APPEND _gen_web_player_opts
+                "--preload-file" "${GENESIS_WEB_PLAYER_STAGE}/assets@/assets")
+            message(STATUS "Web Player assets: preloading ${GENESIS_WEB_PLAYER_STAGE}/assets @ /assets")
+        elseif(IS_DIRECTORY "${GENESIS_WEB_STAGE}/assets")
+            list(APPEND _gen_web_player_opts
+                "--preload-file" "${GENESIS_WEB_STAGE}/assets@/assets")
+        endif()
+        target_link_options(GenesisWebPlayer PRIVATE ${_gen_web_player_opts})
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -743,11 +788,16 @@ if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
     set_target_properties(GenesisHybridBake PROPERTIES OUTPUT_NAME "genesis_hybrid_bake")
 
-    add_executable(GenesisPlayer ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_player.cpp)
+    add_executable(GenesisPlayer
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_player.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/demo/flappy_bird.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/demo/gomoku.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/demo/builtin_game_runtime.cpp)
     target_link_libraries(GenesisPlayer PRIVATE GenesisEngine)
     target_include_directories(GenesisPlayer PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis
+        ${CMAKE_CURRENT_SOURCE_DIR}/demo)
     target_compile_definitions(GenesisPlayer PRIVATE
         GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
     set_target_properties(GenesisPlayer PROPERTIES OUTPUT_NAME "genesis_player")

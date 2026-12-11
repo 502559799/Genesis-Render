@@ -20,8 +20,10 @@
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
+#include "builtin_game_runtime.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "resource/asset_package.hpp"
+#include "resource/builtin_game_package.hpp"
 #include "resource/resource_types.hpp"
 #include "scene/scene_loader.hpp"
 #include "script/js_system.hpp"
@@ -30,6 +32,9 @@
 #include "external/json.hpp"
 
 #include <SDL2/SDL.h>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -431,7 +436,19 @@ namespace
     //------------------------------------------------------------------
     struct PlayerSession
     {
+        enum class BuiltinMode
+        {
+            None = 0,
+            FlappyBird,
+            Gomoku,
+        };
+
         std::unique_ptr<Engine> engine;
+        BuiltinMode builtin_mode = BuiltinMode::None;
+        Demo::FlappyBirdGame flappy;
+        Demo::GomokuGame gomoku;
+        Render::CommandBufferPtr builtin_cb;
+        Platform::Timer builtin_timer;
         std::string project_path;
         std::string scene_path;
         std::string package_path;
@@ -448,11 +465,80 @@ namespace
 
         void close()
         {
+            builtin_mode = BuiltinMode::None;
+            builtin_cb.reset();
             if (engine)
             {
                 engine->shutdown();
                 engine.reset();
             }
+        }
+
+        void resetRenderStateForScene()
+        {
+            if (!engine) return;
+            auto &rs = engine->render();
+            const uint32_t keep_w = rs.settings().hdr_width;
+            const uint32_t keep_h = rs.settings().hdr_height;
+            rs.releaseIBL();
+            rs.settings() = Render::RenderSettings{};
+            rs.settings().hdr_width = keep_w;
+            rs.settings().hdr_height = keep_h;
+        }
+
+        void stepBuiltinGame(float dt)
+        {
+            if (!engine || builtin_mode == BuiltinMode::None || !builtin_cb) return;
+            auto &input = engine->input();
+            const uint32_t w = engine->render().logicalWidth();
+            const uint32_t h = engine->render().logicalHeight();
+            const std::string be = RHI::backendTypeName(engine->device()->backend());
+
+            if (builtin_mode == BuiltinMode::FlappyBird)
+            {
+                if (input.keyPressed(SDL_SCANCODE_R)) flappy.restart();
+                if (input.keyPressed(SDL_SCANCODE_P)) flappy.togglePause();
+                const bool flap = input.keyPressed(SDL_SCANCODE_SPACE) ||
+                                  input.keyPressed(SDL_SCANCODE_W) ||
+                                  input.keyPressed(SDL_SCANCODE_UP) ||
+                                  input.mousePressed(0);
+                if (flap) flappy.flap();
+                flappy.update(dt);
+                builtin_cb->clear();
+                flappy.render(*builtin_cb, w, h, be);
+            }
+            else if (builtin_mode == BuiltinMode::Gomoku)
+            {
+                if (input.keyPressed(SDL_SCANCODE_R)) gomoku.restart();
+                if (input.keyPressed(SDL_SCANCODE_U) || input.keyPressed(SDL_SCANCODE_Z)) gomoku.undo();
+                const Math::Vec2 mouse = input.mousePosition();
+                const float sx = engine->window().width() > 0 ? (float)w / (float)engine->window().width() : 1.0f;
+                const float sy = engine->window().height() > 0 ? (float)h / (float)engine->window().height() : 1.0f;
+                const float mx = mouse.x * sx;
+                const float my = mouse.y * sy;
+                uint32_t row = 0, col = 0;
+                const bool on_board = gomoku.screenToBoard(mx, my, w, h, row, col);
+                if (on_board) gomoku.setHover((int)row, (int)col);
+                else gomoku.setHover(-1, -1);
+                const bool restart_hover = gomoku.hoverRestart(mx, my, w, h);
+                if (input.mousePressed(0))
+                {
+                    if (restart_hover) gomoku.restart();
+                    else if (on_board) gomoku.placeHuman(row, col);
+                }
+                gomoku.update(dt);
+                builtin_cb->clear();
+                gomoku.render(*builtin_cb, w, h, be);
+            }
+        }
+
+        bool tickOnce()
+        {
+            if (!engine) return false;
+            const float dt = fixed_dt > 0.0f ? fixed_dt : std::clamp((float)builtin_timer.tick(), 0.001f, 0.05f);
+            if (builtin_mode != BuiltinMode::None)
+                stepBuiltinGame(dt);
+            return engine->tick();
         }
 
         bool open(const Json &params, std::string &error_out)
@@ -539,7 +625,7 @@ namespace
             }
 
             // Run 1 boot frame so scripts execute start() and physics syncs initial bodies
-            engine->tick();
+            tickOnce();
             Json dummy;
             std::string bridge_err;
             invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
@@ -549,18 +635,77 @@ namespace
         bool loadInitialContent(std::string &error_out)
         {
             if (!engine) return false;
+            builtin_mode = BuiltinMode::None;
+            builtin_cb.reset();
+            resetRenderStateForScene();
+
             if (!package_path.empty())
             {
                 AssetPackagePtr pkg = engine->loadAssetPackage(package_path, &error_out);
                 if (!pkg) return false;
+
+                // Support genesis.builtin_game descriptor packages (Flappy Bird / Gomoku)
+                GamePackage::Descriptor game_desc;
+                std::string game_err;
+                GamePackage::loadDescriptor(*pkg, game_desc, game_err);
+                if (!game_err.empty())
+                {
+                    error_out = "built-in game package invalid: " + game_err;
+                    return false;
+                }
+                if (game_desc.type != GamePackage::Type::Unknown)
+                {
+                    auto &rs = engine->render().settings();
+                    rs.show_skybox = false;
+                    rs.use_ibl = false;
+                    rs.ambient_intensity = 0.0f;
+                    builtin_cb = std::make_shared<Render::CommandBuffer>("builtin_game_overlay");
+                    engine->render().addCommandBuffer(Render::CameraEvent::Overlay, builtin_cb);
+                    if (game_desc.type == GamePackage::Type::FlappyBird)
+                    {
+                        flappy = Demo::FlappyBirdGame();
+                        if (!Demo::configureFlappyFromPackage(flappy, game_desc, error_out)) return false;
+                        builtin_mode = BuiltinMode::FlappyBird;
+                    }
+                    else if (game_desc.type == GamePackage::Type::Gomoku)
+                    {
+                        gomoku = Demo::GomokuGame();
+                        if (!Demo::configureGomokuFromPackage(gomoku, game_desc, error_out)) return false;
+                        builtin_mode = BuiltinMode::Gomoku;
+                    }
+                    builtin_timer.tick();
+                    stepBuiltinGame(0.0f);
+                    GEN_LOG_INFO("[Player] loaded built-in game '%s' (%s)",
+                                 game_desc.name.c_str(), GamePackage::typeName(game_desc.type));
+                    return true;
+                }
+
                 std::string entry;
                 try
                 {
                     Json mj = Json::parse(pkg->manifestJson());
-                    entry = mj.value("scene", mj.value("entry", std::string()));
+                    entry = mj.value("scene", mj.value("entry_scene", std::string()));
+                    if (entry.empty())
+                    {
+                        const std::string cand = mj.value("entry", std::string());
+                        if (cand.size() > 11 && cand.rfind(".scene.json") == cand.size() - 11)
+                            entry = cand;
+                    }
                 }
                 catch (...)
                 {
+                }
+                if (entry.empty())
+                {
+                    for (const auto &e : pkg->entries())
+                    {
+                        if (e.path.rfind("scenes/", 0) == 0 && e.path.size() > 11 &&
+                            e.path.rfind(".scene.json") == e.path.size() - 11)
+                        {
+                            entry = e.path;
+                            break;
+                        }
+                    }
                 }
                 if (entry.empty())
                 {
@@ -568,6 +713,17 @@ namespace
                     return false;
                 }
                 const std::string root = engine->packageRoot();
+                const std::string mf_path = ResourceIO::joinPath(root, "genesis.project.json");
+                if (ResourceIO::fileExists(mf_path) && engine->hasStorage())
+                {
+                    Game::ProjectManifest pm;
+                    if (Game::ProjectManifest::loadFromFile(mf_path, pm))
+                    {
+                        const std::string ns = pm.storage_namespace.empty() ? pm.name : pm.storage_namespace;
+                        engine->storage().configure(root, ns);
+                        engine->storage().load();
+                    }
+                }
                 Scene::LoadResult lr = Scene::loadFromFile(*engine, ResourceIO::joinPath(root, entry), root);
                 if (!lr.ok) { error_out = lr.error; return false; }
                 return true;
@@ -601,13 +757,14 @@ namespace
                 if (engine->hasScript()) engine->script().clearModuleCache();
                 if (engine->hasJS()) engine->js().clearModuleCache();
             }
+            if (engine->hasAudio()) engine->audio().stopAll();
             engine->world().clear();
             if (engine->hasGameUI()) engine->gameUI().clear();
             engine->render().clearCommandBuffers();
             engine->render().clearDebugLines();
             engine->clearScriptErrors();
             if (!loadInitialContent(error_out)) return false;
-            engine->tick();
+            tickOnce();
             Json dummy;
             std::string bridge_err;
             invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
@@ -924,7 +1081,204 @@ namespace
                      "  --screenshot <out.png>               Capture final frame to PNG\n",
                      argv0);
     }
+
+#if defined(__EMSCRIPTEN__)
+    //==================================================================
+    // Generic WebGPU .gpkg Browser Player (zero-recompile publishing)
+    //==================================================================
+    PlayerSession *g_web_session = nullptr;
+    bool g_web_has_content = false;
+    std::string g_web_pending_pkg;
+    bool g_web_loading_pkg = false;
+
+    std::string webJsEscape(const std::string &s)
+    {
+        std::string out = "\"";
+        for (char c : s)
+        {
+            switch (c)
+            {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': break;
+            default: out += c; break;
+            }
+        }
+        out += "\"";
+        return out;
+    }
+
+    bool webLoadPackageInternal(const std::string &vfs_path, std::string &err_out)
+    {
+        if (!g_web_session || !g_web_session->engine)
+        {
+            err_out = "web player engine not initialized";
+            return false;
+        }
+        Engine &eng = *g_web_session->engine;
+        if (eng.device()) eng.device()->waitIdle();
+        if (eng.hasAudio()) eng.audio().stopAll();
+        if (eng.hasScript() || eng.hasJS())
+        {
+            eng.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
+                if (eng.hasScript() && sc.language == ECS::ScriptLanguage::Lua)
+                    eng.script().unloadComponentScript(sc);
+                if (eng.hasJS() && sc.language == ECS::ScriptLanguage::JavaScript)
+                    eng.js().unloadComponentScript(sc);
+            });
+            if (eng.hasScript()) eng.script().clearModuleCache();
+            if (eng.hasJS()) eng.js().clearModuleCache();
+        }
+        eng.world().clear();
+        if (eng.hasGameUI()) eng.gameUI().clear();
+        eng.render().clearCommandBuffers();
+        eng.render().clearDebugLines();
+        eng.clearScriptErrors();
+
+        g_web_session->package_path = vfs_path;
+        g_web_session->scene_path.clear();
+        if (!g_web_session->loadInitialContent(err_out))
+        {
+            g_web_has_content = false;
+            return false;
+        }
+        g_web_has_content = true;
+        const std::string js =
+            "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{};"
+            "p.package=" + webJsEscape(vfs_path) + ";p.hasPackage=true;p.loading=false;p.error=null;"
+            "var d=document.getElementById('drop-overlay');if(d)d.classList.add('hidden');"
+            "var l=document.getElementById('loading');if(l)l.classList.add('hidden');})();";
+        emscripten_run_script(js.c_str());
+        return true;
+    }
+
+    void webPlayerFrame(void *)
+    {
+        if (!g_web_session || !g_web_session->engine)
+        {
+            emscripten_cancel_main_loop();
+            return;
+        }
+        // Drain queued package hot-load inside the Emscripten main loop (Asyncify-safe!).
+        if (!g_web_pending_pkg.empty() && !g_web_loading_pkg)
+        {
+            const std::string next_pkg = std::move(g_web_pending_pkg);
+            g_web_pending_pkg.clear();
+            g_web_loading_pkg = true;
+            std::string err;
+            const bool ok = webLoadPackageInternal(next_pkg, err);
+            g_web_loading_pkg = false;
+            if (!ok)
+            {
+                GEN_LOG_ERROR("[web_player] deferred load('%s') failed: %s", next_pkg.c_str(), err.c_str());
+                const std::string ejs =
+                    "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{};"
+                    "p.loading=false;p.error=" + webJsEscape(err) + ";"
+                    "var s=document.getElementById('status');if(s)s.textContent='Package error: '+" +
+                    webJsEscape(err) + ";"
+                    "var l=document.getElementById('loading');if(l)l.classList.remove('hidden');})();";
+                emscripten_run_script(ejs.c_str());
+            }
+        }
+        const bool alive = g_web_session->tickOnce();
+        if (!alive)
+        {
+            emscripten_run_script(
+                "(function(){window.__genesisPlayer=window.__genesisPlayer||{};"
+                "window.__genesisPlayer.alive=false;})();");
+            emscripten_cancel_main_loop();
+            return;
+        }
+        const unsigned long long n = g_web_session->engine->frameCount();
+        const size_t errs = g_web_session->engine->collectScriptErrors().size();
+        char js[512];
+        std::snprintf(
+            js, sizeof(js),
+            "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{ready:true};"
+            "p.alive=true;p.frames=%llu;p.scriptErrorCount=%zu;p.hasPackage=%s;"
+            "if(%llu>1 && %s && !p.loading){var l=document.getElementById('loading');if(l)l.classList.add('hidden');}})();",
+            n, errs, g_web_has_content ? "true" : "false", n, g_web_has_content ? "true" : "false");
+        emscripten_run_script(js);
+    }
+
+    int runEmscriptenPlayer(Json open_params)
+    {
+        g_web_session = new PlayerSession();
+        g_web_session->backend = RHI::BackendType::WebGPU;
+        g_web_session->headless = false;
+        g_web_session->width = open_params.value("width", 960u);
+        g_web_session->height = open_params.value("height", 540u);
+        g_web_session->asset_root = "/assets";
+        g_web_session->fixed_dt = 0.0f;
+
+        EngineConfig cfg;
+        cfg.app_name = "Genesis WebGPU Player";
+        cfg.asset_dir = "/assets";
+        cfg.width = g_web_session->width;
+        cfg.height = g_web_session->height;
+        cfg.backend = RHI::BackendType::WebGPU;
+        cfg.headless = false;
+        cfg.enable_ui = false;
+        cfg.enable_script = true;
+        cfg.vsync = true;
+        cfg.fixed_delta_time = 0.0f;
+        if (ResourceIO::fileExists("/assets/fonts/DejaVuSans.ttf"))
+            cfg.sdf_font_path = "/assets/fonts/DejaVuSans.ttf";
+
+        g_web_session->engine = std::make_unique<Engine>();
+        if (!g_web_session->engine->initialize(cfg))
+        {
+            emscripten_run_script(
+                "(function(){window.__genesisPlayer={ready:false,error:'WebGPU engine init failed'};"
+                "var s=document.getElementById('status');if(s)s.textContent='WebGPU engine init failed';})();");
+            return 1;
+        }
+
+        std::string dev_name;
+        if (auto *dev = g_web_session->engine->device()) dev_name = dev->info().device_name;
+        const std::string init_js =
+            "(function(){window.__genesisPlayer={ready:true,alive:true,frames:0,backend:'webgpu',"
+            "device:" + webJsEscape(dev_name) + ",hasPackage:false,package:null,error:null};})();";
+        emscripten_run_script(init_js.c_str());
+
+        const std::string boot_pkg = open_params.value("package", std::string());
+        if (!boot_pkg.empty() && ResourceIO::fileExists(boot_pkg))
+        {
+            std::string err;
+            if (!webLoadPackageInternal(boot_pkg, err))
+            {
+                GEN_LOG_ERROR("[web_player] failed to load '%s': %s", boot_pkg.c_str(), err.c_str());
+                const std::string ejs =
+                    "(function(){window.__genesisPlayer.error=" + webJsEscape(err) + ";"
+                    "var s=document.getElementById('status');if(s)s.textContent='Package error: '+" +
+                    webJsEscape(err) + ";})();";
+                emscripten_run_script(ejs.c_str());
+            }
+        }
+        else
+        {
+            emscripten_run_script(
+                "(function(){var l=document.getElementById('loading');if(l)l.classList.add('hidden');"
+                "var d=document.getElementById('drop-overlay');if(d)d.classList.remove('hidden');})();");
+        }
+
+        emscripten_set_main_loop_arg(webPlayerFrame, nullptr, 0, 1);
+        return 0;
+    }
+#endif // __EMSCRIPTEN__
 } // namespace
+
+#if defined(__EMSCRIPTEN__)
+extern "C" EMSCRIPTEN_KEEPALIVE int genesis_web_load_package(const char *vfs_path)
+{
+    if (!vfs_path || !vfs_path[0]) return 0;
+    // Queue for execution on the next requestAnimationFrame tick so Asyncify
+    // (WebGPU waitIdle / IBL bake) never unwinds from inside a DOM event handler.
+    g_web_pending_pkg = vfs_path;
+    return 1;
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1000,6 +1354,10 @@ int main(int argc, char **argv)
         return 0;
     }
 
+#if defined(__EMSCRIPTEN__)
+    return runEmscriptenPlayer(open_params);
+#endif
+
     if (playtest_ipc)
         return runPlaytestIpc(backend);
 
@@ -1020,12 +1378,12 @@ int main(int argc, char **argv)
         // session.open() already ticked 1 boot frame
         for (uint32_t f = 1; f < max_frames; ++f)
         {
-            if (!session.engine->tick()) break;
+            if (!session.tickOnce()) break;
         }
     }
     else if (!open_params.value("headless", false))
     {
-        session.engine->run();
+        while (session.tickOnce()) {}
     }
 
     if (!screenshot_path.empty())

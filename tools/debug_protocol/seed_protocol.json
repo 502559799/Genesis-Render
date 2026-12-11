@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "engine": "Genesis-Render",
+  "generalize_threshold": 2,
+  "proactive_entries": [
+    {
+      "id": "PROJECT_MANIFEST_VALID",
+      "severity": "error",
+      "description": "genesis.project.json exists, follows Schema v1, and points to an existing entry_scene.",
+      "check": "manifest_valid"
+    },
+    {
+      "id": "SCRIPT_SYNTAX_AND_API_VALID",
+      "severity": "error",
+      "description": "All Lua/JS scripts compile cleanly and only reference valid reflected engine properties/methods.",
+      "check": "cli_validate"
+    },
+    {
+      "id": "ASSET_REFERENCE_CONSISTENCY",
+      "severity": "error",
+      "description": "Every asset path referenced in drawTexture(), playFile(), loadScene(), or Tilemap.load() exists on disk.",
+      "check": "asset_refs_exist"
+    },
+    {
+      "id": "PLAYTEST_HOOK_PRESENT",
+      "severity": "warning",
+      "description": "Entry script defines __GENESIS_PLAYTEST__ with snapshot, reset, and setSeed hooks for deterministic QA.",
+      "check": "playtest_hook"
+    },
+    {
+      "id": "SANDBOX_REQUIRE_SAFETY",
+      "severity": "error",
+      "description": "Scripts must not use path traversal (..) in require() or banned globals (os.execute, io.popen, loadfile, dofile).",
+      "check": "sandbox_safety"
+    },
+    {
+      "id": "NO_UNBOUNDED_CB_IN_TICK",
+      "severity": "error",
+      "description": "CommandBuffer.new() and renderer:addCommandBuffer() must run in start(), never inside tick() (prevents per-frame GPU leak).",
+      "check": "no_cb_alloc_in_tick"
+    },
+    {
+      "id": "GAME_UI_SINGLE_BEGIN",
+      "severity": "warning",
+      "description": "Any script invoking game_ui:panel/button/label/progressBar/image must call game_ui:begin() once per frame.",
+      "check": "game_ui_begin"
+    },
+    {
+      "id": "DT_CLAMP_HYGIENE",
+      "severity": "warning",
+      "description": "Simulation tick(dt) should clamp delta time (e.g. math.min(dt, 0.05)) to prevent tunneling after frame hitches.",
+      "check": "dt_clamp"
+    }
+  ],
+  "reactive_entries": [
+    {
+      "id": "LUA_SYNTAX",
+      "pattern": "(syntax error|unexpected symbol|expected near|<eof>)",
+      "stage": "static",
+      "root_cause": "Lua 5.4 syntax error (unclosed block, stray token, or invalid operator).",
+      "verified_fix": "Fix balanced if/for/function/end blocks and re-run validate_project before launching playtest."
+    },
+    {
+      "id": "LUA_NIL_INDEX",
+      "pattern": "(attempt to index a nil value|attempt to call a nil value|attempt to perform arithmetic on a nil value)",
+      "stage": "runtime",
+      "root_cause": "Accessed an uninitialized field, missing entity, or nonexistent reflected method on an engine object.",
+      "verified_fix": "Verify exact method/property spelling in genesis.d.lua / api_schema.json and guard entity/table lookups."
+    },
+    {
+      "id": "REQUIRE_NOT_FOUND",
+      "pattern": "(require: module .* not found|invalid or unsafe module path)",
+      "stage": "runtime",
+      "root_cause": "Module path does not resolve under scripts/<module>.lua or contains disallowed traversal.",
+      "verified_fix": "Place Lua modules under scripts/lib/*.lua and import with dot notation require('lib.name')."
+    },
+    {
+      "id": "ASSET_MISSING",
+      "pattern": "(missing asset|cannot open file|cannot read script file|not found on disk)",
+      "stage": "static",
+      "root_cause": "Scene or script references a texture, audio, tilemap, or script path missing under project asset_root.",
+      "verified_fix": "Generate the asset via asset_generate_image / asset_generate_audio / asset_generate_tileset or fix the relative path."
+    },
+    {
+      "id": "BLANK_FRAME",
+      "pattern": "(blank frame|is_blank|uniform frame|non_black_ratio)",
+      "stage": "playtest",
+      "root_cause": "Scene rendered uniform/black frame (missing camera, empty 3D scene without 2D CommandBuffer, or draw commands not registered).",
+      "verified_fix": "Register a 2D CommandBuffer via renderer:addCommandBuffer('after_post', cb) in start() or add lit 3D meshes + camera."
+    },
+    {
+      "id": "ZERO_INPUT_RESPONSE",
+      "pattern": "(no state change after input|zero input delta|button click had no effect)",
+      "stage": "playtest",
+      "root_cause": "Gameplay loop did not transition out of title screen or respond to movement/action keys.",
+      "verified_fix": "Wire game_ui:button('start', ...) + input:keyPressed('space'/'enter') and update player/world state inside tick(dt)."
+    },
+    {
+      "id": "BACKEND_PARITY_DRIFT",
+      "pattern": "(backend parity|mean_diff exceeded|cross-backend mismatch)",
+      "stage": "parity",
+      "root_cause": "Rendered pixels diverged across OpenGL/Vulkan/Metal/WebGPU backends (often non-deterministic RNG or unseeded animation).",
+      "verified_fix": "Use deterministic fixed_dt and seeded PRNG via __GENESIS_PLAYTEST__.setSeed(seed) and RHI-neutral draw APIs."
+    },
+    {
+      "id": "UNSUPPORTED_API_MEMBER",
+      "pattern": "(has no property|has no method|unknown member|unknown reflected)",
+      "stage": "static",
+      "root_cause": "Script called a hallucinated or misspelled engine API not exported by RTTI.",
+      "verified_fix": "Consult .genesis/genesis.d.lua or call export_api_schema to replace with the exact reflected signature."
+    }
+  ],
+  "generalized_rules": [],
+  "observations": {}
+}
