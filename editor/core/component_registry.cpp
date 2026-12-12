@@ -4,6 +4,8 @@
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
 
+#include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -253,7 +255,18 @@ namespace Genesis
 
             // If model has no material or uses unnamed default, create a dedicated material
             // so Inspector edits always persist into .scene.json / .gpkg!
-            if (!prev_mat && asset->model && asset->model->materials.size() <= 1)
+            // Preserve embedded glTF/GLB PBR textures (baseColor/ORM/normal) untouched.
+            bool has_embedded_tex = false;
+            if (asset->model && !asset->model->materials.empty())
+            {
+                const auto &m0 = asset->model->materials[0];
+                has_embedded_tex = (m0.base_color.embedded != nullptr ||
+                                    m0.metallic_roughness.embedded != nullptr ||
+                                    m0.normal.embedded != nullptr ||
+                                    m0.occlusion.embedded != nullptr ||
+                                    m0.emissive.embedded != nullptr);
+            }
+            if (!prev_mat && !has_embedded_tex && asset->model && asset->model->materials.size() <= 1)
             {
                 auto &rscene = engine.render().scene();
                 const std::string uname = uniqueMaterialName(rscene, engine.world().entityName(e) + "_Mat");
@@ -276,6 +289,12 @@ namespace Genesis
             }
 
             if (!Reflect::attachMesh(e, asset, prev_mat)) return false;
+            if (asset->model && (!asset->model->skins.empty() || !asset->model->animations.empty()))
+            {
+                Animation::SkeletonSystem::initializeSkeleton(engine.world(), e);
+                if (engine.hasAnimation())
+                    engine.animation().setupModel(engine.world(), e);
+            }
             if (auto *mc = engine.world().getComponent<ECS::MeshComponent>(e))
             {
                 mc->visible = isVisibleInTree(engine.world(), e);

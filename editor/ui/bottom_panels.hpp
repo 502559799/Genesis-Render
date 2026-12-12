@@ -5,13 +5,17 @@
 #define __GENESIS_EDITOR_UI_BOTTOM_PANELS_HPP__
 
 #include "ai/ai_scene_generator.hpp"
+#include "ai/external_3d_provider.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "engine/engine.hpp"
 
+#include <atomic>
 #include <deque>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace Genesis
@@ -51,6 +55,7 @@ namespace Genesis
             void resetTimeline() { timeline_time_ = 0.0f; }
 
             std::function<void(const std::string &scene_json_text)> onApplyAiScene;
+            std::function<void(const std::string &model_rel_path, const std::string &node_name, bool replace_selected)> onSpawnAiModel;
 
         private:
             void drawOutputConsole();
@@ -58,6 +63,7 @@ namespace Genesis
             void drawVfxTimeline(bool &io_playing, std::function<void()> on_restart_sim);
             void drawDebuggerPanel();
             void drawAiCopilotPanel();
+            void startExternal3DAssetJob(const std::string &prompt, bool auto_rig, bool replace_selected);
 
             Engine *engine_ = nullptr;
             SelectionManager *selection_ = nullptr;
@@ -78,7 +84,23 @@ namespace Genesis
             AI::AiSceneGenerator ai_gen_;
             char ai_prompt_buf_[512] = "Create a futuristic courtyard with glowing pillars, warm lights, and floating embers";
             bool ai_refine_current_ = false;
+            bool ai_use_external_3d_ = false;
+            bool ai_auto_rig_3d_ = false;
+            bool ai_replace_selected_ = false;
+            bool ai_ext3d_inited_ = false;
+            int ai_ext3d_max_credits_ = 100;
+            int ai_ext3d_quota_ = -1;
             std::string ai_status_msg_;
+
+            std::thread ext3d_worker_;
+            std::atomic<bool> ext3d_busy_{false};
+            std::atomic<bool> ext3d_done_{false};
+            mutable std::mutex ext3d_mutex_;
+            std::string ext3d_progress_;
+            AI::External3DResult ext3d_result_;
+            std::string ext3d_rel_path_;
+            std::string ext3d_node_name_;
+            bool ext3d_replace_sel_ = false;
         };
 
     } // namespace Editor

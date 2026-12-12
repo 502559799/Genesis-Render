@@ -10,9 +10,12 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
 
 namespace Genesis
 {
@@ -34,6 +37,8 @@ namespace Genesis
         void BottomPanels::shutdown()
         {
             ai_gen_.waitIdle();
+            if (ext3d_worker_.joinable()) ext3d_worker_.join();
+            ext3d_busy_.store(false);
             engine_ = nullptr;
         }
 
@@ -107,6 +112,35 @@ namespace Genesis
                 {
                     ai_status_msg_ = "Error: " + ai_res.error;
                     addLog(LogSeverity::Error, "AI Copilot error: " + ai_res.error);
+                }
+            }
+
+            if (ext3d_done_.exchange(false))
+            {
+                AI::External3DResult mres;
+                std::string rel_path, node_name;
+                bool replace_sel = false;
+                {
+                    std::lock_guard<std::mutex> lock(ext3d_mutex_);
+                    mres = ext3d_result_;
+                    rel_path = ext3d_rel_path_;
+                    node_name = ext3d_node_name_;
+                    replace_sel = ext3d_replace_sel_;
+                    ext3d_progress_.clear();
+                }
+                if (mres.ok)
+                {
+                    if (mres.quota_after >= 0) ai_ext3d_quota_ = mres.quota_after;
+                    ai_status_msg_ = "Generated 3D GLB -> " + rel_path + " (" +
+                                     std::to_string(mres.triangles) + " tris)";
+                    addLog(LogSeverity::Success, "AI 3D Asset ready: " + rel_path + " (" +
+                                                     std::to_string(mres.triangles) + " tris, " + mres.provider_used + ")");
+                    if (onSpawnAiModel) onSpawnAiModel(rel_path, node_name, replace_sel);
+                }
+                else
+                {
+                    ai_status_msg_ = "3D Asset Error: " + mres.error;
+                    addLog(LogSeverity::Error, "AI 3D Asset failed: " + mres.error);
                 }
             }
         }
@@ -343,6 +377,65 @@ namespace Genesis
             ImGui::End();
         }
 
+        void BottomPanels::startExternal3DAssetJob(const std::string &prompt, bool auto_rig, bool replace_selected)
+        {
+            if (prompt.empty() || ext3d_busy_.load() || ai_gen_.isBusy()) return;
+            if (ext3d_worker_.joinable()) ext3d_worker_.join();
+
+            std::string slug;
+            for (unsigned char c : prompt)
+            {
+                if (std::isalnum(c)) slug.push_back((char)std::tolower(c));
+                else if ((c == ' ' || c == '-' || c == '_') && !slug.empty() && slug.back() != '_')
+                    slug.push_back('_');
+                if (slug.size() >= 24) break;
+            }
+            while (!slug.empty() && slug.back() == '_') slug.pop_back();
+            if (slug.empty()) slug = "ai_asset";
+
+            const auto us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count() %
+                            100000000ull;
+            char fname[96];
+            std::snprintf(fname, sizeof(fname), "%s_%08llu.glb", slug.c_str(), (unsigned long long)us);
+            const std::string rel = std::string("models/ai_generated/") + fname;
+            const std::string abs = ResourceIO::joinPath(asset_root_, rel);
+            const std::string node_name = "AI_" + slug;
+            const int max_cr = std::max(10, ai_ext3d_max_credits_);
+
+            {
+                std::lock_guard<std::mutex> lock(ext3d_mutex_);
+                ext3d_progress_ = auto_rig ? "Starting External 3D + Auto-Rig..." : "Starting External 3D Asset generation...";
+                ext3d_rel_path_ = rel;
+                ext3d_node_name_ = node_name;
+                ext3d_replace_sel_ = replace_selected;
+            }
+            ext3d_done_.store(false);
+            ext3d_busy_.store(true);
+            ai_status_msg_ = "Generating 3D GLB asset...";
+
+            ext3d_worker_ = std::thread([this, prompt, abs, auto_rig, max_cr]() {
+                AI::External3DProvider prov;
+                AI::External3DRequest req;
+                req.prompt = prompt;
+                req.out_glb_path = abs;
+                req.face_limit = auto_rig ? 24000 : 40000;
+                req.max_credits = max_cr;
+                req.auto_rig = auto_rig;
+                AI::External3DResult res = prov.generate3DModel(req, [this](int /*pct*/, const std::string &stage) {
+                    std::lock_guard<std::mutex> lock(ext3d_mutex_);
+                    ext3d_progress_ = stage;
+                });
+                {
+                    std::lock_guard<std::mutex> lock(ext3d_mutex_);
+                    ext3d_result_ = std::move(res);
+                }
+                ext3d_done_.store(true);
+                ext3d_busy_.store(false);
+            });
+        }
+
         void BottomPanels::drawAiCopilotPanel()
         {
             if (!ImGui::Begin("AI Copilot"))
@@ -350,36 +443,97 @@ namespace Genesis
                 ImGui::End();
                 return;
             }
+            if (!ai_ext3d_inited_)
+            {
+                ai_ext3d_inited_ = true;
+                ai_use_external_3d_ = AI::External3DProvider::isConfigured();
+            }
+
+            const bool has_ext3d = AI::External3DProvider::isConfigured();
+            const bool busy = ai_gen_.isBusy() || ext3d_busy_.load();
 
             Theme::drawIcon(ImGui::GetWindowDrawList(), EditorIcon::Sparkles,
                             ImVec2(ImGui::GetCursorScreenPos().x + 9.0f, ImGui::GetCursorScreenPos().y + 9.0f),
                             15.0f, Theme::kAccentBright);
             ImGui::Dummy(ImVec2(20.0f, 18.0f));
             ImGui::SameLine();
-            ImGui::TextColored(Theme::vec4(Theme::kAccentBright),
-                               "Genesis AI Scene Copilot (Single-Source AiSceneGenerator -> Schema v2 .scene.json)");
+            ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Genesis AI Copilot");
             ImGui::SameLine();
-            ImGui::Checkbox("Refine Current Scene", &ai_refine_current_);
+            if (has_ext3d)
+                ImGui::TextColored(ImVec4(0.32f, 0.94f, 0.65f, 1.0f), "[External 3D Ready]");
+            else
+                ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f), "[3D Provider: Unconfigured]");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Check Quota"))
+            {
+                AI::External3DProvider prov;
+                std::string qerr;
+                if (prov.getQuota(ai_ext3d_quota_, &qerr))
+                    ai_status_msg_ = "3D Provider Quota: " + std::to_string(ai_ext3d_quota_) + " credits";
+                else
+                    ai_status_msg_ = "Quota check: " + qerr;
+            }
+            if (ai_ext3d_quota_ >= 0)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(%d cr)", ai_ext3d_quota_);
+            }
 
-            ImGui::SetNextItemWidth(std::max(160.0f, ImGui::GetContentRegionAvail().x - 150.0f));
-            ImGui::InputTextWithHint("##ai_prompt", "Describe a 3D / VFX scene in natural language...",
+            ImGui::Checkbox("Refine Current Scene", &ai_refine_current_);
+            ImGui::SameLine();
+            ImGui::Checkbox("External 3D Hero", &ai_use_external_3d_);
+            ImGui::SameLine();
+            ImGui::Checkbox("Auto-Rig + Anims", &ai_auto_rig_3d_);
+            ImGui::SameLine();
+            ImGui::Checkbox("Replace Selected", &ai_replace_selected_);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(68.0f);
+            ImGui::InputInt("MaxCr", &ai_ext3d_max_credits_, 0, 0);
+            if (ai_ext3d_max_credits_ < 10) ai_ext3d_max_credits_ = 10;
+
+            ImGui::SetNextItemWidth(std::max(160.0f, ImGui::GetContentRegionAvail().x - 312.0f));
+            ImGui::InputTextWithHint("##ai_prompt", "Describe a 3D scene or standalone 3D prop/character...",
                                      ai_prompt_buf_, sizeof(ai_prompt_buf_));
             ImGui::SameLine();
-            ImGui::BeginDisabled(ai_gen_.isBusy());
+            ImGui::BeginDisabled(busy);
             if (ImGui::Button(ai_gen_.isBusy() ? "Synthesizing..." : "Generate Scene", ImVec2(140.0f, 0.0f)))
             {
                 AI::SceneGenerationRequest req;
                 req.prompt = ai_prompt_buf_;
                 req.asset_root = asset_root_;
                 req.mode = AI::GenerationBackendMode::Auto; // Remote LLM if configured, otherwise local semantic synthesizer!
+                req.generate_external_hero = ai_use_external_3d_;
+                req.external_3d_max_credits = ai_ext3d_max_credits_;
                 if (ai_refine_current_ && engine_)
                     req.existing_scene_json = SceneIoBridge::serializeSceneToText(*engine_, "CurrentScene", asset_root_);
                 ai_status_msg_ = "Generating scene...";
                 ai_gen_.startAsync(req);
             }
+            ImGui::SameLine();
+            if (ImGui::Button(ext3d_busy_.load() ? "Generating 3D..." : "Generate 3D Asset", ImVec2(156.0f, 0.0f)))
+            {
+                startExternal3DAssetJob(ai_prompt_buf_, ai_auto_rig_3d_, ai_replace_selected_);
+            }
             ImGui::EndDisabled();
 
-            if (!ai_status_msg_.empty())
+            if (busy)
+            {
+                std::string pmsg;
+                if (ext3d_busy_.load())
+                {
+                    std::lock_guard<std::mutex> lock(ext3d_mutex_);
+                    pmsg = ext3d_progress_;
+                }
+                else
+                {
+                    pmsg = ai_gen_.progressMessage();
+                }
+                const char spin[] = "|/-\\";
+                ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.35f, 1.0f), "[%c] %s",
+                                   spin[(int)(ImGui::GetTime() * 8.0) & 3],
+                                   pmsg.empty() ? "Working..." : pmsg.c_str());
+            }
+            else if (!ai_status_msg_.empty())
                 ImGui::TextDisabled("Status: %s", ai_status_msg_.c_str());
             else
                 ImGui::TextDisabled("Uses configured OpenAI/Responses LLM when available, with deterministic local semantic fallback.");

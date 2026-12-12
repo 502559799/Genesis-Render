@@ -213,10 +213,52 @@ namespace Genesis
                     current_scene_name_ = loaded_name.empty() ? "AI Generated Scene" : loaded_name;
                     applyCameraPersistState(cam_st);
                     undo_redo_.clear();
+                    if (engine_.hasAssets()) engine_.assets().scan();
                 }
                 else
                 {
                     bottom_panels_.addLog(LogSeverity::Error, "Failed to load AI scene: " + err);
+                }
+            };
+
+            bottom_panels_.onSpawnAiModel = [this](const std::string &rel_path, const std::string &node_name, bool replace_selected) {
+                if (engine_.hasAssets()) engine_.assets().scan();
+
+                ECS::Entity target;
+                if (replace_selected)
+                    target = selection_.primaryEntity(engine_.world());
+                if (!target.valid() || !engine_.world().isAlive(target))
+                    target = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, node_name);
+                if (!target.valid()) return;
+
+                const std::string vpath = (rel_path.rfind("res://", 0) == 0) ? rel_path : ("res://" + rel_path);
+                if (setEntityModelMesh(engine_, target, vpath, false))
+                {
+                    if (auto *mc = engine_.world().getComponent<ECS::MeshComponent>(target))
+                    {
+                        if (mc->model && mc->model->bounds.valid)
+                        {
+                            const Math::Vec3 ext = mc->model->bounds.maxPoint - mc->model->bounds.minPoint;
+                            const float max_ext = std::max(ext.x, std::max(ext.y, ext.z));
+                            if (max_ext > 1e-4f)
+                            {
+                                const float ns = 2.2f / max_ext;
+                                if (auto *tc = engine_.world().getComponent<ECS::TransformComponent>(target))
+                                {
+                                    tc->scale = Math::Vec3(ns, ns, ns);
+                                    const Math::Vec3 c = mc->model->bounds.center();
+                                    tc->position = Math::Vec3(-c.x * ns, -mc->model->bounds.minPoint.y * ns, -c.z * ns);
+                                    tc->local_dirty = true;
+                                }
+                            }
+                        }
+                    }
+                    selection_.selectSingle(uidOf(engine_.world(), target));
+                    bottom_panels_.addLog(LogSeverity::Success, "Placed AI 3D asset in scene: " + rel_path);
+                }
+                else
+                {
+                    bottom_panels_.addLog(LogSeverity::Error, "Failed to attach generated GLB: " + rel_path);
                 }
             };
 

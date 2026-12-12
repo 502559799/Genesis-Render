@@ -25,6 +25,7 @@ namespace Genesis
             std::string capability;
             int face_limit = 40000;
             int max_credits = 100;
+            bool auto_rig = false;
         };
 
         struct External3DResult

@@ -314,6 +314,10 @@ namespace Genesis
                 argv.push_back("--capability");
                 argv.push_back(cap);
             }
+            if (req.auto_rig)
+            {
+                argv.push_back("--rig");
+            }
 
             if (progress_cb) progress_cb(0, "Starting external 3D asset provider (" + spec.name + ")...");
             const std::string cmdline = buildCommandLine(argv) + " 2>&1";
