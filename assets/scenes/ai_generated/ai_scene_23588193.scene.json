@@ -1,0 +1,644 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 400.0,
+          "fov": 47.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 17.5,
+          "mode": "orbit",
+          "pitch": 20.0,
+          "target": [
+            0.0,
+            1.2,
+            -1.0
+          ],
+          "yaw": 33.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          9.0,
+          6.8,
+          13.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.91,
+            0.74,
+            1.0
+          ],
+          "intensity": 3.6,
+          "type": "directional"
+        }
+      },
+      "name": "GoldenSun",
+      "transform": {
+        "euler": [
+          -42.0,
+          -30.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.5,
+            0.76,
+            1.0,
+            1.0
+          ],
+          "intensity": 55.0,
+          "type": "point"
+        }
+      },
+      "name": "OceanFill",
+      "transform": {
+        "position": [
+          -6.0,
+          5.0,
+          4.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.85,
+            0.5,
+            1.0
+          ],
+          "intensity": 75.0,
+          "type": "point"
+        }
+      },
+      "name": "WarmRim",
+      "transform": {
+        "position": [
+          3.0,
+          6.0,
+          -5.0
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 3.2,
+        "ground_align": true,
+        "model": "models/ai_tripo_ai_scene_98371908.glb"
+      },
+      "name": "PikachuHero",
+      "transform": {
+        "euler": [
+          0.0,
+          12.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.0,
+          0.5
+        ]
+      }
+    },
+    {
+      "material": "Ocean",
+      "mesh": {
+        "detail": 48,
+        "kind": "plane",
+        "size": 260.0
+      },
+      "name": "OceanHorizon",
+      "transform": {
+        "position": [
+          0.0,
+          -2.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CruiseHull",
+      "transform": {
+        "position": [
+          0.0,
+          -0.95,
+          -2.0
+        ],
+        "scale": [
+          10.0,
+          1.7,
+          18.0
+        ]
+      }
+    },
+    {
+      "material": "Navy",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "HullNavyStripe",
+      "transform": {
+        "position": [
+          0.0,
+          -1.45,
+          -2.0
+        ],
+        "scale": [
+          10.06,
+          0.28,
+          18.06
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "box"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "DeckTeak",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ObservationDeck",
+      "transform": {
+        "position": [
+          0.0,
+          -0.1,
+          -2.0
+        ],
+        "scale": [
+          9.8,
+          0.2,
+          17.8
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PortBulwark",
+      "transform": {
+        "position": [
+          -4.8,
+          0.4,
+          -2.0
+        ],
+        "scale": [
+          0.18,
+          0.8,
+          17.6
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "StarboardBulwark",
+      "transform": {
+        "position": [
+          4.8,
+          0.4,
+          -2.0
+        ],
+        "scale": [
+          0.18,
+          0.8,
+          17.6
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "FrontBulwark",
+      "transform": {
+        "position": [
+          0.0,
+          0.4,
+          6.8
+        ],
+        "scale": [
+          9.6,
+          0.8,
+          0.18
+        ]
+      }
+    },
+    {
+      "material": "Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PortHandrail",
+      "transform": {
+        "position": [
+          -4.8,
+          0.84,
+          -2.0
+        ],
+        "scale": [
+          0.12,
+          0.1,
+          17.7
+        ]
+      }
+    },
+    {
+      "material": "Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "StarboardHandrail",
+      "transform": {
+        "position": [
+          4.8,
+          0.84,
+          -2.0
+        ],
+        "scale": [
+          0.12,
+          0.1,
+          17.7
+        ]
+      }
+    },
+    {
+      "material": "Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "FrontHandrail",
+      "transform": {
+        "position": [
+          0.0,
+          0.84,
+          6.8
+        ],
+        "scale": [
+          9.7,
+          0.1,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CruiseSuperstructure",
+      "transform": {
+        "position": [
+          0.0,
+          1.4,
+          -7.5
+        ],
+        "scale": [
+          7.0,
+          2.8,
+          4.5
+        ]
+      }
+    },
+    {
+      "material": "WindowBlue",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "PanoramicBridgeWindows",
+      "transform": {
+        "position": [
+          0.0,
+          1.9,
+          -5.23
+        ],
+        "scale": [
+          6.3,
+          1.0,
+          0.05
+        ]
+      }
+    },
+    {
+      "material": "MarineWhite",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "BridgeRoof",
+      "transform": {
+        "position": [
+          0.0,
+          2.95,
+          -7.2
+        ],
+        "scale": [
+          7.7,
+          0.3,
+          5.2
+        ]
+      }
+    },
+    {
+      "material": "Navy",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CruiseFunnel",
+      "transform": {
+        "position": [
+          0.0,
+          3.8,
+          -8.0
+        ],
+        "scale": [
+          1.7,
+          1.5,
+          1.6
+        ]
+      }
+    },
+    {
+      "material": "LifebuoyOrange",
+      "mesh": {
+        "detail": 48,
+        "kind": "torus",
+        "size": 1.0
+      },
+      "name": "PortLifebuoy",
+      "transform": {
+        "euler": [
+          0.0,
+          90.0,
+          0.0
+        ],
+        "position": [
+          -4.65,
+          0.6,
+          2.8
+        ],
+        "scale": [
+          0.65,
+          0.65,
+          0.65
+        ]
+      }
+    },
+    {
+      "material": "LifebuoyOrange",
+      "mesh": {
+        "detail": 48,
+        "kind": "torus",
+        "size": 1.0
+      },
+      "name": "StarboardLifebuoy",
+      "transform": {
+        "euler": [
+          0.0,
+          90.0,
+          0.0
+        ],
+        "position": [
+          4.65,
+          0.6,
+          2.8
+        ],
+        "scale": [
+          0.65,
+          0.65,
+          0.65
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "base_size": 0.055,
+          "capacity": 350,
+          "emission_rate": 28.0,
+          "end_color": [
+            0.8,
+            0.94,
+            1.0,
+            0.0
+          ],
+          "preset": "Fountain",
+          "start_color": [
+            0.8,
+            0.94,
+            1.0,
+            0.55
+          ]
+        }
+      },
+      "name": "SeaSpray",
+      "transform": {
+        "position": [
+          -5.2,
+          -1.2,
+          4.8
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "color": [
+            1.0,
+            0.84,
+            0.25,
+            1.0
+          ],
+          "font_size": 0.24,
+          "text": "PIKACHU • OCEAN HOLIDAY"
+        }
+      },
+      "name": "HolidaySign",
+      "transform": {
+        "position": [
+          0.0,
+          3.45,
+          -5.0
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 1.15,
+    "rotation": 35.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.53,
+        0.3,
+        0.13,
+        1.0
+      ],
+      "metallic": 0.0,
+      "name": "DeckTeak",
+      "roughness": 0.55,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.94,
+        0.96,
+        0.98,
+        1.0
+      ],
+      "metallic": 0.15,
+      "name": "MarineWhite",
+      "roughness": 0.25,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.015,
+        0.27,
+        0.43,
+        1.0
+      ],
+      "metallic": 0.45,
+      "name": "Ocean",
+      "roughness": 0.17,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.65,
+        0.76,
+        0.85,
+        1.0
+      ],
+      "metallic": 0.9,
+      "name": "Chrome",
+      "roughness": 0.18,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.025,
+        0.12,
+        0.21,
+        1.0
+      ],
+      "metallic": 0.65,
+      "name": "WindowBlue",
+      "roughness": 0.12,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.2,
+        0.045,
+        1.0
+      ],
+      "metallic": 0.0,
+      "name": "LifebuoyOrange",
+      "roughness": 0.45,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.025,
+        0.055,
+        0.14,
+        1.0
+      ],
+      "metallic": 0.25,
+      "name": "Navy",
+      "roughness": 0.3,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "皮卡丘的海上假日",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.12,
+      0.18,
+      0.25,
+      1.0
+    ],
+    "ambient_intensity": 0.8,
+    "bloom": true,
+    "bloom_intensity": 0.2,
+    "env_intensity": 1.15,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.02,
+      0.18,
+      0.28,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.08,
+    "shadows": true,
+    "sky_tint": [
+      0.34,
+      0.65,
+      0.95,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.1
+  },
+  "summary": "皮卡丘站在游轮的观景甲板上，周围是白色船舷、碧蓝海面与金色阳光。"
+}

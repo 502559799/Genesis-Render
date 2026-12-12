@@ -121,6 +121,8 @@ namespace Genesis
             ShaderStageFlags stages = (uint32_t)ShaderStageFlagBits::Vertex;
             uint32_t count = 1;
             std::string name;
+            // Raw float/depth reads paired with a nearest-only sampler.
+            bool unfilterable_float = false;
         };
 
         struct ResourceLayoutDesc

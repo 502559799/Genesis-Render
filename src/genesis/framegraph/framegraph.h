@@ -272,6 +272,11 @@ namespace Genesis
             // own RHI render pass; callback passes manage theirs.
             void execute(RHI::RHICommandBuffer *cmd);
 
+            // Associates a group of physical passes with its visual graph node.
+            void setRecordingNode(uint32_t id) { recording_node_ = id; }
+            const std::string *executingName() const { return executing_name_; }
+            uint32_t executingNode() const { return executing_node_; }
+
             // Waits for the device, destroys pooled textures and cached
             // framebuffers.  Call on resize / shutdown.
             void releaseGPU();
@@ -301,6 +306,8 @@ namespace Genesis
             double lastExecuteCpuMs() const { return last_execute_ms_; }
 
         private:
+            uint32_t recording_node_ = 0, executing_node_ = 0;
+            const std::string *executing_name_ = nullptr;
             friend class PassBuilder;
             friend struct ExecuteContext;
 
@@ -348,6 +355,7 @@ namespace Genesis
                     PassId producer = INVALID_PASS;
                 };
                 std::string name;
+                uint32_t node = 0;
                 std::vector<ReadDep> reads;
                 std::vector<ResourceId> generic_writes; // dependency-only writes (callback passes)
                 std::vector<ColorAttachment> colors;

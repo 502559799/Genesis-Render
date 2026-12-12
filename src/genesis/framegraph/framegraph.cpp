@@ -303,6 +303,7 @@ namespace Genesis
                 p = std::make_unique<Pass>();
             }
             p->name = name;
+            p->node = recording_node_;
             p->depth = DepthAttachment{};
             p->has_depth = false;
             p->side_effect = false;
@@ -335,6 +336,7 @@ namespace Genesis
 
         void FrameGraph::reset()
         {
+            recording_node_ = 0;
             for (auto &b : builder_keepers_) free_builders_.push_back(std::move(b));
             builder_keepers_.clear();
             for (auto &r : resources_) free_resources_.push_back(std::move(r));
@@ -854,7 +856,13 @@ namespace Genesis
             const auto t0 = std::chrono::steady_clock::now();
 
             for (PassId pid : order_)
+            {
+                executing_node_ = passes_[pid]->node;
+                executing_name_ = &passes_[pid]->name;
                 executePass(cmd, pid);
+            }
+            executing_name_ = nullptr;
+            executing_node_ = 0;
 
             last_execute_ms_ =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

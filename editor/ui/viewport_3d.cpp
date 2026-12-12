@@ -238,7 +238,12 @@ namespace Genesis
                 }
             }
 
-            recordOffscreenScene(pw, ph, game_preview_mode);
+            if (game_preview_mode)
+            {
+                clearPreviewCommands();
+                engine_->render().setGameViewTarget(ldr_rt_);
+            }
+            else recordOffscreenScene(pw, ph);
 
             ImDrawList *dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(vp_pos, ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y), Theme::kBgViewport);
@@ -287,7 +292,7 @@ namespace Genesis
             dl->AddRect(vp_pos, ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y), Theme::kBorder);
         }
 
-        void Viewport3D::recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h, bool game_preview_mode)
+        void Viewport3D::recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h)
         {
             if (!offscreen_cb_ || !hdr_rt_ || !ldr_rt_ || !hdr_rt_->valid() || !ldr_rt_->valid())
                 return;
@@ -303,27 +308,8 @@ namespace Genesis
                 if (isVisibleInTree(world, e) && env.show_skybox) has_sky = true;
             });
 
-            ECS::Entity game_cam = ECS::nullEntity();
-            if (game_preview_mode)
-            {
-                ECS::Entity fallback_cam = ECS::nullEntity();
-                world.each<ECS::CameraComponent>([&](ECS::Entity e, ECS::CameraComponent &c) {
-                    if (!isVisibleInTree(world, e)) return;
-                    if (!fallback_cam.valid()) fallback_cam = e;
-                    if (c.active && !game_cam.valid()) game_cam = e;
-                });
-                if (!game_cam.valid()) game_cam = fallback_cam;
-            }
-
-            if (game_preview_mode && game_cam.valid())
-            {
-                offscreen_cb_->setCameraEntity(game_cam);
-            }
-            else
-            {
-                const float aspect = (float)pixel_w / std::max(1.0f, (float)pixel_h);
-                offscreen_cb_->setViewProjection(camera_.viewMatrix(), camera_.projectionMatrix(aspect, z01));
-            }
+            const float aspect = float(pixel_w) / std::max(1.f, float(pixel_h));
+            offscreen_cb_->setViewProjection(camera_.viewMatrix(), camera_.projectionMatrix(aspect, z01));
 
             if (has_sky) offscreen_cb_->drawSkybox();
             offscreen_cb_->drawScene();
@@ -339,13 +325,10 @@ namespace Genesis
                                           txt.outline, txt.outline_color);
             });
 
-            if (!game_preview_mode)
-            {
-                offscreen_cb_->setDepthTest3D(true);
-                if (showGrid) drawWorldGrid(*offscreen_cb_, (float)pixel_h);
-                if (showHelpers) drawSpatialHelpers(*offscreen_cb_, (float)pixel_h);
-                offscreen_cb_->setDepthTest3D(false);
-            }
+            offscreen_cb_->setDepthTest3D(true);
+            if (showGrid) drawWorldGrid(*offscreen_cb_, float(pixel_h));
+            if (showHelpers) drawSpatialHelpers(*offscreen_cb_, float(pixel_h));
+            offscreen_cb_->setDepthTest3D(false);
 
             // ACES HDR -> LDR resolve (matches engine main pass visual fidelity!)
             offscreen_cb_->blit(Render::RenderTargetId::of(hdr_rt_),
@@ -355,14 +338,6 @@ namespace Genesis
                                 Math::Color::white(),
                                 /*tonemap=*/true);
 
-            if (game_preview_mode)
-            {
-                // Replay script-submitted AfterPost (2D canvases) & Overlay (GameUI / HUD)
-                // directly onto the offscreen LDR preview target (4-backend parity).
-                const Render::RenderTargetId ldr_id = Render::RenderTargetId::of(ldr_rt_);
-                offscreen_cb_->executeEvent(Render::CameraEvent::AfterPost, ldr_id);
-                offscreen_cb_->executeEvent(Render::CameraEvent::Overlay, ldr_id);
-            }
         }
 
         void Viewport3D::drawWorldGrid(Render::CommandBuffer &cb, float vp_height)

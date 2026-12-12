@@ -1,0 +1,634 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 300.0,
+          "fov": 44.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 8.8,
+          "mode": "orbit",
+          "pitch": 15.0,
+          "target": [
+            0.4,
+            1.1,
+            0.0
+          ],
+          "yaw": 12.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0.8,
+          2.5,
+          8.6
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.96,
+            0.92,
+            1.0
+          ],
+          "intensity": 3.6,
+          "type": "directional"
+        }
+      },
+      "name": "KeyLight",
+      "transform": {
+        "euler": [
+          -42.0,
+          28.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.14,
+            0.18,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "type": "point"
+        }
+      },
+      "name": "RedAccentLight",
+      "transform": {
+        "position": [
+          -3.6,
+          2.8,
+          2.2
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.15,
+            0.85,
+            1.0,
+            1.0
+          ],
+          "intensity": 32.0,
+          "range": 16.0,
+          "type": "point"
+        }
+      },
+      "name": "CyanRimLight",
+      "transform": {
+        "position": [
+          4.2,
+          3.2,
+          -2.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "HangarFloorMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 42.0
+      },
+      "name": "HangarFloor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 3.2,
+        "ground_align": true,
+        "model": "models/ai_generated/mecha_hangar_69126918.glb"
+      },
+      "name": "Hero_RedFerrari_Centerpiece",
+      "transform": {
+        "euler": [
+          0.0,
+          24.0,
+          0.0
+        ],
+        "position": [
+          -0.8,
+          0.0,
+          0.2
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 3.6,
+        "ground_align": true,
+        "model": "models/eva-0.glb"
+      },
+      "name": "Guardian_Robot_Eva",
+      "transform": {
+        "euler": [
+          0.0,
+          -28.0,
+          0.0
+        ],
+        "position": [
+          2.5,
+          0.0,
+          -0.4
+        ]
+      }
+    },
+    {
+      "material": "PodiumCarbonMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CarPodiumBase",
+      "transform": {
+        "position": [
+          -0.8,
+          0.04,
+          0.2
+        ],
+        "scale": [
+          4.4,
+          0.08,
+          2.8
+        ]
+      }
+    },
+    {
+      "material": "FerrariRedNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CarPodiumRedTrim",
+      "transform": {
+        "position": [
+          -0.8,
+          0.015,
+          0.2
+        ],
+        "scale": [
+          4.56,
+          0.03,
+          2.96
+        ]
+      }
+    },
+    {
+      "material": "BrushedSteelMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RobotPodiumBase",
+      "transform": {
+        "position": [
+          2.5,
+          0.05,
+          -0.4
+        ],
+        "scale": [
+          2.2,
+          0.1,
+          2.2
+        ]
+      }
+    },
+    {
+      "material": "MechaCyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RobotPodiumCyanTrim",
+      "transform": {
+        "position": [
+          2.5,
+          0.018,
+          -0.4
+        ],
+        "scale": [
+          2.36,
+          0.035,
+          2.36
+        ]
+      }
+    },
+    {
+      "material": "StudioSoftboxMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "OverheadSoftbox_Main",
+      "transform": {
+        "position": [
+          0.4,
+          5.6,
+          0.0
+        ],
+        "scale": [
+          6.8,
+          0.08,
+          2.2
+        ]
+      }
+    },
+    {
+      "material": "FerrariRedNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "NeonPillar_LeftRed",
+      "transform": {
+        "position": [
+          -4.8,
+          2.4,
+          -2.6
+        ],
+        "scale": [
+          0.16,
+          4.8,
+          0.16
+        ]
+      }
+    },
+    {
+      "material": "MechaCyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "NeonPillar_RightCyan",
+      "transform": {
+        "position": [
+          5.2,
+          2.4,
+          -2.6
+        ],
+        "scale": [
+          0.16,
+          4.8,
+          0.16
+        ]
+      }
+    },
+    {
+      "material": "PodiumCarbonMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "BackHangarWall",
+      "transform": {
+        "position": [
+          0.2,
+          2.8,
+          -4.6
+        ],
+        "scale": [
+          14.0,
+          5.6,
+          0.2
+        ]
+      }
+    },
+    {
+      "components": {
+        "script": {
+          "code": "local t=0\nfunction tick(dt, id) t=t+dt; genesis.rotate(id, 0, 0, 28*dt) end",
+          "language": "lua"
+        }
+      },
+      "material": "HoloRingMat",
+      "mesh": {
+        "detail": 48,
+        "kind": "torus",
+        "size": 1.0
+      },
+      "name": "FloatingHoloRing",
+      "transform": {
+        "euler": [
+          90.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          -0.8,
+          2.55,
+          0.2
+        ],
+        "scale": [
+          1.8,
+          1.8,
+          0.15
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "color": [
+            1.0,
+            0.92,
+            0.92,
+            1.0
+          ],
+          "content": "SCUDERIA x MECHA HANGAR",
+          "size": 0.42
+        }
+      },
+      "name": "TitleLabel_Showroom",
+      "transform": {
+        "position": [
+          0.2,
+          4.1,
+          -4.2
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.09,
+          "capacity": 900,
+          "emission_rate": 65.0,
+          "end_color": [
+            1.0,
+            0.05,
+            0.08,
+            0.0
+          ],
+          "preset": "Sparks",
+          "start_color": [
+            1.0,
+            0.22,
+            0.16,
+            0.92
+          ]
+        }
+      },
+      "name": "FX_CrimsonSparks",
+      "transform": {
+        "position": [
+          -0.8,
+          0.25,
+          0.2
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.11,
+          "capacity": 800,
+          "emission_rate": 55.0,
+          "end_color": [
+            0.05,
+            0.35,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.18,
+            0.88,
+            1.0,
+            0.85
+          ]
+        }
+      },
+      "name": "FX_MechaEnergyDust",
+      "transform": {
+        "position": [
+          2.5,
+          0.4,
+          -0.4
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 1.25,
+    "rotation": 35.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.06,
+        0.065,
+        0.08,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 0.0,
+      "metallic": 0.52,
+      "name": "HangarFloorMat",
+      "roughness": 0.14,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.09,
+        0.09,
+        0.1,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 0.0,
+      "metallic": 0.65,
+      "name": "PodiumCarbonMat",
+      "roughness": 0.28,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.08,
+        0.12,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.06,
+        0.1,
+        1.0
+      ],
+      "emissive_strength": 4.2,
+      "metallic": 0.0,
+      "name": "FerrariRedNeon",
+      "roughness": 0.1,
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.1,
+        0.85,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.08,
+        0.82,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 3.8,
+      "metallic": 0.0,
+      "name": "MechaCyanNeon",
+      "roughness": 0.1,
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.98,
+        0.96,
+        0.94,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.98,
+        0.95,
+        1.0
+      ],
+      "emissive_strength": 2.6,
+      "metallic": 0.0,
+      "name": "StudioSoftboxMat",
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.32,
+        0.34,
+        0.38,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "emissive_strength": 0.0,
+      "metallic": 0.92,
+      "name": "BrushedSteelMat",
+      "roughness": 0.24,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.18,
+        0.22,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.15,
+        0.18,
+        1.0
+      ],
+      "emissive_strength": 3.2,
+      "metallic": 0.0,
+      "name": "HoloRingMat",
+      "roughness": 0.1,
+      "shading": "unlit"
+    }
+  ],
+  "name": "Crimson Ferrari & Mecha Hangar",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.04,
+      0.04,
+      0.06,
+      1.0
+    ],
+    "ambient_intensity": 1.0,
+    "bloom": true,
+    "bloom_intensity": 0.58,
+    "env_intensity": 1.25,
+    "exposure": 1.18,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.06,
+      0.06,
+      0.08,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.12,
+    "shadows": true,
+    "sky_tint": [
+      0.18,
+      0.24,
+      0.38,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.14
+  },
+  "summary": "打造了一座高规格未来超跑与机甲展厅，中央展示定制生成的红色法拉利核心资产，一旁矗立着高大科幻机甲，搭配镜面展台、红蓝霓虹灯柱与悬浮光粒特效。"
+}

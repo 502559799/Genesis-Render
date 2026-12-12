@@ -1,0 +1,693 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 200.0,
+          "fov": 52.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 12.4,
+          "mode": "orbit",
+          "pitch": 5.0,
+          "target": [
+            0.0,
+            2.3,
+            0.0
+          ],
+          "yaw": 32.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          6.5,
+          3.4,
+          10.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.65,
+            0.75,
+            1.0,
+            1.0
+          ],
+          "intensity": 1.5,
+          "type": "directional"
+        }
+      },
+      "name": "MoonKey",
+      "transform": {
+        "euler": [
+          -40.0,
+          30.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.02,
+            0.8,
+            1.0,
+            1.0
+          ],
+          "intensity": 22.0,
+          "type": "point"
+        }
+      },
+      "name": "CyanFill",
+      "transform": {
+        "position": [
+          -4.0,
+          3.0,
+          2.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.03,
+            0.55,
+            1.0
+          ],
+          "intensity": 26.0,
+          "type": "point"
+        }
+      },
+      "name": "MagentaRim",
+      "transform": {
+        "position": [
+          4.0,
+          3.0,
+          -2.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.72,
+            0.82,
+            1.0,
+            1.0
+          ],
+          "intensity": 1.8,
+          "type": "directional"
+        }
+      },
+      "name": "StormFlash",
+      "transform": {
+        "euler": [
+          -65.0,
+          -20.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "MirrorFloor",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 28.0
+      },
+      "name": "MirrorFloor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "mesh": {
+        "auto_normalize_size": 3.0,
+        "ground_align": true,
+        "model": "models/bugadi.glb"
+      },
+      "name": "Bugatti",
+      "transform": {
+        "euler": [
+          0.0,
+          -25.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LeftCyanPillar",
+      "transform": {
+        "position": [
+          -3.2,
+          1.8,
+          -2.0
+        ],
+        "scale": [
+          0.14,
+          3.6,
+          0.14
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RightMagentaPillar",
+      "transform": {
+        "position": [
+          3.2,
+          1.8,
+          -2.0
+        ],
+        "scale": [
+          0.14,
+          3.6,
+          0.14
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "FrontCyanPillar",
+      "transform": {
+        "position": [
+          -4.0,
+          1.5,
+          2.0
+        ],
+        "scale": [
+          0.12,
+          3.0,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "FrontMagentaPillar",
+      "transform": {
+        "position": [
+          4.0,
+          1.5,
+          2.0
+        ],
+        "scale": [
+          0.12,
+          3.0,
+          0.12
+        ]
+      }
+    },
+    {
+      "material": "DarkMetal",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RearWall",
+      "transform": {
+        "position": [
+          0.0,
+          1.6,
+          -4.5
+        ],
+        "scale": [
+          11.0,
+          3.2,
+          0.25
+        ]
+      }
+    },
+    {
+      "material": "CyanNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CyanFloorStrip",
+      "transform": {
+        "position": [
+          -2.3,
+          0.025,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          0.035,
+          6.5
+        ]
+      }
+    },
+    {
+      "material": "MagentaNeon",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "MagentaFloorStrip",
+      "transform": {
+        "position": [
+          2.3,
+          0.025,
+          0.0
+        ],
+        "scale": [
+          0.06,
+          0.035,
+          6.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "color": [
+            0.2,
+            0.9,
+            1.0,
+            1.0
+          ],
+          "size": 0.28,
+          "text": "BUGATTI / NEON STORM"
+        }
+      },
+      "name": "ShowroomLabel",
+      "transform": {
+        "position": [
+          -1.9,
+          2.4,
+          -4.3
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "base_size": 0.045,
+          "capacity": 1800,
+          "emission_rate": 190.0,
+          "end_color": [
+            0.8,
+            0.9,
+            1.0,
+            0.0
+          ],
+          "preset": "Snow",
+          "start_color": [
+            0.9,
+            0.95,
+            1.0,
+            0.9
+          ]
+        }
+      },
+      "name": "SnowAboveLeft",
+      "transform": {
+        "position": [
+          -3.0,
+          8.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": false,
+          "base_size": 0.055,
+          "capacity": 1800,
+          "emission_rate": 190.0,
+          "end_color": [
+            0.85,
+            0.9,
+            1.0,
+            0.0
+          ],
+          "preset": "Snow",
+          "start_color": [
+            0.95,
+            0.95,
+            1.0,
+            0.9
+          ]
+        }
+      },
+      "name": "SnowAboveRight",
+      "transform": {
+        "position": [
+          3.0,
+          8.0,
+          -2.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 450,
+          "emission_rate": 35.0,
+          "end_color": [
+            0.1,
+            0.4,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.0,
+            0.9,
+            1.0,
+            0.8
+          ]
+        }
+      },
+      "name": "FloatingCyanParticles",
+      "transform": {
+        "position": [
+          -2.5,
+          0.4,
+          -1.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 450,
+          "emission_rate": 35.0,
+          "end_color": [
+            0.4,
+            0.05,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            1.0,
+            0.05,
+            0.65,
+            0.8
+          ]
+        }
+      },
+      "name": "FloatingMagentaParticles",
+      "transform": {
+        "position": [
+          2.5,
+          0.4,
+          -1.5
+        ]
+      }
+    },
+    {
+      "material": "Lightning",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LightningUpper",
+      "transform": {
+        "euler": [
+          0.0,
+          0.0,
+          -25.0
+        ],
+        "position": [
+          -1.4,
+          7.8,
+          -6.0
+        ],
+        "scale": [
+          0.055,
+          1.8,
+          0.055
+        ]
+      }
+    },
+    {
+      "material": "Lightning",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LightningZig",
+      "transform": {
+        "euler": [
+          0.0,
+          0.0,
+          45.0
+        ],
+        "position": [
+          -1.45,
+          6.6,
+          -6.0
+        ],
+        "scale": [
+          0.065,
+          1.25,
+          0.065
+        ]
+      }
+    },
+    {
+      "material": "Lightning",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LightningLower",
+      "transform": {
+        "euler": [
+          0.0,
+          0.0,
+          -20.0
+        ],
+        "position": [
+          -1.65,
+          5.35,
+          -6.0
+        ],
+        "scale": [
+          0.05,
+          1.8,
+          0.05
+        ]
+      }
+    },
+    {
+      "material": "Lightning",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LightningBranch",
+      "transform": {
+        "euler": [
+          0.0,
+          0.0,
+          55.0
+        ],
+        "position": [
+          -0.55,
+          6.95,
+          -6.0
+        ],
+        "scale": [
+          0.035,
+          1.35,
+          0.035
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.75,
+    "rotation": 25.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.018,
+        0.025,
+        0.042,
+        1.0
+      ],
+      "metallic": 0.92,
+      "name": "MirrorFloor",
+      "roughness": 0.08,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.035,
+        0.04,
+        0.065,
+        1.0
+      ],
+      "metallic": 0.8,
+      "name": "DarkMetal",
+      "roughness": 0.24,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.02,
+        0.8,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.0,
+        0.85,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.2,
+      "name": "CyanNeon",
+      "roughness": 0.16,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.9,
+        0.02,
+        0.5,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.01,
+        0.55,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.2,
+      "name": "MagentaNeon",
+      "roughness": 0.16,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.8,
+        0.9,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.65,
+        0.8,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 6.0,
+      "name": "Lightning",
+      "shading": "unlit"
+    }
+  ],
+  "name": "雪夜雷霆 · 霓虹布加迪展厅",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.025,
+      0.035,
+      0.07,
+      1.0
+    ],
+    "ambient_intensity": 0.65,
+    "bloom": true,
+    "bloom_intensity": 0.8,
+    "env_intensity": 0.75,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.018,
+      0.02,
+      0.035,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.12,
+    "shadows": true,
+    "sky_tint": [
+      0.045,
+      0.065,
+      0.14,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.18
+  },
+  "summary": "布加迪停驻深色镜面霓虹展厅，开放的天空飘落雪花，青紫闪电照亮悬浮光粒与灯柱。"
+}

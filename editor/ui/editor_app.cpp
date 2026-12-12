@@ -910,6 +910,12 @@ namespace Genesis
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 2.0f));
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
+            const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
+            engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
+            engine_.render().setGameViewTarget({});
+            engine_.render().setSuppressPresentOverlays(!open || (workspace_ != WorkspaceTab::GamePreview && !inspect));
+            if (!inspect) pg_before_edit_.reset();
+            if (!open || workspace_ != WorkspaceTab::Space3D) viewport_3d_.clearPreviewCommands();
             if (!open)
             {
                 ImGui::End();
@@ -933,165 +939,6 @@ namespace Genesis
                 drawPipelineGraphCanvas(avail);
 
             ImGui::End();
-        }
-
-        void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)
-        {
-            auto &pg = engine_.render().pipelineGraph();
-            auto &rsettings = engine_.render().settings();
-
-            // Top bar for PipelineGraph presets & live toggle
-            ImGui::Checkbox("Drive Engine Frame via PipelineGraph", &rsettings.use_pipeline_graph);
-            ImGui::SameLine(0.0f, 16.0f);
-            ImGui::TextDisabled("Presets:");
-            for (uint32_t i = 0; i < (uint32_t)Render::PipelinePreset::Count; ++i)
-            {
-                ImGui::SameLine();
-                const auto preset = (Render::PipelinePreset)i;
-                if (ImGui::SmallButton(Render::PipelineGraph::presetName(preset)))
-                {
-                    pg.loadPreset(preset);
-                    std::string cerr;
-                    pg.compile(&cerr);
-                }
-            }
-            ImGui::SameLine(0.0f, 16.0f);
-            if (ImGui::SmallButton("+ Add Pass Node"))
-                ImGui::OpenPopup("##pg_add_node");
-
-            if (ImGui::BeginPopup("##pg_add_node"))
-            {
-                for (uint32_t k = 0; k < (uint32_t)Render::GraphNodeKind::Count; ++k)
-                {
-                    const auto kind = (Render::GraphNodeKind)k;
-                    const auto &spec = Render::PipelineGraph::nodeSpec(kind);
-                    if (ImGui::MenuItem(spec.display_name))
-                    {
-                        pg.addNode(kind, Math::Vec2(220.0f - pg_pan_.x, 160.0f - pg_pan_.y));
-                        pg.compile(nullptr);
-                    }
-                }
-                ImGui::EndPopup();
-            }
-
-            std::string compile_err;
-            if (pg.isDirty()) pg.compile(&compile_err);
-            ImGui::SameLine(0.0f, 16.0f);
-            ImGui::TextDisabled("Live Passes: %u  |  Culled: %u", pg.liveNodeCount(), pg.culledNodeCount());
-
-            const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
-            const ImVec2 canvas_sz(std::max(64.0f, avail_size.x - 4.0f),
-                                   std::max(64.0f, ImGui::GetContentRegionAvail().y - 4.0f));
-            ImGui::InvisibleButton("##pg_canvas", canvas_sz,
-                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-            const bool hovered = ImGui::IsItemHovered();
-            ImGuiIO &io = ImGui::GetIO();
-            if (hovered && (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right)))
-            {
-                pg_pan_.x += io.MouseDelta.x;
-                pg_pan_.y += io.MouseDelta.y;
-            }
-
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBgViewport);
-            dl->PushClipRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), true);
-
-            for (float gx = std::fmod(pg_pan_.x, 32.0f); gx < canvas_sz.x; gx += 32.0f)
-                dl->AddLine(ImVec2(canvas_pos.x + gx, canvas_pos.y), ImVec2(canvas_pos.x + gx, canvas_pos.y + canvas_sz.y), IM_COL32(255, 255, 255, 13));
-            for (float gy = std::fmod(pg_pan_.y, 32.0f); gy < canvas_sz.y; gy += 32.0f)
-                dl->AddLine(ImVec2(canvas_pos.x, canvas_pos.y + gy), ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + gy), IM_COL32(255, 255, 255, 13));
-
-            const float node_w = 175.0f;
-            auto pinPos = [&](const Render::GraphNode &n, bool output, size_t slot) -> ImVec2 {
-                return ImVec2(canvas_pos.x + pg_pan_.x + n.pos.x + (output ? node_w : 0.0f),
-                              canvas_pos.y + pg_pan_.y + n.pos.y + 38.0f + (float)slot * 20.0f);
-            };
-
-            // Draw Bezier links
-            for (const auto &lnk : pg.links())
-            {
-                const auto *fn = pg.findNode(lnk.from_node);
-                const auto *tn = pg.findNode(lnk.to_node);
-                if (!fn || !tn) continue;
-                const ImVec2 p0 = pinPos(*fn, true, lnk.from_slot);
-                const ImVec2 p1 = pinPos(*tn, false, lnk.to_slot);
-                dl->AddBezierCubic(p0, ImVec2(p0.x + 60.0f, p0.y), ImVec2(p1.x - 60.0f, p1.y), p1,
-                                   Theme::kAccentBright, 2.4f);
-            }
-
-            // Draw & drag nodes
-            for (auto &node : pg.nodes())
-            {
-                const auto &spec = Render::PipelineGraph::nodeSpec(node.kind);
-                const size_t pin_rows = std::max(spec.inputs.size(), spec.outputs.size());
-                const float node_h = 34.0f + (float)std::max<size_t>(1, pin_rows) * 20.0f + 8.0f;
-                const ImVec2 n0(canvas_pos.x + pg_pan_.x + node.pos.x, canvas_pos.y + pg_pan_.y + node.pos.y);
-                const ImVec2 n1(n0.x + node_w, n0.y + node_h);
-
-                const ImU32 hdr_col = ImGui::ColorConvertFloat4ToU32(
-                    ImVec4(spec.header_color.r, spec.header_color.g, spec.header_color.b, node.live ? 0.92f : 0.42f));
-                dl->AddRectFilled(n0, n1, node.live ? IM_COL32(36, 42, 52, 240) : IM_COL32(28, 31, 36, 190), 5.0f);
-                dl->AddRectFilled(n0, ImVec2(n1.x, n0.y + 24.0f), hdr_col, 5.0f, ImDrawFlags_RoundCornersTop);
-                dl->AddRect(n0, n1, node.live ? Theme::kBorder : Theme::kBorderSubtle, 5.0f);
-                dl->AddText(ImVec2(n0.x + 8.0f, n0.y + 4.0f), Theme::kTextBright,
-                            node.title.empty() ? spec.display_name : node.title.c_str());
-
-                for (size_t i = 0; i < spec.inputs.size(); ++i)
-                {
-                    const ImVec2 pp = pinPos(node, false, i);
-                    dl->AddCircleFilled(pp, 4.8f, Theme::kNode2D, 10);
-                    dl->AddText(ImVec2(pp.x + 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.inputs[i].name);
-                    if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
-                        pg_link_from_node_ >= 0 && std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                    {
-                        pg.addLink((uint32_t)pg_link_from_node_, (uint32_t)pg_link_from_slot_, node.id, (uint32_t)i);
-                        pg.compile(nullptr);
-                        pg_link_from_node_ = -1;
-                    }
-                }
-                for (size_t i = 0; i < spec.outputs.size(); ++i)
-                {
-                    const ImVec2 pp = pinPos(node, true, i);
-                    dl->AddCircleFilled(pp, 4.8f, Theme::kNodeVfx, 10);
-                    const ImVec2 ts = ImGui::CalcTextSize(spec.outputs[i].name);
-                    dl->AddText(ImVec2(pp.x - ts.x - 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.outputs[i].name);
-                    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                        std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                    {
-                        pg_link_from_node_ = (int)node.id;
-                        pg_link_from_slot_ = (int)i;
-                    }
-                }
-
-                if (hovered && pg_link_from_node_ < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                    io.MousePos.x >= n0.x && io.MousePos.x <= n1.x && io.MousePos.y >= n0.y && io.MousePos.y <= n0.y + 24.0f)
-                {
-                    pg_drag_node_id_ = (int)node.id;
-                }
-                if (pg_drag_node_id_ == (int)node.id)
-                {
-                    if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
-                    {
-                        node.pos.x += io.MouseDelta.x;
-                        node.pos.y += io.MouseDelta.y;
-                    }
-                    else pg_drag_node_id_ = -1;
-                }
-            }
-
-            if (pg_link_from_node_ >= 0)
-            {
-                if (const auto *fn = pg.findNode((uint32_t)pg_link_from_node_))
-                {
-                    const ImVec2 p0 = pinPos(*fn, true, (size_t)pg_link_from_slot_);
-                    dl->AddBezierCubic(p0, ImVec2(p0.x + 50.0f, p0.y), ImVec2(io.MousePos.x - 50.0f, io.MousePos.y),
-                                       io.MousePos, Theme::kGizmoActive, 2.2f);
-                }
-                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) pg_link_from_node_ = -1;
-            }
-
-            dl->PopClipRect();
-            dl->AddRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBorder);
         }
 
         void EditorApp::drawDialogs()

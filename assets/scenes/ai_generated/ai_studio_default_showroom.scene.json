@@ -1,0 +1,742 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 300.0,
+          "fov": 46.0,
+          "near": 0.05000000074505806
+        },
+        "controller": {
+          "distance": 9.600000381469727,
+          "mode": "orbit",
+          "pitch": 17.0,
+          "target": [
+            0.0,
+            1.149999976158142,
+            0.0
+          ],
+          "yaw": 20.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0.0,
+          3.0999999046325684,
+          9.399999618530273
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.550000011920929,
+            0.6800000071525574,
+            1.0,
+            1.0
+          ],
+          "intensity": 1.7999999523162842,
+          "type": "directional"
+        }
+      },
+      "name": "Sun",
+      "transform": {
+        "euler": [
+          -46.0,
+          36.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.07999999821186066,
+            0.9200000166893005,
+            1.0,
+            1.0
+          ],
+          "intensity": 22.0,
+          "range": 18.0,
+          "type": "point"
+        }
+      },
+      "name": "KeyLight_A",
+      "transform": {
+        "position": [
+          -4.199999809265137,
+          2.799999952316284,
+          3.200000047683716
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.15000000596046448,
+            0.6800000071525574,
+            1.0
+          ],
+          "intensity": 20.0,
+          "range": 18.0,
+          "type": "point"
+        }
+      },
+      "name": "RimLight_B",
+      "transform": {
+        "position": [
+          4.199999809265137,
+          2.5999999046325684,
+          -2.799999952316284
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "AI_Ground",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 42.0
+      },
+      "name": "Ground",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "half_extents": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "shape": "box"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "AI_Pedestal",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "CenterStage",
+      "transform": {
+        "position": [
+          0.0,
+          0.11999999731779099,
+          0.0
+        ],
+        "scale": [
+          3.799999952316284,
+          0.23999999463558197,
+          3.799999952316284
+        ]
+      }
+    },
+    {
+      "components": {
+        "script": {
+          "code": "function tick(dt, id) genesis.rotate(id, 18.0 * dt, 28.0 * dt, 0.0) end",
+          "language": "lua"
+        }
+      },
+      "material": "AI_NeonA",
+      "mesh": {
+        "detail": 48,
+        "kind": "torus",
+        "size": 2.5999999046325684
+      },
+      "name": "EnergyHaloTorus",
+      "transform": {
+        "euler": [
+          90.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          2.549999952316284,
+          -0.4000000059604645
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "color": [
+            0.07999999821186066,
+            0.9200000166893005,
+            1.0,
+            1.0
+          ],
+          "offset": [
+            0.0,
+            1.850000023841858,
+            0.0
+          ],
+          "size": 0.3199999928474426,
+          "text": "Cyberpunk Neon Hypercar Showroom"
+        }
+      },
+      "mesh": {
+        "auto_normalize_size": 3.5,
+        "ground_align": true,
+        "model": "models/bugadi.glb"
+      },
+      "name": "Hero_Hypercar",
+      "transform": {
+        "euler": [
+          0.0,
+          24.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          0.23999999463558197,
+          0.10000000149011612
+        ]
+      }
+    },
+    {
+      "material": "AI_Pedestal",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_0",
+      "transform": {
+        "position": [
+          4.859787464141846,
+          1.600000023841858,
+          2.7825286388397217
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonA",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_0",
+      "transform": {
+        "position": [
+          4.859787464141846,
+          3.380000114440918,
+          2.7825286388397217
+        ]
+      }
+    },
+    {
+      "material": "AI_Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_1",
+      "transform": {
+        "position": [
+          0.020153043791651726,
+          1.600000023841858,
+          5.599963665008545
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonB",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_1",
+      "transform": {
+        "position": [
+          0.020153043791651726,
+          3.380000114440918,
+          5.599963665008545
+        ]
+      }
+    },
+    {
+      "material": "AI_Pedestal",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_2",
+      "transform": {
+        "position": [
+          -4.839634418487549,
+          1.600000023841858,
+          2.817434549331665
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonA",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_2",
+      "transform": {
+        "position": [
+          -4.839634418487549,
+          3.380000114440918,
+          2.817434549331665
+        ]
+      }
+    },
+    {
+      "material": "AI_Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_3",
+      "transform": {
+        "position": [
+          -4.8597869873046875,
+          1.600000023841858,
+          -2.78252911567688
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonB",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_3",
+      "transform": {
+        "position": [
+          -4.8597869873046875,
+          3.380000114440918,
+          -2.78252911567688
+        ]
+      }
+    },
+    {
+      "material": "AI_Pedestal",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_4",
+      "transform": {
+        "position": [
+          -0.020152553915977478,
+          1.600000023841858,
+          -5.599963665008545
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonA",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_4",
+      "transform": {
+        "position": [
+          -0.020152553915977478,
+          3.380000114440918,
+          -5.599963665008545
+        ]
+      }
+    },
+    {
+      "material": "AI_Chrome",
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "ArchPillar_5",
+      "transform": {
+        "position": [
+          4.839635372161865,
+          1.600000023841858,
+          -2.8174333572387695
+        ],
+        "scale": [
+          0.41999998688697815,
+          3.200000047683716,
+          0.41999998688697815
+        ]
+      }
+    },
+    {
+      "material": "AI_NeonB",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 0.36000001430511475
+      },
+      "name": "PylonBeacon_5",
+      "transform": {
+        "position": [
+          4.839635372161865,
+          3.380000114440918,
+          -2.8174333572387695
+        ]
+      }
+    },
+    {
+      "material": "AI_Gold",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 0.7200000286102295
+      },
+      "name": "PBR_Orb_0",
+      "transform": {
+        "position": [
+          -3.0,
+          0.6499999761581421,
+          2.8499999046325684
+        ]
+      }
+    },
+    {
+      "material": "AI_Chrome",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 0.7200000286102295
+      },
+      "name": "PBR_Orb_1",
+      "transform": {
+        "position": [
+          -1.0,
+          0.6499999761581421,
+          2.8499999046325684
+        ]
+      }
+    },
+    {
+      "material": "AI_JadeSSS",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 0.7200000286102295
+      },
+      "name": "PBR_Orb_2",
+      "transform": {
+        "position": [
+          1.0,
+          0.6499999761581421,
+          2.8499999046325684
+        ]
+      }
+    },
+    {
+      "material": "AI_Velvet",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 0.7200000286102295
+      },
+      "name": "PBR_Orb_3",
+      "transform": {
+        "position": [
+          3.0,
+          0.6499999761581421,
+          2.8499999046325684
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.14000000059604645,
+          "capacity": 1100,
+          "emission_rate": 120.0,
+          "preset": "Sparks",
+          "prewarm": 1.600000023841858,
+          "start_color": [
+            0.07999999821186066,
+            0.9200000166893005,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "name": "Stage_Particles_L",
+      "transform": {
+        "position": [
+          -2.799999952316284,
+          0.3499999940395355,
+          -1.600000023841858
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.14000000059604645,
+          "capacity": 1100,
+          "emission_rate": 120.0,
+          "preset": "Sparks",
+          "prewarm": 1.600000023841858,
+          "start_color": [
+            1.0,
+            0.15000000596046448,
+            0.6800000071525574,
+            1.0
+          ]
+        }
+      },
+      "name": "Stage_Particles_R",
+      "transform": {
+        "position": [
+          2.799999952316284,
+          0.3499999940395355,
+          -1.600000023841858
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "ibl": true,
+    "intensity": 0.8500000238418579,
+    "rotation": 28.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.10000000149011612,
+        0.10999999940395355,
+        0.15000000596046448,
+        1.0
+      ],
+      "metallic": 0.800000011920929,
+      "name": "AI_Ground",
+      "roughness": 0.1599999964237213,
+      "shading": "cook_torrance",
+      "textures": {
+        "base_color": "textures/checker_albedo.png",
+        "normal": "textures/panel_normal.png"
+      },
+      "uv_scale": [
+        8.0,
+        8.0
+      ]
+    },
+    {
+      "base_color": [
+        1.0,
+        0.7799999713897705,
+        0.3199999928474426,
+        1.0
+      ],
+      "metallic": 1.0,
+      "name": "AI_Gold",
+      "roughness": 0.1599999964237213,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.9399999976158142,
+        0.9599999785423279,
+        0.9900000095367432,
+        1.0
+      ],
+      "metallic": 1.0,
+      "name": "AI_Chrome",
+      "roughness": 0.07000000029802322,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.2199999988079071,
+        0.8199999928474426,
+        0.5799999833106995,
+        1.0
+      ],
+      "metallic": 0.0,
+      "name": "AI_JadeSSS",
+      "roughness": 0.2800000011920929,
+      "shading": "subsurface",
+      "subsurface": 0.8799999952316284,
+      "subsurface_color": [
+        0.3499999940395355,
+        0.949999988079071,
+        0.75,
+        1.0
+      ],
+      "thickness": 1.2000000476837158
+    },
+    {
+      "base_color": [
+        0.5199999809265137,
+        0.10000000149011612,
+        0.23999999463558197,
+        1.0
+      ],
+      "metallic": 0.0,
+      "name": "AI_Velvet",
+      "roughness": 0.7799999713897705,
+      "shading": "cloth",
+      "sheen": 0.9200000166893005,
+      "sheen_color": [
+        1.0,
+        0.8199999928474426,
+        0.8799999952316284,
+        1.0
+      ],
+      "sheen_roughness": 0.6499999761581421
+    },
+    {
+      "base_color": [
+        0.07999999821186066,
+        0.9200000166893005,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.07999999821186066,
+        0.9200000166893005,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 3.4000000953674316,
+      "name": "AI_NeonA",
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.15000000596046448,
+        0.6800000071525574,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.15000000596046448,
+        0.6800000071525574,
+        1.0
+      ],
+      "emissive_strength": 3.200000047683716,
+      "name": "AI_NeonB",
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.1599999964237213,
+        0.18000000715255737,
+        0.2199999988079071,
+        1.0
+      ],
+      "metallic": 0.75,
+      "name": "AI_Pedestal",
+      "roughness": 0.23999999463558197,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "Cyberpunk Neon Hypercar Showroom",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.03500000014901161,
+      0.03999999910593033,
+      0.054999999701976776,
+      1.0
+    ],
+    "ambient_intensity": 1.0499999523162842,
+    "bloom": true,
+    "bloom_intensity": 0.8199999928474426,
+    "bloom_threshold": 0.9200000166893005,
+    "env_intensity": 0.8500000238418579,
+    "exposure": 1.2200000286102295,
+    "framegraph": true,
+    "gamma": 2.200000047683716,
+    "ground_tint": [
+      0.029999999329447746,
+      0.029999999329447746,
+      0.07000000029802322,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.0800000429153442,
+    "shading": "cook_torrance",
+    "shadow_strength": 0.8500000238418579,
+    "shadows": true,
+    "sky_tint": [
+      0.03999999910593033,
+      0.07000000029802322,
+      0.20000000298023224,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "ssao_intensity": 1.5499999523162842,
+    "tonemap": "aces",
+    "vignette": 0.14000000059604645
+  },
+  "summary": "已为您生成完整场景资产《Cyberpunk Neon Hypercar Showroom》，包含定制 PBR 材质组、FrameGraph 阴影/SSAO/Bloom 光影管线、3D 粒子系统与动态脚本实体。",
+  "version": 2
+}

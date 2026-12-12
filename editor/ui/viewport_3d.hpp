@@ -24,6 +24,7 @@ namespace Genesis
             void initialize(Engine *engine, SelectionManager *selection, UndoRedoManager *undo_redo);
             void shutdown();
 
+            void clearPreviewCommands() { if (offscreen_cb_) offscreen_cb_->clear(); }
             void draw(ImVec2 avail_size, bool game_preview_mode);
 
             EditorCamera3D &camera() { return camera_; }
@@ -48,7 +49,7 @@ namespace Genesis
 
         private:
             void ensureRenderTargets(uint32_t pixel_w, uint32_t pixel_h);
-            void recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h, bool game_preview_mode);
+            void recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h);
             void drawWorldGrid(Render::CommandBuffer &cb, float vp_height);
             void drawSpatialHelpers(Render::CommandBuffer &cb, float vp_height);
             void handleCameraNavigation(ImVec2 vp_pos, ImVec2 vp_size, bool hovered, bool active);

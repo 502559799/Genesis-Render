@@ -1,0 +1,468 @@
+#include "editor/ui/editor_app.hpp"
+#include "editor/ui/editor_theme.hpp"
+#include "assets/asset_pipeline.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+namespace Genesis::Editor
+{
+    namespace
+    {
+        const char *const *parameterLabels(Render::GraphNodeKind kind)
+        {
+            using K = Render::GraphNodeKind;
+            static const char *shadow[] = {"Strength", "PCF radius", "Bias (1e-3)", "Normal bias"};
+            static const char *scene[] = {"Skybox", "Environment", "IBL", nullptr};
+            static const char *ao[] = {"Radius", "Intensity", "Power", "Blur radius"};
+            static const char *bloom[] = {"Threshold", "Knee", "Intensity", "Blur radius"};
+            static const char *hdr[] = {"Exposure", "Bloom weight", "AO weight", "Vignette"};
+            static const char *grade[] = {"Strength", "Saturation", "Vignette", nullptr};
+            static const char *blend[] = {"Factor", "Line width", nullptr};
+            static const char *effect[] = {"Strength", "Radius / levels", nullptr};
+            static const char *splat[] = {"Size", "Opacity", "Max radius", nullptr};
+            static const char *gamma[] = {"Gamma", nullptr};
+            switch (kind)
+            {
+            case K::DirectionalShadow: return shadow;
+            case K::ScenePass: return scene;
+            case K::SSAO: return ao;
+            case K::Bloom: return bloom;
+            case K::HdrComposite: return hdr;
+            case K::ColorGrade: return grade;
+            case K::TwoWayBlend: return blend;
+            case K::GaussianSplats: return splat;
+            case K::ViewportOutput: return gamma;
+            case K::PostProcess: case K::GaussianBlur: case K::SobelEdge:
+            case K::ChromaticAberration: case K::StylizedFX: return effect;
+            default: return nullptr;
+            }
+        }
+    }
+    void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)
+    {
+        auto &pg = engine_.render().pipelineGraph();
+        auto &rsettings = engine_.render().settings();
+
+        using namespace Render;
+        int path = rsettings.pipeline_mode == PipelineMode::Custom ? 3 :
+                   rsettings.use_pipeline_graph ? 2 : rsettings.framegraph ? 1 : 0;
+        ImGui::SetNextItemWidth(166);
+        if (ImGui::Combo("Render path", &path, "Forward\0FrameGraph\0Visual graph\0Custom buffers\0"))
+        {
+            rsettings.pipeline_mode = path == 3 ? PipelineMode::Custom : PipelineMode::Forward;
+            rsettings.framegraph = path == 1;
+            rsettings.use_pipeline_graph = path == 2;
+            pg_selected_preview_ = -1;
+            pg_output_node_ = 0;
+            undo_redo_.markExplicitDirty();
+        }
+        if (path == 2)
+        {
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Pass inspector", &pg_show_passes_)) pg_output_node_ = 0;
+            if (!pg_show_passes_)
+            {
+                ImGui::SameLine();
+                ImGui::Checkbox("Thumbnails", &pg_thumbnails_);
+            }
+        }
+        const auto &previews = engine_.render().passPreviews();
+        if (!engine_.render().pipelineSourceError().empty())
+            ImGui::TextWrapped("%s", engine_.render().pipelineSourceError().c_str());
+        auto displayPreview = [](const PassPreview &item, float width)
+        {
+            if (item.thumbnail && item.thumbnail->valid())
+                ImGui::Image((ImTextureID)item.thumbnail->color(),
+                    ImVec2(width, width * item.height / std::max(1u, item.width)), ImVec2(0,1), ImVec2(1,0));
+        };
+        if (path != 2)
+        {
+            if (path == 1)
+            {
+                bool shadows = rsettings.shadows_enabled && rsettings.fg_shadows;
+                bool changed = ImGui::Checkbox("Shadows", &shadows);
+                if (changed) rsettings.shadows_enabled = rsettings.fg_shadows = shadows;
+                ImGui::SameLine(); changed |= ImGui::Checkbox("AO", &rsettings.fg_ssao);
+                ImGui::SameLine(); changed |= ImGui::Checkbox("Bloom", &rsettings.fg_bloom);
+                if (changed) undo_redo_.markExplicitDirty();
+            }
+            if (path == 0)
+            {
+                if (ImGui::BeginCombo("Post effect", postEffectName(rsettings.post_effect)))
+                {
+                    for (unsigned i = 0; i < unsigned(PostEffect::Count); ++i)
+                        if (ImGui::Selectable(postEffectName(PostEffect(i)), rsettings.post_effect == PostEffect(i)))
+                        {
+                            rsettings.post_effect = PostEffect(i);
+                            undo_redo_.markExplicitDirty();
+                        }
+                    ImGui::EndCombo();
+                }
+            }
+        }
+        if (pg_show_passes_ || path != 2)
+        {
+            if (pg_output_node_)
+            {
+                pg_selected_preview_ = -1;
+                for (size_t i = 0; i < previews.size(); ++i)
+                    if (previews[i].node == pg_output_node_ && previews[i].depth == pg_output_depth_)
+                        pg_selected_preview_ = int(i);
+            }
+            else if (!previews.empty() && (pg_selected_preview_ < 0 || size_t(pg_selected_preview_) >= previews.size()))
+                pg_selected_preview_ = int(previews.size() - 1);
+            float width = ImGui::GetContentRegionAvail().x;
+            ImGui::BeginChild("##pass_list", ImVec2(std::min(width * 0.45f, 310.f), 0), true);
+            for (size_t i = 0; i < previews.size(); ++i)
+            {
+                const auto &item = previews[i];
+                ImGui::PushID(int(i));
+                std::string label = item.pass;
+                if (item.depth) label += " / Depth";
+                if (ImGui::Selectable(label.c_str(), pg_selected_preview_ == int(i)))
+                {
+                    pg_output_node_ = 0;
+                    pg_selected_preview_ = int(i);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", item.attachment.c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            ImGui::SameLine();
+            ImGui::BeginChild("##pass_image");
+            if (pg_selected_preview_ >= 0 && size_t(pg_selected_preview_) < previews.size())
+            {
+                const auto &item = previews[size_t(pg_selected_preview_)];
+                ImGui::TextWrapped("%s", item.pass.c_str());
+                ImGui::TextDisabled("%s  %u x %u", item.attachment.c_str(), item.width, item.height);
+                displayPreview(item, ImGui::GetContentRegionAvail().x);
+            }
+            else if (pg_output_node_) ImGui::TextDisabled("No attachment produced by this output this frame.");
+            ImGui::EndChild();
+            return;
+        }
+
+        if (!pg_before_edit_ && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsAnyItemActive()))
+            pg_before_edit_ = pg;
+        if (ImGui::Button("Preset")) ImGui::OpenPopup("##preset");
+        if (ImGui::BeginPopup("##preset"))
+        {
+            for (uint32_t i = 0; i < (uint32_t)Render::PipelinePreset::Count; ++i)
+            {
+                const auto preset = (Render::PipelinePreset)i;
+                if (ImGui::MenuItem(Render::PipelineGraph::presetName(preset)))
+                {
+                    pg.loadPreset(preset);
+                    pg_error_.clear();
+                    pg.compile(&pg_error_);
+                }
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Graph file")) ImGui::OpenPopup("##graph_file");
+        if (ImGui::BeginPopup("##graph_file"))
+        {
+            ImGui::InputText(".graph.json", pg_asset_path_, sizeof(pg_asset_path_));
+            const auto file = (std::filesystem::path(asset_root_) / pg_asset_path_).string();
+            if (ImGui::Button("Load"))
+            {
+                PipelineGraph loaded;
+                pg_error_.clear();
+                try
+                {
+                    if (loaded.loadFromFile(file, &pg_error_)) { pg = std::move(loaded); ImGui::CloseCurrentPopup(); }
+                }
+                catch (const std::exception &e) { pg_error_ = e.what(); }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save"))
+            {
+                pg_error_.clear();
+                if (pg.saveToFile(file, &pg_error_)) ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+ Pass"))
+            ImGui::OpenPopup("##pg_add_node");
+
+        if (ImGui::BeginPopup("##pg_add_node"))
+        {
+            for (uint32_t k = 0; k < (uint32_t)Render::GraphNodeKind::Count; ++k)
+            {
+                const auto kind = (Render::GraphNodeKind)k;
+                const auto &spec = Render::PipelineGraph::nodeSpec(kind);
+                if (ImGui::MenuItem(spec.display_name))
+                {
+                    pg.addNode(kind, Math::Vec2(220.0f - pg_pan_.x, 160.0f - pg_pan_.y));
+                    pg_error_.clear();
+                    pg.compile(&pg_error_);
+                }
+            }
+            ImGui::EndPopup();
+        }
+
+        std::string compile_err;
+        if (pg.isDirty() && !pg.compile(&compile_err)) pg_error_ = compile_err;
+        if (auto *selected = pg.findNode(pg_selected_node_))
+        {
+            ImGui::TextUnformatted(selected->title.c_str());
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Enabled", &selected->enabled)) pg.markDirty();
+            ImGui::SameLine();
+            if (ImGui::SmallButton(pg.soloNode() == selected->id ? "Exit solo" : "Solo"))
+                pg.setSoloNode(pg.soloNode() == selected->id ? 0 : selected->id);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Show outputs"))
+            {
+                pg_show_passes_ = true;
+                pg_output_node_ = selected->id;
+                pg_output_depth_ = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove node")) { pg.removeNode(selected->id); pg_selected_node_ = 0; }
+            else
+            {
+                if (selected->kind == GraphNodeKind::ScenePass)
+                {
+                    ImGui::SetNextItemWidth(160);
+                    if (ImGui::Combo("Shading", &selected->mode, "Cook-Torrance PBR\0Blinn-Phong\0Unlit\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::PostProcess)
+                {
+                    ImGui::SetNextItemWidth(160);
+                    if (ImGui::BeginCombo("Effect", postEffectName(PostEffect(selected->mode))))
+                    {
+                        for (int i = 0; i < int(PostEffect::Count); ++i)
+                            if (ImGui::Selectable(postEffectName(PostEffect(i)), selected->mode == i))
+                            { selected->mode = i; pg.markDirty(); }
+                        ImGui::EndCombo();
+                    }
+                }
+                else if (selected->kind == GraphNodeKind::CameraCommands)
+                {
+                    if (ImGui::Combo("Event", &selected->mode, "Before scene\0After opaque\0After transparent\0Before post\0After post\0Overlay\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::HybridTrace)
+                {
+                    bool shadows = selected->params.x > 0, denoise = selected->params.w > 0;
+                    if (ImGui::Checkbox("Shadows", &shadows)) { selected->params.x = shadows; pg.markDirty(); }
+                    ImGui::SameLine();
+                    if (ImGui::Checkbox("Denoise", &denoise)) { selected->params.w = denoise; pg.markDirty(); }
+                    ImGui::SameLine();
+                    if (ImGui::CheckboxFlags("Diffuse GI", &selected->mode, HybridDiffuseGI)) pg.markDirty();
+                    ImGui::SameLine();
+                    if (ImGui::CheckboxFlags("Compare raster", &selected->mode, HybridCompareRaster)) pg.markDirty();
+                    ImGui::SetNextItemWidth(105);
+                    if (ImGui::DragFloat("AO radius", &selected->params.y, 0.01f, 0.f, 100.f)) pg.markDirty();
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(105);
+                    if (ImGui::SliderFloat("Reflection strength", &selected->params.z, 0.f, 1.f)) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::HdrComposite)
+                {
+                    if (ImGui::Combo("Tonemap", &selected->mode, "None\0Reinhard\0ACES\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::TwoWayBlend)
+                {
+                    if (ImGui::Combo("Blend", &selected->mode, "Wipe\0Crossfade\0Add\0Multiply\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::StylizedFX)
+                {
+                    if (ImGui::Combo("Style", &selected->mode, "Pixelate\0Posterize\0Scanline\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::ColorGrade)
+                {
+                    if (ImGui::Combo("Grade", &selected->mode, "Tint\0Sepia\0Grayscale\0Invert\0")) pg.markDirty();
+                }
+                if (selected->kind == GraphNodeKind::ScenePass)
+                {
+                    for (const auto &layer : {std::pair{"Opaque", SceneOpaque}, {"Transparent", SceneTransparent},
+                         {"Particles", SceneParticles}, {"World text", SceneWorldText}, {"Debug", SceneDebug}})
+                    {
+                        if (ImGui::CheckboxFlags(layer.first, &selected->scene_layers, uint32_t(layer.second))) pg.markDirty();
+                        ImGui::SameLine();
+                    }
+                    ImGui::NewLine();
+                }
+                if (selected->kind == GraphNodeKind::GaussianSplats && engine_.hasAssets() &&
+                    ImGui::BeginCombo("Point cloud", selected->asset.empty() ? "Select PLY" : std::filesystem::path(selected->asset).filename().string().c_str()))
+                {
+                    for (const auto &asset : engine_.assets().listAssets())
+                        if (asset.import_type == Assets::ImportResourceType::GaussianSplat &&
+                            ImGui::Selectable(asset.source_path.c_str(), asset.source_path == selected->asset))
+                        { selected->asset = asset.source_path; pg.markDirty(); }
+                    ImGui::EndCombo();
+                }
+                if (auto labels = parameterLabels(selected->kind))
+                {
+                    float *paramValues[] = {&selected->params.x, &selected->params.y, &selected->params.z, &selected->params.w};
+                    for (int i = 0; i < 4 && labels[i]; ++i)
+                    {
+                        ImGui::SetNextItemWidth(82);
+                        if (ImGui::DragFloat(labels[i], paramValues[i], 0.01f)) pg.markDirty();
+                        if (i == 0 || i == 2) ImGui::SameLine();
+                    }
+                    ImGui::NewLine();
+                }
+                if (selected->kind == GraphNodeKind::PostProcess || selected->kind == GraphNodeKind::ColorGrade ||
+                    selected->kind == GraphNodeKind::SobelEdge || selected->kind == GraphNodeKind::GaussianSplats)
+                    if (ImGui::ColorEdit4("Tint", &selected->tint.r)) pg.markDirty();
+            }
+        }
+        if (!pg_error_.empty()) ImGui::TextWrapped("%s", pg_error_.c_str());
+        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::TextDisabled("Live Passes: %u  |  Culled: %u", pg.liveNodeCount(), pg.culledNodeCount());
+
+        const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
+        const ImVec2 canvas_sz(std::max(64.0f, avail_size.x - 4.0f),
+                               std::max(64.0f, ImGui::GetContentRegionAvail().y - 4.0f));
+        ImGui::InvisibleButton("##pg_canvas", canvas_sz,
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+        const bool hovered = ImGui::IsItemHovered();
+        ImGuiIO &io = ImGui::GetIO();
+        if (hovered && (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right)))
+        {
+            pg_pan_.x += io.MouseDelta.x;
+            pg_pan_.y += io.MouseDelta.y;
+        }
+
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBgViewport);
+        dl->PushClipRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), true);
+
+        for (float gx = std::fmod(pg_pan_.x, 32.0f); gx < canvas_sz.x; gx += 32.0f)
+            dl->AddLine(ImVec2(canvas_pos.x + gx, canvas_pos.y), ImVec2(canvas_pos.x + gx, canvas_pos.y + canvas_sz.y), IM_COL32(255, 255, 255, 13));
+        for (float gy = std::fmod(pg_pan_.y, 32.0f); gy < canvas_sz.y; gy += 32.0f)
+            dl->AddLine(ImVec2(canvas_pos.x, canvas_pos.y + gy), ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + gy), IM_COL32(255, 255, 255, 13));
+
+        const float node_w = 175.0f;
+        auto pinPos = [&](const Render::GraphNode &n, bool output, size_t slot) -> ImVec2 {
+            return ImVec2(canvas_pos.x + pg_pan_.x + n.pos.x + (output ? node_w : 0.0f),
+                          canvas_pos.y + pg_pan_.y + n.pos.y + 38.0f + (float)slot * 20.0f);
+        };
+
+        // Draw Bezier links
+        for (const auto &lnk : pg.links())
+        {
+            const auto *fn = pg.findNode(lnk.from_node);
+            const auto *tn = pg.findNode(lnk.to_node);
+            if (!fn || !tn) continue;
+            const ImVec2 p0 = pinPos(*fn, true, lnk.from_slot);
+            const ImVec2 p1 = pinPos(*tn, false, lnk.to_slot);
+            dl->AddBezierCubic(p0, ImVec2(p0.x + 60.0f, p0.y), ImVec2(p1.x - 60.0f, p1.y), p1,
+                               Theme::kAccentBright, 2.4f);
+        }
+
+        // Draw & drag nodes
+        for (auto &node : pg.nodes())
+        {
+            const auto &spec = Render::PipelineGraph::nodeSpec(node.kind);
+            const size_t pin_rows = std::max(spec.inputs.size(), spec.outputs.size());
+            const PassPreview *thumbnail = nullptr;
+            if (pg_thumbnails_ && node.live)
+                for (const auto &item : previews)
+                    if (item.node == node.id && !item.depth && item.thumbnail) thumbnail = &item;
+            const float thumb_h = thumbnail ? 62.f : 0.f;
+            const float node_h = thumb_h + 34.0f + (float)std::max<size_t>(1, pin_rows) * 20.0f + 8.0f;
+            const ImVec2 n0(canvas_pos.x + pg_pan_.x + node.pos.x, canvas_pos.y + pg_pan_.y + node.pos.y);
+            const ImVec2 n1(n0.x + node_w, n0.y + node_h);
+
+            const ImU32 hdr_col = ImGui::ColorConvertFloat4ToU32(
+                ImVec4(spec.header_color.r, spec.header_color.g, spec.header_color.b, node.live ? 0.92f : 0.42f));
+            dl->AddRectFilled(n0, n1, node.live ? IM_COL32(36, 42, 52, 240) : IM_COL32(28, 31, 36, 190), 5.0f);
+            dl->AddRectFilled(n0, ImVec2(n1.x, n0.y + 24.0f), hdr_col, 5.0f, ImDrawFlags_RoundCornersTop);
+            dl->AddRect(n0, n1, node.live ? Theme::kBorder : Theme::kBorderSubtle, 5.0f);
+            dl->AddText(ImVec2(n0.x + 8.0f, n0.y + 4.0f), Theme::kTextBright,
+                        node.title.empty() ? spec.display_name : node.title.c_str());
+
+            if (thumbnail)
+            {
+                const float w = std::min(node_w - 8, thumb_h * thumbnail->width / std::max(1u, thumbnail->height));
+                dl->AddImage((ImTextureID)thumbnail->thumbnail->color(),
+                             ImVec2(n0.x + 4, n1.y - thumb_h - 2), ImVec2(n0.x + 4 + w, n1.y - 2),
+                             ImVec2(0, 1), ImVec2(1, 0));
+            }
+            for (size_t i = 0; i < spec.inputs.size(); ++i)
+            {
+                const ImVec2 pp = pinPos(node, false, i);
+                dl->AddCircleFilled(pp, 4.8f, Theme::kNode2D, 10);
+                dl->AddText(ImVec2(pp.x + 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.inputs[i].name);
+                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
+                    pg.disconnectInput(node.id, uint32_t(i));
+                if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                    pg_link_from_node_ >= 0 && std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
+                {
+                    pg_error_.clear();
+                    if (pg.addLink((uint32_t)pg_link_from_node_, (uint32_t)pg_link_from_slot_, node.id, (uint32_t)i, &pg_error_))
+                        pg.compile(&pg_error_);
+                    pg_link_from_node_ = -1;
+                }
+            }
+            for (size_t i = 0; i < spec.outputs.size(); ++i)
+            {
+                const ImVec2 pp = pinPos(node, true, i);
+                dl->AddCircleFilled(pp, 4.8f, Theme::kNodeVfx, 10);
+                const ImVec2 ts = ImGui::CalcTextSize(spec.outputs[i].name);
+                dl->AddText(ImVec2(pp.x - ts.x - 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.outputs[i].name);
+                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
+                {
+                    pg_selected_node_ = node.id;
+                    pg_output_node_ = node.id;
+                    pg_output_depth_ = spec.outputs[i].type == GraphPinType::DepthBuffer;
+                    pg_show_passes_ = true;
+                }
+                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
+                {
+                    pg_link_from_node_ = (int)node.id;
+                    pg_link_from_slot_ = (int)i;
+                }
+            }
+
+            if (hovered && pg_link_from_node_ < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                io.MousePos.x >= n0.x && io.MousePos.x <= n1.x && io.MousePos.y >= n0.y && io.MousePos.y <= n0.y + 24.0f)
+            {
+                pg_selected_node_ = node.id;
+                pg_drag_node_id_ = (int)node.id;
+            }
+            if (pg_drag_node_id_ == (int)node.id)
+            {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                {
+                    node.pos.x += io.MouseDelta.x;
+                    node.pos.y += io.MouseDelta.y;
+                }
+                else pg_drag_node_id_ = -1;
+            }
+        }
+
+        if (pg_link_from_node_ >= 0)
+        {
+            if (const auto *fn = pg.findNode((uint32_t)pg_link_from_node_))
+            {
+                const ImVec2 p0 = pinPos(*fn, true, (size_t)pg_link_from_slot_);
+                dl->AddBezierCubic(p0, ImVec2(p0.x + 50.0f, p0.y), ImVec2(io.MousePos.x - 50.0f, io.MousePos.y),
+                                   io.MousePos, Theme::kGizmoActive, 2.2f);
+            }
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) pg_link_from_node_ = -1;
+        }
+
+        if (pg_before_edit_ && !ImGui::IsMouseDown(0) && !ImGui::IsMouseDown(1) && !ImGui::IsAnyItemActive())
+        {
+            if (pg_before_edit_->saveToJson() != pg.saveToJson())
+                undo_redo_.push("Edit render pipeline",
+                    [this, before = *pg_before_edit_] { engine_.render().pipelineGraph() = before; },
+                    [this, after = pg] { engine_.render().pipelineGraph() = after; });
+            pg_before_edit_.reset();
+        }
+        dl->PopClipRect();
+        dl->AddRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBorder);
+    }
+
+}

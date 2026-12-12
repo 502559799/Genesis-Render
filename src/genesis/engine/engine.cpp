@@ -13,6 +13,7 @@
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
 #include "api/ray_tracing_api.hpp"
+#include "engine/graph_ray_sources.hpp"
 #include "api/rendering_api.hpp"
 #include "debug/profiler.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -151,6 +152,7 @@ namespace Genesis
         compute_->initialize(device_);
         ray_tracing_ = std::make_unique<API::RayTracingAPI>();
         ray_tracing_->initialize(compute_.get(), device_, render_);
+        graph_ray_sources_ = std::make_unique<GraphRaySources>(*this);
         encoder_decoder_ = std::make_unique<API::EncoderDecoderAPI>();
         encoder_decoder_->initialize();
 
@@ -256,6 +258,7 @@ namespace Genesis
         if (Reflect::context().engine == this) Reflect::context() = Reflect::EngineContext();
 
         // RenderSystem must release its GPU objects before the device dies.
+        graph_ray_sources_.reset();
         if (render_) render_->shutdown();
         if (script_) script_->shutdown();
         if (js_) js_->shutdown();
@@ -441,6 +444,7 @@ namespace Genesis
         }
         {
             GS_ZONE_N("Render/renderFrame");
+            graph_ray_sources_->releaseUnused();
             render_->renderFrame(*world_, delta_time, !config_.headless);
         }
         {
@@ -495,6 +499,7 @@ namespace Genesis
             ui_.endFrame();
         }
         world_->update(delta_time);
+        graph_ray_sources_->releaseUnused();
         return render_->renderAndCapture(*world_, delta_time, rgba_out, width, height);
     }
 

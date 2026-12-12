@@ -1,0 +1,736 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 200.0,
+          "fov": 48.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 17.0,
+          "mode": "orbit",
+          "pitch": 18.0,
+          "target": [
+            0.0,
+            2.8,
+            1.0
+          ],
+          "yaw": 38.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          10.0,
+          7.0,
+          14.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.66,
+            0.8,
+            1.0,
+            1.0
+          ],
+          "intensity": 3.2,
+          "type": "directional"
+        }
+      },
+      "name": "MoonKey",
+      "transform": {
+        "euler": [
+          -42.0,
+          -30.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.2,
+            0.55,
+            1.0,
+            1.0
+          ],
+          "intensity": 65.0,
+          "type": "point"
+        }
+      },
+      "name": "BlueRim",
+      "transform": {
+        "position": [
+          -5.0,
+          6.0,
+          -3.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.24,
+            0.035,
+            1.0
+          ],
+          "intensity": 95.0,
+          "type": "point"
+        }
+      },
+      "name": "FireLight",
+      "transform": {
+        "position": [
+          0.0,
+          3.7,
+          4.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "Obsidian",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 40.0
+      },
+      "name": "Ground",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "DragonBody",
+      "transform": {
+        "position": [
+          0.0,
+          2.0,
+          -0.5
+        ],
+        "scale": [
+          2.2,
+          2.7,
+          3.5
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "RaisedNeck",
+      "transform": {
+        "euler": [
+          24.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          3.1,
+          0.85
+        ],
+        "scale": [
+          1.15,
+          2.5,
+          1.35
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "DragonHead",
+      "transform": {
+        "position": [
+          0.0,
+          4.15,
+          1.6
+        ],
+        "scale": [
+          1.65,
+          1.25,
+          1.8
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "UpperSnout",
+      "transform": {
+        "position": [
+          0.0,
+          4.12,
+          2.5
+        ],
+        "scale": [
+          1.15,
+          0.45,
+          1.3
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "OpenLowerJaw",
+      "transform": {
+        "euler": [
+          16.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          3.52,
+          2.35
+        ],
+        "scale": [
+          1.05,
+          0.25,
+          1.35
+        ]
+      }
+    },
+    {
+      "material": "BurningEyes",
+      "mesh": {
+        "detail": 24,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "LeftBurningEye",
+      "transform": {
+        "position": [
+          -0.71,
+          4.35,
+          2.03
+        ],
+        "scale": [
+          0.22,
+          0.18,
+          0.28
+        ]
+      }
+    },
+    {
+      "material": "BurningEyes",
+      "mesh": {
+        "detail": 24,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "RightBurningEye",
+      "transform": {
+        "position": [
+          0.71,
+          4.35,
+          2.03
+        ],
+        "scale": [
+          0.22,
+          0.18,
+          0.28
+        ]
+      }
+    },
+    {
+      "material": "HornIvory",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LeftHorn",
+      "transform": {
+        "euler": [
+          -28.0,
+          0.0,
+          22.0
+        ],
+        "position": [
+          -0.58,
+          4.95,
+          1.2
+        ],
+        "scale": [
+          0.18,
+          1.25,
+          0.22
+        ]
+      }
+    },
+    {
+      "material": "HornIvory",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RightHorn",
+      "transform": {
+        "euler": [
+          -28.0,
+          0.0,
+          -22.0
+        ],
+        "position": [
+          0.58,
+          4.95,
+          1.2
+        ],
+        "scale": [
+          0.18,
+          1.25,
+          0.22
+        ]
+      }
+    },
+    {
+      "material": "WingMembrane",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "LeftSpreadWing",
+      "transform": {
+        "euler": [
+          0.0,
+          -22.0,
+          -26.0
+        ],
+        "position": [
+          -2.7,
+          3.2,
+          -0.85
+        ],
+        "scale": [
+          4.8,
+          0.16,
+          2.7
+        ]
+      }
+    },
+    {
+      "material": "WingMembrane",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "RightSpreadWing",
+      "transform": {
+        "euler": [
+          0.0,
+          22.0,
+          26.0
+        ],
+        "position": [
+          2.7,
+          3.2,
+          -0.85
+        ],
+        "scale": [
+          4.8,
+          0.16,
+          2.7
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "LeftWingSpar",
+      "transform": {
+        "euler": [
+          0.0,
+          -22.0,
+          -26.0
+        ],
+        "position": [
+          -2.65,
+          3.48,
+          -0.1
+        ],
+        "scale": [
+          4.6,
+          0.17,
+          0.2
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "RightWingSpar",
+      "transform": {
+        "euler": [
+          0.0,
+          22.0,
+          26.0
+        ],
+        "position": [
+          2.65,
+          3.48,
+          -0.1
+        ],
+        "scale": [
+          4.6,
+          0.17,
+          0.2
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "LeftLeg",
+      "transform": {
+        "position": [
+          -0.9,
+          0.85,
+          -0.15
+        ],
+        "scale": [
+          0.95,
+          1.7,
+          1.3
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "RightLeg",
+      "transform": {
+        "position": [
+          0.9,
+          0.85,
+          -0.15
+        ],
+        "scale": [
+          0.95,
+          1.7,
+          1.3
+        ]
+      }
+    },
+    {
+      "material": "DragonScales",
+      "mesh": {
+        "detail": 48,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "LongTail",
+      "transform": {
+        "euler": [
+          -12.0,
+          -22.0,
+          0.0
+        ],
+        "position": [
+          0.65,
+          1.05,
+          -3.0
+        ],
+        "scale": [
+          0.75,
+          0.8,
+          4.4
+        ]
+      }
+    },
+    {
+      "material": "FireCore",
+      "mesh": {
+        "detail": 32,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "HorizontalFlameCore",
+      "transform": {
+        "position": [
+          0.0,
+          3.82,
+          4.0
+        ],
+        "scale": [
+          0.38,
+          0.4,
+          2.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.26,
+          "capacity": 2400,
+          "emission_rate": 420.0,
+          "end_color": [
+            1.0,
+            0.08,
+            0.015,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.8,
+            0.15,
+            1.0
+          ]
+        }
+      },
+      "name": "DragonFireBreath",
+      "transform": {
+        "euler": [
+          90.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          3.8,
+          3.8
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.065,
+          "capacity": 1200,
+          "emission_rate": 180.0,
+          "end_color": [
+            1.0,
+            0.12,
+            0.02,
+            0.0
+          ],
+          "preset": "Sparks",
+          "start_color": [
+            1.0,
+            0.65,
+            0.12,
+            1.0
+          ]
+        }
+      },
+      "name": "FlyingEmbers",
+      "transform": {
+        "euler": [
+          90.0,
+          0.0,
+          0.0
+        ],
+        "position": [
+          0.0,
+          3.8,
+          5.0
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.65,
+    "rotation": 35.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.07,
+        0.23,
+        0.16,
+        1.0
+      ],
+      "metallic": 0.3,
+      "name": "DragonScales",
+      "roughness": 0.36,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.22,
+        0.045,
+        0.035,
+        1.0
+      ],
+      "metallic": 0.0,
+      "name": "WingMembrane",
+      "roughness": 0.65,
+      "shading": "subsurface",
+      "subsurface": 0.35
+    },
+    {
+      "base_color": [
+        0.68,
+        0.57,
+        0.36,
+        1.0
+      ],
+      "metallic": 0.15,
+      "name": "HornIvory",
+      "roughness": 0.4,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.34,
+        0.025,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.2,
+        0.01,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.0,
+      "name": "BurningEyes",
+      "roughness": 0.25,
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.6,
+        0.09,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.38,
+        0.035,
+        1.0
+      ],
+      "emissive_strength": 6.0,
+      "metallic": 0.0,
+      "name": "FireCore",
+      "roughness": 0.3,
+      "shading": "unlit"
+    },
+    {
+      "base_color": [
+        0.035,
+        0.04,
+        0.055,
+        1.0
+      ],
+      "metallic": 0.45,
+      "name": "Obsidian",
+      "roughness": 0.24,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "烈焰巨龙",
+  "physics": {
+    "enabled": true,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.025,
+      0.035,
+      0.055,
+      1.0
+    ],
+    "ambient_intensity": 0.7,
+    "bloom": true,
+    "bloom_intensity": 0.85,
+    "env_intensity": 0.65,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.035,
+      0.03,
+      0.04,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.12,
+    "shadows": true,
+    "sky_tint": [
+      0.08,
+      0.12,
+      0.22,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.18
+  },
+  "summary": "一条展开双翼的巨龙伫立在黑曜石地面上，向前喷出炽热火焰与飞散火星。"
+}

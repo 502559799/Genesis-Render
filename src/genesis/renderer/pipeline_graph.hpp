@@ -34,6 +34,13 @@ namespace Genesis
             StylizedFX,
             TwoWayBlend,
             ViewportOutput,
+            PostProcess,
+            CameraCommands,
+            CustomCommands,
+            RayTrace,
+            HybridTrace,
+            GaussianSplats,
+            ScreenText,
             Count
         };
 
@@ -75,13 +82,24 @@ namespace Genesis
             std::vector<GraphPinDef> outputs;
         };
 
+        enum SceneLayer : uint32_t
+        {
+            SceneOpaque = 1u, SceneTransparent = 2u, SceneParticles = 4u,
+            SceneWorldText = 8u, SceneDebug = 16u,
+            AllSceneLayers = SceneOpaque | SceneTransparent | SceneParticles | SceneWorldText | SceneDebug
+        };
+
+        enum HybridGraphMode { HybridDiffuseGI = 1, HybridCompareRaster = 2 };
+
         struct GraphNode
         {
             uint32_t id = 0;
             GraphNodeKind kind = GraphNodeKind::ScenePass;
             std::string title;
+            std::string asset; // GaussianSplats source PLY
             Math::Vec2 pos = Math::Vec2(100.0f, 100.0f); // Canvas coordinates
             bool enabled = true;
+            uint32_t scene_layers = AllSceneLayers;
 
             // Generic node parameters (interpreted per GraphNodeKind):
             //   params.x, params.y, params.z, params.w + mode + tint
@@ -122,6 +140,7 @@ namespace Genesis
             bool removeNode(uint32_t node_id);
             GraphNode *findNode(uint32_t node_id);
             const GraphNode *findNode(uint32_t node_id) const;
+            int32_t compiledIndex(uint32_t id) const;
 
             // Connects output pin -> input pin. Rejects incompatible pin types,
             // self-loops and DAG cycles; replaces any existing link on the target
@@ -176,6 +195,7 @@ namespace Genesis
             std::vector<GraphNode> nodes_;
             std::vector<GraphLink> links_;
             std::vector<uint32_t> compiled_order_;
+            std::vector<int32_t> compiled_index_;
         };
     } // namespace Render
 } // namespace Genesis

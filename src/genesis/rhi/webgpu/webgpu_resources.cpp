@@ -335,7 +335,12 @@ namespace Genesis
                     WGPUSamplerBindingType smt;
                     bool ms;
                     texKindFromReflection(img, dim, st, smt, ms);
-                    if (img)
+                    if (b.unfilterable_float)
+                    {
+                        st = WGPUTextureSampleType_UnfilterableFloat;
+                        smt = WGPUSamplerBindingType_NonFiltering;
+                    }
+                    else if (img)
                         rememberTexKind(layout.name, group, b.binding, TexKind{dim, st, smt, ms, true});
                     else
                     {
@@ -474,6 +479,11 @@ namespace Genesis
                     // itself; sampling always uses its full default view
                     // (cube / array / complete mip chain), matching Vulkan.
                     texKindFromObject(tex, smp, odim, ost, osmt);
+                    if (b.unfilterable_float)
+                    {
+                        ost = WGPUTextureSampleType_UnfilterableFloat;
+                        osmt = WGPUSamplerBindingType_NonFiltering;
+                    }
                     (void)dim;
                     if (tex)
                         rememberTexKind(layout.name, group, b.binding, TexKind{odim, ost, osmt, false, true});

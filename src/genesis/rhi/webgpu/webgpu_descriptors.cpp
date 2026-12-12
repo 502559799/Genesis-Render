@@ -171,7 +171,7 @@ namespace Genesis
                 case ResourceType::CombinedImageSampler:
                 {
                     WGPUTextureView view = device->defaultView2D();
-                    WGPUSampler sampler = device->defaultSampler();
+                    WGPUSampler sampler = b.unfilterable_float ? device->blitSampler(false) : device->defaultSampler();
                     bool want_cube = false;
                     bool depth_as_float = false;
                     auto it = image_writes.find(b.binding);
@@ -181,11 +181,9 @@ namespace Genesis
                         if (tex && tex->desc_.type == TextureType::TexCube) want_cube = true;
                         const bool comparison =
                             it->second.sampler && it->second.sampler->desc_.compare_enable;
-                        // WebGPU cannot bind a depth-aspect view to a Float
-                        // (non-comparison) sampled-texture layout; substitute a
-                        // neutral colour view so the group stays valid.  True
-                        // depth-shadow sampling uses comparison samplers.
-                        if (tex && pixelFormatIsDepth(tex->format()) && !comparison)
+                        // Raw depth supports unfilterable-float + nearest, and
+                        // depth comparisons use a comparison sampler.
+                        if (tex && pixelFormatIsDepth(tex->format()) && !comparison && !b.unfilterable_float)
                             depth_as_float = true;
                         else if (it->second.view)
                             view = it->second.view;

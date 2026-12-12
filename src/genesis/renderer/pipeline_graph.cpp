@@ -34,7 +34,7 @@ namespace Genesis
                     {
                         GraphNodeKind::ScenePass,
                         "scene_pass",
-                        "Scene Geometry (PBR+IBL)",
+                        "Scene Geometry",
                         "Sources & Geometry",
                         "Rasterizes skybox, PBR+IBL meshes, particles and debug primitives into HDR + Depth.",
                         Math::Color(0.20f, 0.52f, 0.78f, 1.0f),
@@ -144,7 +144,28 @@ namespace Genesis
                         Math::Color(0.78f, 0.26f, 0.28f, 1.0f),
                         {{"Final Image", GraphPinType::ColorImage, false}},
                         {}
-                    }
+                    },
+                    {GraphNodeKind::PostProcess, "post_process", "Post Effect", "Post FX Filters",
+                     "Applies any built-in fullscreen effect.", {0.4f,0.45f,0.7f,1},
+                     {{"Image", GraphPinType::ColorImage}}, {{"Result", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::CameraCommands, "camera_commands", "Camera Event", "Command Buffers",
+                     "Composites the selected event at this point in the frame.", {0.2f,0.55f,0.6f,1},
+                     {{"Image", GraphPinType::ColorImage, true}}, {{"Result", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::CustomCommands, "custom_commands", "Custom Buffers", "Command Buffers",
+                     "Executes the registered custom command buffers.", {0.2f,0.55f,0.6f,1},
+                     {{"Image", GraphPinType::ColorImage, true}}, {{"Result", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::RayTrace, "ray_trace", "Ray Tracing", "Sources & Geometry",
+                     "Traces the RayTracingAPI sphere scene with the active camera.", {0.2f,0.6f,0.6f,1},
+                     {}, {{"Image", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::HybridTrace, "hybrid_trace", "Hybrid Ray Query", "Sources & Geometry",
+                     "Raster GBuffer, ray queries and denoise on scene geometry.", {0.2f,0.6f,0.6f,1},
+                     {}, {{"Image", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::GaussianSplats, "gaussian_splats", "Gaussian Splats", "Sources & Geometry",
+                     "Projects and depth-sorts a PLY point cloud.", {0.25f,0.55f,0.7f,1},
+                     {{"Background", GraphPinType::ColorImage, true}}, {{"Image", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::ScreenText, "screen_text", "Screen Text", "Compositing & Output",
+                     "Draws screen-space ECS labels at this point in the frame.", {0.2f,0.55f,0.6f,1},
+                     {{"Image", GraphPinType::ColorImage, true}}, {{"Result", GraphPinType::ColorImage}}}
                 };
                 return kSpecs;
             }
@@ -271,6 +292,21 @@ namespace Genesis
                 // x = factor / wipe_x [0..1], y = line_width
                 n.mode = 0;
                 n.params = Math::Vec4(0.52f, 2.5f, 0.0f, 0.0f);
+                break;
+            case GraphNodeKind::GaussianSplats:
+                n.params = Math::Vec4(0.6f, 0.35f, 96.f, 0.f);
+                n.tint = Math::Color::white();
+                break;
+            case GraphNodeKind::CameraCommands:
+                n.mode = 5; // Overlay
+                break;
+            case GraphNodeKind::PostProcess:
+                n.params = Math::Vec4(1, 2, 0, 0);
+                n.tint = Math::Color::white();
+                break;
+            case GraphNodeKind::HybridTrace:
+                n.mode = HybridDiffuseGI;
+                n.params = Math::Vec4(1, 0.8f, 0.9f, 1); // shadows, AO radius, reflection strength, denoise
                 break;
             case GraphNodeKind::ViewportOutput:
                 // x = gamma
@@ -440,6 +476,13 @@ namespace Genesis
             return c;
         }
 
+        int32_t PipelineGraph::compiledIndex(uint32_t id) const
+        {
+            if (id < compiled_index_.size()) return compiled_index_[id];
+            const GraphNode *node = findNode(id);
+            return node ? int32_t(node - nodes_.data()) : -1;
+        }
+
         bool PipelineGraph::compile(std::string *error_out)
         {
             compiled_order_.clear();
@@ -459,15 +502,15 @@ namespace Genesis
             }
 
             // Flat O(1) id -> dense-index table (eliminates unordered_map / unordered_set)
-            std::vector<int32_t> idx_by_id((size_t)max_id + 1, -1);
+            compiled_index_.assign(std::min(uint64_t(max_id) + 1, uint64_t(node_count) * 2 + 1), -1);
             for (size_t i = 0; i < node_count; ++i)
-                idx_by_id[nodes_[i].id] = (int32_t)i;
+                if (nodes_[i].id < compiled_index_.size()) compiled_index_[nodes_[i].id] = (int32_t)i;
 
             // Locate sink node: either Solo node (if alive) or ViewportOutput
             int32_t sink_idx = -1;
-            if (solo_node_id_ != 0 && solo_node_id_ <= max_id && idx_by_id[solo_node_id_] >= 0)
+            if (solo_node_id_ != 0 && solo_node_id_ <= max_id && compiledIndex(solo_node_id_) >= 0)
             {
-                sink_idx = idx_by_id[solo_node_id_];
+                sink_idx = compiledIndex(solo_node_id_);
             }
             else
             {
@@ -498,7 +541,7 @@ namespace Genesis
                 for (const GraphLink &l : links_)
                 {
                     if (l.to_node != cur_id || l.from_node > max_id) continue;
-                    const int32_t up_idx = idx_by_id[l.from_node];
+                    const int32_t up_idx = compiledIndex(l.from_node);
                     if (up_idx < 0 || !nodes_[(size_t)up_idx].enabled) continue;
                     if (!reachable[(size_t)up_idx])
                     {
@@ -514,8 +557,8 @@ namespace Genesis
             for (const GraphLink &l : links_)
             {
                 if (l.from_node > max_id || l.to_node > max_id) continue;
-                const int32_t u = idx_by_id[l.from_node];
-                const int32_t v = idx_by_id[l.to_node];
+                const int32_t u = compiledIndex(l.from_node);
+                const int32_t v = compiledIndex(l.to_node);
                 if (u < 0 || v < 0 || !reachable[(size_t)u] || !reachable[(size_t)v]) continue;
                 adj[(size_t)u].push_back(v);
                 indegree[(size_t)v]++;
@@ -551,7 +594,7 @@ namespace Genesis
 
             for (size_t i = 0; i < compiled_order_.size(); ++i)
             {
-                const int32_t nidx = idx_by_id[compiled_order_[i]];
+                const int32_t nidx = compiledIndex(compiled_order_[i]);
                 if (nidx >= 0)
                 {
                     nodes_[(size_t)nidx].live = true;
@@ -698,10 +741,12 @@ namespace Genesis
                     {"title", n.title},
                     {"pos", {n.pos.x, n.pos.y}},
                     {"enabled", n.enabled},
+                    {"scene_layers", n.scene_layers},
                     {"mode", n.mode},
                     {"params", {n.params.x, n.params.y, n.params.z, n.params.w}},
                     {"tint", {n.tint.r, n.tint.g, n.tint.b, n.tint.a}}
                 });
+                if (!n.asset.empty()) jnodes.back()["asset"] = n.asset;
             }
             doc["nodes"] = std::move(jnodes);
 
@@ -753,8 +798,10 @@ namespace Genesis
                 max_nid = std::max(max_nid, n.id);
                 n.kind = kind;
                 applyDefaultNodeParams(n);
+                n.asset = jn.value("asset", std::string{});
                 n.title = jn.value("title", std::string(nodeSpec(kind).display_name));
                 n.enabled = jn.value("enabled", true);
+                n.scene_layers = jn.value("scene_layers", uint32_t(AllSceneLayers));
                 n.mode = jn.value("mode", n.mode);
                 if (jn.contains("pos") && jn["pos"].is_array() && jn["pos"].size() >= 2)
                     n.pos = Math::Vec2(jn["pos"][0].get<float>(), jn["pos"][1].get<float>());

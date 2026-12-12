@@ -19,6 +19,7 @@
 #include "engine/engine.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace Genesis
@@ -121,6 +122,15 @@ namespace Genesis
 
             // PipelineGraph canvas state
             ImVec2 pg_pan_{30.0f, 30.0f};
+            uint32_t pg_selected_node_ = 0;
+            int pg_selected_preview_ = -1;
+            uint32_t pg_output_node_ = 0;
+            bool pg_output_depth_ = false;
+            bool pg_show_passes_ = false;
+            bool pg_thumbnails_ = true;
+            std::string pg_error_;
+            char pg_asset_path_[512] = "pipeline.graph.json";
+            std::optional<Render::PipelineGraph> pg_before_edit_;
             int pg_drag_node_id_ = -1;
             int pg_link_from_node_ = -1;
             int pg_link_from_slot_ = -1;

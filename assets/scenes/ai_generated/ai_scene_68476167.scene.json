@@ -1,0 +1,386 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 100.0,
+          "fov": 44.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 9.35,
+          "mode": "orbit",
+          "pitch": 15.5,
+          "target": [
+            0.0,
+            1.7,
+            0.0
+          ],
+          "yaw": 33.7
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          5.0,
+          4.2,
+          7.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "collider": {
+          "shape": "plane"
+        },
+        "rigidbody": {
+          "type": "static"
+        }
+      },
+      "material": "ObsidianFloor",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 30.0
+      },
+      "name": "Ground",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "HeatedCube",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 2.0
+      },
+      "name": "LowerCube",
+      "transform": {
+        "position": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "RadiantSphere",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "UpperGlowingSphere",
+      "transform": {
+        "position": [
+          0.0,
+          2.8,
+          0.0
+        ],
+        "scale": [
+          0.8,
+          0.8,
+          0.8
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.65,
+            0.78,
+            1.0,
+            1.0
+          ],
+          "intensity": 2.0,
+          "type": "directional"
+        }
+      },
+      "name": "CoolKey",
+      "transform": {
+        "euler": [
+          -40.0,
+          -30.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.18,
+            0.42,
+            1.0,
+            1.0
+          ],
+          "intensity": 32.0,
+          "type": "point"
+        }
+      },
+      "name": "BlueRim",
+      "transform": {
+        "position": [
+          0.0,
+          4.0,
+          -3.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.55,
+            0.15,
+            1.0
+          ],
+          "intensity": 24.0,
+          "type": "point"
+        }
+      },
+      "name": "SphereWarmFill",
+      "transform": {
+        "position": [
+          0.0,
+          3.65,
+          0.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.18,
+          "capacity": 1600,
+          "emission_rate": 230.0,
+          "end_color": [
+            1.0,
+            0.06,
+            0.01,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.65,
+            0.12,
+            0.95
+          ]
+        }
+      },
+      "name": "FlamesFront",
+      "transform": {
+        "position": [
+          0.0,
+          0.15,
+          1.15
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.18,
+          "capacity": 1600,
+          "emission_rate": 230.0,
+          "end_color": [
+            1.0,
+            0.06,
+            0.01,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.65,
+            0.12,
+            0.95
+          ]
+        }
+      },
+      "name": "FlamesBack",
+      "transform": {
+        "position": [
+          0.0,
+          0.15,
+          -1.15
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.18,
+          "capacity": 1600,
+          "emission_rate": 230.0,
+          "end_color": [
+            1.0,
+            0.06,
+            0.01,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.65,
+            0.12,
+            0.95
+          ]
+        }
+      },
+      "name": "FlamesLeft",
+      "transform": {
+        "position": [
+          -1.15,
+          0.15,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.18,
+          "capacity": 1600,
+          "emission_rate": 230.0,
+          "end_color": [
+            1.0,
+            0.06,
+            0.01,
+            0.0
+          ],
+          "preset": "Fire",
+          "start_color": [
+            1.0,
+            0.65,
+            0.12,
+            0.95
+          ]
+        }
+      },
+      "name": "FlamesRight",
+      "transform": {
+        "position": [
+          1.15,
+          0.15,
+          0.0
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.45,
+    "rotation": 25.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.035,
+        0.04,
+        0.055,
+        1.0
+      ],
+      "metallic": 0.65,
+      "name": "ObsidianFloor",
+      "roughness": 0.2,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.19,
+        0.055,
+        0.025,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.09,
+        0.015,
+        1.0
+      ],
+      "emissive_strength": 0.25,
+      "metallic": 0.65,
+      "name": "HeatedCube",
+      "roughness": 0.3,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        1.0,
+        0.7,
+        0.22,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.55,
+        0.12,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.1,
+      "name": "RadiantSphere",
+      "roughness": 0.22,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "焰火方体与辉光球",
+  "physics": {
+    "enabled": false,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.025,
+      0.03,
+      0.05,
+      1.0
+    ],
+    "ambient_intensity": 0.5,
+    "bloom": true,
+    "bloom_intensity": 0.8,
+    "env_intensity": 0.45,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.035,
+      0.035,
+      0.045,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.08,
+    "shadows": true,
+    "sky_tint": [
+      0.035,
+      0.05,
+      0.1,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.16
+  },
+  "summary": "一个正方体与发光球体沿Y轴上下叠放，正方体四周环绕密集火焰粒子。"
+}

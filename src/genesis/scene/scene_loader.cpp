@@ -661,6 +661,7 @@ namespace Genesis
             ECS::World &world = engine.world();
             const std::string root = asset_root;
 
+            settings.use_pipeline_graph = false;
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
             {
@@ -698,6 +699,25 @@ namespace Genesis
                 settings.bloom_intensity = f(j, "bloom_intensity", settings.bloom_intensity);
                 settings.bloom_threshold = f(j, "bloom_threshold", settings.bloom_threshold);
                 const std::string pipeline = lower(s(j, "pipeline", "forward"));
+                settings.use_pipeline_graph = pipeline == "graph";
+                if (j.contains("pipeline_graph"))
+                {
+                    Render::PipelineGraph graph;
+                    try
+                    {
+                        if (!graph.loadFromJson(j["pipeline_graph"].dump(), &result.error)) return result;
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        result.error = ex.what();
+                        return result;
+                    }
+                    for (auto &node : graph.nodes())
+                        if (!node.asset.empty()) node.asset = resolve(root, node.asset);
+                    render.pipelineGraph() = std::move(graph);
+                }
+                else if (settings.use_pipeline_graph)
+                    render.pipelineGraph().loadPreset(Render::PipelinePreset::CinematicPbr);
                 settings.pipeline_mode = pipeline == "custom" ? Render::PipelineMode::Custom : Render::PipelineMode::Forward;
                 if (j.contains("post_effect") && j["post_effect"].is_string())
                 {
@@ -969,6 +989,16 @@ namespace Genesis
             rj["frustum_culling"] = rs.frustum_culling;
             rj["text_components"] = rs.draw_text_components;
             rj["framegraph"] = rs.framegraph;
+            rj["fg_shadows"] = rs.fg_shadows;
+            rj["pipeline"] = rs.pipeline_mode == Render::PipelineMode::Custom ? "custom" :
+                             rs.use_pipeline_graph ? "graph" : "forward";
+            if (rs.use_pipeline_graph)
+            {
+                rj["pipeline_graph"] = Json::parse(render.pipelineGraph().saveToJson());
+                rj["pipeline_graph"]["solo_node"] = 0;
+                for (auto &node : rj["pipeline_graph"]["nodes"])
+                    if (node.contains("asset")) node["asset"] = makeRelative(node["asset"].get<std::string>(), asset_root);
+            }
             rj["shadows"] = rs.shadows_enabled;
             rj["shadow_strength"] = rs.shadow_strength;
             rj["ssao"] = rs.fg_ssao;

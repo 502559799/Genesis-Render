@@ -212,6 +212,9 @@ namespace Genesis
             render_textures_.clear();
             hdr_target_.reset();
             capture_target_.reset();
+            game_view_target_.reset();
+            graph_scene_targets_.clear();
+            pass_previews_.clear();
 
             releaseIBL();
             for (auto &fb : face_framebuffers_)
@@ -249,7 +252,7 @@ namespace Genesis
             fg_bright_.reset(); fg_bloom_final_.reset();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
-                                               &fg_depth_layout_, &fg_composite_layout_})
+                                               &fg_nearest_layout_, &fg_composite_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
                 *l = nullptr;
@@ -319,9 +322,10 @@ namespace Genesis
             fg_single_layout_ = device_->createResourceLayout(fg1);
 
             RHI::ResourceLayoutDesc fgd;
-            fgd.name = "fg.depth";
+            fgd.name = "fg.nearest";
             fgd.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_fg_texture")};
-            fg_depth_layout_ = device_->createResourceLayout(fgd);
+            fgd.bindings.back().unfilterable_float = true;
+            fg_nearest_layout_ = device_->createResourceLayout(fgd);
 
             RHI::ResourceLayoutDesc fgc;
             fgc.name = "fg.composite";
@@ -333,7 +337,7 @@ namespace Genesis
 
             if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
                 !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
-                !fg_depth_layout_ || !fg_composite_layout_)
+                !fg_nearest_layout_ || !fg_composite_layout_)
             {
                 GEN_LOG_ERROR("[Render] failed to create the resource layouts");
                 return false;
@@ -562,11 +566,11 @@ namespace Genesis
         }
 
         RHI::RHIDescriptorSet *RenderSystem::fgSingleSet(RHI::RHIResourceLayout *layout,
-                                                         RHI::RHITexture *texture)
+                                                         RHI::RHITexture *texture, bool nearest)
         {
             if (!layout || !texture) return nullptr;
             const bool is_depth = RHI::pixelFormatIsDepth(texture->format());
-            RHI::RHISampler *sampler = (is_depth && nearest_clamp_) ? nearest_clamp_ : linear_clamp_;
+            RHI::RHISampler *sampler = ((is_depth || nearest) && nearest_clamp_) ? nearest_clamp_ : linear_clamp_;
             uint64_t key = 1469598103934665603ull;
             for (uint64_t v : {(uint64_t)(uintptr_t)layout, (uint64_t)(uintptr_t)texture, (uint64_t)(uintptr_t)sampler})
             {

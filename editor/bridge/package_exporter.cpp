@@ -303,6 +303,22 @@ namespace Genesis
 
             std::set<std::string> copied_rel_paths;
 
+            if (scene_doc.contains("render") && scene_doc["render"].contains("pipeline_graph"))
+            {
+                for (auto &node : scene_doc["render"]["pipeline_graph"]["nodes"])
+                {
+                    if (!node.contains("asset")) continue;
+                    const auto rel = stageAssetFile(engine, node["asset"].get<std::string>(), asset_root,
+                                                    stage_dir, "splats", copied_rel_paths);
+                    if (!copied_rel_paths.count(rel) || !fs::is_regular_file(stage_dir / rel, ec))
+                    {
+                        res.error = "Cannot stage pipeline asset: " + rel;
+                        return res;
+                    }
+                    node["asset"] = rel;
+                }
+            }
+
             // Rewrite & stage all material textures + emit standalone materials JSON
             if (scene_doc.contains("materials") && scene_doc["materials"].is_array())
             {

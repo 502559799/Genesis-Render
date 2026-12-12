@@ -95,7 +95,7 @@ namespace Genesis
                 switch (id.kind)
                 {
                 case RenderTargetId::Kind::Camera: return rs_.hdr_target_ ? rs_.hdr_target_->target() : TargetRef();
-                case RenderTargetId::Kind::Backbuffer: return present_;
+                case RenderTargetId::Kind::Backbuffer: return graph_backbuffer_ ? *graph_backbuffer_ : present_;
                 case RenderTargetId::Kind::Texture: return id.texture && id.texture->valid() ? id.texture->target() : TargetRef();
                 }
                 return TargetRef();
@@ -180,6 +180,14 @@ namespace Genesis
                 pending_clear_ = false;
                 if (target_ == present_) present_rendered_ = true;
                 ++rs_.stats_.passes;
+                if (inspecting_)
+                {
+                    const auto *graph = rs_.fg_.get();
+                    const auto *graph_name = graph ? graph->executingName() : nullptr;
+                    pass_name_ = buffer_name_ ? *buffer_name_ : graph_name ? *graph_name :
+                        target_ == present_ ? "Present" : target_.color ? target_.color->name() : "Scene";
+                    pass_node_ = graph ? graph->executingNode() : 0;
+                }
                 resetBoundState();
                 applyViewport();
             }
@@ -190,7 +198,84 @@ namespace Genesis
                 flushBatch();
                 cmd_->endRenderPass();
                 pass_open_ = false;
+                if (inspecting_)
+                {
+                    const bool shadow = rs_.shadow_rt_ && target_ == rs_.shadow_rt_->target();
+                    const bool ao = pass_name_.compare(0, 5, "ssao_") == 0 || pass_name_ == "ssao";
+                    const auto display = shadow || ao ? PassDisplay::Red : target_.hdr ? PassDisplay::Hdr : PassDisplay::Color;
+                    captureAttachment(target_.color, display, target_.row0_top);
+                    if (target_.depth && (!rs_.shadow_rt_ || target_ != rs_.shadow_rt_->target()))
+                        captureAttachment(target_.depth, PassDisplay::Depth, target_.row0_top);
+                }
                 resetBoundState();
+            }
+
+            // Copy before a pooled target can be reused. Record directly to avoid
+            // changing the executing camera, viewport, command stream or graph lifetime.
+            void captureAttachment(RHI::RHITexture *src, PassDisplay display, bool row0_top)
+            {
+                if (!src) return;
+                const uint32_t limit = int(preview_count_) == rs_.expanded_preview_ ? 768u : 224u;
+                const float scale = std::min(1.f, float(limit) / std::max(src->width(), src->height()));
+                const uint32_t w = std::max(1u, uint32_t(scale * src->width()));
+                const uint32_t h = std::max(1u, uint32_t(scale * src->height()));
+                if (preview_count_ == rs_.pass_previews_.size()) rs_.pass_previews_.emplace_back();
+                PassPreview &item = rs_.pass_previews_[preview_count_++];
+                item.pass = pass_name_;
+                item.attachment = src->name();
+                item.width = src->width();
+                item.height = src->height();
+                item.node = pass_node_;
+                item.depth = display == PassDisplay::Depth;
+                if (!item.thumbnail || item.thumbnail->width() != w || item.thumbnail->height() != h)
+                    item.thumbnail = rs_.createRenderTexture("pass.preview", w, h, false, false);
+                if (!item.thumbnail || !item.thumbnail->valid()) return;
+
+                auto *layout = rs_.fg_nearest_layout_; // Every inspector read uses nearest-only sampling.
+                auto *set = rs_.fgSingleSet(layout, src, true);
+                PipelineKey key;
+                key.vertex_shader = "common/fullscreen.vert";
+                key.fragment_shader = "post/pass_preview.frag";
+                key.layout = &layout->desc();
+                key.vertex_layout = VertexLayoutKind::Fullscreen;
+                key.cull = RHI::CullMode::None;
+                key.depth_test = key.depth_write = false;
+                const TargetRef &dst = item.thumbnail->target();
+                key.color_format = dst.color_format;
+                key.depth_format = dst.depth_format;
+                auto *pipe = rs_.pipelines_.get(key, "pass.preview");
+                if (!set || !pipe) return;
+                FgParamsUBO u{};
+                u.inv_projection = GpuMat4::from(view_.projection.inversed());
+                u.p0.z = view_.near_plane;
+                u.p0.w = view_.far_plane;
+                u.p1.x = float(display);
+                u.p2.z = rs_.settings_.exposure;
+                u.p3.y = row0_top ? 1 : 0;
+                u.p3.w = rs_.device_->info().clip_depth_zero_to_one ? 1 : 0;
+                const uint32_t offset = rs_.frames_.pushUniform(u);
+                const auto previous = src->currentLayout();
+                RHI::TextureBarrier barrier;
+                barrier.texture = src;
+                barrier.old_layout = previous;
+                barrier.new_layout = RHI::TextureLayout::ShaderReadOnlyOptimal;
+                const bool transition = previous != barrier.new_layout && previous != RHI::TextureLayout::Undefined;
+                if (transition) cmd_->pipelineBarrier(&barrier, 1);
+                RHI::RenderPassBeginInfo begin{};
+                begin.clear_count = 1;
+                cmd_->beginRenderPass(dst.pass_clear, dst.framebuffer, begin);
+                cmd_->setViewport({0, 0, float(w), float(h), 0, 1});
+                cmd_->setScissor({0, 0, w, h});
+                cmd_->bindPipeline(pipe);
+                cmd_->bindVertexBuffer(rs_.quad_vb_, 0);
+                cmd_->bindDescriptorSets(pipe, &set, 1, &offset, 1);
+                cmd_->draw(6, 0, 1, 0);
+                cmd_->endRenderPass();
+                if (transition)
+                {
+                    std::swap(barrier.old_layout, barrier.new_layout);
+                    cmd_->pipelineBarrier(&barrier, 1);
+                }
             }
 
             // Screen space viewport rectangle (top-left origin).
@@ -323,7 +408,7 @@ namespace Genesis
             //--------------------------------------------------------------
             // Frame shared uniforms
             //--------------------------------------------------------------
-            void uploadSharedUniforms()
+            void uploadSharedUniforms(const GraphNode *scene_node = nullptr)
             {
                 LightsUBO lights;
                 std::memset(&lights, 0, sizeof(lights));
@@ -357,7 +442,7 @@ namespace Genesis
                 rs_.stats_.active_lights = count;
 
                 // ---- dynamic directional shadow & ScenePass overrides ----
-                bool want_shadow = s.shadows_enabled || (s.framegraph && s.fg_shadows);
+                bool want_shadow = s.shadows_enabled && (!s.framegraph || s.fg_shadows);
                 float sh_bias = s.shadow_bias;
                 float sh_normal_bias = s.shadow_normal_bias;
                 float sh_pcf = s.shadow_pcf_radius;
@@ -371,7 +456,7 @@ namespace Genesis
                     for (uint32_t nid : rs_.pipeline_graph_.compiledOrder())
                     {
                         const GraphNode *gn = rs_.pipeline_graph_.findNode(nid);
-                        if (gn && gn->live && gn->kind == GraphNodeKind::ScenePass)
+                        if (gn && (!scene_node || gn == scene_node) && gn->live && gn->kind == GraphNodeKind::ScenePass)
                         {
                             eff_env_intensity = s.env_intensity * std::max(0.0f, gn->params.y);
                             eff_use_ibl = s.use_ibl && (gn->params.z >= 0.5f);
@@ -698,20 +783,21 @@ namespace Genesis
                 ++rs_.stats_.particles;
             }
 
-            void drawTransparentScene(const std::vector<RenderItem> &items)
+            void drawTransparentScene(const std::vector<RenderItem> &items, uint32_t layers = AllSceneLayers)
             {
                 transparent_entries_.clear();
                 if (transparent_entries_.capacity() < items.size())
                     transparent_entries_.reserve(items.size());
                 for (const RenderItem &item : items)
                 {
+                    if (!(layers & SceneTransparent)) break;
                     TransparentEntry e;
                     e.depth = item.depth;
                     e.item = &item;
                     e.stable_id = item.pick_id;
                     transparent_entries_.push_back(e);
                 }
-                if (world_)
+                if (world_ && (layers & SceneParticles))
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
                     world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &emitter)
@@ -1242,6 +1328,8 @@ namespace Genesis
             //--------------------------------------------------------------
             void execute(const CommandBuffer &cb, const TargetRef &default_target)
             {
+                const std::string *previous_buffer = buffer_name_;
+                if (inspecting_) { endPass(); buffer_name_ = &cb.name(); }
                 setTarget(default_target);
                 setMainView();
                 custom_viewport_ = false;
@@ -1253,6 +1341,7 @@ namespace Genesis
                     run(c);
                 }
                 flushBatch();
+                if (inspecting_) { endPass(); buffer_name_ = previous_buffer; }
             }
 
             void run(const DrawCommand &c)
@@ -1362,8 +1451,9 @@ namespace Genesis
             //--------------------------------------------------------------
             // Frame programs
             //--------------------------------------------------------------
-            void runEvent(CameraEvent e, const TargetRef &default_target)
+            void runEvent(CameraEvent e, const TargetRef &default_target, bool explicit_node = false)
             {
+                if (graph_events_[(size_t)e] && !explicit_node) return;
                 for (const CommandBufferPtr &cb : rs_.injected_[(size_t)e])
                     if (cb && !cb->empty()) execute(*cb, default_target);
                 const CommandBuffer &imm = rs_.immediate_[(size_t)e];
@@ -1411,7 +1501,7 @@ namespace Genesis
                     runEvent(CameraEvent::AfterPost, present_);
                     setTarget(present_);
                     setMainView();
-                    drawTextComponents(true);
+                    if (!graph_screen_text_) drawTextComponents(true);
                     runEvent(CameraEvent::Overlay, present_);
                     flushBatch();
                 }
@@ -1452,6 +1542,20 @@ namespace Genesis
             void run(bool run_ui)
             {
                 GS_ZONE_N("FrameExecutor::run");
+                inspecting_ = rs_.inspect_passes_;
+                rs_.source_error_.clear();
+                for (auto it = rs_.graph_splats_.begin(); it != rs_.graph_splats_.end();)
+                {
+                    const auto *node = rs_.pipeline_graph_.findNode(it->first);
+                    if (!rs_.settings_.use_pipeline_graph || !node || node->kind != GraphNodeKind::GaussianSplats)
+                        it = rs_.graph_splats_.erase(it);
+                    else ++it;
+                }
+                const TargetRef host_target = present_;
+                if (rs_.game_view_target_ && rs_.game_view_target_->valid())
+                    present_ = rs_.game_view_target_->target();
+                else if (inspecting_ && !present_.color)
+                    present_ = rs_.capture_target_->target();
                 main_view_ = rs_.camera_;
                 main_view_.depth_zero_to_one = rs_.device_->info().clip_depth_zero_to_one;
                 if (rs_.hdr_target_)
@@ -1459,6 +1563,10 @@ namespace Genesis
                     const RenderTexture &hdr = *rs_.hdr_target_;
                     main_view_.aspect = hdr.height() ? (float)hdr.width() / (float)hdr.height() : 1.0f;
                 }
+                main_aspect_override_ = rs_.camera_aspect_override_;
+                if (main_aspect_override_ <= 0 && rs_.game_view_target_ && present_.height)
+                    main_aspect_override_ = float(present_.width) / present_.height;
+                if (main_aspect_override_ > 0) main_view_.aspect = main_aspect_override_;
                 main_view_.update();
                 rs_.camera_.view = main_view_.view;
                 rs_.camera_.projection = main_view_.projection;
@@ -1469,7 +1577,6 @@ namespace Genesis
                 rs_.camera_.up = main_view_.up;
                 rs_.camera_.right = main_view_.right;
                 rs_.camera_.aspect = main_view_.aspect;
-                main_aspect_override_ = rs_.camera_aspect_override_;
                 {
                     GS_ZONE_N("Scene/gather+frustum cull");
                     gather(main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
@@ -1486,6 +1593,25 @@ namespace Genesis
                 else { GS_ZONE_N("Pipeline/forward"); forward(); }
                 {
                     GS_ZONE_N("Frame/finish + UI composite");
+                    if (inspecting_ || present_ != host_target)
+                    {
+                        setTarget(present_);
+                        ensurePass();
+                        endPass();
+                        inspecting_ = false;
+                        if (present_ != host_target)
+                        {
+                            const TargetRef scene_output = present_;
+                            present_ = host_target;
+                            present_rendered_ = false;
+                            setTarget(present_);
+                            fullscreenEx(scene_output.color, scene_output.width, scene_output.height,
+                                         PostEffect::None, Math::Vec4(1), Math::Color::white(), false,
+                                         1, 1, TonemapMode::None, 0, 1,
+                                         scene_output.row0_top != present_.row0_top);
+                        }
+                    }
+                    rs_.pass_previews_.resize(preview_count_);
                     finish(run_ui);
                 }
             }
@@ -1500,6 +1626,14 @@ namespace Genesis
 
             TargetRef target_;
             bool has_target_ = false;
+            bool graph_screen_text_ = false;
+            bool graph_events_[(size_t)CameraEvent::Count]{};
+            const TargetRef *graph_backbuffer_ = nullptr;
+            bool inspecting_ = false;
+            size_t preview_count_ = 0;
+            std::string pass_name_;
+            const std::string *buffer_name_ = nullptr;
+            uint32_t pass_node_ = 0;
             bool pass_open_ = false;
             bool pending_clear_ = false;
             bool present_rendered_ = false;
@@ -1731,9 +1865,9 @@ namespace Genesis
                                        settings.ssao_intensity, settings.ssao_power);
                         u.p3.w = rs_.device_->info().clip_depth_zero_to_one ? 1.0f : 0.0f;
                         const uint32_t off = push_fg_params(u);
-                        auto *set = rs_.fgSingleSet(rs_.fg_depth_layout_, camera.depth);
+                        auto *set = rs_.fgSingleSet(rs_.fg_nearest_layout_, camera.depth);
                         effect_to_rt(rs_.fg_ssao_raw_.get(), "post/ssao.frag", set, off,
-                                     rs_.fg_depth_layout_);
+                                     rs_.fg_nearest_layout_);
                     });
 
                 const uint32_t hw = rs_.fg_chain_w_, hh = rs_.fg_chain_h_;
@@ -1876,7 +2010,7 @@ namespace Genesis
                 runEvent(CameraEvent::AfterPost, present_);
                 setTarget(present_);
                 setMainView();
-                drawTextComponents(true);
+                if (!graph_screen_text_) drawTextComponents(true);
                 runEvent(CameraEvent::Overlay, present_);
                 flushBatch();
             }
@@ -1909,18 +2043,10 @@ namespace Genesis
             // Build flat O(1) id -> dense-index lookup in reusable scratch buffer
             static constexpr uint32_t kMaxPinsPerNode = 4;
             const auto &all_nodes = pg.nodes();
-            uint32_t max_id = 0;
-            for (const GraphNode &n : all_nodes) max_id = std::max(max_id, n.id);
-            auto &idx_by_id = rs_.exec_scratch_.pg_node_idx_by_id;
-            idx_by_id.assign((size_t)max_id + 1, -1);
-            for (size_t i = 0; i < all_nodes.size(); ++i)
-                idx_by_id[all_nodes[i].id] = (int32_t)i;
-
             auto nodeById = [&](uint32_t id) -> const GraphNode *
             {
-                if (id > max_id) return nullptr;
-                const int32_t idx = idx_by_id[id];
-                return idx >= 0 ? &all_nodes[(size_t)idx] : nullptr;
+                const int32_t idx = pg.compiledIndex(id);
+                return idx >= 0 ? &all_nodes[size_t(idx)] : nullptr;
             };
 
             bool need_half_chain = false;
@@ -1944,8 +2070,8 @@ namespace Genesis
 
             auto pinAt = [&](uint32_t node_id, uint32_t slot) -> PinState *
             {
-                if (node_id > max_id || slot >= kMaxPinsPerNode) return nullptr;
-                const int32_t nidx = idx_by_id[node_id];
+                if (slot >= kMaxPinsPerNode) return nullptr;
+                const int32_t nidx = pg.compiledIndex(node_id);
                 return nidx >= 0 ? &pins[(size_t)nidx * kMaxPinsPerNode + slot] : nullptr;
             };
 
@@ -1967,9 +2093,22 @@ namespace Genesis
                 if (!n || !n->live) continue;
                 switch (n->kind)
                 {
+                case GraphNodeKind::RayTrace:
+                case GraphNodeKind::HybridTrace:
                 case GraphNodeKind::DirectionalShadow:
                     last_producing_nid = nid;
                     break;
+                case GraphNodeKind::ScreenText:
+                    graph_screen_text_ = true;
+                    markInputRead(nid, 0);
+                    last_producing_nid = nid;
+                    break;
+                case GraphNodeKind::CameraCommands:
+                    graph_events_[std::clamp(n->mode, 0, int(CameraEvent::Count)-1)] = true;
+                    [[fallthrough]];
+                case GraphNodeKind::GaussianSplats:
+                case GraphNodeKind::CustomCommands:
+                case GraphNodeKind::PostProcess:
                 case GraphNodeKind::ScenePass:
                 case GraphNodeKind::SSAO:
                 case GraphNodeKind::Bloom:
@@ -2119,6 +2258,7 @@ namespace Genesis
             PinState last_produced{};
             last_produced.tex = rs_.white_;
             float final_gamma = rs_.settings_.gamma;
+            size_t scene_count = 0;
             uint32_t ssao_instance_count = 0;
             uint32_t bloom_instance_count = 0;
             char name_buf[64];
@@ -2133,6 +2273,7 @@ namespace Genesis
                 const GraphNode *node = nodeById(nid);
                 if (!node || !node->live) continue;
 
+                graph.setRecordingNode(nid);
                 switch (node->kind)
                 {
                 case GraphNodeKind::DirectionalShadow:
@@ -2202,7 +2343,19 @@ namespace Genesis
                 }
                 case GraphNodeKind::ScenePass:
                 {
-                    const fg::ResourceId rid_hdr = graph.importTexture("scene_hdr", rs_.hdr_target_->color());
+                    RenderTexturePtr scene_target = rs_.hdr_target_;
+                    if (scene_count++ > 0)
+                    {
+                        auto &targets = rs_.graph_scene_targets_;
+                        if (targets.size() < scene_count - 1) targets.resize(scene_count - 1);
+                        auto &rt = targets[scene_count - 2];
+                        if (!rt || rt->width() != fw || rt->height() != fh)
+                            rt = rs_.createRenderTexture("graph.scene", fw, fh, true, true);
+                        if (!rt) break;
+                        scene_target = rt;
+                    }
+                    const TargetRef camera = scene_target->target();
+                    const fg::ResourceId rid_hdr = graph.importTexture("scene_hdr", camera.color);
                     const fg::ResourceId rid_depth = graph.importTexture("scene_depth", camera.depth, true);
                     const PinState sh_in = getInput(node->id, 0);
                     releaseConsumedInput(node->id, 0);
@@ -2212,8 +2365,9 @@ namespace Genesis
                                   .write(rid_hdr, fg::Access::ColorWrite)
                                   .write(rid_depth, fg::Access::DepthWrite);
                     if (sh_in.fg_rid != fg::INVALID_RESOURCE) b.read(sh_in.fg_rid, fg::Access::Sample);
-                    b.execute([this, camera, show_sky, shading_sel](const fg::ExecuteContext &)
+                    b.execute([this, camera, show_sky, shading_sel, node, &scene_count](const fg::ExecuteContext &)
                     {
+                        if (scene_count > 1) uploadSharedUniforms(node);
                         const ShadingMode prev_shading = rs_.settings_.shading_mode;
                         const ShadingMode desired_shading =
                             (shading_sel == 1) ? ShadingMode::BlinnPhong
@@ -2230,13 +2384,13 @@ namespace Genesis
                         setMainView();
                         clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
                         if (show_sky && rs_.settings_.show_skybox) drawSkybox();
-                        drawItems(rs_.opaque_items_);
+                        if (node->scene_layers & SceneOpaque) drawItems(rs_.opaque_items_);
                         runEvent(CameraEvent::AfterOpaque, camera);
                         setTarget(camera);
                         setMainView();
-                        drawTransparentScene(rs_.transparent_items_);
-                        drawDebugLines();
-                        drawTextComponents(false);
+                        drawTransparentScene(rs_.transparent_items_, node->scene_layers);
+                        if (node->scene_layers & SceneDebug) drawDebugLines();
+                        if (node->scene_layers & SceneWorldText) drawTextComponents(false);
                         runEvent(CameraEvent::AfterTransparent, camera);
                         for (const CommandBufferPtr &cb : rs_.once_)
                             if (cb) execute(*cb, camera);
@@ -2250,7 +2404,7 @@ namespace Genesis
                             serial_ = ++rs_.exec_serial_;
                         }
                     });
-                    PinState hdr_img = setOutput(node->id, 0, rs_.hdr_target_->color(), fw, fh, true, rid_hdr);
+                    PinState hdr_img = setOutput(node->id, 0, camera.color, fw, fh, true, rid_hdr);
                     setOutput(node->id, 1, camera.depth, fw, fh, false, rid_depth);
                     last_produced = hdr_img;
                     rs_.graph_node_textures_[node->id] = hdr_img.tex;
@@ -2288,8 +2442,8 @@ namespace Genesis
                             u.p1 = GpuVec4(np.x, rs_.settings_.ssao_bias, np.y, np.z);
                             u.p3.w = rs_.device_->info().clip_depth_zero_to_one ? 1.0f : 0.0f;
                             const uint32_t off = push_fg_params(u);
-                            auto *set = rs_.fgSingleSet(rs_.fg_depth_layout_, depth_tex);
-                            effect_to_rt(rs_.fg_ssao_raw_.get(), "post/ssao.frag", set, off, rs_.fg_depth_layout_);
+                            auto *set = rs_.fgSingleSet(rs_.fg_nearest_layout_, depth_tex);
+                            effect_to_rt(rs_.fg_ssao_raw_.get(), "post/ssao.frag", set, off, rs_.fg_nearest_layout_);
                         });
                         std::snprintf(name_buf, sizeof(name_buf), "ssao_%u.blurH", node->id);
                         graph.addPass(name_buf).read(rid_raw).write(rid_fg_tmp, fg::Access::ColorWrite)
@@ -2425,6 +2579,41 @@ namespace Genesis
                     rs_.graph_node_textures_[node->id] = last_produced.tex;
                     break;
                 }
+                case GraphNodeKind::RayTrace:
+                case GraphNodeKind::HybridTrace:
+                {
+                    const auto &source = node->kind == GraphNodeKind::RayTrace ? rs_.ray_source_ : rs_.hybrid_source_;
+                    if (!source) break;
+                    int32_t slot = -1;
+                    auto dst = acquirePooledTarget(fw, fh, slot);
+                    if (!dst) break;
+                    auto rid = graph.importTexture(node->title, dst->color());
+                    graph.addPass(node->title).write(rid).execute([this, dst, node, source](const fg::ExecuteContext &)
+                    {
+                        endPass();
+                        auto image = source(*node, main_view_, cmd_, inspecting_);
+                        if (!image.error.empty()) rs_.source_error_ = image.error;
+                        for (const auto &pass : image.passes)
+                        {
+                            pass_name_ = pass.texture->name();
+                            pass_node_ = node->id;
+                            captureAttachment(pass.texture, pass.display, image.row0_top);
+                        }
+                        setTarget(dst->target());
+                        clearTarget(true, Math::Color::black(), false, 1);
+                        if (image.color) fullscreenEx(image.color, image.color->width(), image.color->height(), PostEffect::None,
+                            Math::Vec4(1), Math::Color::white(), false, 1, 1, TonemapMode::None, 0, 1, image.row0_top);
+                        endPass();
+                    });
+                    last_produced = setOutput(nid, 0, dst->color(), fw, fh, false, rid, slot);
+                    rs_.graph_node_textures_[nid] = dst->color();
+                    break;
+                }
+                case GraphNodeKind::ScreenText:
+                case GraphNodeKind::CameraCommands:
+                case GraphNodeKind::GaussianSplats:
+                case GraphNodeKind::CustomCommands:
+                case GraphNodeKind::PostProcess:
                 case GraphNodeKind::GaussianBlur:
                 case GraphNodeKind::SobelEdge:
                 case GraphNodeKind::ChromaticAberration:
@@ -2448,7 +2637,8 @@ namespace Genesis
                     float vig = 0.0f;
                     float sat = 1.0f;
 
-                    if (node->kind == GraphNodeKind::GaussianBlur) fx = PostEffect::Blur;
+                    if (node->kind == GraphNodeKind::PostProcess) fx = PostEffect(std::clamp(node->mode, 0, int(PostEffect::Count)-1));
+                    else if (node->kind == GraphNodeKind::GaussianBlur) fx = PostEffect::Blur;
                     else if (node->kind == GraphNodeKind::SobelEdge) fx = PostEffect::Edge;
                     else if (node->kind == GraphNodeKind::ChromaticAberration) fx = PostEffect::Chromatic;
                     else if (node->kind == GraphNodeKind::ColorGrade)
@@ -2471,13 +2661,53 @@ namespace Genesis
                     const fg::ResourceId rid_out = graph.importTexture(name_buf, dst_rt->color());
                     auto &pb = graph.addPass(node->title).write(rid_out, fg::Access::ColorWrite);
                     if (src_in.fg_rid != fg::INVALID_RESOURCE) pb.read(src_in.fg_rid, fg::Access::Sample);
-                    pb.execute([this, dst_rt, src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm, vig, sat](const fg::ExecuteContext &)
+                    pb.execute([this, dst_rt, src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm, vig, sat, node, src_in](const fg::ExecuteContext &)
                     {
                         setTarget(dst_rt->target());
                         clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
-                        fullscreenEx(src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm,
+                        const bool commands = node->kind == GraphNodeKind::CameraCommands || node->kind == GraphNodeKind::CustomCommands ||
+                                              node->kind == GraphNodeKind::GaussianSplats || node->kind == GraphNodeKind::ScreenText;
+                        if (!commands || src_in.tex)
+                            fullscreenEx(src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm,
                                      rs_.settings_.exposure, 1.0f, rs_.settings_.tonemap_mode,
                                      vig, sat, false);
+                        if (commands)
+                        {
+                            graph_backbuffer_ = &dst_rt->target();
+                            if (node->kind == GraphNodeKind::CameraCommands)
+                                runEvent(CameraEvent(std::clamp(node->mode, 0, int(CameraEvent::Count)-1)), *graph_backbuffer_, true);
+                            else if (node->kind == GraphNodeKind::GaussianSplats)
+                            {
+                                auto &src = rs_.graph_splats_[node->id];
+                                if (src.path != node->asset)
+                                {
+                                    src.path = node->asset;
+                                    src.error.clear();
+                                    src.cloud.loadPly(src.path, &src.error);
+                                }
+                                if (src.cloud.loaded())
+                                {
+                                    Gaussian::SplatSettings settings;
+                                    settings.size_scale = node->params.x;
+                                    settings.opacity_scale = node->params.y;
+                                    settings.max_screen_radius = node->params.z;
+                                    settings.tint = node->tint;
+                                    CommandBuffer cb("Gaussian splats");
+                                    rs_.graph_splat_renderer_.record(rs_, cb, src.cloud, settings);
+                                    execute(cb, dst_rt->target());
+                                }
+                                else rs_.source_error_ = src.error.empty() ? "Choose a PLY point cloud" : src.error;
+                            }
+                            else if (node->kind == GraphNodeKind::ScreenText)
+                            {
+                                setMainView();
+                                drawTextComponents(true);
+                                flushBatch();
+                            }
+                            else
+                                for (const auto &cb : rs_.custom_) if (cb) execute(*cb, *graph_backbuffer_);
+                            graph_backbuffer_ = nullptr;
+                        }
                         endPass();
                     });
 
@@ -2581,6 +2811,7 @@ namespace Genesis
                 }
             }
 
+            rs_.graph_scene_targets_.resize(scene_count ? scene_count - 1 : 0);
             pg.setLastPeakTransientTargets((uint32_t)peak_rt_slots);
 
             // If Solo mode is active, display that node's primary output
@@ -2592,6 +2823,9 @@ namespace Genesis
                 }
             }
 
+            graph.setRecordingNode(0);
+            for (uint32_t id : pg.compiledOrder())
+                if (nodeById(id)->kind == GraphNodeKind::ViewportOutput) graph.setRecordingNode(id);
             // Terminal present pass (applies display gamma & row0_top orientation once)
             {
                 auto &p_out = graph.addPass("viewport_output")
@@ -2618,6 +2852,7 @@ namespace Genesis
 
             if (!graph.compile())
             {
+                std::fill(std::begin(graph_events_), std::end(graph_events_), false);
                 forward();
                 return;
             }
@@ -2632,7 +2867,7 @@ namespace Genesis
                 runEvent(CameraEvent::AfterPost, present_);
                 setTarget(present_);
                 setMainView();
-                drawTextComponents(true);
+                if (!graph_screen_text_) drawTextComponents(true);
                 runEvent(CameraEvent::Overlay, present_);
                 flushBatch();
             }

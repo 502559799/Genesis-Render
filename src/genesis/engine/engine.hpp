@@ -98,6 +98,7 @@ namespace Genesis
         std::string sdf_font_path;      // TTF for SDF text; "" disables text/overlay
     };
 
+    struct GraphRaySources;
     class Engine
     {
     public:
@@ -207,6 +208,7 @@ namespace Genesis
 
     private:
         EngineConfig config_;
+        std::unique_ptr<GraphRaySources> graph_ray_sources_;
         Platform::WindowSystem window_;
         Platform::InputSystem input_;
         Platform::Timer timer_;

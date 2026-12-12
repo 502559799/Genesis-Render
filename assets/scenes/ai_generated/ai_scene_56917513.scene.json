@@ -1,0 +1,388 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 100.0,
+          "fov": 43.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 8.97,
+          "mode": "orbit",
+          "pitch": 16.5,
+          "target": [
+            0.0,
+            1.65,
+            0.0
+          ],
+          "yaw": 35.5
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          5.0,
+          4.2,
+          7.0
+        ]
+      }
+    },
+    {
+      "material": "GroundMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 24.0
+      },
+      "name": "Ground",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "CubeMat",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 2.0
+      },
+      "name": "Cube",
+      "transform": {
+        "position": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "GlowSphereMat",
+      "mesh": {
+        "detail": 64,
+        "kind": "sphere",
+        "size": 1.0
+      },
+      "name": "GlowingSphere",
+      "transform": {
+        "position": [
+          0.0,
+          2.75,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.88,
+            0.76,
+            1.0
+          ],
+          "intensity": 2.8,
+          "type": "directional"
+        }
+      },
+      "name": "WarmKey",
+      "transform": {
+        "euler": [
+          -40.0,
+          -30.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.25,
+            0.5,
+            1.0,
+            1.0
+          ],
+          "intensity": 18.0,
+          "type": "point"
+        }
+      },
+      "name": "BlueFill",
+      "transform": {
+        "position": [
+          -4.0,
+          3.0,
+          4.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.6,
+            0.25,
+            1.0,
+            1.0
+          ],
+          "intensity": 24.0,
+          "type": "point"
+        }
+      },
+      "name": "VioletRim",
+      "transform": {
+        "position": [
+          3.0,
+          4.0,
+          -3.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.2,
+            0.75,
+            1.0,
+            1.0
+          ],
+          "intensity": 15.0,
+          "type": "point"
+        }
+      },
+      "name": "SphereGlowLight",
+      "transform": {
+        "position": [
+          0.0,
+          2.75,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.055,
+          "capacity": 350,
+          "emission_rate": 45.0,
+          "end_color": [
+            0.45,
+            0.2,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.15,
+            0.7,
+            1.0,
+            0.85
+          ]
+        }
+      },
+      "name": "CubeParticlesLeft",
+      "transform": {
+        "position": [
+          -1.15,
+          0.35,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.055,
+          "capacity": 350,
+          "emission_rate": 45.0,
+          "end_color": [
+            0.15,
+            0.7,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.4,
+            0.3,
+            1.0,
+            0.85
+          ]
+        }
+      },
+      "name": "CubeParticlesRight",
+      "transform": {
+        "position": [
+          1.15,
+          0.35,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.055,
+          "capacity": 350,
+          "emission_rate": 45.0,
+          "end_color": [
+            0.5,
+            0.25,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.15,
+            0.8,
+            1.0,
+            0.85
+          ]
+        }
+      },
+      "name": "CubeParticlesFront",
+      "transform": {
+        "position": [
+          0.0,
+          0.35,
+          1.15
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.055,
+          "capacity": 350,
+          "emission_rate": 45.0,
+          "end_color": [
+            0.15,
+            0.65,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.45,
+            0.3,
+            1.0,
+            0.85
+          ]
+        }
+      },
+      "name": "CubeParticlesBack",
+      "transform": {
+        "position": [
+          0.0,
+          0.35,
+          -1.15
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.65,
+    "rotation": 25.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        0.08,
+        0.19,
+        0.32,
+        1.0
+      ],
+      "metallic": 0.65,
+      "name": "CubeMat",
+      "roughness": 0.26,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.45,
+        0.85,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.2,
+        0.7,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 4.5,
+      "metallic": 0.1,
+      "name": "GlowSphereMat",
+      "roughness": 0.2,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.035,
+        0.045,
+        0.065,
+        1.0
+      ],
+      "metallic": 0.25,
+      "name": "GroundMat",
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "光球与粒子立方体",
+  "physics": {
+    "enabled": false,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.025,
+      0.035,
+      0.065,
+      1.0
+    ],
+    "ambient_intensity": 0.7,
+    "bloom": true,
+    "bloom_intensity": 0.65,
+    "env_intensity": 0.65,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.025,
+      0.035,
+      0.055,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.06,
+    "shadows": true,
+    "sky_tint": [
+      0.035,
+      0.06,
+      0.13,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.15
+  },
+  "summary": "一个立方体与发光球体沿Y轴上下叠放，立方体周围环绕蓝紫色魔法粒子。"
+}

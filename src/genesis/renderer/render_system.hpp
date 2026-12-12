@@ -26,6 +26,7 @@
 #include "framegraph/framegraph.h"
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
+#include "renderer/gaussian_splat.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
@@ -132,6 +133,32 @@ namespace Genesis
         };
 
         //==================================================================
+        enum class PassDisplay { Color, Depth, Red, Hdr, Normal, Position };
+
+        struct GraphSourcePass
+        {
+            RHI::RHITexture *texture;
+            PassDisplay display;
+        };
+
+        struct GraphSourceImage
+        {
+            RHI::RHITexture *color = nullptr;
+            bool row0_top = false;
+            std::vector<GraphSourcePass> passes;
+            std::string error;
+        };
+
+        struct PassPreview
+        {
+            std::string pass;
+            std::string attachment;
+            uint32_t node = 0;
+            uint32_t width = 0, height = 0;
+            bool depth = false;
+            RenderTexturePtr thumbnail;
+        };
+
         struct RenderStats
         {
             uint32_t draw_calls = 0;
@@ -211,6 +238,16 @@ namespace Genesis
             // Returns the GPU texture produced by `node_id` (slot 0) on the last
             // visual-graph frame, or nullptr if not available (for node thumbnails).
             RHI::RHITexture *pipelineNodeTexture(uint32_t node_id) const;
+            using GraphImageSource = std::function<GraphSourceImage(const GraphNode &, const CameraState &, RHI::RHICommandBuffer *, bool)>;
+            void setRaySources(GraphImageSource ray, GraphImageSource hybrid)
+            { ray_source_ = std::move(ray); hybrid_source_ = std::move(hybrid); }
+
+            // Editor-only display target for the actual game frame before host UI.
+            void setGameViewTarget(RenderTexturePtr target) { game_view_target_ = std::move(target); }
+            const std::string &pipelineSourceError() const { return source_error_; }
+            void inspectPasses(bool enable, int expanded = -1) { inspect_passes_ = enable; expanded_preview_ = expanded; }
+            const std::vector<PassPreview> &passPreviews() const { return pass_previews_; }
+
             // Dynamic shadow map colour-depth texture (null until enabled).
             RHI::RHITexture *shadowMapTexture() const;
             bool iblReady() const { return ibl_ready_; }
@@ -364,6 +401,16 @@ namespace Genesis
 
             // Targets
             RenderTexturePtr hdr_target_;     // camera HDR scene colour + depth
+            Gaussian::GaussianSplatRenderer graph_splat_renderer_;
+            struct SplatSource { Gaussian::GaussianSplatCloud cloud; std::string path, error; };
+            std::unordered_map<uint32_t, SplatSource> graph_splats_;
+            std::string source_error_;
+            GraphImageSource ray_source_, hybrid_source_;
+            bool inspect_passes_ = false;
+            int expanded_preview_ = -1;
+            std::vector<RenderTexturePtr> graph_scene_targets_;
+            RenderTexturePtr game_view_target_;
+            std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)
             std::vector<std::weak_ptr<RenderTexture>> render_textures_;
             RHI::RHIRenderPass *swapchain_load_pass_ = nullptr;
@@ -384,7 +431,7 @@ namespace Genesis
             RenderTexturePtr fg_bloom_final_;
             uint32_t fg_chain_w_ = 0, fg_chain_h_ = 0;
             RHI::RHIResourceLayout *fg_single_layout_ = nullptr;    // FgParams + 1 filterable texture
-            RHI::RHIResourceLayout *fg_depth_layout_ = nullptr;     // FgParams + 1 depth texture
+            RHI::RHIResourceLayout *fg_nearest_layout_ = nullptr;     // FgParams + 1 nearest-only texture
             RHI::RHIResourceLayout *fg_composite_layout_ = nullptr; // FgParams + hdr/ao/bloom
             struct FgSetEntry
             {
@@ -403,7 +450,7 @@ namespace Genesis
             void destroyEffectChain();
             // Descriptor set for a single-source FG effect (dynamic FgParams
             // at binding 0 + combined sampler at binding 1).
-            RHI::RHIDescriptorSet *fgSingleSet(RHI::RHIResourceLayout *layout, RHI::RHITexture *texture);
+            RHI::RHIDescriptorSet *fgSingleSet(RHI::RHIResourceLayout *layout, RHI::RHITexture *texture, bool nearest = false);
             // Three-source composite set (bindings 1 hdr, 2 ao, 3 bloom).
             RHI::RHIDescriptorSet *fgCompositeSet(RHI::RHITexture *hdr, RHI::RHITexture *ao,
                                                   RHI::RHITexture *bloom);
@@ -482,7 +529,6 @@ namespace Genesis
                 std::vector<TransparentEntry> transparent_entries;
                 std::vector<GraphPinState> pg_pins;
                 std::vector<size_t> pg_free_rt_slots;
-                std::vector<int32_t> pg_node_idx_by_id;
             } exec_scratch_;
         };
 

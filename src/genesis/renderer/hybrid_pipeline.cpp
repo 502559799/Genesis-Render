@@ -602,7 +602,7 @@ namespace Genesis
                 stats.height = height;
                 if (fragment_query)
                 {
-                    raw_color = texture(RHI::PixelFormat::RGBA16_SFLOAT, "hybrid.raw_color");
+                    raw_color = texture(RHI::PixelFormat::RGBA16_SFLOAT, "hybrid.trace");
                     return (fragment_trace.bind(device, raw_color, trace_ubo, {geometry_views[0], geometry_views[1],
                                 geometry_views[2], geometry_views[3], geometry_views[4], position, normal, albedo, material,
                                 geometry_views[5], geometry_views[6]}, instance_ubo) &&
@@ -611,7 +611,7 @@ namespace Genesis
                 }
                 RHI::BufferDesc raw_desc;
                 raw_desc.size = (uint64_t)width * height * sizeof(float) * 4;
-                raw_desc.usage = (uint32_t)RHI::BufferUsageFlagBits::Storage;
+                raw_desc.usage = (uint32_t)RHI::BufferUsageFlagBits::Storage | (uint32_t)RHI::BufferUsageFlagBits::TransferSrc;
                 raw_desc.memory_usage = RHI::MemoryUsage::GpuOnly;
                 raw_desc.name = "hybrid.rt_raw";
                 raw_buffer = device->createBuffer(raw_desc);
@@ -750,7 +750,7 @@ namespace Genesis
                 device->writeBuffer(denoise_ubo, &denoise_data, sizeof(denoise_data));
             }
 
-            void recordCommands(RHI::RHICommandBuffer *cmd)
+            void recordCommands(RHI::RHICommandBuffer *cmd, bool preview_trace = false)
             {
                 last_record_ok = false;
                 RHI::HybridScheduler scheduler(rt);
@@ -797,6 +797,24 @@ namespace Genesis
                 readiness_desc.queue = RHI::RHIQueueClass::Compute;
                 readiness_desc.read_textures = {{output, RHI::TextureLayout::ShaderReadOnlyOptimal}};
 
+                if (preview_trace && !fragment_query)
+                {
+                    if (!raw_color)
+                    {
+                        RHI::TextureDesc desc;
+                        desc.width = width; desc.height = height;
+                        desc.format = RHI::PixelFormat::RGBA32_SFLOAT;
+                        desc.name = "hybrid.trace";
+                        desc.usage = (uint32_t)RHI::TextureUsageFlagBits::TransferDst | (uint32_t)RHI::TextureUsageFlagBits::Sampled;
+                        raw_color = device->createTexture(desc);
+                    }
+                    if (raw_color)
+                    {
+                        output_desc.read_buffers.push_back({raw_buffer, RHI::BufferAccess::TransferRead});
+                        output_desc.write_textures.push_back({raw_color, RHI::TextureLayout::TransferDstOptimal});
+                        readiness_desc.read_textures.push_back({raw_color, RHI::TextureLayout::ShaderReadOnlyOptimal});
+                    }
+                }
                 if (fragment_query)
                 {
                     trace_desc.queue = denoise_desc.queue = readiness_desc.queue = RHI::RHIQueueClass::Graphics;
@@ -877,6 +895,7 @@ namespace Genesis
                     copy.width = width;
                     copy.height = height;
                     o->copyBufferToImage(final_buffer, output, copy);
+                    if (preview_trace && raw_color) o->copyBufferToImage(raw_buffer, raw_color, copy);
                     o->end();
                 }
                 r->begin(RHI::CommandBufferUsage::RenderFrame);
@@ -1054,12 +1073,19 @@ namespace Genesis
             return impl_->last_record_ok;
         }
 
-        void HybridPipeline::record(RHI::RHICommandBuffer *cmd, const Math::Vec3 &eye, const Math::Vec3 &target,
-                                    float fov, const HybridRenderSettings &settings)
+        bool HybridPipeline::record(RHI::RHICommandBuffer *cmd, const Math::Vec3 &eye, const Math::Vec3 &target,
+                                    float fov, const HybridRenderSettings &settings, bool preview_trace)
         {
-            if (!available() || !cmd) return;
+            if (!available() || !cmd) return false;
             impl_->updateUniforms(eye, target, fov, settings);
-            impl_->recordCommands(cmd);
+            impl_->recordCommands(cmd, preview_trace);
+            return impl_->last_record_ok;
+        }
+
+        std::vector<RHI::RHITexture *> HybridPipeline::previewTextures() const
+        {
+            if (!impl_) return {};
+            return {impl_->position, impl_->normal, impl_->albedo, impl_->material, impl_->raw_color, impl_->output};
         }
 
         bool HybridPipeline::capturePixels(std::vector<uint8_t> &rgba)

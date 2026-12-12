@@ -737,3 +737,125 @@ TEST_GPU(pipeline_graph_gpu, ping_pong_rt_pooling_and_node_params_drive_gpu)
     CHECK(te.capture(img_no_line));
     CHECK(img_no_line.maxAbsDifference(img_with_line) > 0.05f);
 }
+
+TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
+{
+    if (!g_available) return;
+    TestEngine te;
+    if (!te.init(128, 96)) return;
+    te.addCamera({0, 1, 4}, {0, 0, 0});
+    te.addDirectionalLight({-1, -1, -1}, Math::Color::white(), 3);
+    auto model = std::make_shared<ModelData>();
+    model->meshes.push_back(Procedural::makeBox(1, 1, 1));
+    te.addMesh(model, {0,0,0}, 1, "object");
+    auto &rs = te.engine.render();
+    auto &settings = rs.settings();
+    auto &pg = rs.pipelineGraph();
+    pg.loadPreset(Render::PipelinePreset::CinematicPbr);
+    auto custom = std::make_shared<Render::CommandBuffer>("test custom draw");
+    custom->clearRenderTarget(true, Math::Color(0.25f, 0.5f, 0.75f), false);
+    rs.addCustomCommandBuffer(custom);
+    auto readPreview = [&](const Render::PassPreview &pass)
+    {
+        Image pixels;
+        pixels.width = pass.thumbnail->width();
+        pixels.height = pass.thumbnail->height();
+        pixels.rgba.resize(size_t(pixels.width) * pixels.height * 4);
+        auto *device = te.engine.device();
+        auto *read = device->createCommandBuffer(RHI::CommandBufferUsage::OneTimeSubmit);
+        CHECK(read != nullptr);
+        if (read)
+        {
+            CHECK(read->readImagePixels(pass.thumbnail->color(), 0, 0, pixels.rgba.data(), uint32_t(pixels.rgba.size())));
+            device->destroyCommandBuffer(read);
+        }
+        return pixels;
+    };
+    for (int path = 0; path < 4; ++path)
+    {
+        settings.pipeline_mode = path == 3 ? Render::PipelineMode::Custom : Render::PipelineMode::Forward;
+        settings.use_pipeline_graph = path == 2;
+        settings.framegraph = path == 1;
+        rs.inspectPasses(false);
+        Image baseline, inspected;
+        CHECK(te.capture(baseline));
+        rs.inspectPasses(true);
+        CHECK(te.capture(inspected));
+        CHECK(inspected.meanAbsDifference(baseline) < 0.003f);
+        CHECK(!rs.passPreviews().empty());
+        bool depth = false, horizontal = false, vertical = false, custom_draw = false;
+        for (const auto &pass : rs.passPreviews())
+        {
+            CHECK(pass.thumbnail && pass.thumbnail->valid());
+            if (pass.depth && pass.thumbnail && path < 3 && pass.attachment.find("camera") != std::string::npos)
+            {
+                const Image pixels = readPreview(pass);
+                CHECK(pixels.luminance(0, 0) > 0.9f);
+                CHECK(pixels.luminance(pixels.width / 2, pixels.height / 2) < 0.1f);
+            }
+            depth |= pass.depth;
+            horizontal |= pass.pass.find("blurH") != std::string::npos || pass.pass == "bloom_blur_h";
+            vertical |= pass.pass.find("blurV") != std::string::npos || pass.pass == "bloom_blur_v";
+            custom_draw |= pass.pass == custom->name();
+        }
+        if (path < 3) CHECK(depth);
+        if (path == 1 || path == 2) CHECK(horizontal && vertical);
+        if (path == 3) CHECK(custom_draw);
+    }
+
+    settings.pipeline_mode = Render::PipelineMode::Forward;
+    settings.use_pipeline_graph = true;
+    for (auto kind : {Render::GraphNodeKind::RayTrace, Render::GraphNodeKind::HybridTrace,
+                      Render::GraphNodeKind::CustomCommands, Render::GraphNodeKind::GaussianSplats,
+                      Render::GraphNodeKind::CameraCommands})
+    {
+        pg.clear();
+        auto source = pg.addNode(kind, {});
+        if (kind == Render::GraphNodeKind::GaussianSplats)
+        {
+            pg.findNode(source)->asset = assetPath("splats/genesis_gaussians.ply");
+            pg.findNode(source)->params.y = 1.0f;
+        }
+        if (kind == Render::GraphNodeKind::CameraCommands)
+        {
+            auto overlay = std::make_shared<Render::CommandBuffer>("HUD");
+            overlay->drawRect(0, 0, 128, 96, Math::Color(1, 0, 0));
+            rs.addCommandBuffer(Render::CameraEvent::Overlay, overlay);
+        }
+        auto fx = pg.addNode(Render::GraphNodeKind::PostProcess, {});
+        pg.findNode(fx)->mode = int(Render::PostEffect::Grayscale);
+        auto output = pg.addNode(Render::GraphNodeKind::ViewportOutput, {});
+        CHECK(pg.addLink(source, 0, fx, 0));
+        CHECK(pg.addLink(fx, 0, output, 0));
+        Image img;
+        CHECK(te.capture(img));
+        CHECK_MSG(rs.pipelineSourceError().empty(), rs.pipelineSourceError().c_str());
+        CHECK(img.averageLuminance() > 0.01f);
+        CHECK(std::abs(img.averageChannel(0) - img.averageChannel(2)) < 0.01f);
+        bool source_preview = false;
+        for (const auto &p : rs.passPreviews()) source_preview |= p.node == source && p.thumbnail;
+        CHECK(source_preview);
+        if (kind == Render::GraphNodeKind::HybridTrace)
+        {
+            bool found_normal = false, found_trace = false;
+            for (const auto &pass : rs.passPreviews())
+            {
+                if (pass.pass == "hybrid.gbuffer.normal" && pass.thumbnail)
+                {
+                    found_normal = true;
+                    const Image pixels = readPreview(pass);
+                    uint8_t r, g, b, a;
+                    pixels.at(pixels.width / 2, pixels.height / 2, r, g, b, a);
+                    CHECK(r > 115 && r < 140 && g > 115 && g < 140 && b > 240);
+                    CHECK(pixels.luminance(0, 0) < 0.01f);
+                }
+                found_trace |= pass.attachment == "hybrid.trace";
+            }
+            CHECK(found_normal && found_trace);
+        }
+    }
+    rs.inspectPasses(false);
+    Image final_image;
+    CHECK(te.capture(final_image));
+    CHECK(rs.passPreviews().empty());
+}

@@ -18,7 +18,7 @@
 |---|---|---|
 | 资产管线与 VFS | `engine.assets()` (`Assets::AssetPipeline`) | `res://` 虚拟路径浏览、`compatibleImportTypesForPath` + `importParamSchema` 动态驱动 `Import` 面板、`<file>.import` 侧车读写、纳秒级 `mtime` 实时热重载、OS 外部文件拖入（`engine.input().droppedFiles()`）自动导入 |
 | 场景序列化 | `Genesis::Scene::saveToText / loadFromText` | 废除私有场景 JSON 方言，直接使用引擎原生 Schema v2 `.scene.json`；编辑器专属元数据（UID、锁、2D 画布信息、参数化轨迹）保存在顶层 `"editor"` 扩展字段，运行时自动忽略，重回编辑器 100% 无损恢复 |
-| 渲染管线图 | `engine.render().pipelineGraph()` | 中央 `Pipeline` 工作区直接可视化编辑 Pass 拓扑、端口连线、开关与预设切换，实时作用于离屏 3D 视口 |
+| 渲染管线图 | `engine.render().pipelineGraph()` | 在 `Pipeline` 编辑运行时渲染图、查看本帧各 Pass 的附件，在 `Game` 查看场景相机的最终合成 |
 | AI 场景生成 | `Genesis::AI::AiSceneGenerator` | 底部 `AI Copilot` 面板后台异步生成或增量微调当前场景，自动接入 TTADK `llmbox/gpt-6.1-sol` 并在离线环境自动回退内置确定性语义合成器 |
 
 ---
@@ -39,11 +39,26 @@
 3. **中央四工作区（`3D | 2D | Pipeline | Game`）**：
    - **`3D`**：独立 `EditorCamera3D`（绝不覆盖场景内 `Camera3D` 实体位姿），离屏 `RGBA16F HDR -> ACES Tonemap -> RGBA8 LDR` 双缓冲渲染，94px 屏幕恒定像素尺寸平移/旋转/缩放 Gizmo（含双轴平面柄、Ctrl 步进吸附、Esc 取消回滚），相机视锥/点光球/聚光锥/粒子发射器形状辅助线框，右上角可点击 XYZ 方向标；
    - **`2D`**：带顶部/左侧像素标尺与 `1280×720` 设计安全框的独立 2D 画布，支持 `Node2D / Sprite2D / Label2D / ColorRect2D` 框选与 2D 平移/旋转/缩放手柄；
-   - **`Pipeline`**：可视化编辑 `PipelineGraph` 渲染节点拓扑与预设；
+   - **`Pipeline`** 提供渲染路径选择、节点连线和逐 Pass 附件预览，操作见下表。
    - **`Game`**：实时切换至场景主 `Camera3D` 预览最终运行时画面与 2D HUD 叠加效果。
 4. **底部 `VFX Timeline` 与一键 `.gpkg` 打包**：
    - 支持 **0 ~ 30s 确定性时间轴 Scrubbing**（固定时间步长 `1/60s` 重建任意时刻 `t` 的全部粒子发射器与参数化轨迹状态）；
    - 点击右上角 **`Export .gpkg`** 即可将 3D + 2D 混合场景（自动将 2D 画布元素烘焙为运行时 `screen_space` 组件、将参数化运动烘焙为 `scripts/editor_motion.lua`、收集全部纹理/HDR/模型/音频并计算 CRC32 + zlib 压缩）导出为标准 `GENPKG01` 单文件包。
+
+### Pipeline 工作区
+
+| Render path | 可配置内容 | 查看画面 |
+|---|---|---|
+| Forward | 选择内置全屏后处理 | 从列表选择场景颜色、相机深度或最终输出 |
+| FrameGraph | 切换阴影、SSAO 与 Bloom | 查看本帧执行的阴影、场景、AO、亮部提取、横纵模糊和合成 |
+| Visual graph | 从 `Preset` 载入图，或用 `+ Pass` 搭建节点和分支 | `Thumbnails` 显示节点缩略图，`Pass inspector` 展开实际执行的 Pass |
+| Custom buffers | 运行游戏注册的自定义 CommandBuffer | 按缓冲区名称检查绘制后的附件 |
+
+在 Visual graph 中，从输出端口拖到输入端口建立连接，右键输入端口断线。点击节点标题可编辑参数或启用 `Solo`。右键输出端口可直接查看对应的颜色或深度。预览在 Pass 完成时采集，Bloom 与 SSAO 横纵模糊的中间结果分别保留。相机深度按近、远裁剪面线性化，法线的 XYZ 映射为 RGB。已裁剪的节点本帧没有输出。列表显示附件原始尺寸，缩略图最长边为 224 像素，放大时最长边为 768 像素。
+
+`Scene Geometry` 支持 PBR、Blinn-Phong、Unlit 及场景图层选择。`Post Effect` 可选引擎内置全屏效果。`Camera Event`、`Custom Buffers` 和 `Screen Text` 可编排脚本绘制与 HUD。`Gaussian Splats` 读取 PLY 资产。`Ray Tracing` 使用 RayTracingAPI 管理的球体场景；`Hybrid Ray Query` 使用当前场景可见的索引三角网格及基础颜色、金属度和粗糙度，可查看 GBuffer、光线查询和降噪结果。接入新的自定义 GPU 算法时，需要为其注册节点并提供可显示的输出附件。
+
+保存 Visual graph 场景会把图内嵌到 `.scene.json`。导出 `.gpkg` 时，Editor 会收集图所引用的 PLY。通过 `Graph file` 可以单独保存或载入 `.graph.json`。切换到 `Game` 查看运行时画面和 HUD，切换到 `3D` 使用编辑相机、网格和 Gizmo。
 
 ---
 

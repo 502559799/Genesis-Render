@@ -1,0 +1,407 @@
+{
+  "entities": [
+    {
+      "components": {
+        "camera": {
+          "active": true,
+          "far": 100.0,
+          "fov": 42.0,
+          "near": 0.05
+        },
+        "controller": {
+          "distance": 10.5,
+          "mode": "orbit",
+          "pitch": 3.3,
+          "target": [
+            0.0,
+            2.2,
+            0.0
+          ],
+          "yaw": 0.0
+        }
+      },
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0.0,
+          2.8,
+          10.5
+        ]
+      }
+    },
+    {
+      "components": {
+        "text": {
+          "alignment": "center",
+          "color": [
+            1.0,
+            0.78,
+            0.3,
+            1.0
+          ],
+          "font_size": 1.2,
+          "text": "我是天才"
+        }
+      },
+      "material": "LuminousGold",
+      "name": "我是天才",
+      "transform": {
+        "position": [
+          0.0,
+          2.3,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "DarkStage",
+      "mesh": {
+        "detail": 1,
+        "kind": "plane",
+        "size": 28.0
+      },
+      "name": "Ground",
+      "transform": {
+        "position": [
+          0.0,
+          -0.1,
+          0.0
+        ]
+      }
+    },
+    {
+      "material": "DarkStage",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "FloatingTextStage",
+      "transform": {
+        "position": [
+          0.0,
+          0.1,
+          0.0
+        ],
+        "scale": [
+          6.6,
+          0.2,
+          2.2
+        ]
+      }
+    },
+    {
+      "material": "VioletAccent",
+      "mesh": {
+        "detail": 1,
+        "kind": "box",
+        "size": 1.0
+      },
+      "name": "StageGlowLine",
+      "transform": {
+        "position": [
+          0.0,
+          0.22,
+          0.95
+        ],
+        "scale": [
+          6.0,
+          0.025,
+          0.025
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            1.0,
+            0.84,
+            0.6,
+            1.0
+          ],
+          "intensity": 2.0,
+          "type": "directional"
+        }
+      },
+      "name": "WarmKey",
+      "transform": {
+        "euler": [
+          -35.0,
+          -20.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.15,
+            0.4,
+            1.0,
+            1.0
+          ],
+          "intensity": 12.0,
+          "type": "point"
+        }
+      },
+      "name": "BlueFill",
+      "transform": {
+        "position": [
+          -4.0,
+          3.0,
+          3.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "light": {
+          "color": [
+            0.6,
+            0.18,
+            1.0,
+            1.0
+          ],
+          "intensity": 16.0,
+          "type": "point"
+        }
+      },
+      "name": "VioletRim",
+      "transform": {
+        "position": [
+          3.0,
+          4.0,
+          -2.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 800,
+          "emission_rate": 100.0,
+          "end_color": [
+            1.0,
+            0.35,
+            0.05,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            1.0,
+            0.8,
+            0.3,
+            0.85
+          ]
+        }
+      },
+      "name": "LeftGoldenParticles",
+      "transform": {
+        "position": [
+          -2.0,
+          1.8,
+          -0.25
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.03,
+          "capacity": 1000,
+          "emission_rate": 120.0,
+          "end_color": [
+            1.0,
+            0.5,
+            0.12,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            1.0,
+            0.9,
+            0.5,
+            0.8
+          ]
+        }
+      },
+      "name": "CenterGoldenParticles",
+      "transform": {
+        "position": [
+          0.0,
+          1.8,
+          -0.25
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.035,
+          "capacity": 800,
+          "emission_rate": 100.0,
+          "end_color": [
+            1.0,
+            0.35,
+            0.05,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            1.0,
+            0.8,
+            0.3,
+            0.85
+          ]
+        }
+      },
+      "name": "RightGoldenParticles",
+      "transform": {
+        "position": [
+          2.0,
+          1.8,
+          -0.25
+        ]
+      }
+    },
+    {
+      "components": {
+        "particle_emitter": {
+          "additive": true,
+          "base_size": 0.045,
+          "capacity": 700,
+          "emission_rate": 65.0,
+          "end_color": [
+            0.65,
+            0.15,
+            1.0,
+            0.0
+          ],
+          "preset": "Magic",
+          "start_color": [
+            0.25,
+            0.4,
+            1.0,
+            0.6
+          ]
+        }
+      },
+      "name": "BlueVioletAtmosphere",
+      "transform": {
+        "position": [
+          0.0,
+          0.5,
+          -0.8
+        ]
+      }
+    }
+  ],
+  "environment": {
+    "ibl": true,
+    "intensity": 0.4,
+    "rotation": 25.0,
+    "skybox": true
+  },
+  "materials": [
+    {
+      "base_color": [
+        1.0,
+        0.72,
+        0.22,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.5,
+        0.08,
+        1.0
+      ],
+      "emissive_strength": 2.4,
+      "metallic": 0.65,
+      "name": "LuminousGold",
+      "roughness": 0.25,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.018,
+        0.022,
+        0.045,
+        1.0
+      ],
+      "metallic": 0.5,
+      "name": "DarkStage",
+      "roughness": 0.3,
+      "shading": "cook_torrance"
+    },
+    {
+      "base_color": [
+        0.24,
+        0.08,
+        0.7,
+        1.0
+      ],
+      "emissive": [
+        0.25,
+        0.06,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 2.0,
+      "metallic": 0.3,
+      "name": "VioletAccent",
+      "roughness": 0.28,
+      "shading": "cook_torrance"
+    }
+  ],
+  "name": "我是天才 · 粒子文字",
+  "physics": {
+    "enabled": false,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ]
+  },
+  "render": {
+    "ambient": [
+      0.025,
+      0.025,
+      0.06,
+      1.0
+    ],
+    "ambient_intensity": 0.5,
+    "bloom": true,
+    "bloom_intensity": 0.8,
+    "env_intensity": 0.4,
+    "exposure": 1.1,
+    "framegraph": true,
+    "gamma": 2.2,
+    "ground_tint": [
+      0.015,
+      0.015,
+      0.035,
+      1.0
+    ],
+    "ibl": true,
+    "saturation": 1.08,
+    "shadows": true,
+    "sky_tint": [
+      0.025,
+      0.035,
+      0.09,
+      1.0
+    ],
+    "skybox": true,
+    "ssao": true,
+    "tonemap": "aces",
+    "vignette": 0.18
+  },
+  "summary": "发光的“我是天才”立体文字悬浮于舞台中央，金色与蓝紫色粒子在文字周围闪耀流动。"
+}

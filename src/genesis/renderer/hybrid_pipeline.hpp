@@ -96,8 +96,9 @@ namespace Genesis
 
             bool render(const Math::Vec3 &eye, const Math::Vec3 &target, float fov_degrees,
                         const HybridRenderSettings &settings = HybridRenderSettings{});
-            void record(RHI::RHICommandBuffer *cmd, const Math::Vec3 &eye, const Math::Vec3 &target,
-                        float fov_degrees, const HybridRenderSettings &settings);
+            bool record(RHI::RHICommandBuffer *cmd, const Math::Vec3 &eye, const Math::Vec3 &target,
+                        float fov_degrees, const HybridRenderSettings &settings, bool preview_trace = false);
+            std::vector<RHI::RHITexture *> previewTextures() const;
 
             bool capturePixels(std::vector<uint8_t> &rgba);
             bool available() const;

@@ -245,6 +245,12 @@ int main()
         sm.canvas_size = Math::Vec2(96.0f, 96.0f);
         sm.canvas_texture = "textures/checker_albedo.png";
 
+        auto &graph = engine.render().pipelineGraph();
+        graph.loadPreset(Render::PipelinePreset::CinematicPbr);
+        const auto cloud = graph.addNode(Render::GraphNodeKind::GaussianSplats, {});
+        graph.findNode(cloud)->asset = ResourceIO::joinPath(asset_root, "splats/genesis_gaussians.ply");
+        engine.render().settings().use_pipeline_graph = true;
+
         const fs::path mixed_gpkg = fs::temp_directory_path() / "genesis_test_mixed_2d_3d.gpkg";
         PackageExportOptions opts;
         opts.package_path = mixed_gpkg.string();
@@ -269,6 +275,11 @@ int main()
             const auto lr = Scene::loadFromFile(engine, ResourceIO::joinPath(pkg_root, scene_rel), pkg_root);
             ED_CHECK(lr.ok);
 
+            ED_CHECK(engine.render().settings().use_pipeline_graph);
+            const auto *stored = graph.findNode(cloud);
+            ED_CHECK(stored && ResourceIO::fileExists(stored->asset));
+            ED_CHECK(stored && stored->asset.find(pkg_root) == 0);
+            engine.render().settings().use_pipeline_graph = false;
             ECS::Entity banner = engine.world().findEntity("HUD Studio Banner");
             ECS::Entity logo = engine.world().findEntity("HUD Corner Logo");
             ED_CHECK(banner.valid() && engine.world().hasComponent<ECS::TextComponent>(banner));
