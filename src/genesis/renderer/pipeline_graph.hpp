@@ -178,7 +178,7 @@ namespace Genesis
 
             // JSON asset persistence (`.graph.json`)
             std::string saveToJson(int indent = 2) const;
-            bool loadFromJson(const std::string &json_text, std::string *error_out = nullptr);
+            bool loadFromJson(const std::string &json_text, std::string *error_out = nullptr, bool draft = false);
             bool saveToFile(const std::string &path, std::string *error_out = nullptr) const;
             bool loadFromFile(const std::string &path, std::string *error_out = nullptr);
 

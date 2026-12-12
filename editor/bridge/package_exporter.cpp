@@ -5,6 +5,7 @@
 
 #include "assets/asset_pipeline.hpp"
 #include "json.hpp"
+#include "scene/scene_loader.hpp"
 #include "resource/asset_package.hpp"
 
 #include <zlib.h>
@@ -264,6 +265,7 @@ namespace Genesis
                 return res;
             }
 
+            if (!Scene::validatePipelineForSave(engine, &res.error)) return res;
             fs::path gpkg_path(opts.package_path);
             if (toLower(gpkg_path.extension().string()) != ".gpkg")
                 gpkg_path += ".gpkg";
@@ -360,8 +362,19 @@ namespace Genesis
                 {
                     if (ej.contains("mesh") && ej["mesh"].is_object() && ej["mesh"].contains("model"))
                     {
-                        ej["mesh"]["model"] = stageAssetFile(engine, ej["mesh"]["model"].get<std::string>(),
-                                                             asset_root, stage_dir, "models", copied_rel_paths);
+                        auto stageModel = [&](const std::string &path) {
+                            return stageAssetFile(engine, path, asset_root, stage_dir, "models", copied_rel_paths);
+                        };
+                        auto model = stageModel(ej["mesh"]["model"].get<std::string>());
+                        if (!copied_rel_paths.count(model) && ej["mesh"].contains("fallback_model"))
+                            model = stageModel(ej["mesh"]["fallback_model"].get<std::string>());
+                        ej["mesh"].erase("fallback_model");
+                        if (!copied_rel_paths.count(model) || !fs::is_regular_file(stage_dir / model, ec))
+                        {
+                            res.error = "Cannot stage model: " + model;
+                            return res;
+                        }
+                        ej["mesh"]["model"] = model;
                     }
                     if (!ej.contains("components") || !ej["components"].is_object()) continue;
                     Json &comps = ej["components"];

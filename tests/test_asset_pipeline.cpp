@@ -33,6 +33,8 @@
 #include <filesystem>
 #include <string>
 #include <unistd.h>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 using namespace Genesis;
@@ -1003,4 +1005,51 @@ TEST(asset_pipeline, mount_root_and_external_file)
     CHECK(pipe.findAsset("res://alpha.png") != nullptr);
 
     pipe.shutdown();
+}
+
+TEST(asset_pipeline, background_poll_keeps_directory_snapshots_and_dispatches_on_owner)
+{
+    TempSandbox a("snapshot"), b("snapshot_remount");
+    const auto path = a.path("script.lua");
+    CHECK(ResourceIO::writeFile(path, "x=1", 3));
+    AssetPipeline pipe;
+    CHECK(pipe.initialize(a.symlink_dir, false));
+    auto hasDir = [&](const char *name) {
+        const auto dirs = pipe.listDirectories(false);
+        return std::find(dirs.begin(), dirs.end(), name) != dirs.end();
+    };
+    fs::create_directories(a.path("empty"));
+    CHECK(!hasDir("empty")); // UI reads the last completed snapshot.
+    pipe.scan();
+    CHECK(hasDir("empty"));
+    const auto owner = std::this_thread::get_id();
+    int hits = 0;
+    pipe.addReimportListener([&](const AssetRecord &rec) {
+        CHECK(std::this_thread::get_id() == owner);
+        CHECK_EQ(rec.virtual_path, std::string("res://script.lua"));
+        ++hits;
+    });
+    const auto old = fs::last_write_time(path);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(ResourceIO::writeFile(path, "x=2", 3));
+    fs::last_write_time(path, old);
+    fs::remove(a.path("empty"));
+    fs::create_directories(a.path("added"));
+    pipe.update(1.f);
+    for (int i = 0; i < 1000 && !hits; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        pipe.update(0);
+    }
+    CHECK_EQ(hits, 1);
+    CHECK(!hasDir("empty") && hasDir("added"));
+    pipe.update(1.f);
+    CHECK(pipe.mountRoot(b.symlink_dir));
+    for (int i = 0; i < 50; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pipe.update(0);
+    }
+    CHECK(!hasDir("added") && !pipe.hasAsset("res://script.lua"));
+    CHECK_EQ(hits, 1);
 }

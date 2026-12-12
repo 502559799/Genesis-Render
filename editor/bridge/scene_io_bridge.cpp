@@ -31,6 +31,51 @@ namespace Genesis
             Json jQuat(const Math::Quat &q) { return Json::array({q.x, q.y, q.z, q.w}); }
             Json jCol(const Math::Color &c) { return Json::array({c.r, c.g, c.b, c.a}); }
 
+            std::string resolveAsset(const std::string &root, const std::string &path)
+            {
+                return (std::filesystem::path(root) / (path.rfind("res://", 0) == 0 ? path.substr(6) : path)).string();
+            }
+
+            bool validateDocument(const Json &doc, const std::string &root, std::string *error)
+            {
+                if (doc.contains("render") && doc["render"].contains("pipeline_graph"))
+                {
+                    Render::PipelineGraph graph;
+                    auto embedded = doc["render"]["pipeline_graph"];
+                    embedded["solo_node"] = 0;
+                    if (!graph.loadFromJson(embedded.dump(), error)) return false;
+                    for (const auto &node : graph.nodes())
+                        if (node.live && node.enabled && !node.asset.empty() && !ResourceIO::fileExists(resolveAsset(root, node.asset)))
+                        {
+                            if (error) *error = "Missing pipeline asset: " + node.asset;
+                            return false;
+                        }
+                }
+                if (doc.contains("entities"))
+                {
+                    if (!doc["entities"].is_array()) throw std::runtime_error("Invalid scene entities");
+                    for (const auto &entity : doc["entities"])
+                    {
+                        if (!entity.is_object()) throw std::runtime_error("Invalid scene entity");
+                        if (entity.contains("hinge_other") && !entity["hinge_other"].is_number())
+                            throw std::runtime_error("Invalid hinge_other");
+                        const Json &mesh = entity.contains("mesh") ? entity["mesh"] :
+                            entity.contains("components") && entity["components"].contains("mesh") ?
+                                entity["components"]["mesh"] : entity;
+                        if (!mesh.contains("model")) continue;
+                        const auto model = mesh["model"].get<std::string>();
+                        const auto fallback = mesh.value("fallback_model", std::string{});
+                        if (!ResourceIO::fileExists(resolveAsset(root, model)) &&
+                            (fallback.empty() || !ResourceIO::fileExists(resolveAsset(root, fallback))))
+                        {
+                            if (error) *error = "Missing model: " + model;
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
             Math::Vec2 rVec2(const Json &j, const Math::Vec2 &fb)
             {
                 if (!j.is_array() || j.size() < 2) return fb;
@@ -354,6 +399,20 @@ namespace Genesis
             doc["entities"] = std::move(clean_entities);
 
             Json editor_block = Json::object();
+            // An inactive graph is an editable draft, never a runtime dependency.
+            if (!bake_runtime_fallbacks && !engine.render().settings().use_pipeline_graph)
+            {
+                auto &draft = editor_block["pipeline_draft"];
+                draft = Json::parse(engine.render().pipelineGraph().saveToJson());
+                draft["solo_node"] = 0;
+                for (auto &node : draft["nodes"])
+                {
+                    if (!node.contains("asset")) continue;
+                    const auto path = node["asset"].get<std::string>();
+                    const auto rel = std::filesystem::path(path).lexically_relative(asset_root);
+                    if (!rel.empty() && *rel.begin() != "..") node["asset"] = rel.generic_string();
+                }
+            }
             editor_block["generator"] = "Genesis Editor 2.0";
             editor_block["nodes"] = std::move(nodes_meta);
             if (view_state)
@@ -384,11 +443,14 @@ namespace Genesis
         {
             try
             {
+                if (!Scene::validatePipelineForSave(engine, error)) return false;
                 const std::filesystem::path target(file_path);
                 if (target.has_parent_path())
                     std::filesystem::create_directories(target.parent_path());
                 const std::filesystem::path tmp = target.string() + ".tmp";
                 const std::string payload = serializeSceneToText(engine, scene_name, asset_root, view_state, false);
+                const auto &root = asset_root.empty() ? engine.config().asset_dir : asset_root;
+                if (!validateDocument(Json::parse(payload), root, error)) return false;
                 {
                     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
                     if (!out.is_open())
@@ -409,6 +471,11 @@ namespace Genesis
                 if (ec)
                 {
                     std::filesystem::copy_file(tmp, target, std::filesystem::copy_options::overwrite_existing, ec);
+                    if (ec)
+                    {
+                        if (error) *error = "Cannot replace scene: " + ec.message();
+                        return false;
+                    }
                     std::filesystem::remove(tmp, ec);
                 }
                 if (engine.hasAssets()) engine.assets().scan();
@@ -427,7 +494,8 @@ namespace Genesis
                                               UidGenerator &uids,
                                               std::string *out_scene_name,
                                               EditorCameraPersistState *out_view_state,
-                                              std::string *error)
+                                              std::string *error,
+                                              const std::function<void()> &before_replace)
         {
             Json doc = Json::parse(json_text, nullptr, false);
             if (doc.is_discarded() || !doc.is_object())
@@ -436,6 +504,50 @@ namespace Genesis
                 return false;
             }
 
+            const std::string root = asset_root.empty() ? engine.config().asset_dir : asset_root;
+            std::unordered_map<std::string, EditorMetaComponent> metadata;
+            EditorCameraPersistState pending_view = out_view_state ? *out_view_state : EditorCameraPersistState{};
+            Render::PipelineGraph draft;
+            const bool has_draft = doc.contains("editor") && doc["editor"].contains("pipeline_draft") &&
+                                   !(doc.contains("render") && doc["render"].contains("pipeline_graph"));
+            // Finish fallible checks while the current world, scripts and project mount are intact.
+            try
+            {
+                if (!validateDocument(doc, root, error)) return false;
+                if (doc.contains("editor") && doc["editor"].is_object())
+                {
+                    const auto &ed = doc["editor"];
+                    if (ed.contains("nodes") && ed["nodes"].is_object())
+                        for (auto it = ed["nodes"].begin(); it != ed["nodes"].end(); ++it)
+                            if (it.value().is_object()) deserializeMetaJson(metadata[it.key()], it.value(), root);
+                    if (out_view_state && ed.contains("viewport") && ed["viewport"].is_object())
+                    {
+                        const Json &vp = ed["viewport"];
+                        pending_view.orbit_target = rVec3(vp.value("orbit_target", Json::array()), pending_view.orbit_target);
+                        pending_view.orbit_distance = vp.value("orbit_distance", pending_view.orbit_distance);
+                        pending_view.orbit_yaw_deg = vp.value("orbit_yaw", pending_view.orbit_yaw_deg);
+                        pending_view.orbit_pitch_deg = vp.value("orbit_pitch", pending_view.orbit_pitch_deg);
+                        pending_view.fov_deg = vp.value("fov", pending_view.fov_deg);
+                        pending_view.orthographic = vp.value("orthographic", pending_view.orthographic);
+                        pending_view.ortho_size = vp.value("ortho_size", pending_view.ortho_size);
+                        pending_view.canvas2d_pan = rVec2(vp.value("canvas2d_pan", Json::array()), pending_view.canvas2d_pan);
+                        pending_view.canvas2d_zoom = vp.value("canvas2d_zoom", pending_view.canvas2d_zoom);
+                        pending_view.active_workspace = vp.value("workspace", pending_view.active_workspace);
+                    }
+                }
+                if (has_draft)
+                {
+                    if (!draft.loadFromJson(doc["editor"]["pipeline_draft"].dump(), error, true)) return false;
+                    for (auto &node : draft.nodes())
+                        if (!node.asset.empty()) node.asset = resolveAsset(root, node.asset);
+                }
+            }
+            catch (const std::exception &ex)
+            {
+                if (error) *error = ex.what();
+                return false;
+            }
+            if (before_replace) before_replace();
             if (engine.device()) engine.device()->waitIdle();
             if (engine.hasAudio()) engine.audio().stopAll();
             engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
@@ -451,7 +563,6 @@ namespace Genesis
             engine.render().clearCommandBuffers();
             engine.render().clearDebugLines();
 
-            const std::string root = asset_root.empty() ? engine.config().asset_dir : asset_root;
             Scene::LoadResult loaded = Scene::loadFromText(engine, json_text, root, "editor_scene");
             if (!loaded.ok)
             {
@@ -460,6 +571,7 @@ namespace Genesis
             }
 
             ECS::World &world = engine.world();
+            if (has_draft && !engine.render().settings().use_pipeline_graph) engine.render().pipelineGraph() = std::move(draft);
             // Remove synthetic runtime motion helper if re-importing an exported `.gpkg` scene
             if (ECS::Entity helper = world.findEntity("__EditorMotionDriver"); helper.valid())
                 world.destroyEntity(helper);
@@ -469,16 +581,14 @@ namespace Genesis
 
             if (doc.contains("editor") && doc["editor"].is_object())
             {
-                const Json &ed = doc["editor"];
-                if (ed.contains("nodes") && ed["nodes"].is_object())
+                if (!metadata.empty())
                 {
-                    const Json &nodes = ed["nodes"];
                     for (ECS::Entity e : world.entities())
                     {
                         const std::string ename = world.entityName(e);
-                        if (!nodes.contains(ename) || !nodes[ename].is_object()) continue;
-                        EditorMetaComponent meta;
-                        deserializeMetaJson(meta, nodes[ename], root);
+                        const auto it = metadata.find(ename);
+                        if (it == metadata.end()) continue;
+                        auto meta = it->second;
                         if (meta.uid == 0) meta.uid = uids.next();
                         else uids.bumpAtLeast(meta.uid);
                         world.addComponent<EditorMetaComponent>(e, meta);
@@ -493,20 +603,7 @@ namespace Genesis
                         }
                     }
                 }
-                if (out_view_state && ed.contains("viewport") && ed["viewport"].is_object())
-                {
-                    const Json &vp = ed["viewport"];
-                    out_view_state->orbit_target = rVec3(vp.value("orbit_target", Json::array()), out_view_state->orbit_target);
-                    out_view_state->orbit_distance = vp.value("orbit_distance", out_view_state->orbit_distance);
-                    out_view_state->orbit_yaw_deg = vp.value("orbit_yaw", out_view_state->orbit_yaw_deg);
-                    out_view_state->orbit_pitch_deg = vp.value("orbit_pitch", out_view_state->orbit_pitch_deg);
-                    out_view_state->fov_deg = vp.value("fov", out_view_state->fov_deg);
-                    out_view_state->orthographic = vp.value("orthographic", out_view_state->orthographic);
-                    out_view_state->ortho_size = vp.value("ortho_size", out_view_state->ortho_size);
-                    out_view_state->canvas2d_pan = rVec2(vp.value("canvas2d_pan", Json::array()), out_view_state->canvas2d_pan);
-                    out_view_state->canvas2d_zoom = vp.value("canvas2d_zoom", out_view_state->canvas2d_zoom);
-                    out_view_state->active_workspace = vp.value("workspace", out_view_state->active_workspace);
-                }
+                if (out_view_state) *out_view_state = pending_view;
             }
             else if (out_view_state)
             {
@@ -541,7 +638,8 @@ namespace Genesis
                                               UidGenerator &uids,
                                               std::string *out_scene_name,
                                               EditorCameraPersistState *out_view_state,
-                                              std::string *error)
+                                              std::string *error,
+                                              const std::function<void()> &before_replace)
         {
             std::string text;
             if (!ResourceIO::readFileText(file_path, text))
@@ -549,7 +647,7 @@ namespace Genesis
                 if (error) *error = "Cannot read scene file: " + file_path;
                 return false;
             }
-            return loadSceneFromText(engine, text, asset_root, uids, out_scene_name, out_view_state, error);
+            return loadSceneFromText(engine, text, asset_root, uids, out_scene_name, out_view_state, error, before_replace);
         }
 
         std::string SceneIoBridge::serializeEntitySubtree(Engine &engine, ECS::Entity root, const std::string &asset_root)

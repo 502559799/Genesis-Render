@@ -231,6 +231,58 @@ int main()
     }
 
     // -----------------------------------------------------------------------
+    // An invalid active graph must not replace the current world or saved file.
+    {
+        const auto sentinel = engine.world().createEntity("keep-on-failure");
+        const auto bad = R"({"render":{"pipeline":"graph","pipeline_graph":{"nodes":[{"id":1,"type":"hybrid_trace"}]}}})";
+        std::string error;
+        bool switched = false;
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine, bad, asset_root, uids, nullptr, nullptr,
+                                                    &error, [&] { switched = true; }));
+        ED_CHECK(!switched && error.find("Viewport Output") != std::string::npos);
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
+            R"({"render":{"pipeline":"graph","pipeline_graph":{"solo_node":1,"nodes":[{"id":1,"type":"hybrid_trace"}]}}})",
+            asset_root, uids));
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
+            R"({"editor":{"nodes":{"old":{"uid":"invalid"}}}})", asset_root, uids));
+        ED_CHECK(engine.world().findEntity("keep-on-failure").id == sentinel.id);
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine, R"({"entities":[{"mesh":{"model":"missing-test.glb"}}]})",
+                                                    asset_root, uids));
+        ED_CHECK(engine.world().findEntity("keep-on-failure").id == sentinel.id);
+        auto &graph = engine.render().pipelineGraph();
+        graph.clear();
+        graph.setName("draft");
+        const auto source = graph.addNode(Render::GraphNodeKind::HybridTrace, {});
+        graph.setSoloNode(source);
+        ED_CHECK(graph.compile());
+        auto &settings = engine.render().settings();
+        settings.use_pipeline_graph = true;
+        const auto path = (fs::temp_directory_path() / "genesis_editor_protect.scene.json").string();
+        ED_CHECK(ResourceIO::writeFile(path, "original", 8));
+        ED_CHECK(!SceneIoBridge::saveSceneToFile(engine, path, "test", asset_root, nullptr, &error));
+        std::string original;
+        ED_CHECK(ResourceIO::readFileTextDirect(path, original) && original == "original");
+        PackageExportOptions opts;
+        opts.package_path = path + ".gpkg";
+        ED_CHECK(!PackageExporter::exportSceneToGpkg(engine, opts).ok);
+        ED_CHECK(graph.soloNode() == source);
+        settings.use_pipeline_graph = false;
+        ED_CHECK(SceneIoBridge::saveSceneToFile(engine, path, "test", asset_root));
+        graph.clear();
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, path, asset_root, uids));
+        ED_CHECK(!settings.use_pipeline_graph && graph.name() == "draft" && graph.nodes().size() == 1);
+        ED_CHECK(graph.soloNode() == 0);
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, R"({"entities":[{"name":"Fallback","mesh":{"model":"missing-test.glb","fallback_model":"models/webgpu_validation.glb"}}]})", asset_root, uids));
+        ED_CHECK(graph.name() != "draft");
+        const auto saved = SceneIoBridge::serializeSceneToText(engine, "portable", asset_root);
+        ED_CHECK(saved.find("missing-test.glb") != std::string::npos &&
+                 saved.find("models/webgpu_validation.glb") != std::string::npos);
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, saved, asset_root, uids));
+        ED_CHECK(engine.world().getComponent<ECS::MeshComponent>(engine.world().findEntity("Fallback")) != nullptr);
+        fs::remove(path);
+    }
+
+    // -----------------------------------------------------------------------
     // 5. Mixed 2D + 3D Scene zero-error `.gpkg` export & runtime reload
     // -----------------------------------------------------------------------
     {

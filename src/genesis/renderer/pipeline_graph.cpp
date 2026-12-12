@@ -765,7 +765,7 @@ namespace Genesis
             return doc.dump(indent);
         }
 
-        bool PipelineGraph::loadFromJson(const std::string &json_text, std::string *error_out)
+        bool PipelineGraph::loadFromJson(const std::string &json_text, std::string *error_out, bool draft)
         {
             Json doc;
             try
@@ -790,11 +790,20 @@ namespace Genesis
             uint32_t max_nid = 0;
             for (const Json &jn : doc["nodes"])
             {
-                if (!jn.is_object() || !jn.contains("type") || !jn["type"].is_string()) continue;
                 GraphNodeKind kind;
-                if (!nodeKindFromId(jn["type"].get<std::string>(), kind)) continue;
+                if (!jn.contains("type") || !jn["type"].is_string() ||
+                    !nodeKindFromId(jn["type"].get<std::string>(), kind))
+                {
+                    if (error_out) *error_out = "Invalid or unknown pipeline node type";
+                    return false;
+                }
                 GraphNode n;
                 n.id = jn.value("id", next_node_id_++);
+                if (!n.id || n.id == UINT32_MAX || findNode(n.id))
+                {
+                    if (error_out) *error_out = "Invalid or duplicate pipeline node ID";
+                    return false;
+                }
                 max_nid = std::max(max_nid, n.id);
                 n.kind = kind;
                 applyDefaultNodeParams(n);
@@ -805,6 +814,9 @@ namespace Genesis
                 n.mode = jn.value("mode", n.mode);
                 if (jn.contains("pos") && jn["pos"].is_array() && jn["pos"].size() >= 2)
                     n.pos = Math::Vec2(jn["pos"][0].get<float>(), jn["pos"][1].get<float>());
+                else
+                    n.pos = Math::Vec2(30.f + 220.f * float(nodes_.size() % 4),
+                                       50.f + 240.f * float(nodes_.size() / 4));
                 if (jn.contains("params") && jn["params"].is_array() && jn["params"].size() >= 4)
                     n.params = Math::Vec4(jn["params"][0].get<float>(), jn["params"][1].get<float>(),
                                           jn["params"][2].get<float>(), jn["params"][3].get<float>());
@@ -820,18 +832,27 @@ namespace Genesis
             {
                 for (const Json &jl : doc["links"])
                 {
-                    if (!jl.is_object()) continue;
-                    addLink(jl.value("from_node", 0u), jl.value("from_slot", 0u),
-                            jl.value("to_node", 0u), jl.value("to_slot", 0u));
+                    if (!jl.is_object())
+                    {
+                        if (error_out) *error_out = "Invalid pipeline link";
+                        return false;
+                    }
+                    if (!addLink(jl.value("from_node", 0u), jl.value("from_slot", 0u),
+                                 jl.value("to_node", 0u), jl.value("to_slot", 0u), error_out))
+                        return false;
                 }
             }
+            if (draft) { markDirty(); return true; }
             solo_node_id_ = doc.value("solo_node", 0u);
             return compile(error_out);
         }
 
         bool PipelineGraph::saveToFile(const std::string &path, std::string *error_out) const
         {
-            const std::string text = saveToJson(2);
+            auto saved = *this;
+            saved.setSoloNode(0);
+            if (!saved.compile(error_out)) return false;
+            const std::string text = saved.saveToJson(2);
             std::ofstream fp(path, std::ios::binary | std::ios::trunc);
             if (!fp.is_open())
             {

@@ -481,6 +481,11 @@ TEST(pipeline_graph, presets_cycle_rejection_culling_and_roundtrip)
     CHECK(loaded.nodes().size() == pg.nodes().size());
     CHECK(loaded.links().size() == pg.links().size());
     CHECK(loaded.liveNodeCount() == pg.liveNodeCount());
+    CHECK(loaded.loadFromJson(R"({"nodes":[{"id":1,"type":"hybrid_trace"},{"id":2,"type":"viewport_output"}],
+        "links":[{"from_node":1,"to_node":2}]})", &lerr));
+    CHECK(loaded.nodes()[0].pos.x != loaded.nodes()[1].pos.x);
+    CHECK(!loaded.loadFromJson(R"({"nodes":[{"id":1,"type":"viewport_output"}],
+        "links":[{"from_node":99,"to_node":1}]})", &lerr));
 }
 
 TEST(ai_scene_generator, async_thread_safety_and_chinese_slug)
@@ -805,6 +810,28 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
 
     settings.pipeline_mode = Render::PipelineMode::Forward;
     settings.use_pipeline_graph = true;
+    auto editorTarget = rs.createRenderTexture("editor.view", 32, 32, false, false);
+    auto editorCommands = std::make_shared<Render::CommandBuffer>("editor independent view");
+    editorCommands->setRenderTarget(editorTarget);
+    editorCommands->clearRenderTarget(true, Math::Color(0.1f, 0.85f, 0.1f), false);
+    rs.setEditorViewCommands(editorCommands);
+    auto checkEditorView = [&] {
+        size_t count = 0;
+        for (const auto &pass : rs.passPreviews())
+            if (pass.pass == editorCommands->name())
+            {
+                ++count;
+                CHECK(readPreview(pass).averageChannel(1) > 0.7f);
+            }
+        CHECK_EQ(count, size_t(1));
+    };
+    for (uint32_t i = 0; i < uint32_t(Render::PipelinePreset::Count); ++i)
+    {
+        pg.loadPreset(Render::PipelinePreset(i));
+        Image img;
+        CHECK(te.capture(img));
+        checkEditorView();
+    }
     for (auto kind : {Render::GraphNodeKind::RayTrace, Render::GraphNodeKind::HybridTrace,
                       Render::GraphNodeKind::CustomCommands, Render::GraphNodeKind::GaussianSplats,
                       Render::GraphNodeKind::CameraCommands})
@@ -829,6 +856,7 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
         CHECK(pg.addLink(fx, 0, output, 0));
         Image img;
         CHECK(te.capture(img));
+        checkEditorView();
         CHECK_MSG(rs.pipelineSourceError().empty(), rs.pipelineSourceError().c_str());
         CHECK(img.averageLuminance() > 0.01f);
         CHECK(std::abs(img.averageChannel(0) - img.averageChannel(2)) < 0.01f);
@@ -852,6 +880,21 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
                 found_trace |= pass.attachment == "hybrid.trace";
             }
             CHECK(found_normal && found_trace);
+            auto &world = te.engine.world();
+            auto move = [&](float x) {
+                world.getComponent<ECS::TransformComponent>(world.findEntity("object"))->setPosition({x, 0, 0});
+                Image moved;
+                CHECK(te.capture(moved));
+                CHECK_MSG(rs.pipelineSourceError().empty(), rs.pipelineSourceError().c_str());
+                return moved;
+            };
+            const auto shifted = move(1.2f);
+            CHECK(shifted.meanAbsDifference(img) > 0.002f);
+            te.addMesh(model, {-1,0,0}, 0.7f, "second");
+            const auto pair = move(0);
+            const auto shiftedPair = move(1.2f);
+            CHECK(shiftedPair.meanAbsDifference(pair) > 0.002f);
+            CHECK(move(0).meanAbsDifference(pair) < 0.003f);
         }
     }
     rs.inspectPasses(false);

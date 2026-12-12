@@ -15,6 +15,7 @@
 #include "engine/engine.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -66,7 +67,8 @@ namespace Genesis
                                           UidGenerator &uids,
                                           std::string *out_scene_name = nullptr,
                                           EditorCameraPersistState *out_view_state = nullptr,
-                                          std::string *error = nullptr);
+                                          std::string *error = nullptr,
+                                          const std::function<void()> &before_replace = {});
 
             static bool loadSceneFromFile(Engine &engine,
                                           const std::string &file_path,
@@ -74,7 +76,8 @@ namespace Genesis
                                           UidGenerator &uids,
                                           std::string *out_scene_name = nullptr,
                                           EditorCameraPersistState *out_view_state = nullptr,
-                                          std::string *error = nullptr);
+                                          std::string *error = nullptr,
+                                          const std::function<void()> &before_replace = {});
 
             // Captures / restores a single entity subtree (for Duplicate & Delete Undo).
             static std::string serializeEntitySubtree(Engine &engine, ECS::Entity root,

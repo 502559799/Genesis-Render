@@ -300,6 +300,36 @@ TEST_GPU(hybrid_rhi, shared_buffer_offsets_match_cpu_reference)
     device->destroyBuffer(ib);
 }
 
+TEST_GPU(hybrid_rhi, concurrent_graph_slots_preserve_passes_and_refit_in_place)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(96, 64, false, false)) { CHECK(false); return; }
+    auto *device = te.engine.device();
+    Render::RenderScene scene(device, nullptr, nullptr);
+    auto mesh = Render::uploadHybridShowcase(scene);
+    Render::HybridPipeline first, second;
+    CHECK(first.initialize(device, 96, 64));
+    CHECK(second.initialize(device, 96, 64, &scene, &mesh));
+    if (!first.available() || !second.available()) return;
+    first.shutdown();
+    const auto *vb = second.sharedVertexBuffer();
+    const auto *target = second.outputTexture();
+    const auto *blas = second.blas();
+    const auto *tlas = second.tlas();
+    const auto b = blas->buildRevision(), t = tlas->buildRevision();
+    mesh.surfaces.front().base_color = {1, 0, 0, 1};
+    CHECK(second.updateFrameGeometry({}, mesh.surfaces, nullptr));
+    CHECK(blas->buildRevision() == b && tlas->buildRevision() == t);
+    auto &cpu = *scene.mesh(mesh.mesh_index)->hybrid_cpu_mesh;
+    cpu.vertices.front().position[0] += 0.01f;
+    CHECK(second.updateFrameGeometry({{0, 1}}, {}, nullptr));
+    CHECK(blas->buildRevision() > b && tlas->buildRevision() > t);
+    CHECK(second.sharedVertexBuffer() == vb && second.outputTexture() == target);
+    CHECK(second.render({4, 3, 6}, {0, 0, 0}, 48));
+    CHECK(second.resize(64, 48));
+    CHECK(second.render({4, 3, 6}, {0, 0, 0}, 48));
+}
+
 TEST_GPU(hybrid_rhi, gbuffer_zero_copy_effects_and_resize)
 {
     gpu_test::TestEngine te;

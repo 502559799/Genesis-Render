@@ -16,6 +16,6 @@ namespace Genesis
     private:
         struct HybridState;
         Engine &engine_;
-        std::unordered_map<uint32_t, std::unique_ptr<HybridState>> hybrids_;
+        std::unordered_map<uint32_t, std::vector<std::unique_ptr<HybridState>>> hybrids_;
     };
 }

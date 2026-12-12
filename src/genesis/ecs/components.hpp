@@ -114,6 +114,7 @@ namespace Genesis
             // Optional asset provenance used by Scene::saveToText() roundtrip.
             std::string source_kind;       // "sphere" | "box" | "plane" | "torus" | "model"
             std::string source_path;       // model path when source_kind == "model"
+            std::string fallback_model;    // optional portable alternative in scene documents
             float procedural_size = 1.0f;
             int procedural_detail = 32;
 

@@ -243,6 +243,8 @@ namespace Genesis
             { ray_source_ = std::move(ray); hybrid_source_ = std::move(hybrid); }
 
             // Editor-only display target for the actual game frame before host UI.
+            // Host-owned commands run once per frame, independent of scene camera events.
+            void setEditorViewCommands(CommandBufferPtr commands) { editor_view_commands_ = std::move(commands); }
             void setGameViewTarget(RenderTexturePtr target) { game_view_target_ = std::move(target); }
             const std::string &pipelineSourceError() const { return source_error_; }
             void inspectPasses(bool enable, int expanded = -1) { inspect_passes_ = enable; expanded_preview_ = expanded; }
@@ -409,6 +411,7 @@ namespace Genesis
             bool inspect_passes_ = false;
             int expanded_preview_ = -1;
             std::vector<RenderTexturePtr> graph_scene_targets_;
+            CommandBufferPtr editor_view_commands_;
             RenderTexturePtr game_view_target_;
             std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)

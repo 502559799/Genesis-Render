@@ -282,6 +282,11 @@ namespace Genesis
 
         void EditorApp::applyCameraPersistState(const EditorCameraPersistState &st)
         {
+            pg_before_edit_.reset();
+            pg_pan_ = ImVec2(30.f, 30.f);
+            pg_selected_node_ = pg_output_node_ = 0;
+            pg_selected_preview_ = pg_drag_node_id_ = pg_link_from_node_ = -1;
+            pg_error_.clear();
             viewport_3d_.camera().target = st.orbit_target;
             viewport_3d_.camera().distance = st.orbit_distance;
             viewport_3d_.camera().yaw_deg = st.orbit_yaw_deg;
@@ -386,13 +391,15 @@ namespace Genesis
 
             std::string detected_root;
             std::string detected_ns;
-            if (detectProjectRootForScene(clean_path, detected_root, detected_ns))
-                switchProjectRoot(detected_root, detected_ns);
+            const bool remount = detectProjectRootForScene(clean_path, detected_root, detected_ns);
 
             std::string loaded_name;
             EditorCameraPersistState st;
             std::string err;
-            if (!SceneIoBridge::loadSceneFromFile(engine_, clean_path, asset_root_, uids_, &loaded_name, &st, &err))
+            if (!SceneIoBridge::loadSceneFromFile(engine_, clean_path, remount ? detected_root : asset_root_,
+                                                  uids_, &loaded_name, &st, &err, [&] {
+                    if (remount) switchProjectRoot(detected_root, detected_ns);
+                }))
             {
                 bottom_panels_.addLog(LogSeverity::Error, "Open scene failed: " + err);
                 return false;
@@ -503,13 +510,17 @@ namespace Genesis
             }
 
             // Load requested scene / package, or default Aurora Ember Studio showcase
-            if (!options.import_package_path.empty())
+            if (!options.import_package_path.empty() || !options.initial_scene_path.empty())
             {
-                importGpkgForEditing(options.import_package_path);
-            }
-            else if (!options.initial_scene_path.empty())
-            {
-                openSceneFrom(options.initial_scene_path);
+                const bool loaded = !options.import_package_path.empty()
+                    ? importGpkgForEditing(options.import_package_path)
+                    : openSceneFrom(options.initial_scene_path);
+                if (!loaded && (options.headless || !options.export_package_path.empty() || options.max_frames))
+                {
+                    std::fprintf(stderr, "[Editor] Cannot open requested scene or package. Export cancelled.\n");
+                    shutdown();
+                    return 4;
+                }
             }
             else
             {

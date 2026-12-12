@@ -753,6 +753,7 @@
     },
     {
       "mesh": {
+        "fallback_model": "models/genesis_humanoid.glb",
         "model": "models/ai_generated/create_ultraman_fighting_78170120.glb"
       },
       "name": "AI_create_ultraman_fighting",

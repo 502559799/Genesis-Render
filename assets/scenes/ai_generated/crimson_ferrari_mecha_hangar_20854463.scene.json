@@ -125,6 +125,7 @@
       "mesh": {
         "auto_normalize_size": 3.2,
         "ground_align": true,
+        "fallback_model": "models/gtr.glb",
         "model": "models/ai_generated/mecha_hangar_69126918.glb"
       },
       "name": "Hero_RedFerrari_Centerpiece",

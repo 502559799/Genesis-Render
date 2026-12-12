@@ -42,6 +42,7 @@ namespace Genesis
             std::string resolve(const std::string &root, const std::string &path)
             {
                 if (path.empty()) return path;
+                if (path.rfind("res://", 0) == 0) return ResourceIO::joinPath(root, path.substr(6));
                 if (path[0] == '/' || (path.size() > 1 && path[1] == ':')) return path;
                 return ResourceIO::joinPath(root, path);
             }
@@ -61,15 +62,21 @@ namespace Genesis
                 return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : fallback;
             }
 
+            bool numericArray(const Json &a, size_t count)
+            {
+                return a.is_array() && std::all_of(a.begin(), a.begin() + std::min(a.size(), count),
+                                                    [](const Json &v) { return v.is_number(); });
+            }
+
             Math::Vec2 vec2(const Json &j, const char *key, const Math::Vec2 &fallback = Math::Vec2(0.0f))
             {
-                if (!j.contains(key) || !j[key].is_array() || j[key].size() < 2) return fallback;
+                if (!j.contains(key) || !numericArray(j[key], 2) || j[key].size() < 2) return fallback;
                 return Math::Vec2(j[key][0].get<float>(), j[key][1].get<float>());
             }
 
             Math::Vec3 vec3(const Json &j, const char *key, const Math::Vec3 &fallback = Math::Vec3(0.0f))
             {
-                if (!j.contains(key) || !j[key].is_array()) return fallback;
+                if (!j.contains(key) || !numericArray(j[key], 3)) return fallback;
                 const Json &a = j[key];
                 if (a.size() == 1) return Math::Vec3(a[0].get<float>());
                 if (a.size() >= 3) return Math::Vec3(a[0].get<float>(), a[1].get<float>(), a[2].get<float>());
@@ -79,7 +86,7 @@ namespace Genesis
 
             Math::Color color(const Json &j, const char *key, const Math::Color &fallback = Math::Color(1, 1, 1, 1))
             {
-                if (!j.contains(key) || !j[key].is_array()) return fallback;
+                if (!j.contains(key) || !numericArray(j[key], 4)) return fallback;
                 const Json &a = j[key];
                 if (a.size() < 3) return fallback;
                 return Math::Color(a[0].get<float>(), a[1].get<float>(), a[2].get<float>(),
@@ -88,7 +95,7 @@ namespace Genesis
 
             Math::Quat quat(const Json &j, const char *key)
             {
-                if (!j.contains(key) || !j[key].is_array() || j[key].size() < 4) return Math::Quat::identity();
+                if (!j.contains(key) || !numericArray(j[key], 4) || j[key].size() < 4) return Math::Quat::identity();
                 const Json &a = j[key];
                 return Math::Quat(a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), a[3].get<float>()).normalized();
             }
@@ -207,7 +214,7 @@ namespace Genesis
                     transform.position = vec3(t, "position");
                     transform.scale = vec3(t, "scale", Math::Vec3(1.0f));
                     if (t.contains("rotation")) transform.rotation = quat(t, "rotation");
-                    if (t.contains("euler") && t["euler"].is_array() && t["euler"].size() >= 3)
+                    if (t.contains("euler") && numericArray(t["euler"], 3) && t["euler"].size() >= 3)
                         transform.setEulerDegrees(t["euler"][0].get<float>(), t["euler"][1].get<float>(),
                                                   t["euler"][2].get<float>());
                 }
@@ -230,6 +237,12 @@ namespace Genesis
                     if (mesh_spec->is_object() && mesh_spec->contains("model"))
                     {
                         relative_model_path = s(*mesh_spec, "model");
+                        const auto fallback = s(*mesh_spec, "fallback_model");
+                        if (!fallback.empty() && !fileExists(resolve(root, relative_model_path)))
+                        {
+                            GEN_LOG_WARN("[Scene] '%s' missing, using '%s'", relative_model_path.c_str(), fallback.c_str());
+                            relative_model_path = fallback;
+                        }
                         const std::string path = resolve(root, relative_model_path);
                         mesh = Reflect::loadMeshAsset(path);
                         loaded_external_model = (mesh != nullptr);
@@ -278,7 +291,10 @@ namespace Genesis
                     if (loaded_external_model && !relative_model_path.empty())
                     {
                         if (ECS::MeshComponent *mc = world.getComponent<ECS::MeshComponent>(entity))
-                            mc->source_path = relative_model_path;
+                        {
+                            mc->source_path = s(*mesh_spec, "model");
+                            mc->fallback_model = s(*mesh_spec, "fallback_model");
+                        }
                     }
                     if (loaded_external_model && mesh->model &&
                         (!mesh->model->skins.empty() || !mesh->model->animations.empty()))
@@ -661,7 +677,27 @@ namespace Genesis
             ECS::World &world = engine.world();
             const std::string root = asset_root;
 
+            Render::PipelineGraph graph;
+            if (document.contains("render") && document["render"].contains("pipeline_graph"))
+            {
+                try
+                {
+                    auto embedded = document["render"]["pipeline_graph"];
+                    embedded["solo_node"] = 0;
+                    if (!graph.loadFromJson(embedded.dump(), &result.error)) return result;
+                }
+                catch (const std::exception &ex)
+                {
+                    result.error = ex.what();
+                    return result;
+                }
+                for (auto &node : graph.nodes())
+                    if (!node.asset.empty()) node.asset = resolve(root, node.asset);
+            }
+            render.pipelineGraph() = std::move(graph);
+            settings.pipeline_mode = Render::PipelineMode::Forward;
             settings.use_pipeline_graph = false;
+            settings.framegraph = Render::RenderSettings{}.framegraph;
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
             {
@@ -700,23 +736,7 @@ namespace Genesis
                 settings.bloom_threshold = f(j, "bloom_threshold", settings.bloom_threshold);
                 const std::string pipeline = lower(s(j, "pipeline", "forward"));
                 settings.use_pipeline_graph = pipeline == "graph";
-                if (j.contains("pipeline_graph"))
-                {
-                    Render::PipelineGraph graph;
-                    try
-                    {
-                        if (!graph.loadFromJson(j["pipeline_graph"].dump(), &result.error)) return result;
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        result.error = ex.what();
-                        return result;
-                    }
-                    for (auto &node : graph.nodes())
-                        if (!node.asset.empty()) node.asset = resolve(root, node.asset);
-                    render.pipelineGraph() = std::move(graph);
-                }
-                else if (settings.use_pipeline_graph)
+                if (!j.contains("pipeline_graph") && settings.use_pipeline_graph)
                     render.pipelineGraph().loadPreset(Render::PipelinePreset::CinematicPbr);
                 settings.pipeline_mode = pipeline == "custom" ? Render::PipelineMode::Custom : Render::PipelineMode::Forward;
                 if (j.contains("post_effect") && j["post_effect"].is_string())
@@ -724,7 +744,7 @@ namespace Genesis
                     Render::PostEffect effect;
                     if (Render::postEffectFromName(j["post_effect"].get<std::string>(), effect)) settings.post_effect = effect;
                 }
-                if (j.contains("post_params") && j["post_params"].is_array() && j["post_params"].size() >= 2)
+                if (j.contains("post_params") && numericArray(j["post_params"], 4) && j["post_params"].size() >= 2)
                 {
                     const Json &pp = j["post_params"];
                     settings.post_params = Math::Vec4(
@@ -854,7 +874,7 @@ namespace Genesis
                     ECS::Entity entity = buildEntity(engine, j, root, by_name, result);
                     const std::string parent = s(j, "parent");
                     if (!parent.empty()) parent_links.push_back({parent, entity});
-                    if (j.contains("hinge_other"))
+                    if (j.contains("hinge_other") && j["hinge_other"].is_number())
                     {
                         if (ECS::HingeJointComponent *hinge = world.getComponent<ECS::HingeJointComponent>(entity))
                             hinge->other = (ECS::EntityId)j["hinge_other"].get<int64_t>();
@@ -1107,6 +1127,8 @@ namespace Genesis
                     if (mc->source_kind == "model" && !mc->source_path.empty())
                     {
                         ej["mesh"] = Json{{"model", makeRelative(mc->source_path, asset_root)}};
+                        if (!mc->fallback_model.empty())
+                            ej["mesh"]["fallback_model"] = makeRelative(mc->fallback_model, asset_root);
                     }
                     else if (!mc->source_kind.empty())
                     {
@@ -1327,9 +1349,18 @@ namespace Genesis
             return doc.dump(indent);
         }
 
+        bool validatePipelineForSave(Engine &engine, std::string *error)
+        {
+            if (!engine.render().settings().use_pipeline_graph) return true;
+            auto graph = engine.render().pipelineGraph();
+            graph.setSoloNode(0);
+            return graph.compile(error);
+        }
+
         bool saveToFile(Engine &engine, const std::string &scene_path, const std::string &asset_root,
                         const std::string &scene_name, std::string *error)
         {
+            if (!validatePipelineForSave(engine, error)) return false;
             const std::string content = saveToText(engine, asset_root, scene_name, 2);
             std::ofstream out(scene_path, std::ios::binary | std::ios::trunc);
             if (!out.is_open())

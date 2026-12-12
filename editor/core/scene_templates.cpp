@@ -37,6 +37,9 @@ namespace Genesis
                     engine.script().unloadComponentScript(sc);
             });
             engine.render().clearCommandBuffers();
+            engine.render().pipelineGraph() = Render::PipelineGraph{};
+            engine.render().settings().use_pipeline_graph = false;
+            engine.render().settings().pipeline_mode = Render::PipelineMode::Forward;
             engine.render().clearDebugLines();
             engine.world().clear();
             uids.reset(0);

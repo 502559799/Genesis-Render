@@ -91,6 +91,12 @@ namespace Genesis
                             const HybridSceneMesh *geometry = nullptr);
             static constexpr uint32_t maxInstances = 64;
             bool setInstanceTransform(uint32_t index, const Math::Mat4 &transform);
+            // Only call after acquiring this frame slot. The caller owns an independent
+            // pipeline per in-flight slot. Vertex ranges refer to the shared CPU mesh.
+            struct VertexRange { uint32_t first, count; };
+            bool updateFrameGeometry(const std::vector<VertexRange> &vertices,
+                                     const std::vector<HybridMaterialRange> &materials,
+                                     const Math::Mat4 *instance_transform);
             void shutdown();
             bool resize(uint32_t width, uint32_t height);
 

@@ -1542,6 +1542,11 @@ namespace Genesis
             void run(bool run_ui)
             {
                 GS_ZONE_N("FrameExecutor::run");
+                // ImGui has already recorded last frame's texture pointers. Keep them
+                // alive through finish() even if the inspector changes size or closes.
+                std::vector<RenderTexturePtr> displayed;
+                displayed.reserve(rs_.pass_previews_.size());
+                for (const auto &preview : rs_.pass_previews_) displayed.push_back(preview.thumbnail);
                 inspecting_ = rs_.inspect_passes_;
                 rs_.source_error_.clear();
                 for (auto it = rs_.graph_splats_.begin(); it != rs_.graph_splats_.end();)
@@ -1587,6 +1592,13 @@ namespace Genesis
                     uploadSharedUniforms();
                 }
 
+                if (rs_.editor_view_commands_ && !rs_.editor_view_commands_->empty())
+                {
+                    execute(*rs_.editor_view_commands_, rs_.hdr_target_->target());
+                    endPass();
+                    setMainView();
+                    depth3d_ = true;
+                }
                 if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
                 else if (rs_.settings_.use_pipeline_graph) { GS_ZONE_N("Pipeline/visual_graph"); executePipelineGraph(); }
                 else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }

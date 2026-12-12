@@ -81,6 +81,20 @@ namespace Genesis
                 MaterialPush material;
             };
 
+            Math::Vec4 packMaterial(DrawRange &range, const HybridMaterialRange &surface)
+            {
+                std::memcpy(range.material.base_color, &surface.base_color, sizeof(range.material.base_color));
+                range.material.material[0] = surface.metallic;
+                range.material.material[1] = surface.roughness;
+                range.material.material[2] = surface.checker ? 1.0f : 0.0f;
+                Math::Vec4 color = surface.base_color;
+                // Keep secondary-hit material parameters in one RGBA texel on every backend.
+                auto unorm8 = [](float value) { return std::lround(std::clamp(value, 0.f, 1.f) * 255.f); };
+                color.w = float(unorm8(surface.metallic) + 256 * unorm8(surface.roughness));
+                if (surface.checker) color.w = -(1.0f + color.w);
+                return color;
+            }
+
             RHI::ResourceBinding binding(uint32_t slot, RHI::ResourceType type, RHI::ShaderStageFlags stages,
                                          const char *name)
             {
@@ -199,7 +213,7 @@ namespace Genesis
 
                 void release(RHI::RHIDevice *device)
                 {
-                    if (pass) device->destroyRenderPass(pass);
+                    pass = nullptr; // Render passes are interned and owned by the device.
                     if (pipeline) device->destroyPipeline(pipeline);
                     if (layout) device->destroyResourceLayout(layout);
                 }
@@ -234,6 +248,7 @@ namespace Genesis
             RHI::IndexType index_type = RHI::IndexType::UInt32;
             RHI::RHIBuffer *vertex_buffer = nullptr;
             RHI::RHIBuffer *index_buffer = nullptr;
+            uint32_t mesh_index = UINT32_MAX;
             RHI::RHIBuffer *primitive_material_buffer = nullptr;
             RHI::RHIAccelerationStructure *bottom_level = nullptr;
             RHI::RHIAccelerationStructure *top_level = nullptr;
@@ -276,7 +291,8 @@ namespace Genesis
 
             bool createGeometry(const HybridSceneMesh &geometry)
             {
-                const GpuMesh *gpu = scene->mesh(geometry.mesh_index);
+                mesh_index = geometry.mesh_index;
+                const GpuMesh *gpu = scene->mesh(mesh_index);
                 if (!gpu || !gpu->hybrid_cpu_mesh || geometry.surfaces.empty())
                     return fail("hybrid geometry requires an uploaded mesh and indexed material ranges");
                 const auto &mesh = *gpu->hybrid_cpu_mesh;
@@ -290,17 +306,9 @@ namespace Genesis
                     DrawRange range;
                     range.first_index = next;
                     range.index_count = surface.index_count;
-                    std::memcpy(range.material.base_color, &surface.base_color, sizeof(range.material.base_color));
-                    range.material.material[0] = surface.metallic;
-                    range.material.material[1] = surface.roughness;
-                    range.material.material[2] = surface.checker ? 1.0f : 0.0f;
+                    const auto color = packMaterial(range, surface);
                     ranges.push_back(range);
                     next += surface.index_count;
-                    Math::Vec4 color = surface.base_color;
-                    // Keep secondary-hit material parameters in one RGBA texel on every backend.
-                    auto unorm8 = [](float value) { return std::lround(std::clamp(value, 0.f, 1.f) * 255.f); };
-                    color.w = float(unorm8(surface.metallic) + 256 * unorm8(surface.roughness));
-                    if (surface.checker) color.w = -(1.0f + color.w);
                     primitive_materials.insert(primitive_materials.end(), surface.index_count / 3, color);
                 }
                 if (next != mesh.indices.size()) return fail("hybrid material ranges leave unused primitives");
@@ -931,7 +939,7 @@ namespace Genesis
                 if (raw_color) device->destroyTexture(raw_color);
                 raw_color = nullptr;
                 if (gbuffer_framebuffer) device->destroyFramebuffer(gbuffer_framebuffer);
-                if (gbuffer_pass) device->destroyRenderPass(gbuffer_pass);
+                // Other frame slots and graph nodes can share this cached pass.
                 gbuffer_framebuffer = nullptr;
                 gbuffer_pass = nullptr;
                 for (RHI::RHITexture **tex : {&position, &normal, &albedo, &material, &depth, &output})
@@ -1035,6 +1043,48 @@ namespace Genesis
             entry.world = world;
             entry.inverse = world.inversed();
             impl_->device->writeBuffer(impl_->instance_ubo, &entry, sizeof(entry), index * sizeof(entry));
+            return true;
+        }
+
+        bool HybridPipeline::updateFrameGeometry(const std::vector<VertexRange> &vertices,
+                                                 const std::vector<HybridMaterialRange> &materials,
+                                                 const Math::Mat4 *transform)
+        {
+            if (!available()) return false;
+            auto &p = *impl_;
+            auto *gpu = p.scene->mesh(p.mesh_index);
+            if (!gpu || !gpu->hybrid_cpu_mesh || (transform && !invertibleAffine(*transform))) return false;
+            for (const auto &change : materials)
+            {
+                auto it = std::find_if(p.ranges.begin(), p.ranges.end(), [&](const DrawRange &r) {
+                    return r.first_index == change.first_index && r.index_count == change.index_count;
+                });
+                if (it == p.ranges.end()) return false;
+                std::vector<Math::Vec4> pixels(change.index_count / 3, packMaterial(*it, change));
+                p.device->writeBuffer(p.primitive_material_buffer, pixels.data(), pixels.size() * sizeof(Math::Vec4),
+                                      (change.first_index / 3) * sizeof(Math::Vec4));
+            }
+            const auto &cpu = gpu->hybrid_cpu_mesh->vertices;
+            for (const auto &range : vertices)
+            {
+                if (size_t(range.first) + range.count > cpu.size()) return false;
+                p.device->writeBuffer(p.vertex_buffer, cpu.data() + range.first,
+                                      range.count * sizeof(Vertex), range.first * sizeof(Vertex));
+            }
+            using RHI::AccelerationStructureBuildMode;
+            if (!vertices.empty() && !p.rt->BuildAccelStructure(nullptr, p.bottom_level, AccelerationStructureBuildMode::Refit))
+                return p.fail(p.rt->lastError());
+            if (transform)
+            {
+                p.rt_instances[0] = packInstance(*transform, 0, p.bottom_level);
+                p.instances[0].world = *transform;
+                p.instances[0].inverse = transform->inversed();
+                p.device->writeBuffer(p.instance_ubo, p.instances.data(), sizeof(InstanceData));
+            }
+            if ((!vertices.empty() || transform) &&
+                !p.rt->UpdateTLAS(nullptr, p.top_level, p.rt_instances.data(), uint32_t(p.rt_instances.size()),
+                                  AccelerationStructureBuildMode::Refit))
+                return p.fail(p.rt->lastError());
             return true;
         }
 

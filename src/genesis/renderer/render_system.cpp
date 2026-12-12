@@ -201,6 +201,7 @@ namespace Genesis
             if (!device_) return;
             device_->waitIdle();
 
+            editor_view_commands_.reset();
             clearCommandBuffers();
             for (auto &cb : immediate_) cb.clear();
             clearDebugLines();

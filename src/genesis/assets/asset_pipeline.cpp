@@ -13,6 +13,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#if !defined(__EMSCRIPTEN__)
+#include <future>
+#endif
 #include <set>
 #include <sys/stat.h>
 
@@ -45,7 +48,7 @@ namespace Genesis
                 return rel;
             }
 
-            bool statFileFast(const std::string &path, uint64_t &size_out, int64_t &mtime_ns_out)
+            bool statFileFast(const std::string &path, uint64_t &size_out, int64_t &mtime_ns_out, int64_t *ctime = nullptr)
             {
                 struct stat st{};
                 if (::stat(path.c_str(), &st) != 0 || (st.st_mode & S_IFDIR) != 0)
@@ -56,8 +59,10 @@ namespace Genesis
                 }
                 size_out = (uint64_t)st.st_size;
 #if defined(__APPLE__)
+                if (ctime) *ctime = int64_t(st.st_ctimespec.tv_sec) * 1000000000ll + st.st_ctimespec.tv_nsec;
                 mtime_ns_out = (int64_t)st.st_mtimespec.tv_sec * 1000000000ll + (int64_t)st.st_mtimespec.tv_nsec;
 #elif defined(__linux__) || defined(__EMSCRIPTEN__)
+                if (ctime) *ctime = int64_t(st.st_ctim.tv_sec) * 1000000000ll + st.st_ctim.tv_nsec;
                 mtime_ns_out = (int64_t)st.st_mtim.tv_sec * 1000000000ll + (int64_t)st.st_mtim.tv_nsec;
 #else
                 mtime_ns_out = (int64_t)st.st_mtime * 1000000000ll;
@@ -121,6 +126,113 @@ namespace Genesis
         //======================================================================
         // Lifecycle & Global Active Hook Management
         //======================================================================
+        // Immutable scan input and private output. The worker never accesses the live
+        // pipeline, its hooks, listeners, GPU resources or import artifacts.
+        struct AssetPipeline::DiskSnapshot
+        {
+            struct Stamp
+            {
+                uint64_t size = 0, hash = 0;
+                int64_t mtime = 0, ctime = 0, sidecar = 0;
+                bool present = false, has_sidecar = false;
+            };
+            struct Entry { std::string path, canonical, vpath, uid; };
+            uint64_t epoch = 0;
+            std::string root, canonical_root;
+            std::unordered_set<std::string> ignored;
+            std::vector<std::string> visible{""}, all{""};
+            std::vector<Entry> entries;
+            std::unordered_map<std::string, Stamp> files;
+            std::shared_ptr<const DiskSnapshot> previous;
+
+            bool read()
+            {
+                // Reuse the synchronous scanner's path and ignore rules in isolation.
+                AssetPipeline paths;
+                paths.asset_root_ = root;
+                paths.asset_root_canon_ = canonical_root;
+                paths.ignored_folders_ = ignored;
+                std::error_code ec;
+                for (fs::recursive_directory_iterator it(fs::u8path(root), ec), end;
+                     !ec && it != end; it.increment(ec))
+                {
+                    const auto name = it->path().filename().u8string();
+                    const auto path = normalizeSlashes(it->path().u8string());
+                    if (it->is_directory(ec))
+                    {
+                        if (isInternalPipelineDirName(name)) { it.disable_recursion_pending(); continue; }
+                        const bool skip = paths.isFolderIgnored(path);
+                        const auto vp = paths.toVirtualPath(path);
+                        if (vp.rfind("res://", 0) == 0)
+                        {
+                            all.push_back(vp.substr(6));
+                            if (!skip) visible.push_back(vp.substr(6));
+                        }
+                        if (skip) it.disable_recursion_pending();
+                        continue;
+                    }
+                    if (!it->is_regular_file(ec) || isInternalPipelineFile(name) || paths.isPathIgnored(path)) continue;
+                    const auto vp = paths.toVirtualPath(path);
+                    entries.push_back({path, ResourceIO::canonicalPathIdentity(path), vp, hexUid64(fnv1a64String(vp))});
+                    files.try_emplace(path);
+                }
+                if (ec)
+                {
+                    GEN_LOG_WARN("[Assets] skipped incomplete scan of '%s': %s", root.c_str(), ec.message().c_str());
+                    return false;
+                }
+                for (auto *dirs : {&visible, &all})
+                {
+                    std::sort(dirs->begin(), dirs->end());
+                    dirs->erase(std::unique(dirs->begin(), dirs->end()), dirs->end());
+                }
+                for (auto &[path, stamp] : files)
+                {
+                    stamp.present = statFileFast(path, stamp.size, stamp.mtime, &stamp.ctime);
+                    if (!stamp.present) continue;
+                    uint64_t unused = 0;
+                    stamp.has_sidecar = statFileFast(path + ".import", unused, stamp.sidecar);
+                    // POSIX ctime changes even if an editor restores the original mtime.
+                    // Without a high resolution change stamp always check the contents.
+                    if (previous && stamp.ctime)
+                    {
+                        auto old = previous->files.find(path);
+                        if (old != previous->files.end() && old->second.present &&
+                            old->second.size == stamp.size && old->second.mtime == stamp.mtime &&
+                            old->second.ctime == stamp.ctime)
+                        {
+                            stamp.hash = old->second.hash;
+                            continue;
+                        }
+                    }
+                    stamp.hash = computeFastContentHash(path, stamp.size, stamp.mtime);
+                }
+                previous.reset();
+                return true;
+            }
+        };
+
+        struct AssetPipeline::PendingScan
+        {
+#if !defined(__EMSCRIPTEN__)
+            std::future<std::shared_ptr<DiskSnapshot>> result;
+#endif
+        };
+
+        std::shared_ptr<AssetPipeline::DiskSnapshot> AssetPipeline::prepareScanLocked(bool incremental) const
+        {
+            auto disk = std::make_shared<DiskSnapshot>();
+            disk->epoch = scan_epoch_;
+            disk->root = asset_root_;
+            disk->canonical_root = asset_root_canon_;
+            disk->ignored = ignored_folders_;
+            if (incremental) disk->previous = snapshot_;
+            for (const auto &kv : records_)
+                if (kv.second.virtual_path.rfind("ext://", 0) == 0) disk->files.try_emplace(kv.second.source_path);
+            for (const auto &kv : reverse_deps_) disk->files.try_emplace(kv.first);
+            return disk;
+        }
+
         AssetPipeline::AssetPipeline() = default;
 
         AssetPipeline::~AssetPipeline()
@@ -227,6 +339,8 @@ namespace Genesis
                     return initialize(cleaned, true);
                 }
 
+                ++scan_epoch_;
+                snapshot_.reset();
                 records_.clear();
                 vpath_to_uid_.clear();
                 canon_to_uid_.clear();
@@ -327,6 +441,8 @@ namespace Genesis
                     previous_active_ = nullptr;
                     hooks_installed_ = false;
                 }
+                ++scan_epoch_;
+                snapshot_.reset();
                 records_.clear();
                 vpath_to_uid_.clear();
                 canon_to_uid_.clear();
@@ -336,6 +452,7 @@ namespace Genesis
                 ignored_folders_.clear();
                 gtex_cache_.clear();
                 model_cache_.clear();
+                pending_.reset();
                 listeners_.clear();
                 initialized_ = false;
             }
@@ -744,105 +861,81 @@ namespace Genesis
         {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
 
+            auto disk = prepareScanLocked(true);
+            if (!disk->read()) return records_.size();
+            snapshot_ = disk;
+            return applyScanLocked(*disk);
+        }
+
+        size_t AssetPipeline::applyScanLocked(const DiskSnapshot &disk)
+        {
+            ++scan_epoch_;
             std::unordered_set<std::string> seen_uids;
-            std::error_code ec;
-            if (fs::is_directory(fs::u8path(asset_root_), ec))
+            for (const auto &entry : disk.entries)
             {
-                for (fs::recursive_directory_iterator it(fs::u8path(asset_root_), ec), end;
-                     !ec && it != end; it.increment(ec))
+                const auto &[phys, canon, vpath, uid] = entry;
+                const auto &stamp = disk.files.at(phys);
+                if (!stamp.present) continue;
+                seen_uids.insert(uid);
+                const std::string rel = vpath.rfind("res://", 0) == 0 ? vpath.substr(6) : "";
+                const auto fsize = stamp.size;
+                const auto fmtime = stamp.mtime;
+                auto existing = records_.find(uid);
+                if (existing == records_.end())
                 {
-                    if (it->is_directory(ec))
+                    AssetRecord rec;
+                    rec.uid = uid;
+                    rec.virtual_path = vpath;
+                    rec.relative_path = rel;
+                    rec.source_path = phys;
+                    rec.canonical_path = canon;
+                    rec.sidecar_path = phys + ".import";
+                    rec.import_type = defaultImportTypeForPath(phys);
+                    rec.major_class = majorClassForType(rec.import_type);
+                    rec.params = getDefaultImportParams(rec.import_type);
+                    rec.source_size = fsize;
+                    rec.source_mtime_ns = fmtime;
+                    rec.content_hash = stamp.hash;
+                    rec.state = (rec.major_class == AssetMajorClass::AnyFile &&
+                                 rec.import_type == ImportResourceType::Keep)
+                                    ? ImportState::Passthrough
+                                    : ImportState::Unimported;
+                    readSidecarLocked(rec);
+                    rec.dependencies = scanAssetDependencies(phys, asset_root_);
+                    // Check if an existing generated artifact in `.genesis/imported/` is already present
+                    const std::string expected_ext = [&]() -> std::string {
+                        if (isImageImportType(rec.import_type)) return "gtex";
+                        if (isModelImportType(rec.import_type)) return "gmdl.json";
+                        if (rec.import_type == ImportResourceType::AudioStream) return "gaud.wav";
+                        if (rec.import_type == ImportResourceType::VideoStream) return "gvid.json";
+                        if (rec.import_type == ImportResourceType::FontSDF) return "gfnt.json";
+                        if (rec.import_type == ImportResourceType::TextFile ||
+                            rec.import_type == ImportResourceType::ScriptAsset ||
+                            rec.import_type == ImportResourceType::ShaderSource) return "gtxt";
+                        if (rec.import_type == ImportResourceType::RawBytes) return "graw";
+                        if (rec.import_type == ImportResourceType::Keep) return "gkeep.json";
+                        return "gmeta.json";
+                    }();
+                    const std::string cand_art = ResourceIO::joinPath(imported_dir_, uid + "." + expected_ext);
+                    if (ResourceIO::fileExists(cand_art))
                     {
-                        const std::string dname = it->path().filename().u8string();
-                        const std::string dpath = normalizeSlashes(it->path().u8string());
-                        if (isInternalPipelineDirName(dname) || isFolderIgnored(dpath))
-                        {
-                            it.disable_recursion_pending();
-                        }
-                        continue;
+                        rec.artifact_path = cand_art;
+                        rec.state = ImportState::UpToDate;
                     }
-                    if (!it->is_regular_file(ec)) continue;
-
-                    const std::string fname = it->path().filename().u8string();
-                    if (isInternalPipelineFile(fname)) continue;
-
-                    const std::string phys = normalizeSlashes(it->path().u8string());
-                    if (isPathIgnored(phys)) continue;
-
-                    const std::string canon = ResourceIO::canonicalPathIdentity(phys);
-                    const std::string vpath = toVirtualPath(phys);
-                    std::string rel;
-                    if (vpath.rfind("res://", 0) == 0) rel = vpath.substr(6);
-
-                    const std::string uid = hexUid64(fnv1a64String(vpath));
-                    seen_uids.insert(uid);
-
-                    uint64_t fsize = 0;
-                    int64_t fmtime = 0;
-                    statFileFast(phys, fsize, fmtime);
-
-                    auto existing = records_.find(uid);
-                    if (existing == records_.end())
+                    records_[uid] = std::move(rec);
+                }
+                else
+                {
+                    AssetRecord &rec = existing->second;
+                    rec.source_path = phys;
+                    rec.canonical_path = canon;
+                    // Re-read sidecar if newly created or updated
+                    if (stamp.has_sidecar)
                     {
-                        AssetRecord rec;
-                        rec.uid = uid;
-                        rec.virtual_path = vpath;
-                        rec.relative_path = rel;
-                        rec.source_path = phys;
-                        rec.canonical_path = canon;
-                        rec.sidecar_path = phys + ".import";
-                        rec.import_type = defaultImportTypeForPath(phys);
-                        rec.major_class = majorClassForType(rec.import_type);
-                        rec.params = getDefaultImportParams(rec.import_type);
-                        rec.source_size = fsize;
-                        rec.source_mtime_ns = fmtime;
-                        rec.content_hash = computeFastContentHash(phys, fsize, fmtime);
-                        rec.state = (rec.major_class == AssetMajorClass::AnyFile &&
-                                     rec.import_type == ImportResourceType::Keep)
-                                        ? ImportState::Passthrough
-                                        : ImportState::Unimported;
-
-                        readSidecarLocked(rec);
-                        rec.dependencies = scanAssetDependencies(phys, asset_root_);
-
-                        // Check if an existing generated artifact in `.genesis/imported/` is already present
-                        const std::string expected_ext = [&]() -> std::string {
-                            if (isImageImportType(rec.import_type)) return "gtex";
-                            if (isModelImportType(rec.import_type)) return "gmdl.json";
-                            if (rec.import_type == ImportResourceType::AudioStream) return "gaud.wav";
-                            if (rec.import_type == ImportResourceType::VideoStream) return "gvid.json";
-                            if (rec.import_type == ImportResourceType::FontSDF) return "gfnt.json";
-                            if (rec.import_type == ImportResourceType::TextFile ||
-                                rec.import_type == ImportResourceType::ScriptAsset ||
-                                rec.import_type == ImportResourceType::ShaderSource) return "gtxt";
-                            if (rec.import_type == ImportResourceType::RawBytes) return "graw";
-                            if (rec.import_type == ImportResourceType::Keep) return "gkeep.json";
-                            return "gmeta.json";
-                        }();
-                        const std::string cand_art = ResourceIO::joinPath(imported_dir_, uid + "." + expected_ext);
-                        if (ResourceIO::fileExists(cand_art))
+                        if (stamp.sidecar != rec.sidecar_mtime_ns)
                         {
-                            rec.artifact_path = cand_art;
-                            rec.state = ImportState::UpToDate;
-                        }
-
-                        records_[uid] = std::move(rec);
-                    }
-                    else
-                    {
-                        AssetRecord &rec = existing->second;
-                        rec.source_path = phys;
-                        rec.canonical_path = canon;
-                        // Re-read sidecar if newly created or updated
-                        if (ResourceIO::fileExists(rec.sidecar_path))
-                        {
-                            uint64_t sc_sz = 0;
-                            int64_t sc_mt = 0;
-                            if (statFileFast(rec.sidecar_path, sc_sz, sc_mt) && sc_mt != rec.sidecar_mtime_ns)
-                            {
-                                readSidecarLocked(rec);
-                                rec.state = ImportState::Dirty;
-                            }
+                            readSidecarLocked(rec);
+                            rec.state = ImportState::Dirty;
                         }
                     }
                 }
@@ -858,7 +951,8 @@ namespace Genesis
                 AssetRecord &rec = it->second;
                 if (rec.virtual_path.rfind("ext://", 0) == 0)
                 {
-                    if (!ResourceIO::fileExists(rec.source_path))
+                    auto file = disk.files.find(rec.source_path);
+                    if (file != disk.files.end() && !file->second.present)
                     {
                         gtex_cache_.erase(rec.uid);
                         model_cache_.erase(rec.uid);
@@ -930,14 +1024,45 @@ namespace Genesis
         {
             if (!initialized_ || !auto_reimport_) return;
             poll_accum_sec_ += std::max(0.0f, delta_seconds);
-            if (poll_accum_sec_ >= poll_interval_sec_)
+#if !defined(__EMSCRIPTEN__)
+            if (pending_)
             {
-                poll_accum_sec_ = 0.0f;
-                pollChanges(true);
+                if (pending_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+                auto done = std::move(pending_);
+                try { if (auto disk = done->result.get()) applyPoll(true, std::move(disk)); }
+                catch (const std::exception &e) { GEN_LOG_WARN("[Assets] scan failed: %s", e.what()); }
+                return;
             }
+#endif
+            if (poll_accum_sec_ < poll_interval_sec_) return;
+            poll_accum_sec_ = 0.0f;
+#if defined(__EMSCRIPTEN__)
+            // Web builds have no worker threads. Reuse stamps wherever available.
+            auto disk = prepareScanLocked(true);
+            if (disk->read()) applyPoll(true, std::move(disk));
+#else
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            try
+            {
+                auto job = std::make_unique<PendingScan>();
+                job->result = std::async(std::launch::async, [disk = prepareScanLocked(true)] {
+                    return disk->read() ? disk : nullptr;
+                });
+                pending_ = std::move(job);
+            }
+            catch (const std::system_error &e)
+            {
+                GEN_LOG_WARN("[Assets] cannot start background scan: %s", e.what());
+            }
+#endif
         }
 
         PollSummary AssetPipeline::pollChanges(bool force_reimport_dirty)
+        {
+            return applyPoll(force_reimport_dirty, nullptr);
+        }
+
+        PollSummary AssetPipeline::applyPoll(bool force_reimport_dirty, std::shared_ptr<DiskSnapshot> disk)
         {
             PollSummary summary;
             std::vector<AssetRecord> updated_notifications;
@@ -946,12 +1071,19 @@ namespace Genesis
                 std::lock_guard<std::recursive_mutex> lock(mutex_);
                 if (!initialized_) return summary;
 
+                if (disk && disk->epoch != scan_epoch_) return summary;
+                if (!disk)
+                {
+                    disk = prepareScanLocked(false);
+                    if (!disk->read()) return summary;
+                }
+                snapshot_ = disk;
                 const size_t before_count = records_.size();
                 std::unordered_set<std::string> prev_uids;
                 prev_uids.reserve(before_count);
                 for (const auto &kv : records_) prev_uids.insert(kv.first);
 
-                scan();
+                applyScanLocked(*disk);
 
                 for (const auto &kv : records_)
                 {
@@ -970,11 +1102,11 @@ namespace Genesis
                 for (auto &kv : records_)
                 {
                     AssetRecord &rec = kv.second;
-                    uint64_t sz = 0;
-                    int64_t mt = 0;
-                    if (!statFileFast(rec.source_path, sz, mt)) continue;
-
-                    const uint64_t ch = computeFastContentHash(rec.source_path, sz, mt);
+                    const auto file = disk->files.find(rec.source_path);
+                    if (file == disk->files.end() || !file->second.present) continue;
+                    const auto &stamp = file->second;
+                    const auto sz = stamp.size, ch = stamp.hash;
+                    const auto mt = stamp.mtime;
                     if (sz != rec.source_size || mt != rec.source_mtime_ns || ch != rec.content_hash)
                     {
                         rec.source_size = sz;
@@ -987,12 +1119,9 @@ namespace Genesis
                         ++summary.modified;
                     }
 
-                    if (ResourceIO::fileExists(rec.sidecar_path))
+                    if (stamp.has_sidecar)
                     {
-                        uint64_t sc_sz = 0;
-                        int64_t sc_mt = 0;
-                        if (statFileFast(rec.sidecar_path, sc_sz, sc_mt) &&
-                            (!rec.has_custom_sidecar || sc_mt != rec.sidecar_mtime_ns))
+                        if (!rec.has_custom_sidecar || stamp.sidecar != rec.sidecar_mtime_ns)
                         {
                             readSidecarLocked(rec);
                             rec.state = ImportState::Dirty;
@@ -1010,12 +1139,12 @@ namespace Genesis
                 for (auto &dep_kv : reverse_deps_)
                 {
                     const std::string &dep_canon = dep_kv.first;
-                    uint64_t d_sz = 0;
-                    int64_t d_mt = 0;
                     bool changed = false;
-                    if (statFileFast(dep_canon, d_sz, d_mt))
+                    auto dep = disk->files.find(dep_canon);
+                    if (dep != disk->files.end() && dep->second.present)
                     {
-                        const uint64_t d_ch = computeFastContentHash(dep_canon, d_sz, d_mt);
+                        const auto d_ch = dep->second.hash;
+                        const auto d_mt = dep->second.mtime;
                         auto st_it = dep_stamps_.find(dep_canon);
                         if (st_it == dep_stamps_.end())
                         {
@@ -1152,6 +1281,7 @@ namespace Genesis
             readSidecarLocked(rec);
             rec.dependencies = scanAssetDependencies(canon, asset_root_);
 
+            ++scan_epoch_;
             records_[uid] = std::move(rec);
             vpath_to_uid_[vpath] = uid;
             canon_to_uid_[canon] = uid;
@@ -1175,36 +1305,8 @@ namespace Genesis
         std::vector<std::string> AssetPipeline::listDirectories(bool include_ignored) const
         {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
-            std::set<std::string> dirs;
-            dirs.insert(""); // root `res://`
-
-            std::error_code ec;
-            if (fs::is_directory(fs::u8path(asset_root_), ec))
-            {
-                for (fs::recursive_directory_iterator it(fs::u8path(asset_root_), ec), end;
-                     !ec && it != end; it.increment(ec))
-                {
-                    if (!it->is_directory(ec)) continue;
-                    const std::string dname = it->path().filename().u8string();
-                    if (isInternalPipelineDirName(dname))
-                    {
-                        it.disable_recursion_pending();
-                        continue;
-                    }
-                    const std::string dpath = normalizeSlashes(it->path().u8string());
-                    const bool ig = isFolderIgnored(dpath);
-                    if (ig && !include_ignored)
-                    {
-                        it.disable_recursion_pending();
-                        continue;
-                    }
-                    const std::string vp = toVirtualPath(dpath);
-                    if (vp.rfind("res://", 0) == 0)
-                        dirs.insert(vp.substr(6));
-                    if (ig) it.disable_recursion_pending();
-                }
-            }
-            return std::vector<std::string>(dirs.begin(), dirs.end());
+            if (!snapshot_) return {""};
+            return include_ignored ? snapshot_->all : snapshot_->visible;
         }
 
         const AssetRecord *AssetPipeline::findAsset(const std::string &path) const
@@ -1249,6 +1351,7 @@ namespace Genesis
                 AssetRecord *rec = ensureExternalRecordLocked(path);
                 if (!rec) return false;
 
+                ++scan_epoch_;
                 rec->params = sanitizeImportParams(rec->import_type, params, rec->params);
                 rec->has_custom_sidecar = true;
                 if (!writeSidecarLocked(*rec)) return false;
@@ -1280,6 +1383,7 @@ namespace Genesis
                 AssetRecord *rec = ensureExternalRecordLocked(path);
                 if (!rec) return false;
 
+                ++scan_epoch_;
                 const nlohmann::json old_params = rec->params;
                 rec->import_type = new_type;
                 rec->major_class = majorClassForType(new_type);
@@ -1315,6 +1419,7 @@ namespace Genesis
                 AssetRecord *rec = findRecordMutableLocked(path);
                 if (!rec) return false;
 
+                ++scan_epoch_;
                 rec->params = getDefaultImportParams(rec->import_type);
                 if (ResourceIO::fileExists(rec->sidecar_path))
                 {
@@ -1339,6 +1444,7 @@ namespace Genesis
 
         bool AssetPipeline::runImportLocked(AssetRecord &rec, std::string *error)
         {
+            ++scan_epoch_;
             gtex_cache_.erase(rec.uid);
             model_cache_.erase(rec.uid);
 

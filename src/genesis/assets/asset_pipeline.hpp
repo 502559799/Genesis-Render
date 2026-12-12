@@ -219,6 +219,15 @@ namespace Genesis
             bool onBytesLoadHook(const std::string &path, std::vector<uint8_t> &out);
             bool onTextLoadHook(const std::string &path, std::string &out);
 
+            struct DiskSnapshot;
+            struct PendingScan;
+            std::unique_ptr<PendingScan> pending_;
+            std::shared_ptr<const DiskSnapshot> snapshot_;
+            uint64_t scan_epoch_ = 0;
+            std::shared_ptr<DiskSnapshot> prepareScanLocked(bool incremental) const;
+            size_t applyScanLocked(const DiskSnapshot &disk);
+            PollSummary applyPoll(bool force, std::shared_ptr<DiskSnapshot> disk);
+
             mutable std::recursive_mutex mutex_;
             bool initialized_ = false;
             bool hooks_installed_ = false;

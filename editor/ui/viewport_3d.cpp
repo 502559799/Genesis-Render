@@ -91,7 +91,7 @@ namespace Genesis
             if (engine_ && !offscreen_cb_)
             {
                 offscreen_cb_ = std::make_shared<Render::CommandBuffer>("editor.viewport3d");
-                engine_->render().addCommandBuffer(Render::CameraEvent::BeforeScene, offscreen_cb_);
+                engine_->render().setEditorViewCommands(offscreen_cb_);
             }
         }
 
@@ -104,7 +104,7 @@ namespace Genesis
                 if (engine_->hasGameUI()) engine_->gameUI().clearViewportInputOverride();
                 if (engine_->device()) engine_->device()->waitIdle();
                 if (offscreen_cb_)
-                    engine_->render().removeCommandBuffer(Render::CameraEvent::BeforeScene, offscreen_cb_);
+                    engine_->render().setEditorViewCommands({});
                 if (ldr_rt_ && ldr_rt_->color())
                     engine_->render().forgetTexture(ldr_rt_->color());
                 if (hdr_rt_ && hdr_rt_->color())
@@ -171,10 +171,6 @@ namespace Genesis
         void Viewport3D::draw(ImVec2 avail_size, bool game_preview_mode)
         {
             if (!engine_) return;
-            // Re-attach offscreen command buffer if `SceneIoBridge::loadScene` cleared command buffers
-            const auto &cbs = engine_->render().commandBuffers(Render::CameraEvent::BeforeScene);
-            if (offscreen_cb_ && std::find(cbs.begin(), cbs.end(), offscreen_cb_) == cbs.end())
-                engine_->render().addCommandBuffer(Render::CameraEvent::BeforeScene, offscreen_cb_);
 
             const ImVec2 vp_size(std::max(64.0f, avail_size.x), std::max(64.0f, avail_size.y));
             const ImVec2 vp_pos = ImGui::GetCursorScreenPos();

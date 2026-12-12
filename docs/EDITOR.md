@@ -58,7 +58,13 @@
 
 `Scene Geometry` 支持 PBR、Blinn-Phong、Unlit 及场景图层选择。`Post Effect` 可选引擎内置全屏效果。`Camera Event`、`Custom Buffers` 和 `Screen Text` 可编排脚本绘制与 HUD。`Gaussian Splats` 读取 PLY 资产。`Ray Tracing` 使用 RayTracingAPI 管理的球体场景；`Hybrid Ray Query` 使用当前场景可见的索引三角网格及基础颜色、金属度和粗糙度，可查看 GBuffer、光线查询和降噪结果。接入新的自定义 GPU 算法时，需要为其注册节点并提供可显示的输出附件。
 
-保存 Visual graph 场景会把图内嵌到 `.scene.json`。导出 `.gpkg` 时，Editor 会收集图所引用的 PLY。通过 `Graph file` 可以单独保存或载入 `.graph.json`。切换到 `Game` 查看运行时画面和 HUD，切换到 `3D` 使用编辑相机、网格和 Gizmo。
+`3D` 的编辑相机每帧独立绘制一次，图中没有 Scene Pass 时也能继续编辑。切换到 `Game` 查看实际运行画面和 HUD。
+
+- 保存 Visual graph 场景时，Editor 会校验退出 Solo 后的图并将其写入 `render.pipeline_graph`。需要保留启用的 Viewport Output。通过 `Graph file` 单独保存的 `.graph.json` 也会退出 Solo。
+- 切换到其他渲染路径保存场景时，图保留在 `editor.pipeline_draft` 中，允许草稿暂时没有输出。导出 `.gpkg` 时只打包生效的图和相关资源。
+- 打开场景前，Editor 检查图、模型引用和编辑器元数据。模型可通过 `mesh.fallback_model` 指定备用文件。缺少主模型时，Editor 使用备用模型并在日志中提示。场景保存时保留两条路径，包中只收录实际选用的模型。
+
+桌面版 FileSystem 显示最近一次扫描的目录快照。自动扫描在后台检查文件和依赖，主线程应用变化并发送热重载通知。点击 `Scan` 可立即刷新目录。
 
 ---
 
