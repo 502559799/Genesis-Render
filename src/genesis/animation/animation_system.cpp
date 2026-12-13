@@ -70,92 +70,15 @@ namespace Genesis
         {
             for (auto &kv : runtimes_) releaseRuntime(*kv.second, false);
             runtimes_.clear();
+            for (auto &kv : video_runtimes_) releaseVideoRuntime(*kv.second);
+            video_runtimes_.clear();
+            videos_.reset();
+            retireTextures();
+            screen_items_.clear();
+            audio_ = nullptr;
+            sequence_failed_.clear();
             sprite_textures_.clear();
-        }
-
-        Render::GpuTexture *AnimationSystem::spriteTexture(const std::string &path)
-        {
-            auto it = sprite_textures_.find(path);
-            if (it != sprite_textures_.end()) return &it->second;
-            if (!render_) return nullptr;
-            Render::GpuTexture texture = render_->scene().textures().acquirePath(path, true);
-            if (!texture.valid())
-            {
-                GEN_LOG_WARN("[Animation] cannot load sprite sheet '%s'", path.c_str());
-                return nullptr;
-            }
-            auto inserted = sprite_textures_.emplace(path, texture);
-            return &inserted.first->second;
-        }
-
-        void AnimationSystem::invalidateSpriteTexture(const std::string &path)
-        {
-            if (path.empty()) return;
-            for (auto it = sprite_textures_.begin(); it != sprite_textures_.end();)
-            {
-                if (it->first == path || ResourceIO::samePhysicalFile(it->first, path))
-                    it = sprite_textures_.erase(it);
-                else
-                    ++it;
-            }
-        }
-
-        void AnimationSystem::updateSprite(ECS::World &world, ECS::Entity entity,
-                                           ECS::SpriteAnimationComponent &sprite, float dt)
-        {
-            if (sprite.texture.empty()) return;
-            const uint32_t frames = std::max(1u, sprite.frame_count);
-            if (sprite.playing && sprite.fps > 0.0f)
-            {
-                sprite.time += dt;
-                const float frame_time = 1.0f / sprite.fps;
-                while (sprite.time >= frame_time)
-                {
-                    sprite.time -= frame_time;
-                    if (sprite.loop) sprite.frame = (sprite.frame + 1) % frames;
-                    else sprite.frame = std::min(sprite.frame + 1, frames - 1);
-                }
-            }
-            sprite.frame = std::min(sprite.frame, frames - 1);
-
-            Render::GpuTexture *texture = spriteTexture(sprite.texture);
-            if (!texture || !texture->valid() || !render_) return;
-
-            const uint32_t columns = std::max(1u, sprite.columns);
-            const uint32_t rows = std::max(1u, sprite.rows);
-            const uint32_t frame = std::min(sprite.frame, columns * rows - 1);
-            const uint32_t col = frame % columns;
-            const uint32_t row = frame / columns;
-            const Math::Vec2 uv0((float)col / (float)columns, (float)row / (float)rows);
-            const Math::Vec2 uv1((float)(col + 1) / (float)columns, (float)(row + 1) / (float)rows);
-
-            float x = sprite.screen_position.x;
-            float y = sprite.screen_position.y;
-            float size = sprite.size;
-            if (!sprite.screen_space)
-            {
-                ECS::TransformComponent *transform = world.getComponent<ECS::TransformComponent>(entity);
-                if (!transform) return;
-                const Render::CameraState &camera = render_->camera();
-                const Math::Vec3 pos = transform->world_matrix.translation();
-                const Math::Vec4 clip = camera.view_projection * Math::Vec4(pos, 1.0f);
-                if (clip.w <= 1e-4f) return;
-                const float ndc_x = clip.x / clip.w;
-                const float ndc_y = clip.y / clip.w;
-                Render::RenderTexturePtr target = render_->hdrTarget();
-                const float width = target ? (float)target->width() : 1280.0f;
-                const float height = target ? (float)target->height() : 720.0f;
-                const float depth = Math::dot(pos - camera.position, camera.forward);
-                if (depth <= camera.near_plane) return;
-                const float focal = 0.5f * height / std::tan(Math::toRadians(camera.fov_degrees) * 0.5f);
-                size = std::max(2.0f, sprite.size * focal / depth);
-                x = (ndc_x * 0.5f + 0.5f) * width - size * 0.5f;
-                y = (1.0f - (ndc_y * 0.5f + 0.5f)) * height - size * 0.5f;
-            }
-
-            render_->immediate(Render::CameraEvent::Overlay)
-                .drawSprite(texture->texture, texture->sampler, x, y, size, size, uv0, uv1, sprite.tint);
-            ++sprite_count_;
+            sequence_cache_.clear();
         }
 
         namespace
@@ -464,12 +387,31 @@ namespace Genesis
             sprite_count_ = 0;
             dispatch_count_ = 0;
             time_ += delta_time;
+            retireTextures();
+            screen_items_.clear();
             updatePlayers(world, delta_time);
 
             world.each<ECS::SpriteAnimationComponent>([&](ECS::Entity entity, ECS::SpriteAnimationComponent &sprite)
-                                                      { updateSprite(world, entity, sprite, delta_time); });
+                                                      { updateSprite(entity, sprite, delta_time); });
+            world.each<ECS::VideoComponent>([&](ECS::Entity entity, ECS::VideoComponent &video)
+                                            { updateVideo(entity, video, delta_time); });
+            flushScreenItems();
             world.each<ECS::VertexAnimationComponent>([&](ECS::Entity entity, ECS::VertexAnimationComponent &animation)
                                                       { updateVertex(world, entity, animation, delta_time); });
+
+            // Remove runtimes whose entity or Video component disappeared.
+            for (auto it = video_runtimes_.begin(); it != video_runtimes_.end();)
+            {
+                const auto e = it->second->entity;
+                auto *component = world.isAlive(e) ? world.getComponent<ECS::VideoComponent>(e) : nullptr;
+                if (!component || component->path.empty() || component->path != it->second->path ||
+                    component->playback_id != it->second->playback_id)
+                {
+                    releaseVideoRuntime(*it->second);
+                    it = video_runtimes_.erase(it);
+                }
+                else ++it;
+            }
 
             // Release runtimes whose entities are gone or no longer animated.
             for (auto it = runtimes_.begin(); it != runtimes_.end();)

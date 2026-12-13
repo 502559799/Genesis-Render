@@ -370,7 +370,7 @@ namespace Genesis
                 setView(c, false);
             }
 
-            void setViewProjection(const Math::Mat4 &view, const Math::Mat4 &proj)
+            CameraState viewFromMatrices(const Math::Mat4 &view, const Math::Mat4 &proj) const
             {
                 CameraState c;
                 c.depth_zero_to_one = rs_.device_->info().clip_depth_zero_to_one;
@@ -383,7 +383,7 @@ namespace Genesis
                 c.forward = Math::normalize(-c.inv_view.zAxis());
                 c.up = Math::normalize(c.inv_view.yAxis());
                 c.right = Math::normalize(c.inv_view.xAxis());
-                setView(c, false);
+                return c;
             }
 
             void setCameraEntity(ECS::Entity e)
@@ -408,8 +408,9 @@ namespace Genesis
             //--------------------------------------------------------------
             // Frame shared uniforms
             //--------------------------------------------------------------
-            void uploadSharedUniforms(const GraphNode *scene_node = nullptr)
+            bool uploadSharedUniforms(const GraphNode *scene_node = nullptr, const CameraState *editor = nullptr)
             {
+                scene_set_ = rs_.scene_set_;
                 LightsUBO lights;
                 std::memset(&lights, 0, sizeof(lights));
                 const RenderSettings &s = rs_.settings_;
@@ -476,36 +477,37 @@ namespace Genesis
                         }
                     }
                 }
+                bool shadow_ready = !editor || rs_.ensureEditorSceneSet(want_shadow && has_sun);
+                if (editor && shadow_ready) scene_set_ = rs_.editor_scene_set_;
                 if (want_shadow)
                 {
-                    rs_.ensureShadowMap();
-                    if (rs_.shadow_rt_ && has_sun)
+                    if (!editor) rs_.ensureShadowMap();
+                    const auto &map = editor ? rs_.editor_shadow_rt_ : rs_.shadow_rt_;
+                    if (has_sun && shadow_ready && map && map->valid())
                     {
                         const bool z01 = rs_.device_->info().clip_depth_zero_to_one;
-                        const Math::Vec3 focus = main_view_.position + main_view_.forward * 6.0f;
-                        const Math::Vec3 eye = focus + sun_dir * 35.0f;
+                        const CameraState &camera = editor ? *editor : main_view_;
+                        const Math::Vec3 focus = camera.position + camera.forward * 6.0f;
+                        // The editor looks down the light rays (PBR uses L = -direction).
+                        // Preserve the established game/graph projection.
+                        const Math::Vec3 eye = focus + sun_dir * (editor ? -35.0f : 35.0f);
                         const Math::Vec3 up = std::abs(sun_dir.y) > 0.95f ? Math::Vec3(0, 0, 1)
                                                                           : Math::Vec3(0, 1, 0);
                         const Math::Mat4 light_view = Math::Mat4::lookAt(eye, focus, up);
                         const float e = 15.0f;
                         const Math::Mat4 light_proj =
                             Math::Mat4::ortho(-e, e, -e, e, 1.0f, 90.0f, z01);
-                        rs_.shadow_matrix_ = light_proj * light_view;
-                        rs_.shadow_matrix_valid_ = true;
-                        lights.shadow_matrix = GpuMat4::from(rs_.shadow_matrix_);
-                        const float texel = 1.0f / (float)rs_.shadow_rt_size_;
+                        const Math::Mat4 matrix = light_proj * light_view;
+                        if (editor) shadow_ready = drawShadowMap(map->target(), matrix, view_opaque_);
+                        else rs_.shadow_matrix_ = matrix;
+                        lights.shadow_matrix = GpuMat4::from(matrix);
+                        const float texel = 1.0f / (float)map->width();
                         lights.shadow_params =
-                            GpuVec4(1.0f, texel, sh_bias, sh_normal_bias);
+                            GpuVec4(shadow_ready ? 1.0f : 0.0f, texel, sh_bias, sh_normal_bias);
                         lights.shadow_options =
                             GpuVec4(sh_pcf, sh_strength, 0.0f, 0.0f);
                     }
                 }
-                if (!rs_.shadow_matrix_valid_ || !want_shadow)
-                {
-                    // Keep the shader branch off (the bound map is the 1x1 white).
-                    lights.shadow_params.x = 0.0f;
-                }
-
                 lights_offset_ = rs_.frames_.pushUniform(lights);
 
                 EnvironmentUBO env;
@@ -519,6 +521,7 @@ namespace Genesis
                 env.sky_tint = GpuVec4::from(s.sky_tint);
                 env.ground_tint = GpuVec4::from(s.ground_tint);
                 env_offset_ = rs_.frames_.pushUniform(env);
+                return shadow_ready;
             }
 
             //--------------------------------------------------------------
@@ -719,7 +722,7 @@ namespace Genesis
                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
                 bindVertexBufferCached(vertex_buffer, vertex_bind_offset);
                 bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                RHI::RHIDescriptorSet *sets[3] = {rs_.scene_set_, material->descriptor_set, rs_.per_draw_set_};
+                RHI::RHIDescriptorSet *sets[3] = {scene_set_, material->descriptor_set, rs_.per_draw_set_};
                 const uint32_t offsets[5] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
                 cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 5);
                 cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
@@ -797,6 +800,28 @@ namespace Genesis
                     e.stable_id = item.pick_id;
                     transparent_entries_.push_back(e);
                 }
+                if (world_ && (layers & SceneTransparent) && !rs_.world_sprites_.empty())
+                {
+                    const auto frustum = Math::Frustum::fromViewProjection(view_.view_projection);
+                    for (uint32_t i = 0; i < rs_.world_sprites_.size(); ++i)
+                    {
+                        const auto &sprite = rs_.world_sprites_[i];
+                        if (!sprite.texture || !sprite.sampler || !world_->isAlive(sprite.entity)) continue;
+                        const auto *node = world_->getComponent<ECS::TransformComponent>(sprite.entity);
+                        if (!node) continue;
+                        const auto &m = node->world_matrix;
+                        const auto center = m.translation();
+                        // Sum of half extents also bounds sheared parent transforms.
+                        const float radius = 0.5f * (sprite.size.x * Math::length(m.xAxis()) +
+                                                     sprite.size.y * Math::length(m.yAxis()));
+                        if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(center, radius)) continue;
+                        TransparentEntry entry;
+                        entry.depth = Math::length(view_.position - center);
+                        entry.stable_id = sprite.entity.id;
+                        entry.sprite_index = i;
+                        transparent_entries_.push_back(entry);
+                    }
+                }
                 if (world_ && (layers & SceneParticles))
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
@@ -840,6 +865,12 @@ namespace Genesis
                     else if (entry.particle)
                         drawParticleResolved(*entry.particle, entry.particle_tex,
                                              entry.particle_sampler, entry.particle_blend);
+                    else if (entry.sprite_index != UINT32_MAX)
+                    {
+                        const auto &sprite = rs_.world_sprites_[entry.sprite_index];
+                        const auto &m = world_->getComponent<ECS::TransformComponent>(sprite.entity)->world_matrix;
+                        quad3D(m, sprite.size, sprite.tint, sprite.billboard, &sprite);
+                    }
                 }
                 flushBatch();
             }
@@ -905,7 +936,7 @@ namespace Genesis
                 if (!p) return;
                 bindPipelineCached(p);
                 bindVertexBufferCached(rs_.quad_vb_, 0);
-                RHI::RHIDescriptorSet *sets[2] = {rs_.scene_set_, rs_.skybox_set_};
+                RHI::RHIDescriptorSet *sets[2] = {scene_set_, rs_.skybox_set_};
                 const uint32_t offsets[3] = {view_offset_, lights_offset_, env_offset_};
                 cmd_->bindDescriptorSets(p, sets, 2, offsets, 3);
                 cmd_->draw(6, 0, 1, 0);
@@ -995,6 +1026,8 @@ namespace Genesis
                 cmd_->bindDescriptorSets(p, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
+                if (rs_.editor_viewport_output_ && target_ == rs_.editor_viewport_output_->target())
+                    editor_resolved_ = true;
             }
 
             void fullscreen(RHI::RHITexture *source, uint32_t src_w, uint32_t src_h, PostEffect effect,
@@ -1189,15 +1222,24 @@ namespace Genesis
                 }
             }
 
-            void quad3D(const Math::Mat4 &transform, const Math::Vec2 &size, const Math::Color &c, bool billboard)
+            void quad3D(const Math::Mat4 &transform, const Math::Vec2 &size, const Math::Color &c, bool billboard,
+                        const RenderSystem::WorldSprite *sprite = nullptr)
             {
-                beginSegment(nullptr, nullptr, true);
+                if (sprite)
+                {
+                    const bool previous_depth = depth3d_;
+                    depth3d_ = sprite->depth_test && target_.depth_format != RHI::PixelFormat::Undefined;
+                    beginSegment(sprite->texture, sprite->sampler, true);
+                    depth3d_ = previous_depth;
+                }
+                else beginSegment(nullptr, nullptr, true);
                 const float hw = size.x * 0.5f, hh = size.y * 0.5f;
                 Math::Vec3 p[4];
                 if (billboard)
                 {
                     const Math::Vec3 o = transform.translation();
-                    const Math::Vec3 r = view_.right * hw, u = view_.up * hh;
+                    const Math::Vec3 r = view_.right * (sprite ? hw * Math::length(transform.xAxis()) : hw);
+                    const Math::Vec3 u = view_.up * (sprite ? hh * Math::length(transform.yAxis()) : hh);
                     p[0] = o - r + u; p[1] = o + r + u; p[2] = o + r - u; p[3] = o - r - u;
                 }
                 else
@@ -1207,7 +1249,8 @@ namespace Genesis
                     p[2] = transform.transformPoint(Math::Vec3(hw, -hh, 0));
                     p[3] = transform.transformPoint(Math::Vec3(-hw, -hh, 0));
                 }
-                const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                const auto rect = sprite ? sprite->uv : Math::Vec4(0, 0, 1, 1);
+                const float uv[4][2] = {{rect.x, rect.y}, {rect.z, rect.y}, {rect.z, rect.w}, {rect.x, rect.w}};
                 pushQuad(p, uv, c, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
             }
 
@@ -1326,19 +1369,29 @@ namespace Genesis
             //--------------------------------------------------------------
             // CommandBuffer execution
             //--------------------------------------------------------------
-            void execute(const CommandBuffer &cb, const TargetRef &default_target)
+            void execute(const CommandBuffer &cb, const TargetRef &default_target, const CameraState *prepared_view = nullptr)
             {
                 const std::string *previous_buffer = buffer_name_;
                 if (inspecting_) { endPass(); buffer_name_ = &cb.name(); }
-                setTarget(default_target);
-                setMainView();
+                if (!prepared_view)
+                {
+                    setTarget(default_target);
+                    setMainView();
+                }
                 custom_viewport_ = false;
                 depth3d_ = true;
                 ++rs_.stats_.command_buffers;
                 for (const DrawCommand &c : cb.commands())
                 {
                     ++rs_.stats_.commands;
-                    run(c);
+                    if (prepared_view && c.type == DrawCommand::Type::SetViewProjection)
+                    {
+                        // The validated editor stream has a single view. Keep the
+                        // same culled lists and skinned vertex slices used by its shadows.
+                        setView(*prepared_view, false);
+                        items_valid_ = true;
+                    }
+                    else run(c);
                 }
                 flushBatch();
                 if (inspecting_) { endPass(); buffer_name_ = previous_buffer; }
@@ -1363,7 +1416,7 @@ namespace Genesis
                 case T::ClearRenderTarget: clearTarget(c.b0, c.c0, c.b1, c.f0); break;
                 case T::SetViewport: setViewport(c.v0.x, c.v0.y, c.v0.z, c.v0.w); break;
                 case T::ResetViewport: resetViewport(); break;
-                case T::SetViewProjection: setViewProjection(c.m0, c.m1); break;
+                case T::SetViewProjection: setView(viewFromMatrices(c.m0, c.m1), false); break;
                 case T::SetCamera:
                     setLookAt(Math::Vec3(c.v0.x, c.v0.y, c.v0.z), Math::Vec3(c.v1.x, c.v1.y, c.v1.z), c.f0, c.f1, c.f2);
                     break;
@@ -1463,6 +1516,55 @@ namespace Genesis
             void frameGraph();
             void executePipelineGraph();
 
+            bool drawShadowMap(const TargetRef &target, const Math::Mat4 &matrix, const std::vector<RenderItem> &items)
+            {
+                setTarget(target);
+                clearTarget(true, Math::Color::white(), true, 1.0f);
+                PipelineKey key;
+                key.vertex_shader = "scene/shadow_depth.vert";
+                key.fragment_shader = "scene/shadow_depth.frag";
+                key.layout = &rs_.shadow_layout_->desc();
+                key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
+                key.cull = RHI::CullMode::Back;
+                key.depth_test = true;
+                key.depth_write = true;
+                key.color_format = target.color_format;
+                key.depth_format = target.depth_format;
+                RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
+                if (p)
+                {
+                    bindPipelineCached(p);
+                    struct ShadowPC { float vp[16]; float model[16]; } pc{};
+                    std::memcpy(pc.vp, matrix.m, sizeof(pc.vp));
+                    for (const RenderItem &it : items)
+                    {
+                        GpuMesh *mesh = it.mesh;
+                        if (!mesh) continue;
+                        std::memcpy(pc.model, it.model.m, sizeof(pc.model));
+                        RHI::RHIBuffer *vb = it.vertex_buffer_override;
+                        uint64_t vb_offset = it.vertex_buffer_offset;
+                        if (it.cpu_vertices && it.cpu_vertex_count)
+                        {
+                            TransientAllocation dynamic = rs_.frames_.uploadVertices(
+                                it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
+                            if (!dynamic.valid()) continue;
+                            vb = dynamic.buffer;
+                            vb_offset = dynamic.offset;
+                        }
+                        if (!vb)
+                            vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
+                                ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
+                        bindVertexBufferCached(vb, vb_offset);
+                        bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
+                        cmd_->setPushConstants(&pc, sizeof(pc));
+                        cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
+                        ++rs_.stats_.draw_calls;
+                    }
+                }
+                endPass();
+                return p != nullptr;
+            }
+
             void forward()
             {
                 const TargetRef camera = rs_.hdr_target_->target();
@@ -1539,6 +1641,122 @@ namespace Genesis
                 endPass();
             }
 
+            // Only the standalone viewport's self-contained stream is eligible.
+            // Arbitrary host buffers (including another camera or nested events)
+            // must keep the normal command executor and main camera lists.
+            const DrawCommand *editorViewportCamera() const
+            {
+                using T = DrawCommand::Type;
+                const auto &output = rs_.editor_viewport_output_;
+                if (!output || !output->valid() || output->hdr() || !rs_.editor_view_commands_ ||
+                    inspecting_ || rs_.game_view_target_) return nullptr;
+                const auto &commands = rs_.editor_view_commands_->commands();
+                if (commands.size() < 5 || commands[0].type != T::SetRenderTarget ||
+                    commands[1].type != T::ClearRenderTarget || !commands[1].b0 || !commands[1].b1 ||
+                    commands[2].type != T::SetViewProjection) return nullptr;
+                const auto &scene = commands[0].target.texture;
+                const auto &resolve = commands.back();
+                if (!scene || !scene->valid() || !scene->hasDepth() || scene == rs_.hdr_target_ || scene == output ||
+                    resolve.type != T::Blit || resolve.source.texture != scene || resolve.target.texture != output)
+                    return nullptr;
+                size_t i = commands[3].type == T::DrawSkybox ? 4 : 3;
+                if (commands[i].type != T::DrawScene) return nullptr;
+                for (++i; i + 1 < commands.size(); ++i)
+                {
+                    const T type = commands[i].type;
+                    if (type != T::SetDepthTest3D && type != T::DrawLine3D && type != T::DrawText3D &&
+                        type != T::DrawQuad3D) return nullptr;
+                }
+                return &commands[2];
+            }
+
+            bool canSkipEditorMain(bool run_ui) const
+            {
+                const auto &s = rs_.settings_;
+                if (!rs_.editor_allow_skip_main_ || !run_ui || !rs_.post_present_callback_ || inspecting_ || rs_.game_view_target_ ||
+                    !rs_.suppressPresentOverlays() || rs_.hasLogicalViewportOverride() ||
+                    s.pipeline_mode != PipelineMode::Forward || s.framegraph || s.use_pipeline_graph ||
+                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.debug_vertices_.empty() ||
+                    rs_.hdr_target_.use_count() != 1) return false;
+
+                // Check after world.update(): scripts can submit offscreen work after
+                // the UI has recorded its viewport. Empty persistent buffers are inert.
+                for (size_t i = 0; i < (size_t)CameraEvent::Count; ++i)
+                {
+                    if (!rs_.immediate_[i].empty()) return false;
+                    for (const auto &cb : rs_.injected_[i])
+                        if (cb && !cb->empty()) return false;
+                }
+                for (const auto &sprite : rs_.world_sprites_)
+                    if (sprite.texture == rs_.hdr_target_->color() || sprite.texture == rs_.hdr_target_->depth())
+                        return false;
+                return true;
+            }
+
+            void renderPipelines(bool run_ui)
+            {
+                if (rs_.editor_canvas_only_ && (!rs_.editor_view_commands_ || rs_.editor_view_commands_->empty()) &&
+                    canSkipEditorMain(run_ui))
+                {
+                    rs_.stats_.editor_skipped_main = true;
+                    rs_.stats_.scene_ms = 0;
+                    setTarget(present_);
+                    clearTarget(true, Math::Color::black(), true, 1.0f);
+                    return;
+                }
+                const DrawCommand *editor_camera = editorViewportCamera();
+                if (editor_camera)
+                {
+                    GS_ZONE_N("Pipeline/editor viewport");
+                    const auto start = std::chrono::steady_clock::now();
+                    CameraState editor = viewFromMatrices(editor_camera->m0, editor_camera->m1);
+                    editor.orthographic = editor.projection.m[15] != 0.0f;
+                    if (!editor.orthographic && editor.projection.m[5] > 0.0f)
+                        editor.fov_degrees = Math::toDegrees(2.0f * std::atan(1.0f / editor.projection.m[5]));
+                    gather(editor, view_opaque_, view_transparent_, true);
+                    // The validated stream binds its target and camera before any
+                    // scene commands. Do not upload main-camera UBOs on each RT switch.
+                    following_main_ = false;
+                    const bool ready = uploadSharedUniforms(nullptr, &editor);
+                    execute(*rs_.editor_view_commands_, rs_.hdr_target_->target(), &editor);
+                    endPass();
+                    if (ready && editor_resolved_ && canSkipEditorMain(run_ui))
+                    {
+                        const auto resolved = std::chrono::steady_clock::now();
+                        rs_.stats_.editor_skipped_main = true;
+                        rs_.stats_.scene_ms = std::chrono::duration<double, std::milli>(resolved - start).count();
+                        setTarget(present_);
+                        clearTarget(true, Math::Color::black(), true, 1.0f);
+                        rs_.stats_.present_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - resolved).count();
+                        return; // common finish() still composites the host UI
+                    }
+                    setMainView();
+                    depth3d_ = true;
+                }
+
+                {
+                    GS_ZONE_N("Scene/gather+frustum cull");
+                    gather(main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
+                }
+                main_items_ = true;
+                {
+                    GS_ZONE_N("Scene/upload shared uniforms");
+                    uploadSharedUniforms();
+                }
+                if (!editor_camera && rs_.editor_view_commands_ && !rs_.editor_view_commands_->empty())
+                {
+                    execute(*rs_.editor_view_commands_, rs_.hdr_target_->target());
+                    endPass();
+                    setMainView();
+                    depth3d_ = true;
+                }
+                if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
+                else if (rs_.settings_.use_pipeline_graph) { GS_ZONE_N("Pipeline/visual_graph"); executePipelineGraph(); }
+                else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }
+                else { GS_ZONE_N("Pipeline/forward"); forward(); }
+            }
+
             void run(bool run_ui)
             {
                 GS_ZONE_N("FrameExecutor::run");
@@ -1582,27 +1800,7 @@ namespace Genesis
                 rs_.camera_.up = main_view_.up;
                 rs_.camera_.right = main_view_.right;
                 rs_.camera_.aspect = main_view_.aspect;
-                {
-                    GS_ZONE_N("Scene/gather+frustum cull");
-                    gather(main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
-                }
-                main_items_ = true;
-                {
-                    GS_ZONE_N("Scene/upload shared uniforms");
-                    uploadSharedUniforms();
-                }
-
-                if (rs_.editor_view_commands_ && !rs_.editor_view_commands_->empty())
-                {
-                    execute(*rs_.editor_view_commands_, rs_.hdr_target_->target());
-                    endPass();
-                    setMainView();
-                    depth3d_ = true;
-                }
-                if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
-                else if (rs_.settings_.use_pipeline_graph) { GS_ZONE_N("Pipeline/visual_graph"); executePipelineGraph(); }
-                else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }
-                else { GS_ZONE_N("Pipeline/forward"); forward(); }
+                renderPipelines(run_ui);
                 {
                     GS_ZONE_N("Frame/finish + UI composite");
                     if (inspecting_ || present_ != host_target)
@@ -1649,6 +1847,7 @@ namespace Genesis
             bool pass_open_ = false;
             bool pending_clear_ = false;
             bool present_rendered_ = false;
+            bool editor_resolved_ = false;
             Math::Color clear_color_ = Math::Color(0, 0, 0, 1);
             float clear_depth_ = 1.0f;
             bool custom_viewport_ = false;
@@ -1671,6 +1870,7 @@ namespace Genesis
             std::vector<RenderItem> &view_transparent_ = rs_.exec_scratch_.view_transparent;
             uint32_t lights_offset_ = 0;
             uint32_t env_offset_ = 0;
+            RHI::RHIDescriptorSet *scene_set_ = nullptr;
             bool depth3d_ = true;
             bool executing_nested_event_ = false;
 
@@ -1783,53 +1983,7 @@ namespace Genesis
                     .write(rid_shadow, fg::Access::ColorWrite)
                     .execute([&](const fg::ExecuteContext &)
                     {
-                        const TargetRef st = rs_.shadow_rt_->target();
-                        setTarget(st);
-                        clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
-                        flushBatch();
-                        ensurePass();
-                        PipelineKey key;
-                        key.vertex_shader = "scene/shadow_depth.vert";
-                        key.fragment_shader = "scene/shadow_depth.frag";
-                        key.layout = &rs_.shadow_layout_->desc();
-                        key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
-                        key.cull = RHI::CullMode::Back;
-                        key.depth_test = true;
-                        key.depth_write = true;
-                        key.color_format = st.color_format;
-                        key.depth_format = st.depth_format;
-                        RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
-                        if (p)
-                        {
-                            bindPipelineCached(p);
-                            struct ShadowPC { float vp[16]; float model[16]; } pc{};
-                            std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
-                            for (const RenderItem &it : rs_.opaque_items_)
-                            {
-                                GpuMesh *mesh = it.mesh;
-                                if (!mesh) continue;
-                                std::memcpy(pc.model, it.model.m, sizeof(pc.model));
-                                RHI::RHIBuffer *vb = it.vertex_buffer_override;
-                                uint64_t vb_offset = it.vertex_buffer_offset;
-                                if (it.cpu_vertices && it.cpu_vertex_count)
-                                {
-                                    TransientAllocation dynamic = rs_.frames_.uploadVertices(
-                                        it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
-                                    if (!dynamic.valid()) continue;
-                                    vb = dynamic.buffer;
-                                    vb_offset = dynamic.offset;
-                                }
-                                if (!vb)
-                                    vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
-                                        ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                                bindVertexBufferCached(vb, vb_offset);
-                                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                                cmd_->setPushConstants(&pc, sizeof(pc));
-                                cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
-                                ++rs_.stats_.draw_calls;
-                            }
-                        }
-                        endPass();
+                        drawShadowMap(rs_.shadow_rt_->target(), rs_.shadow_matrix_, rs_.opaque_items_);
                     });
             }
 
@@ -2299,53 +2453,7 @@ namespace Genesis
                             .write(rid_sh, fg::Access::ColorWrite)
                             .execute([this](const fg::ExecuteContext &)
                             {
-                                const TargetRef st = rs_.shadow_rt_->target();
-                                setTarget(st);
-                                clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
-                                flushBatch();
-                                ensurePass();
-                                PipelineKey key;
-                                key.vertex_shader = "scene/shadow_depth.vert";
-                                key.fragment_shader = "scene/shadow_depth.frag";
-                                key.layout = &rs_.shadow_layout_->desc();
-                                key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
-                                key.cull = RHI::CullMode::Back;
-                                key.depth_test = true;
-                                key.depth_write = true;
-                                key.color_format = st.color_format;
-                                key.depth_format = st.depth_format;
-                                RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
-                                if (p)
-                                {
-                                    bindPipelineCached(p);
-                                    struct ShadowPC { float vp[16]; float model[16]; } pc{};
-                                    std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
-                                    for (const RenderItem &it : rs_.opaque_items_)
-                                    {
-                                        GpuMesh *mesh = it.mesh;
-                                        if (!mesh) continue;
-                                        std::memcpy(pc.model, it.model.m, sizeof(pc.model));
-                                        RHI::RHIBuffer *vb = it.vertex_buffer_override;
-                                        uint64_t vb_offset = it.vertex_buffer_offset;
-                                        if (it.cpu_vertices && it.cpu_vertex_count)
-                                        {
-                                            TransientAllocation dynamic = rs_.frames_.uploadVertices(
-                                                it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
-                                            if (!dynamic.valid()) continue;
-                                            vb = dynamic.buffer;
-                                            vb_offset = dynamic.offset;
-                                        }
-                                        if (!vb)
-                                            vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
-                                                ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                                        bindVertexBufferCached(vb, vb_offset);
-                                        bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                                        cmd_->setPushConstants(&pc, sizeof(pc));
-                                        cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
-                                        ++rs_.stats_.draw_calls;
-                                    }
-                                }
-                                endPass();
+                                drawShadowMap(rs_.shadow_rt_->target(), rs_.shadow_matrix_, rs_.opaque_items_);
                             });
                         last_produced = setOutput(node->id, 0, rs_.shadow_rt_->color(),
                                                   rs_.shadow_rt_size_, rs_.shadow_rt_size_, false, rid_sh);
@@ -2963,7 +3071,9 @@ namespace Genesis
 
         void RenderSystem::finishFrame()
         {
+            setEditorViewportOutput({}, false);
             for (auto &cb : immediate_) cb.clear();
+            world_sprites_.clear();
             once_.clear();
             debug_vertices_.clear();
             ++stats_.frame_index;
@@ -3033,6 +3143,8 @@ namespace Genesis
             RHI::RHICommandBuffer *cmd = device_->createCommandBuffer(RHI::CommandBufferUsage::OneTimeSubmit);
             if (!cmd) return false;
             cmd->begin(RHI::CommandBufferUsage::OneTimeSubmit);
+            // A readback is an explicit consumer, even when the UI also has a viewport.
+            editor_allow_skip_main_ = false;
             executeFrame(cmd, world, delta_time, capture_target_->target(), true);
             cmd->end();
             device_->submitAndWait(cmd);

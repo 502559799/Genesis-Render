@@ -201,9 +201,10 @@ namespace Genesis
             if (!device_) return;
             device_->waitIdle();
 
-            editor_view_commands_.reset();
+            setEditorViewCommands({});
             clearCommandBuffers();
             for (auto &cb : immediate_) cb.clear();
+            world_sprites_.clear();
             clearDebugLines();
 
             // Render textures still referenced by scripts / materials lose
@@ -232,7 +233,8 @@ namespace Genesis
             for (auto &kv : fg_sets_)
                 if (kv.second.set) device_->destroyDescriptorSet(kv.second.set);
             fg_sets_.clear();
-            for (RHI::RHIDescriptorSet **s : {&scene_set_, &per_draw_set_, &skybox_set_, &ibl_set_equirect_, &ibl_set_cube_})
+            for (RHI::RHIDescriptorSet **s : {&scene_set_, &editor_scene_set_, &per_draw_set_, &skybox_set_,
+                                              &ibl_set_equirect_, &ibl_set_cube_})
             {
                 if (*s) device_->destroyDescriptorSet(*s);
                 *s = nullptr;
@@ -249,6 +251,7 @@ namespace Genesis
             if (nearest_clamp_) { device_->destroySampler(nearest_clamp_); nearest_clamp_ = nullptr; }
 
             shadow_rt_.reset();
+            editor_shadow_rt_.reset();
             fg_ssao_raw_.reset(); fg_temp_a_.reset(); fg_ao_final_.reset();
             fg_bright_.reset(); fg_bloom_final_.reset();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
@@ -348,7 +351,14 @@ namespace Genesis
 
         void RenderSystem::writeSceneDescriptorSet()
         {
-            if (!scene_set_) return;
+            // IBL changes affect both views, but their shadow bindings are independent.
+            writeSceneDescriptorSet(scene_set_, shadowMapTexture());
+            writeSceneDescriptorSet(editor_scene_set_, editor_shadow_rt_ ? editor_shadow_rt_->color() : nullptr);
+        }
+
+        void RenderSystem::writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex)
+        {
+            if (!set) return;
             TextureCache &tc = scene_->textures();
             RHI::RHIBuffer *ring = frames_.uniformBuffer();
             RHI::DescriptorBufferInfo buffers[3] = {
@@ -361,7 +371,6 @@ namespace Genesis
             // Binding 7: the dynamic shadow colour-depth map.  Before a shadow
             // pass exists the engine's 1x1 white texture acts as "depth=1",
             // which yields no shadowing (the shader also gates on params.x).
-            RHI::RHITexture *shadow_tex = shadowMapTexture();
             RHI::DescriptorImageInfo images[4] = {
                 {ibl_ready_ ? irradiance_cubemap_ : cube.texture, ibl_ready_ ? ibl_sampler_ : cube.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
@@ -378,7 +387,7 @@ namespace Genesis
             for (uint32_t i = 0; i < 4; ++i)
                 writes[3 + i] = RHI::WriteDescriptorSet{(uint32_t)(i == 3 ? 7 : 3 + i), 0, 1,
                                                         RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
-            scene_set_->write(writes, 7);
+            set->write(writes, 7);
         }
 
         void RenderSystem::writeSkyboxDescriptorSet()
@@ -521,7 +530,26 @@ namespace Genesis
             else
                 shadow_rt_->resize(size, size);
             shadow_rt_size_ = size;
-            writeSceneDescriptorSet();
+            writeSceneDescriptorSet(scene_set_, shadowMapTexture());
+        }
+
+        bool RenderSystem::ensureEditorSceneSet(bool needs_shadow)
+        {
+            const uint32_t size = std::max(256u, settings_.shadow_map_size);
+            const bool resize = needs_shadow && (!editor_shadow_rt_ || !editor_shadow_rt_->valid() ||
+                                                 editor_shadow_rt_->width() != size);
+            if (!resize && editor_scene_set_) return true;
+
+            // Never rewrite a set referenced by an in-flight or already recorded pass.
+            auto rt = resize ? createRenderTexture("editor.shadow", size, size, true, true) : editor_shadow_rt_;
+            if (needs_shadow && !rt) return false;
+            auto *set = device_->createDescriptorSet(mesh_layout_, 0);
+            if (!set) return false;
+            writeSceneDescriptorSet(set, rt ? rt->color() : nullptr);
+            frames_.release(editor_scene_set_);
+            editor_scene_set_ = set;
+            editor_shadow_rt_ = std::move(rt);
+            return true;
         }
 
         void RenderSystem::destroyEffectChain()

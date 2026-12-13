@@ -82,7 +82,7 @@ namespace Genesis
             bool expanded = true;
             bool hidden_internal = false; // e.g. transient editor-only helper
 
-            // ---- 2D CanvasItem state (used when isNodeKind2D(kind)) -------
+            // Plain CanvasItems only. Media use their ECS component directly.
             Math::Vec2 canvas_pos = Math::Vec2(160.0f, 120.0f);
             float canvas_rot_deg = 0.0f;
             Math::Vec2 canvas_scale = Math::Vec2(1.0f, 1.0f);
@@ -96,6 +96,32 @@ namespace Genesis
             // ---- Parametric runtime motion --------------------------------
             EditorMotionConfig motion;
         };
+
+        // Frame-local projection for drawing and picking; never stored on a node.
+        enum class CanvasSource { CanvasItem, Sprite, Video };
+
+        struct CanvasTransform2D
+        {
+            Math::Vec2 position;
+            Math::Vec2 size; // media author width only; height comes from the submitted frame
+            float rotation_degrees = 0.0f;
+        };
+
+        struct CanvasItem2D
+        {
+            CanvasSource source = CanvasSource::CanvasItem;
+            CanvasTransform2D transform;
+            Math::Vec2 scale{1.0f, 1.0f};
+            Math::Color tint;
+            int32_t z_index = 0;
+
+            Math::Vec2 extent(float aspect) const;
+        };
+
+        bool readCanvasItem2D(const ECS::World &world, ECS::Entity e, CanvasItem2D &out,
+                              CanvasSource requested = CanvasSource::CanvasItem);
+        void setCanvasTransform2D(ECS::World &world, ECS::Entity e, CanvasSource source,
+                                  const CanvasTransform2D &transform);
 
         class UidGenerator
         {

@@ -1,7 +1,7 @@
 /*
  * Genesis Render - animation system
  *
- * Two animation paths share one ECS system (order 92):
+ * Three animation paths share one ECS system (order 92):
  *
  *   1. SpriteAnimation  - 2D sprite-sheet sequence frames.  The system
  *                         advances time / frame and records a textured quad
@@ -10,7 +10,9 @@
  *                         A compute-written vertex buffer is bound instead of
  *                         the rest-pose buffer by the mesh pass.
  *
- * Both paths are backend agnostic: the sprite path uses the existing
+ *   3. Video - background decode with a single pending frame per stream.
+ *
+ * All paths are backend agnostic: the sprite path uses the existing
  * ui/batch pipeline, the vertex path uses the Compute API.
  */
 #ifndef __GENESIS_ANIMATION_SYSTEM_HPP__
@@ -18,15 +20,19 @@
 
 #include "api/compute_api.hpp"
 #include "ecs/components.hpp"
+#include "media/video_queue.hpp"
 #include "renderer/render_system.hpp"
 
+#include <array>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Genesis
 {
+    namespace Audio { class AudioServer; }
     namespace Animation
     {
         class AnimationSystem : public ECS::System
@@ -36,6 +42,7 @@ namespace Genesis
             ~AnimationSystem() override;
 
             bool initialize(RHI::RHIDevice *device, Render::RenderSystem *render, API::ComputeAPI *compute);
+            void setAudioServer(Audio::AudioServer *server) { audio_ = server; }
             void shutdown();
 
             const char *name() const override { return "AnimationSystem"; }
@@ -54,7 +61,18 @@ namespace Genesis
             AnimationTree *tree(ECS::World &world, ECS::Entity entity);
             AnimationStateMachine *stateMachine(ECS::World &world, ECS::Entity entity);
             size_t animatedCharacters() const { return animated_characters_; }
+            void invalidateVideo(const std::string &path);
+            static void advanceSprite(ECS::SpriteAnimationComponent &sprite, float dt, float fps, bool loop);
             void invalidateSpriteTexture(const std::string &path);
+
+            // Last fully submitted image; only use for the current UI frame.
+            struct MediaPreview
+            {
+                RHI::RHITexture *texture = nullptr;
+                Math::Vec2 uv0{0, 0}, uv1{1, 1};
+                float aspect = 1;
+            };
+            bool mediaPreview(const ECS::World &world, ECS::Entity entity, MediaPreview &out, bool video) const;
 
         private:
             struct VertexRuntime
@@ -68,16 +86,84 @@ namespace Genesis
             };
 
             void updatePlayers(ECS::World &world, float dt);
-            void updateSprite(ECS::World &world, ECS::Entity entity, ECS::SpriteAnimationComponent &sprite, float dt);
+            void updateSprite(ECS::Entity entity, ECS::SpriteAnimationComponent &sprite, float dt);
+            void updateVideo(ECS::Entity entity, ECS::VideoComponent &video, float dt);
             void updateVertex(ECS::World &world, ECS::Entity entity, ECS::VertexAnimationComponent &animation, float dt);
             bool ensureRuntime(ECS::World &world, ECS::Entity entity, VertexRuntime &runtime);
             void releaseRuntime(VertexRuntime &runtime, bool destroy_output);
             Render::GpuTexture *spriteTexture(const std::string &path);
+            struct ScreenItem
+            {
+                int32_t z;
+                ECS::Entity entity;
+                bool video;
+                MediaPreview image;
+                RHI::RHISampler *sampler;
+                Math::Vec2 position;
+                float width, rotation;
+                Math::Color tint;
+                bool operator<(const ScreenItem &b) const
+                {
+                    if (z != b.z) return z < b.z;
+                    if (entity.id != b.entity.id) return entity.id < b.entity.id;
+                    return video < b.video;
+                }
+            };
+            std::vector<ScreenItem> screen_items_;
+            template <typename Component>
+            bool drawMedia(ECS::Entity entity, const Component &media, RHI::RHITexture *texture,
+                           RHI::RHISampler *sampler, float aspect, Math::Vec2 uv0, Math::Vec2 uv1);
+            void flushScreenItems();
+
+            struct VideoRuntime
+            {
+                uint64_t playback_id = 0;
+                Media::VideoQueue::Handle stream;
+                std::vector<RHI::RHIBuffer *> uploads;
+                ECS::Entity entity;
+                RHI::RHITexture *texture = nullptr;
+                int width = 0, height = 0;
+                std::string path, source, poster, error;
+                uint32_t max_dimension = 0;
+                bool started = false;
+                bool ended = false;
+                uint64_t voice = 0;
+                std::shared_ptr<Media::VideoAudioStream> audio;
+                float speed = 0, volume = 0;
+                std::string bus;
+            };
+            Audio::AudioServer *audio_ = nullptr;
+            void stopVoice(VideoRuntime &rt);
+            void syncVoice(VideoRuntime &rt, const ECS::VideoComponent &video, const Media::VideoQueue::Frame &frame);
+            std::vector<RHI::RHITexture *> retired_textures_;
+            void retireTextures();
+            std::unique_ptr<Media::VideoQueue> videos_;
+            uint64_t next_playback_id_ = 0;
+            VideoRuntime *videoRuntime(ECS::Entity entity, ECS::VideoComponent &video);
+            void releaseVideoRuntime(VideoRuntime &runtime);
+            void uploadVideoFrame(VideoRuntime &runtime, const std::vector<uint8_t> &pixels);
+
+            struct SpriteSequenceInfo
+            {
+                uint32_t columns = 1;
+                uint32_t rows = 1;
+                uint32_t frame_count = 1;
+                float fps = 12.0f;
+                bool loop = true;
+                bool padded = false;
+                std::string atlas;
+                std::vector<std::array<float, 4>> rects; // pixel rects x,y,w,h
+                std::vector<double> boundaries; // cumulative seconds, N+1 entries for timed sequences
+            };
+            const SpriteSequenceInfo *spriteSequence(const std::string &path);
 
             RHI::RHIDevice *device_ = nullptr;
             Render::RenderSystem *render_ = nullptr;
             API::ComputeAPI *compute_ = nullptr;
             std::unordered_map<std::string, Render::GpuTexture> sprite_textures_;
+            std::unordered_map<std::string, SpriteSequenceInfo> sequence_cache_;
+            std::unordered_set<std::string> sequence_failed_;
+            std::unordered_map<uint32_t, std::unique_ptr<VideoRuntime>> video_runtimes_;
             std::unordered_map<uint32_t, std::unique_ptr<VertexRuntime>> runtimes_;
             size_t sprite_count_ = 0;
             size_t dispatch_count_ = 0;

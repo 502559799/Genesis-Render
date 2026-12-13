@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_set>
 
 namespace Genesis
@@ -92,10 +94,15 @@ namespace Genesis
                     const std::string ext = ResourceIO::pathExtension(val);
                     if (ext.empty()) return;
 
-                    std::string stripped = val;
-                    if (stripped.rfind("res://", 0) == 0) stripped = stripped.substr(6);
-
-                    const std::string rel_base = ResourceIO::joinPath(base_dir, stripped);
+                    if (val.rfind("res://", 0) == 0 || val.rfind("ext://", 0) == 0 ||
+                        std::filesystem::u8path(val).is_absolute())
+                    {
+                        const auto path = val.rfind("res://", 0) == 0 ? ResourceIO::joinPath(asset_root, val.substr(6))
+                                        : val.rfind("ext://", 0) == 0 ? val.substr(6) : val;
+                        if (ResourceIO::fileExists(path)) addDepIfValid(path, out, seen);
+                        return;
+                    }
+                    const std::string rel_base = ResourceIO::joinPath(base_dir, val);
                     if (ResourceIO::fileExists(rel_base))
                     {
                         addDepIfValid(rel_base, out, seen);
@@ -103,15 +110,14 @@ namespace Genesis
                     }
                     if (!asset_root.empty())
                     {
-                        const std::string rel_root = ResourceIO::joinPath(asset_root, stripped);
+                        const std::string rel_root = ResourceIO::joinPath(asset_root, val);
                         if (ResourceIO::fileExists(rel_root))
                         {
                             addDepIfValid(rel_root, out, seen);
                             return;
                         }
                     }
-                    if (ResourceIO::fileExists(stripped))
-                        addDepIfValid(stripped, out, seen);
+                    if (ResourceIO::fileExists(val)) addDepIfValid(val, out, seen);
                 }
                 else if (node.is_object())
                 {
@@ -123,6 +129,21 @@ namespace Genesis
                     for (const auto &el : node)
                         collectJsonAssetPaths(el, base_dir, asset_root, out, seen);
                 }
+            }
+
+            // HDR images have no byte pixels; use the same tone mapping for all RGBA8 imports.
+            std::vector<uint8_t> takeRgba8(ImageData &src)
+            {
+                if (!src.is_hdr) return src.channels == 4 ? std::move(src.pixels) : src.asRGBA8();
+                std::vector<uint8_t> result(size_t(src.width) * src.height * 4);
+                for (size_t i = 0; i < result.size(); ++i)
+                {
+                    const float v = i < src.hdr.size() ? src.hdr[i] : 0.0f;
+                    const float mapped = (i % 4 == 3) ? std::clamp(v, 0.0f, 1.0f)
+                                                      : std::clamp(v / (1.0f + std::max(0.0f, v)), 0.0f, 1.0f);
+                    result[i] = (uint8_t)std::lround(mapped * 255.0f);
+                }
+                return result;
             }
 
             void resizeRgba8Bilinear(const uint8_t *src, uint32_t sw, uint32_t sh,
@@ -483,24 +504,7 @@ namespace Genesis
                 return true;
             }
 
-            // Convert source to RGBA8 working buffer
-            std::vector<uint8_t> base_rgba;
-            if (src->is_hdr)
-            {
-                base_rgba.resize((size_t)src->width * src->height * 4);
-                for (size_t i = 0; i < base_rgba.size(); ++i)
-                {
-                    const float v = i < src->hdr.size() ? src->hdr[i] : 0.0f;
-                    const float mapped = (i % 4 == 3) ? std::clamp(v, 0.0f, 1.0f)
-                                                      : std::clamp(v / (1.0f + std::max(0.0f, v)), 0.0f, 1.0f);
-                    base_rgba[i] = (uint8_t)std::lround(mapped * 255.0f);
-                }
-            }
-            else
-            {
-                base_rgba = src->asRGBA8();
-            }
-
+            const auto base_rgba = takeRgba8(*src);
             const uint32_t sw = src->width;
             const uint32_t sh = src->height;
 
@@ -795,6 +799,561 @@ namespace Genesis
         }
 
         //======================================================================
+        // Sprite Sequence / Frame Animation Importer
+        //
+        // Loose frames are packed on a common canvas. Prepacked sheets retain
+        // their original texels. Both paths produce pixel [x,y,width,height].
+        //======================================================================
+        nlohmann::json spriteSequenceDescriptor(const nlohmann::json &metadata,
+                                                const std::string &atlas_filename)
+        {
+            nlohmann::json result = {{"format", "genesis_sprite_sequence_v1"}, {"atlas", atlas_filename}};
+            for (const char *key : {"format", "columns", "rows", "frame_count", "fps", "loop",
+                                    "padding", "cell_size", "frame_rects", "durations"})
+                if (metadata.contains(key)) result[key] = metadata[key];
+            // Older standalone descriptors stored their pixel rectangles in `frames`.
+            if (!result.contains("frame_rects") && metadata.contains("frames") && metadata["frames"].is_array())
+            {
+                for (const auto &frame : metadata["frames"])
+                {
+                    if (frame.is_array()) result["frames"].push_back(frame);
+                    else if (frame.is_object() && !frame.contains("path") && !frame.contains("file"))
+                        result["frames"].push_back(frame);
+                }
+            }
+            return result;
+        }
+
+        namespace
+        {
+            using Json = nlohmann::json;
+            constexpr size_t max_frames = 4096;
+
+            uint32_t sequenceInteger(const Json &doc, const char *key, uint32_t fallback, uint32_t limit)
+            {
+                if (!doc.contains(key)) return fallback;
+                const Json &v = doc[key];
+                if (!v.is_number_integer() || v.get<uint64_t>() > limit)
+                    throw std::runtime_error(std::string("Invalid sequence ") + key);
+                return v.get<uint32_t>();
+            }
+
+            double frameSeconds(const Json &value)
+            {
+                const double seconds = value.is_number() ? value.get<double>() : 0;
+                if (!(seconds > 0) || seconds > std::numeric_limits<float>::max() ||
+                    static_cast<float>(seconds) == 0)
+                    throw std::runtime_error("Expected a positive frame duration in seconds");
+                return seconds;
+            }
+
+            void readSequenceTiming(const Json &doc, size_t count, double fps, Json &metadata)
+            {
+                if (doc.contains("durations"))
+                {
+                    const auto &list = doc["durations"];
+                    if (!list.is_array() || list.size() != count)
+                        throw std::runtime_error("Expected one duration per frame");
+                    for (const auto &value : list) metadata["durations"].push_back(frameSeconds(value));
+                    return;
+                }
+                size_t i = 0;
+                for (const char *key : {"frames", "files"})
+                {
+                    if (!doc.contains(key)) continue;
+                    for (const auto &entry : doc[key])
+                    {
+                        if (i == count) return;
+                        if (entry.contains("duration"))
+                        {
+                            if (!metadata.contains("durations"))
+                                metadata["durations"] = std::vector<double>(count, 1.0 / fps);
+                            metadata["durations"][i] = frameSeconds(entry["duration"]);
+                        }
+                        ++i;
+                    }
+                }
+            }
+
+            Json sheetRect(const Json &entry, uint32_t width, uint32_t height)
+            {
+                const bool uv = entry.contains("uv");
+                if (entry.contains("path") || entry.contains("file") || (uv && entry.contains("rect")))
+                    throw std::runtime_error("Expected a single uv or rect on a sheet frame");
+                const Json &rect = uv ? entry["uv"] : (entry.contains("rect") ? entry["rect"] : entry);
+                if (!uv && rect.is_object())
+                {
+                    return sheetRect(Json::array({rect.at("x"), rect.at("y"),
+                                                  rect.at(rect.contains("w") ? "w" : "width"),
+                                                  rect.at(rect.contains("h") ? "h" : "height")}), width, height);
+                }
+                if (!rect.is_array() || rect.size() != 4)
+                    throw std::runtime_error("Expected four sheet frame coordinates");
+                int v[4];
+                for (int i = 0; i < 4; ++i)
+                {
+                    const double n = rect[i].is_number() ? rect[i].get<double>() : -1;
+                    const uint32_t extent = (i & 1) ? height : width;
+                    if (!std::isfinite(n) || n < 0 ||
+                        (uv ? n > 1 : (n > extent || std::floor(n) != n)))
+                        throw std::runtime_error("Invalid sheet frame coordinate");
+                    v[i] = static_cast<int>(std::lround(uv ? n * extent : n));
+                }
+                // UVs are normalized corners (u0,v0,u1,v1), not extents.
+                if (uv) { v[2] -= v[0]; v[3] -= v[1]; }
+                if (v[2] <= 0 || v[3] <= 0 || v[0] + v[2] > int(width) || v[1] + v[3] > int(height))
+                    throw std::runtime_error("Empty or out-of-bounds sheet frame");
+                return Json::array({v[0], v[1], v[2], v[3]});
+            }
+
+            void readSequenceSheet(const std::string &file, const Json &doc, uint32_t columns, uint32_t rows,
+                                   uint32_t count, uint32_t padding, GtexContainer &atlas, Json &metadata)
+            {
+                if (doc.contains("files") || doc.contains("pattern"))
+                    throw std::runtime_error("Cannot combine a sheet with loose frame files");
+                const Json *entries = doc.contains("frame_rects") ? &doc["frame_rects"]
+                                    : doc.contains("frames") ? &doc["frames"] : nullptr;
+                if (entries && (!entries->is_array() || entries->empty() || entries->size() > max_frames ||
+                                count > entries->size()))
+                    throw std::runtime_error("Invalid sheet frame list or frame_count");
+                if (entries && !count) count = static_cast<uint32_t>(entries->size());
+                if (!columns) columns = rows && count ? (count + rows - 1) / rows : std::max(1u, count);
+                if (!rows) rows = count ? (count + columns - 1) / columns : 1;
+                if (!count) count = columns * rows;
+                if (count > max_frames || (!entries && count > columns * rows))
+                    throw std::runtime_error("Sheet frame_count exceeds grid capacity or 4096 frames");
+
+                if (ResourceIO::pathExtension(file) == "gtex")
+                {
+                    if (!readGtexFile(file, atlas) || atlas.layers != 1 || atlas.is_hdr ||
+                        atlas.width > 8192 || atlas.height > 8192)
+                        throw std::runtime_error("Invalid sequence .gtex sheet: " + file);
+                }
+                else
+                {
+                    auto image = ResourceIO::loadImageSource(file, true);
+                    if (!image || !image->width || !image->height || image->width > 8192 || image->height > 8192)
+                        throw std::runtime_error("Cannot decode sequence sheet (maximum 8192 per axis): " + file);
+                    atlas.width = image->width;
+                    atlas.height = image->height;
+                    atlas.rgba8_slices = takeRgba8(*image);
+                }
+                const uint32_t w = atlas.width, h = atlas.height;
+                if (!entries && (w / columns <= padding * 2 || h / rows <= padding * 2))
+                    throw std::runtime_error("Sheet grid or padding leaves an empty cell");
+                uint32_t max_w = 0, max_h = 0;
+                auto &rects = metadata["frame_rects"];
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    if (entries) rects.push_back(sheetRect((*entries)[i], w, h));
+                    else
+                    {
+                        const uint32_t col = i % columns, row = i / columns;
+                        const uint32_t x = col * w / columns, y = row * h / rows;
+                        rects.push_back({x + padding, y + padding, (col + 1) * w / columns - x - 2 * padding,
+                                         (row + 1) * h / rows - y - 2 * padding});
+                    }
+                    max_w = std::max(max_w, rects.back()[2].get<uint32_t>());
+                    max_h = std::max(max_h, rects.back()[3].get<uint32_t>());
+                }
+                metadata["columns"] = columns;
+                metadata["rows"] = rows;
+                metadata["cell_size"] = {max_w, max_h};
+            }
+        } // namespace
+
+        static bool packSequenceFrames(const std::vector<std::string> &frame_paths, const Json &params,
+                                       uint32_t columns, uint32_t rows, uint32_t padding,
+                                       GtexContainer &out_gtex, Json &out_metadata, std::string *error);
+
+        static bool buildImportedSpriteSequence(const AssetRecord &record, const std::string &asset_root,
+                                               GtexContainer &out_gtex, Json &out_metadata,
+                                               std::vector<std::string> &dependencies, std::string *error)
+        {
+            const auto &source_path = record.source_path;
+            const std::string dir = ResourceIO::pathDirectory(source_path);
+            std::vector<std::string> frame_paths;
+            auto fail = [&](const std::string &reason) {
+                if (error) *error = reason;
+                return false;
+            };
+            Json j = Json::object();
+            bool sheet = false;
+
+            auto resolveFrame = [&](std::string p) -> std::string {
+                if (p.empty()) return p;
+                if (p.rfind("ext://", 0) == 0) return p.substr(6);
+                if (p.rfind("res://", 0) == 0)
+                {
+                    const std::string rel = p.substr(6);
+                    return ResourceIO::joinPath(asset_root, rel);
+                }
+                if (p[0] == '/' || (p.size() > 1 && p[1] == ':')) return p;
+                const std::string local = ResourceIO::joinPath(dir, p);
+                if (ResourceIO::fileExists(local)) return local;
+                if (!asset_root.empty())
+                {
+                    const std::string root_rel = ResourceIO::joinPath(asset_root, p);
+                    if (ResourceIO::fileExists(root_rel)) return root_rel;
+                }
+                return local;
+            };
+
+            std::string manifest_text;
+            if (ResourceIO::pathExtension(source_path) == "json")
+            {
+                if (!ResourceIO::readFileTextDirect(source_path, manifest_text))
+                    return fail("Cannot read sequence manifest: " + source_path);
+                try
+                {
+                    j = Json::parse(manifest_text);
+                    const auto addFrame = [&](const std::string &raw) {
+                        if (raw.empty() || frame_paths.size() >= max_frames)
+                            throw std::runtime_error("Empty frame or more than 4096 frames");
+                        frame_paths.push_back(resolveFrame(raw));
+                    };
+                    for (const char *key : {"sheet", "atlas", "texture"})
+                    {
+                        if (!j.contains(key)) continue;
+                        if (sheet) return fail("Expected a single sequence sheet");
+                        addFrame(j.at(key).get<std::string>());
+                        sheet = true;
+                    }
+                    for (const char *key : {"frames", "files"})
+                    {
+                        if (sheet || !j.contains(key)) continue;
+                        if (!j[key].is_array()) return fail("Expected sequence frame list");
+                        for (const auto &f : j[key])
+                            addFrame(f.is_string() ? f.get<std::string>()
+                                                   : f.value("path", f.value("file", std::string())));
+                    }
+                    if (!sheet && j.contains("pattern"))
+                    {
+                        const std::string pattern = j.at("pattern").get<std::string>();
+                        const auto at = pattern.find('%');
+                        unsigned width = 0;
+                        if (at == std::string::npos || pattern.find('%', at + 1) != std::string::npos)
+                            return fail("Expected one %d or %0Nd placeholder");
+                        if (pattern.compare(at, 2, "%d") != 0)
+                        {
+                            if (at + 4 > pattern.size() || pattern[at+1] != '0' ||
+                                pattern[at+2] < '1' || pattern[at+2] > '9' || pattern[at+3] != 'd')
+                                return fail("Invalid sequence placeholder (use %d or %04d)");
+                            width = pattern[at+2] - '0';
+                        }
+                        const int64_t start = sequenceInteger(j, "start", 0, INT32_MAX);
+                        const int64_t end = sequenceInteger(j, "end", start, INT32_MAX);
+                        const int64_t count = j.contains("count") ? sequenceInteger(j, "count", 0, max_frames)
+                                                                  : end - start + 1;
+                        if (count <= 0 || count > int64_t(max_frames) || start + count - 1 > INT32_MAX)
+                            return fail("Invalid sequence count");
+                        for (int64_t i = start; i < start + count; ++i)
+                        {
+                            auto number = std::to_string(i);
+                            if (width > number.size()) number.insert(0, width - number.size(), '0');
+                            addFrame(pattern.substr(0, at) + number + pattern.substr(at + (width ? 4 : 2)));
+                        }
+                    }
+                    if (frame_paths.empty()) return fail("Empty sequence manifest");
+                }
+                catch (const std::exception &ex)
+                {
+                    return fail(std::string("Invalid sequence manifest: ") + ex.what());
+                }
+            }
+
+            // Numbered PNG/JPG sequence: find siblings with the same prefix
+            // and numeric suffix, e.g. `explosion_0001.png`.
+            if (frame_paths.empty())
+            {
+                const std::string fname = ResourceIO::pathFilename(source_path);
+                const std::string ext = ResourceIO::pathExtension(fname);
+                const std::string base = ext.empty()
+                                             ? fname
+                                             : fname.substr(0, fname.size() - ext.size() - 1);
+                const size_t digit_end = base.size();
+                size_t digit_start = digit_end;
+                while (digit_start > 0 && std::isdigit((unsigned char)base[digit_start - 1])) --digit_start;
+                if (digit_end > digit_start)
+                {
+                    const std::string prefix = base.substr(0, digit_start);
+                    const std::string suffix = ext.empty() ? std::string() : ("." + ext);
+                    std::vector<std::pair<int, std::string>> numbered;
+                    std::error_code ec;
+                    for (const auto &entry : std::filesystem::directory_iterator(
+                             std::filesystem::u8path(dir), ec))
+                    {
+                        if (!entry.is_regular_file(ec)) continue;
+                        const std::string name = entry.path().filename().string();
+                        if (name.rfind(prefix, 0) != 0 || name.size() <= prefix.size() + suffix.size()) continue;
+                        if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+                        const std::string mid = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+                        if (mid.empty() || !std::all_of(mid.begin(), mid.end(), [](unsigned char c) { return std::isdigit(c); }))
+                            continue;
+                        if (mid.size() > 9 || numbered.size() >= max_frames)
+                            return fail("Sequence numbering or frame count exceeds limit");
+                        numbered.emplace_back(std::stoi(mid), entry.path().string());
+                    }
+                    std::sort(numbered.begin(), numbered.end(),
+                              [](const auto &a, const auto &b) { return a < b; });
+                    for (auto &n : numbered) frame_paths.push_back(n.second);
+                }
+                if (frame_paths.empty()) frame_paths.push_back(source_path);
+            }
+
+            try
+            {
+                // The UI materializes all schema defaults, even for untouched fields.
+                // Only an actual sidecar override may replace an explicit manifest setting.
+                Json params = record.params;
+                const auto defaults = builtInDefaultParams(ImportResourceType::SpriteSequence);
+                for (const char *key : {"columns", "rows", "padding", "fps", "srgb", "filter",
+                                        "trim_alpha", "flip_y", "size_limit"})
+                    if (j.contains(key) && (!record.has_custom_sidecar || !params.contains(key) ||
+                                            params[key] == defaults.at(key)))
+                        params[key] = j[key];
+
+                const auto columns = sequenceInteger(params, "columns", 0, 8192);
+                const auto rows = sequenceInteger(params, "rows", 0, 8192);
+                const auto padding = sequenceInteger(params, "padding", 0, 64);
+                const auto count = sequenceInteger(j, "frame_count", 0, max_frames);
+                if (j.contains("frame_count") && !count) return fail("Expected positive frame_count");
+                if (!sheet && count)
+                {
+                    if (count > frame_paths.size()) return fail("frame_count exceeds available frame files");
+                    frame_paths.resize(count);
+                }
+                std::unordered_set<std::string> seen{ResourceIO::canonicalPathIdentity(source_path)};
+                for (const auto &file : frame_paths) addDepIfValid(file, dependencies, seen);
+                for (const auto &file : frame_paths)
+                    if (!ResourceIO::fileExists(file)) return fail("Missing sequence frame: " + file);
+
+                if (sheet)
+                    readSequenceSheet(frame_paths.front(), j, columns, rows, count, padding, out_gtex, out_metadata);
+                else if (!packSequenceFrames(frame_paths, params, columns, rows, padding, out_gtex, out_metadata, error))
+                    return false;
+                const auto frame_count = out_metadata.at("frame_rects").size();
+                const double requested_fps = params.value("fps", 0.0);
+                const double fps = std::clamp(requested_fps > 0 ? requested_fps : 12.0, 1.0, 240.0);
+                const int mode = j.contains("loop") && !record.has_custom_sidecar ? 0 : paramInt(params, "loop_mode", 0);
+                out_metadata["loop"] = mode ? mode == 1 : j.value("loop", true);
+                out_metadata["fps"] = fps;
+                out_metadata["frame_count"] = frame_count;
+                out_metadata["padding"] = padding;
+                readSequenceTiming(j, frame_count, fps, out_metadata);
+
+                out_gtex.resource_type = ImportResourceType::SpriteSequence;
+                if (j.contains("srgb") || !paramBool(params, "srgb", true))
+                    out_gtex.color_space = params.at("srgb").get<bool>() ? 1 : 0;
+                const auto filter = sequenceInteger(params, "filter", 0, 1);
+                if (j.contains("filter") || filter) out_gtex.filter_mode = filter;
+                out_gtex.wrap_mode = 1; // ClampToEdge
+                out_gtex.generate_mipmaps = false;
+            }
+            catch (const std::exception &ex)
+            {
+                return fail(std::string("Invalid sequence manifest: ") + ex.what());
+            }
+            for (const auto &file : frame_paths)
+            {
+                std::error_code ec;
+                const auto rel = std::filesystem::relative(file, dir, ec);
+                out_metadata["frames"].push_back(ec || rel.empty() ? file : rel.generic_string());
+            }
+            out_metadata["atlas_size"] = {out_gtex.width, out_gtex.height};
+            out_metadata["width"] = out_gtex.width;
+            out_metadata["height"] = out_gtex.height;
+            out_metadata["layers"] = 1;
+            out_metadata["color_space"] = out_gtex.color_space;
+            return out_gtex.valid() || fail("Invalid sequence atlas");
+        }
+
+        static bool packSequenceFrames(const std::vector<std::string> &frame_paths, const Json &params,
+                                       uint32_t columns, uint32_t rows, uint32_t padding,
+                                       GtexContainer &out_gtex, Json &out_metadata, std::string *error)
+        {
+            auto fail = [&](const std::string &reason) {
+                if (error) *error = reason;
+                return false;
+            };
+            struct Frame
+            {
+                std::vector<uint8_t> rgba;
+                uint32_t w = 0;
+                uint32_t h = 0;
+            };
+            std::vector<Frame> frames;
+            frames.reserve(frame_paths.size());
+            uint32_t max_w = 0, max_h = 0;
+            uint64_t pixels = 0;
+            for (const std::string &path : frame_paths)
+            {
+                std::shared_ptr<ImageData> img = ResourceIO::loadImageSource(path, true);
+                if (!img || img->width == 0 || img->height == 0)
+                {
+                    if (error) *error = "Failed to decode sequence frame: " + path;
+                    return false;
+                }
+                Frame f;
+                f.w = img->width;
+                f.h = img->height;
+                pixels += uint64_t(f.w) * f.h;
+                if (pixels > 64ull * 1024 * 1024) return fail("Sequence exceeds 256 MiB decoded");
+                f.rgba = takeRgba8(*img);
+                max_w = std::max(max_w, f.w);
+                max_h = std::max(max_h, f.h);
+                frames.push_back(std::move(f));
+            }
+
+            // Use one common canvas and pivot. Never stretch individual frames.
+            if (uint64_t(max_w) * max_h * frames.size() > 64ull * 1024 * 1024)
+                return fail("Sequence canvas exceeds 256 MiB");
+            for (Frame &f : frames)
+            {
+                if (f.w == max_w && f.h == max_h) continue;
+                std::vector<uint8_t> canvas(size_t(max_w) * max_h * 4);
+                for (uint32_t y = 0; y < f.h; ++y)
+                    std::memcpy(canvas.data() + ((y + (max_h-f.h)/2) * max_w + (max_w-f.w)/2) * 4,
+                                f.rgba.data() + y * f.w * 4, f.w * 4);
+                f.rgba.swap(canvas);
+                f.w = max_w;
+                f.h = max_h;
+            }
+            if (paramBool(params, "trim_alpha", false))
+            {
+                uint32_t min_x = UINT32_MAX, min_y = UINT32_MAX;
+                uint32_t max_x = 0, max_y = 0;
+                for (const Frame &f : frames)
+                {
+                    for (uint32_t y = 0; y < f.h; ++y)
+                    {
+                        for (uint32_t x = 0; x < f.w; ++x)
+                        {
+                            if (f.rgba[((size_t)y * f.w + x) * 4 + 3] == 0) continue;
+                            min_x = std::min(min_x, x);
+                            min_y = std::min(min_y, y);
+                            max_x = std::max(max_x, x);
+                            max_y = std::max(max_y, y);
+                        }
+                    }
+                }
+                if (min_x != UINT32_MAX && max_x >= min_x && max_y >= min_y)
+                {
+                    const uint32_t cw = max_x - min_x + 1;
+                    const uint32_t ch = max_y - min_y + 1;
+                    for (Frame &f : frames)
+                    {
+                        std::vector<uint8_t> cropped((size_t)cw * ch * 4, 0);
+                        for (uint32_t y = 0; y < ch; ++y)
+                        {
+                            const uint32_t sy = min_y + y;
+                            if (sy >= f.h) continue;
+                            for (uint32_t x = 0; x < cw; ++x)
+                            {
+                                const uint32_t sx = min_x + x;
+                                if (sx >= f.w) continue;
+                                const uint8_t *src = f.rgba.data() + ((size_t)sy * f.w + sx) * 4;
+                                uint8_t *dst = cropped.data() + ((size_t)y * cw + x) * 4;
+                                std::memcpy(dst, src, 4);
+                            }
+                        }
+                        f.rgba = std::move(cropped);
+                        f.w = cw;
+                        f.h = ch;
+                    }
+                    max_w = cw;
+                    max_h = ch;
+                }
+            }
+
+            const int size_limit = sequenceInteger(params, "size_limit", 0, 8192);
+            uint32_t cell_w = max_w, cell_h = max_h;
+            computeScaledDimensions(max_w, max_h, size_limit, cell_w, cell_h);
+            const uint32_t frame_w = cell_w;
+            const uint32_t frame_h = cell_h;
+            const uint32_t cell_stride_w = frame_w + padding * 2;
+            const uint32_t cell_stride_h = frame_h + padding * 2;
+
+            if (columns == 0 && rows == 0)
+            {
+                columns = (uint32_t)std::ceil(std::sqrt((double)frames.size()));
+                rows = (uint32_t)std::ceil((double)frames.size() / (double)columns);
+            }
+            else if (columns == 0)
+            {
+                columns = (uint32_t)std::ceil((double)frames.size() / (double)rows);
+            }
+            else if (rows == 0)
+            {
+                rows = (uint32_t)std::ceil((double)frames.size() / (double)columns);
+            }
+            columns = std::max(1u, columns);
+            rows = std::max(1u, rows);
+            if ((uint64_t)columns * rows < frames.size())
+                rows = (uint32_t)std::ceil((double)frames.size() / (double)columns);
+
+            if (uint64_t(columns) * cell_stride_w > 8192 || uint64_t(rows) * cell_stride_h > 8192)
+                return fail("Sequence atlas exceeds 8192 pixels per axis");
+            const uint32_t atlas_w = columns * cell_stride_w;
+            const uint32_t atlas_h = rows * cell_stride_h;
+            std::vector<uint8_t> atlas((size_t)atlas_w * atlas_h * 4, 0);
+            const bool flip_y = paramBool(params, "flip_y", false);
+            for (size_t i = 0; i < frames.size(); ++i)
+            {
+                const uint32_t col = (uint32_t)(i % columns);
+                const uint32_t row = (uint32_t)(i / columns);
+                const uint32_t ox = col * cell_stride_w + padding;
+                const uint32_t oy = row * cell_stride_h + padding;
+                // Most imports keep the common canvas size. Consume it directly
+                // and release each source buffer as soon as its cell is packed.
+                auto pixels_rgba = std::move(frames[i].rgba);
+                if (frames[i].w != frame_w || frames[i].h != frame_h)
+                {
+                    std::vector<uint8_t> scaled;
+                    resizeRgba8Bilinear(pixels_rgba.data(), frames[i].w, frames[i].h,
+                                        scaled, frame_w, frame_h);
+                    pixels_rgba.swap(scaled);
+                }
+                for (uint32_t y = 0; y < frame_h; ++y)
+                {
+                    const uint32_t sy = flip_y ? (frame_h - 1 - y) : y;
+                    const uint8_t *src = pixels_rgba.data() + ((size_t)sy * frame_w) * 4;
+                    uint8_t *dst = atlas.data() + ((size_t)(oy + y) * atlas_w + ox) * 4;
+                    std::memcpy(dst, src, (size_t)frame_w * 4);
+                    for (uint32_t p = 1; p <= padding; ++p)
+                    {
+                        std::memcpy(dst - p * 4, src, 4);
+                        std::memcpy(dst + (frame_w - 1 + p) * 4, src + (frame_w - 1) * 4, 4);
+                    }
+                }
+                auto line = [&](uint32_t y) { return atlas.data() + (y * atlas_w + ox - padding) * 4; };
+                for (uint32_t p = 1; p <= padding; ++p)
+                {
+                    std::memcpy(line(oy - p), line(oy), cell_stride_w * 4);
+                    std::memcpy(line(oy + frame_h - 1 + p), line(oy + frame_h - 1), cell_stride_w * 4);
+                }
+            }
+
+            out_gtex.width = atlas_w;
+            out_gtex.height = atlas_h;
+            out_gtex.rgba8_slices = std::move(atlas);
+
+            out_metadata["columns"] = columns;
+            out_metadata["rows"] = rows;
+            out_metadata["cell_size"] = {frame_w, frame_h};
+            nlohmann::json rects = nlohmann::json::array();
+            for (size_t i = 0; i < frames.size(); ++i)
+            {
+                const uint32_t col = (uint32_t)(i % columns);
+                const uint32_t row = (uint32_t)(i / columns);
+                rects.push_back({col * cell_stride_w + padding, row * cell_stride_h + padding,
+                                 frame_w, frame_h});
+            }
+            out_metadata["frame_rects"] = std::move(rects);
+            return true;
+        }
+
+        //======================================================================
         // 3D Scene & Model Importer (Synthetic Root Scale preserving Skinning!)
         //======================================================================
         std::shared_ptr<ModelData> buildImportedModel(const std::string &source_path,
@@ -964,12 +1523,45 @@ namespace Genesis
             std::error_code ec;
             std::filesystem::create_directories(std::filesystem::u8path(imported_dir), ec);
 
-            res.dependencies = scanAssetDependencies(record.source_path, asset_root);
             const ImportResourceType type = record.import_type;
             const nlohmann::json &params = record.params;
             const std::string out_path = ResourceIO::joinPath(
                 imported_dir, record.uid + "." + artifactExtensionFor(type));
 
+            //------------------------------------------------------------------
+            // 1a. Sprite Sequence / Frame Animation (atlas + .gseq.json)
+            //------------------------------------------------------------------
+            if (type == ImportResourceType::SpriteSequence)
+            {
+                auto gtex = std::make_shared<GtexContainer>();
+                if (!buildImportedSpriteSequence(record, asset_root, *gtex, res.metadata,
+                                                 res.dependencies, &res.error))
+                    return res;
+                if (!writeGtexFile(out_path, *gtex, &res.error))
+                    return res;
+
+                const std::string seq_path = ResourceIO::joinPath(
+                    imported_dir, record.uid + ".gseq.json");
+                auto seq = spriteSequenceDescriptor(res.metadata, record.uid + ".gtex");
+                seq["uid"] = record.uid;
+                seq["source"] = record.virtual_path;
+                seq["source_hash"] = hexUid64(record.content_hash);
+                seq["frames"] = res.metadata.at("frames");
+                seq["params"] = params;
+                const std::string seq_text = seq.dump(2);
+                if (!ResourceIO::writeFile(seq_path, seq_text.data(), seq_text.size()))
+                {
+                    res.error = "Failed writing sprite sequence descriptor: " + seq_path;
+                    return res;
+                }
+                res.ok = true;
+                res.artifact_path = out_path;
+                res.secondary_artifact = seq_path;
+                res.gtex = std::move(gtex);
+                return res;
+            }
+
+            res.dependencies = scanAssetDependencies(record.source_path, asset_root);
             //------------------------------------------------------------------
             // 1. Image / Texture Family
             //------------------------------------------------------------------
@@ -1214,7 +1806,7 @@ namespace Genesis
             {
                 Media::MediaPlayer player;
                 std::string probe_err;
-                const bool probed = player.open(record.source_path, false, &probe_err);
+                const bool probed = player.open(record.source_path, false, &probe_err, true);
                 if (probed)
                 {
                     const Media::MediaInfo &mi = player.info();
@@ -1273,7 +1865,7 @@ namespace Genesis
                     {"format", "genesis_imported_video_v1"},
                     {"uid", record.uid},
                     {"source", record.virtual_path},
-                    {"poster", res.secondary_artifact},
+                    {"poster", ResourceIO::pathFilename(res.secondary_artifact)},
                     {"params", params},
                     {"info", res.metadata},
                 };

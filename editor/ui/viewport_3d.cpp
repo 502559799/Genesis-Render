@@ -114,25 +114,40 @@ namespace Genesis
             ldr_rt_.reset();
             hdr_rt_.reset();
             rt_w_ = rt_h_ = 0;
+            pending_w_ = pending_h_ = 0;
             engine_ = nullptr;
         }
 
-        void Viewport3D::ensureRenderTargets(uint32_t pixel_w, uint32_t pixel_h)
+        void Viewport3D::ensureRenderTargets(uint32_t pixel_w, uint32_t pixel_h, bool game_preview_mode)
         {
             if (!engine_) return;
             pixel_w = std::clamp(pixel_w, 64u, 4096u);
             pixel_h = std::clamp(pixel_h, 64u, 4096u);
-            if (hdr_rt_ && ldr_rt_ && rt_w_ == pixel_w && rt_h_ == pixel_h)
+            const bool valid = hdr_rt_ && ldr_rt_ && hdr_rt_->valid() && ldr_rt_->valid();
+            if (valid && rt_w_ == pixel_w && rt_h_ == pixel_h)
+            {
+                pending_w_ = pending_h_ = 0;
                 return;
+            }
 
-            if (engine_->device()) engine_->device()->waitIdle();
-            if (ldr_rt_ && ldr_rt_->color())
-                engine_->render().forgetTexture(ldr_rt_->color());
-            if (hdr_rt_ && hdr_rt_->color())
-                engine_->render().forgetTexture(hdr_rt_->color());
+            // During a splitter drag ImGui scales the previous pair. Commit the
+            // exact size on the second matching frame, never delaying Game input.
+            if (valid && !game_preview_mode && (pending_w_ != pixel_w || pending_h_ != pixel_h))
+            {
+                pending_w_ = pixel_w;
+                pending_h_ = pixel_h;
+                return;
+            }
+            pending_w_ = pending_h_ = 0;
 
-            hdr_rt_ = engine_->render().createRenderTexture("editor.vp3d.hdr", pixel_w, pixel_h, /*hdr=*/true, /*depth=*/true);
-            ldr_rt_ = engine_->render().createRenderTexture("editor.vp3d.ldr", pixel_w, pixel_h, /*hdr=*/false, /*depth=*/false);
+            // RenderSystem's release hook retires the old descriptors and images
+            // with their frame slot. Never partially replace a working pair.
+            auto hdr = engine_->render().createRenderTexture("editor.vp3d.hdr", pixel_w, pixel_h, true, true);
+            if (!hdr) return;
+            auto ldr = engine_->render().createRenderTexture("editor.vp3d.ldr", pixel_w, pixel_h, false, false);
+            if (!ldr) return;
+            hdr_rt_ = std::move(hdr);
+            ldr_rt_ = std::move(ldr);
             rt_w_ = pixel_w;
             rt_h_ = pixel_h;
         }
@@ -180,7 +195,7 @@ namespace Genesis
             const float sy = std::max(1.0f, io.DisplayFramebufferScale.y);
             const uint32_t pw = (uint32_t)std::round(vp_size.x * sx);
             const uint32_t ph = (uint32_t)std::round(vp_size.y * sy);
-            ensureRenderTargets(pw, ph);
+            ensureRenderTargets(pw, ph, game_preview_mode);
 
             ImGui::InvisibleButton("##vp3d_surface", vp_size,
                                    ImGuiButtonFlags_MouseButtonLeft |
@@ -239,7 +254,12 @@ namespace Genesis
                 clearPreviewCommands();
                 engine_->render().setGameViewTarget(ldr_rt_);
             }
-            else recordOffscreenScene(pw, ph);
+            else
+            {
+                // Projection follows the displayed rect, like picking and gizmos,
+                // even while the backing resolution is waiting to settle.
+                recordOffscreenScene(pw, ph);
+            }
 
             ImDrawList *dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(vp_pos, ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y), Theme::kBgViewport);
@@ -290,10 +310,11 @@ namespace Genesis
 
         void Viewport3D::recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h)
         {
-            if (!offscreen_cb_ || !hdr_rt_ || !ldr_rt_ || !hdr_rt_->valid() || !ldr_rt_->valid())
+            if (!offscreen_cb_) return;
+            offscreen_cb_->clear();
+            if (!hdr_rt_ || !ldr_rt_ || !hdr_rt_->valid() || !ldr_rt_->valid())
                 return;
 
-            offscreen_cb_->clear();
             const bool z01 = engine_->device() && engine_->device()->info().clip_depth_zero_to_one;
             offscreen_cb_->setRenderTarget(hdr_rt_);
             offscreen_cb_->clearRenderTarget(true, Math::Color(0.055f, 0.065f, 0.082f, 1.0f), true);

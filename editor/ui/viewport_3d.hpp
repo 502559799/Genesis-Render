@@ -24,7 +24,11 @@ namespace Genesis
             void initialize(Engine *engine, SelectionManager *selection, UndoRedoManager *undo_redo);
             void shutdown();
 
-            void clearPreviewCommands() { if (offscreen_cb_) offscreen_cb_->clear(); }
+            void clearPreviewCommands()
+            {
+                if (offscreen_cb_) offscreen_cb_->clear();
+                pending_w_ = pending_h_ = 0;
+            }
             void draw(ImVec2 avail_size, bool game_preview_mode);
 
             EditorCamera3D &camera() { return camera_; }
@@ -48,7 +52,7 @@ namespace Genesis
             std::function<void(const std::string &vpath, const Math::Vec3 &drop_world_pos)> onAssetDropped;
 
         private:
-            void ensureRenderTargets(uint32_t pixel_w, uint32_t pixel_h);
+            void ensureRenderTargets(uint32_t pixel_w, uint32_t pixel_h, bool game_preview_mode);
             void recordOffscreenScene(uint32_t pixel_w, uint32_t pixel_h);
             void drawWorldGrid(Render::CommandBuffer &cb, float vp_height);
             void drawSpatialHelpers(Render::CommandBuffer &cb, float vp_height);
@@ -70,6 +74,8 @@ namespace Genesis
             Render::CommandBufferPtr offscreen_cb_;
             uint32_t rt_w_ = 0;
             uint32_t rt_h_ = 0;
+            uint32_t pending_w_ = 0;
+            uint32_t pending_h_ = 0;
 
             bool nav_orbiting_ = false;
             bool nav_panning_ = false;

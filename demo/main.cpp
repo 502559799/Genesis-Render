@@ -176,7 +176,7 @@ namespace
                 scene_explicit = true;
                 std::string v = next("result");
                 if (!Demo::sceneFromName(v, o.scene))
-                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | audio | asset_pipeline | empty)", v.c_str());
+                    GEN_LOG_WARN("unknown scene '%s' (showcase | lua | commandbuffer | physics | game | gaussian | package | animation | raytracing | hybrid_rt | flappy_bird | gomoku | media | result | vision | audio | asset_pipeline | video_sprite | empty)", v.c_str());
             }
             else if (a == "--audio" || a == "--audio-file")
             {

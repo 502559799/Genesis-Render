@@ -21,7 +21,10 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Genesis
 {
@@ -60,6 +63,31 @@ namespace Genesis
             std::string s(const Json &j, const char *key, const std::string &fallback = "")
             {
                 return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : fallback;
+            }
+
+            template <typename T>
+            T mediaInteger(const Json &j, const char *key, T fallback = 0)
+            {
+                if (!j.contains(key) || !j[key].is_number()) return fallback;
+                return static_cast<T>(std::clamp(j[key].get<double>(), double(std::numeric_limits<T>::lowest()),
+                                                 double(std::numeric_limits<T>::max())));
+            }
+
+            uint32_t mediaInitialFrame(const Json &j)
+            {
+                const auto frame = mediaInteger<uint32_t>(j, "frame");
+                return mediaInteger(j, "initial_frame", mediaInteger(j, "frame_id", frame));
+            }
+
+            const Json *mediaComponent(const Json &components, std::initializer_list<const char *> keys,
+                                       bool allow_path = false)
+            {
+                for (const auto *key : keys)
+                {
+                    const auto it = components.find(key);
+                    if (it != components.end() && (it->is_object() || (allow_path && it->is_string()))) return &*it;
+                }
+                return nullptr;
             }
 
             bool numericArray(const Json &a, size_t count)
@@ -288,6 +316,9 @@ namespace Genesis
                 if (mesh)
                 {
                     Reflect::attachMesh(entity, mesh, material);
+                    if (mesh_spec && mesh_spec->is_object())
+                        if (auto *mc = world.getComponent<ECS::MeshComponent>(entity))
+                            mc->visible = b(*mesh_spec, "visible", true);
                     if (loaded_external_model && !relative_model_path.empty())
                     {
                         if (ECS::MeshComponent *mc = world.getComponent<ECS::MeshComponent>(entity))
@@ -510,25 +541,97 @@ namespace Genesis
                         ap2.loop = b(j, "loop", false);
                         world.addComponent<ECS::AudioStreamPlayer2DComponent>(entity, ap2);
                     }
-                    if (c.contains("sprite") && c["sprite"].is_object())
+                    const Json *sprite_json = mediaComponent(c, {"sprite", "frame_animation", "sequence_frame",
+                                                                  "sprite_animation", "sequence_frame_animation"});
+                    const bool sequence_alias = !sprite_json;
+                    if (!sprite_json) sprite_json = mediaComponent(c, {"sequence", "sequence_animation"}, true);
+                    if (sprite_json)
                     {
-                        const Json &j = c["sprite"];
+                        const Json &j = *sprite_json;
                         ECS::SpriteAnimationComponent sp;
-                        const std::string tex = s(j, "texture");
+                        const std::string tex = s(j, "texture", s(j, "atlas", ""));
                         if (!tex.empty())
-                            sp.texture = (tex.rfind("builtin:", 0) == 0) ? tex : resolve(root, tex);
-                        sp.columns = (uint32_t)std::max(1.0f, f(j, "columns", (float)sp.columns));
-                        sp.rows = (uint32_t)std::max(1.0f, f(j, "rows", (float)sp.rows));
-                        sp.frame_count = (uint32_t)std::max(1.0f, f(j, "frame_count", (float)sp.frame_count));
-                        sp.fps = f(j, "fps", sp.fps);
+                            sp.texture = (tex.rfind("builtin:", 0) == 0 || tex.rfind("rt:", 0) == 0)
+                                             ? tex : resolve(root, tex);
+                        const std::string seq = j.is_string() ? j.get<std::string>() :
+                            s(j, "sequence", s(j, "sequence_animation", s(j, "frames", sequence_alias ? s(j, "path") : "")));
+                        if (!seq.empty()) sp.sequence = resolve(root, seq);
+                        sp.columns = std::max(1u, mediaInteger(j, "columns", sp.columns));
+                        sp.rows = std::max(1u, mediaInteger(j, "rows", sp.rows));
+                        sp.frame_count = std::max(1u, mediaInteger(j, "frame_count", sp.frame_count));
+                        sp.fps = f(j, "fps", f(j, "frame_rate", seq.empty() ? sp.fps : -1.f));
+                        sp.speed = f(j, "speed", f(j, "playback_speed", sp.speed));
+                        const std::string mode_name = s(j, "play_mode", s(j, "playmode", ""));
+                        if (!mode_name.empty())
+                        {
+                            ECS::SpritePlayMode mode;
+                            if (ECS::spritePlayModeFromName(mode_name, mode)) sp.play_mode = mode;
+                        }
+                        else if (j.contains("play_mode") && j["play_mode"].is_number_integer())
+                        {
+                            sp.play_mode = (ECS::SpritePlayMode)std::clamp(j["play_mode"].get<int>(), 0, 3);
+                        }
+                        sp.use_sequence_loop = !seq.empty() && !j.contains("loop") &&
+                                               !j.contains("play_mode") && !j.contains("playmode");
                         sp.loop = b(j, "loop", sp.loop);
-                        sp.playing = b(j, "playing", sp.playing);
+                        if (!mode_name.empty() || (j.contains("play_mode") && j["play_mode"].is_number_integer()))
+                            sp.loop = sp.play_mode == ECS::SpritePlayMode::Loop;
+                        sp.playing = b(j, "playing", b(j, "autoplay", sp.playing));
                         sp.screen_space = b(j, "screen_space", sp.screen_space);
-                        sp.size = f(j, "size", sp.size);
+                        sp.size = f(j, "size", f(j, "width", sp.size));
+                        sp.rotation_degrees = f(j, "rotation_degrees", f(j, "rotation", sp.rotation_degrees));
+                        sp.z_index = mediaInteger(j, "z_index", sp.z_index);
                         sp.screen_position = vec3(j, "screen_position", sp.screen_position);
                         sp.tint = color(j, "tint", sp.tint);
+                        sp.billboard = b(j, "billboard", sp.billboard);
                         sp.depth_test = b(j, "depth_test", sp.depth_test);
+                        sp.visible = b(j, "visible", sp.visible);
+                        sp.flip_h = b(j, "flip_h", sp.flip_h);
+                        sp.flip_v = b(j, "flip_v", sp.flip_v);
+                        sp.start_frame = mediaInteger<uint32_t>(j, "start_frame");
+                        sp.end_frame = mediaInteger<uint32_t>(j, "end_frame");
+                        sp.initial_frame = mediaInitialFrame(j);
+                        sp.frame = sp.frame_id = sp.last_frame = sp.last_frame_id = sp.initial_frame;
                         world.addComponent<ECS::SpriteAnimationComponent>(entity, sp);
+                    }
+                    if (const Json *video_json = mediaComponent(c, {"video", "video_player"}, true))
+                    {
+                        const Json &j = *video_json;
+                        ECS::VideoComponent v;
+                        const std::string path = j.is_string() ? j.get<std::string>() :
+                            s(j, "path", s(j, "video", s(j, "video_path", s(j, "source", s(j, "file")))));
+                        if (!path.empty())
+                            v.path = (path.rfind("builtin:", 0) == 0 || path.rfind("ext://", 0) == 0)
+                                         ? path : resolve(root, path);
+                        const std::string poster = s(j, "poster", "");
+                        if (!poster.empty())
+                            v.poster = (poster.rfind("builtin:", 0) == 0 || poster.rfind("rt:", 0) == 0)
+                                           ? poster : resolve(root, poster);
+                        const bool has_autoplay = j.contains("autoplay");
+                        v.autoplay = b(j, "autoplay", b(j, "playing", v.autoplay));
+                        v.playing = b(j, "playing", has_autoplay ? v.autoplay : v.playing);
+                        const std::string mode = lower(s(j, "play_mode", s(j, "playmode")));
+                        v.loop = b(j, "loop", b(j, "looping", mode == "loop"));
+                        v.speed = std::max(0.f, f(j, "speed", f(j, "playback_speed", v.speed)));
+                        v.audio_enabled = b(j, "audio_enabled", b(j, "play_audio", v.audio_enabled));
+                        v.volume = std::clamp(f(j, "volume", v.volume), 0.f, 1.f);
+                        v.bus = s(j, "bus", v.bus);
+                        v.max_dimension = mediaInteger<uint32_t>(j, "max_dimension");
+                        v.initial_frame = mediaInitialFrame(j);
+                        v.frame_id = v.last_frame_id = v.initial_frame;
+                        v.screen_space = b(j, "screen_space", v.screen_space);
+                        v.size = f(j, "size", f(j, "width", v.size));
+                        v.rotation_degrees = f(j, "rotation_degrees", f(j, "rotation", v.rotation_degrees));
+                        v.z_index = mediaInteger(j, "z_index", v.z_index);
+                        v.keep_aspect = b(j, "keep_aspect", v.keep_aspect);
+                        v.screen_position = vec3(j, "screen_position", v.screen_position);
+                        v.tint = color(j, "tint", v.tint);
+                        v.visible = b(j, "visible", v.visible);
+                        v.billboard = b(j, "billboard", v.billboard);
+                        v.depth_test = b(j, "depth_test", v.depth_test);
+                        v.flip_h = b(j, "flip_h", v.flip_h);
+                        v.flip_v = b(j, "flip_v", v.flip_v);
+                        world.addComponent<ECS::VideoComponent>(entity, v);
                     }
                     if (c.contains("audio_player_3d") && c["audio_player_3d"].is_object())
                     {
@@ -1045,13 +1148,29 @@ namespace Genesis
                 doc["physics"] = std::move(pj);
             }
 
-            // Export materials (skip implicit default material at index 0 unless customized)
+            // Keep current document definitions (including script-only materials)
+            // plus explicit references to cached materials. Re-exporting the
+            // GPU library from every prior document used to double the file on reload.
             Json mats = Json::array();
             const Render::RenderScene &rscene = engine.render().scene();
-            for (size_t i = 0; i < rscene.materialCount(); ++i)
+            std::vector<int32_t> indices;
+            engine.world().each<ECS::MeshComponent>([&](ECS::Entity, const ECS::MeshComponent &mesh) {
+                if (mesh.material_overrides.empty()) return;
+                const auto index = mesh.material_overrides.front();
+                if (index >= 0) indices.push_back(index);
+            });
+            std::sort(indices.begin(), indices.end());
+            indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+            const size_t used = indices.size();
+            for (size_t i = rscene.materialScopeBegin(); i < rscene.materialCount(); ++i)
+                indices.push_back(int32_t(i));
+            std::unordered_set<std::string> names;
+            std::unordered_map<int32_t, std::string> exported;
+            for (size_t n = 0; n < indices.size(); ++n)
             {
-                const Render::Material *m = rscene.material((int32_t)i);
-                if (!m || m->name == "default") continue;
+                const auto i = indices[n];
+                const Render::Material *m = rscene.material(i);
+                if (!m || m->name == "default" || exported.count(i)) continue;
                 bool is_embedded_glb_mat = false;
                 for (size_t s_idx = 0; s_idx < sizeof(m->slots) / sizeof(m->slots[0]); ++s_idx)
                 {
@@ -1062,8 +1181,21 @@ namespace Genesis
                     }
                 }
                 if (is_embedded_glb_mat) continue;
+                std::string name = m->name;
+                if (!names.insert(name).second)
+                {
+                    if (n >= used) continue;
+                    // Same display name, distinct live overrides: give each a
+                    // stable JSON reference without mutating the GPU library.
+                    for (size_t suffix = 2; ; ++suffix)
+                    {
+                        name = m->name + "_" + std::to_string(suffix);
+                        if (names.insert(name).second) break;
+                    }
+                }
+                exported.emplace(i, name);
                 Json mj;
-                mj["name"] = m->name;
+                mj["name"] = name;
                 mj["shading"] = shadingToName(m->shading);
                 mj["blend"] = blendToName(m->blend);
                 mj["cull"] = cullToName(m->cull);
@@ -1140,9 +1272,12 @@ namespace Genesis
                     {
                         ej["mesh"] = Json{{"model", makeRelative(mc->model->source_path, asset_root)}};
                     }
+                    if (ej.contains("mesh") && !mc->visible) ej["mesh"]["visible"] = false;
                     if (!mc->material_overrides.empty() && mc->material_overrides[0] >= 0)
                     {
-                        if (const Render::Material *mat = rscene.material(mc->material_overrides[0]))
+                        const auto i = mc->material_overrides.front();
+                        if (auto it = exported.find(i); it != exported.end()) ej["material"] = it->second;
+                        else if (const Render::Material *mat = rscene.material(i))
                             ej["material"] = mat->name;
                     }
                 }
@@ -1248,18 +1383,80 @@ namespace Genesis
                     const std::string sp_tex = (sp->texture.rfind("builtin:", 0) == 0 || sp->texture.rfind("rt:", 0) == 0)
                                                    ? sp->texture
                                                    : makeRelative(sp->texture, asset_root);
-                    comps["sprite"] = Json{{"texture", sp_tex},
-                                           {"columns", sp->columns},
-                                           {"rows", sp->rows},
-                                           {"frame_count", sp->frame_count},
-                                           {"fps", sp->fps},
-                                           {"loop", sp->loop},
-                                           {"playing", sp->playing},
-                                           {"screen_space", sp->screen_space},
-                                           {"size", sp->size},
-                                           {"screen_position", toJsonVec3(sp->screen_position)},
-                                           {"tint", toJsonColor(sp->tint)},
-                                           {"depth_test", sp->depth_test}};
+                    const std::string sp_seq = sp->sequence.empty()
+                                                   ? std::string()
+                                                   : makeRelative(sp->sequence, asset_root);
+                    // A cursor differing from its last tick is a pending explicit edit, even at zero.
+                    const uint32_t frame = sp->frame_id != sp->last_frame_id ? sp->frame_id :
+                                           sp->frame != sp->last_frame ? sp->frame : sp->initial_frame;
+                    Json sj = Json{{"texture", sp_tex},
+                                   {"sequence", sp_seq},
+                                   {"columns", sp->columns},
+                                   {"rows", sp->rows},
+                                   {"frame_count", sp->frame_count},
+                                   {"fps", sp->fps},
+                                   {"speed", sp->speed},
+                                   {"play_mode", ECS::spritePlayModeName(sp->play_mode)},
+                                   {"loop", sp->loop},
+                                   {"playing", sp->playing},
+                                   {"screen_space", sp->screen_space},
+                                   {"size", sp->size},
+                                   {"rotation_degrees", sp->rotation_degrees},
+                                   {"z_index", sp->z_index},
+                                   {"screen_position", toJsonVec3(sp->screen_position)},
+                                   {"tint", toJsonColor(sp->tint)},
+                                   {"depth_test", sp->depth_test},
+                                   {"billboard", sp->billboard},
+                                   {"visible", sp->visible},
+                                   {"flip_h", sp->flip_h},
+                                   {"flip_v", sp->flip_v},
+                                   {"start_frame", sp->start_frame},
+                                   {"end_frame", sp->end_frame},
+                                   {"frame", frame}};
+                    if (sp->fps < 0) sj.erase("fps");
+                    if (sp->use_sequence_loop)
+                    {
+                        sj.erase("loop");
+                        sj.erase("play_mode");
+                    }
+                    else if (!sp->loop && sp->play_mode == ECS::SpritePlayMode::Loop)
+                        sj["play_mode"] = "once";
+                    comps["sprite"] = std::move(sj);
+                }
+                if (const auto *vid = world.getComponent<ECS::VideoComponent>(e))
+                {
+                    const std::string vpath = (vid->path.rfind("builtin:", 0) == 0 ||
+                                               vid->path.rfind("ext://", 0) == 0)
+                                                  ? vid->path
+                                                  : makeRelative(vid->path, asset_root);
+                    const std::string vposter = (vid->poster.rfind("builtin:", 0) == 0 ||
+                                                  vid->poster.rfind("rt:", 0) == 0)
+                                                    ? vid->poster
+                                                    : makeRelative(vid->poster, asset_root);
+                    Json vj = Json{{"path", vpath},
+                                   {"poster", vposter},
+                                   {"autoplay", vid->autoplay},
+                                   {"playing", vid->playing},
+                                   {"loop", vid->loop},
+                                   {"speed", vid->speed},
+                                   {"audio_enabled", vid->audio_enabled},
+                                   {"volume", vid->volume},
+                                   {"bus", vid->bus},
+                                   {"max_dimension", vid->max_dimension},
+                                   {"frame", vid->frame_id != vid->last_frame_id ? vid->frame_id : vid->initial_frame},
+                                   {"screen_space", vid->screen_space},
+                                   {"size", vid->size},
+                                   {"rotation_degrees", vid->rotation_degrees},
+                                   {"z_index", vid->z_index},
+                                   {"keep_aspect", vid->keep_aspect},
+                                   {"screen_position", toJsonVec3(vid->screen_position)},
+                                   {"tint", toJsonColor(vid->tint)},
+                                   {"depth_test", vid->depth_test},
+                                   {"billboard", vid->billboard},
+                                   {"visible", vid->visible},
+                                   {"flip_h", vid->flip_h},
+                                   {"flip_v", vid->flip_v}};
+                    comps["video"] = std::move(vj);
                 }
                 if (const auto *l2 = world.getComponent<ECS::AudioListener2DComponent>(e))
                 {

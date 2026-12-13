@@ -102,6 +102,41 @@ namespace Genesis
                 return dir_name == ".genesis" || dir_name == ".git" || dir_name == ".package_cache";
             }
 
+            // Source paths include expanded patterns, numbered siblings or one prepacked sheet.
+            // Old cache files without a source hash predate variable frame durations.
+            bool restoreSequenceCache(AssetRecord &rec)
+            {
+                std::string text;
+                if (!ResourceIO::readFileTextDirect(rec.secondary_artifact, text)) return false;
+                auto seq = nlohmann::json::parse(text, nullptr, false);
+                if (!seq.is_object() || seq["source_hash"] != hexUid64(rec.content_hash) ||
+                    seq["params"] != rec.params || !seq["fps"].is_number()) return false;
+                const auto &frames = seq["frames"];
+                const auto &rects = seq["frame_rects"];
+                if (!frames.is_array() || frames.empty() || frames.size() > 4096 ||
+                    !rects.is_array() || rects.empty() || rects.size() > 4096 ||
+                    seq["frame_count"] != rects.size()) return false;
+                if (seq.contains("durations") &&
+                    (!seq["durations"].is_array() || seq["durations"].size() != rects.size())) return false;
+
+                const auto dir = fs::u8path(rec.source_path).parent_path();
+                std::set<std::string> deps;
+                for (const auto &f : frames)
+                {
+                    if (!f.is_string() || f == "") return false;
+                    deps.insert(ResourceIO::canonicalPathIdentity((dir / fs::u8path(f.get<std::string>())).u8string()));
+                }
+                deps.erase(rec.canonical_path);
+                rec.dependencies.assign(deps.begin(), deps.end());
+                uint64_t bytes = 0;
+                int64_t written = 0, modified = 0;
+                if (!statFileFast(rec.secondary_artifact, bytes, written)) return false;
+                for (const auto &dep : rec.dependencies)
+                    if (!statFileFast(dep, bytes, modified) || modified > written) return false;
+                rec.metadata = std::move(seq);
+                return true;
+            }
+
             std::string roleForImportType(ImportResourceType t)
             {
                 if (isImageImportType(t)) return "Texture / Image";
@@ -733,6 +768,7 @@ namespace Genesis
             {
                 std::lock_guard<std::recursive_mutex> lock(mutex_);
                 const nlohmann::json clean = sanitizeImportParams(type, defaults, getDefaultImportParams(type));
+                ++scan_epoch_;
                 type_defaults_[(uint32_t)type] = clean;
                 saveProjectDefaultsLocked();
 
@@ -921,6 +957,18 @@ namespace Genesis
                     {
                         rec.artifact_path = cand_art;
                         rec.state = ImportState::UpToDate;
+                        const bool sequence = rec.import_type == ImportResourceType::SpriteSequence;
+                        if (sequence || rec.import_type == ImportResourceType::VideoStream)
+                        {
+                            const auto secondary = ResourceIO::joinPath(
+                                imported_dir_, uid + (sequence ? ".gseq.json" : ".poster.gtex"));
+                            if (ResourceIO::fileExists(secondary))
+                            {
+                                rec.secondary_artifact = secondary;
+                                if (sequence && !restoreSequenceCache(rec)) rec.state = ImportState::Dirty;
+                            }
+                            else if (sequence) rec.state = ImportState::Dirty;
+                        }
                     }
                     records_[uid] = std::move(rec);
                 }
@@ -1008,12 +1056,11 @@ namespace Genesis
                 for (const std::string &dep_canon : kv.second.dependencies)
                 {
                     reverse_deps_[dep_canon].push_back(kv.first);
-                    if (dep_stamps_.find(dep_canon) == dep_stamps_.end() && ResourceIO::fileExists(dep_canon))
+                    if (dep_stamps_.find(dep_canon) == dep_stamps_.end())
                     {
                         uint64_t sz = 0;
                         int64_t mt = 0;
-                        statFileFast(dep_canon, sz, mt);
-                        const uint64_t ch = computeFastContentHash(dep_canon, sz, mt);
+                        const uint64_t ch = statFileFast(dep_canon, sz, mt) ? computeFastContentHash(dep_canon, sz, mt) : 0;
                         dep_stamps_[dep_canon] = {ch, mt};
                     }
                 }
@@ -1141,20 +1188,14 @@ namespace Genesis
                     const std::string &dep_canon = dep_kv.first;
                     bool changed = false;
                     auto dep = disk->files.find(dep_canon);
-                    if (dep != disk->files.end() && dep->second.present)
+                    if (dep != disk->files.end())
                     {
-                        const auto d_ch = dep->second.hash;
-                        const auto d_mt = dep->second.mtime;
-                        auto st_it = dep_stamps_.find(dep_canon);
-                        if (st_it == dep_stamps_.end())
-                        {
-                            dep_stamps_[dep_canon] = {d_ch, d_mt};
-                        }
-                        else if (st_it->second.first != d_ch || st_it->second.second != d_mt)
-                        {
-                            st_it->second = {d_ch, d_mt};
-                            changed = true;
-                        }
+                        // Missing files carry the zero stamp. Detect both removal and restoration,
+                        // even when the replacement has identical contents and timestamps.
+                        auto &previous = dep_stamps_[dep_canon];
+                        const auto current = std::make_pair(dep->second.hash, dep->second.mtime);
+                        changed = previous != current;
+                        previous = current;
                     }
 
                     // Also check if the dependency itself was marked dirty in step 1
@@ -1460,6 +1501,12 @@ namespace Genesis
             ImportExecutionResult exec = executeAssetImport(rec, asset_root_, imported_dir_);
             if (!exec.ok)
             {
+                if (rec.import_type == ImportResourceType::SpriteSequence && !exec.dependencies.empty())
+                {
+                    // An initially missing frame should trigger the same retry as a modified frame.
+                    rec.dependencies = std::move(exec.dependencies);
+                    rebuildReverseDependenciesLocked();
+                }
                 rec.state = ImportState::Failed;
                 rec.last_error = exec.error;
                 if (error) *error = exec.error;
@@ -1475,6 +1522,11 @@ namespace Genesis
                 fs::remove(fs::u8path(rec.artifact_path), ec);
             }
 
+            if (!rec.secondary_artifact.empty() && rec.secondary_artifact != exec.secondary_artifact)
+            {
+                std::error_code ec;
+                fs::remove(fs::u8path(rec.secondary_artifact), ec);
+            }
             rec.artifact_path = exec.artifact_path;
             rec.secondary_artifact = exec.secondary_artifact;
             rec.metadata = std::move(exec.metadata);
@@ -1634,6 +1686,7 @@ namespace Genesis
         size_t AssetPipeline::cleanAllGeneratedFiles()
         {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
+            ++scan_epoch_;
             const auto entries = listGeneratedFiles();
             size_t removed = 0;
             std::error_code ec;
@@ -1894,7 +1947,17 @@ namespace Genesis
         std::shared_ptr<ImageData> AssetPipeline::onImageLoadHook(const std::string &path, bool /*force_rgba*/)
         {
             if (!initialized_ || path.empty()) return nullptr;
-            // Do not intercept internal `.gtex` / non-existent paths
+            // Generated `.gtex` artifacts are not indexed source records.
+            // Decode them directly so sprites/materials can reference the
+            // imported atlas path (`.genesis/imported/<uid>.gtex`).
+            if (ResourceIO::pathExtension(path) == "gtex")
+            {
+                const std::string phys = resolvePhysicalPath(path);
+                GtexContainer gtex;
+                if (ResourceIO::fileExists(phys) && readGtexFile(phys, gtex))
+                    return extractSliceAsImage(gtex, 0, path);
+                return nullptr;
+            }
             const std::string phys = resolvePhysicalPath(path);
             if (!ResourceIO::fileExists(phys)) return nullptr;
             if (belongsToRoot(phys) && isPathIgnored(phys)) return nullptr;

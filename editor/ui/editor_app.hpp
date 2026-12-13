@@ -44,6 +44,8 @@ namespace Genesis
             bool headless = false;
             bool validation = false;
             uint32_t max_frames = 0;
+            uint32_t benchmark_frames = 0;
+            bool benchmark_legacy_main = false;
 
             std::string asset_root;           // Auto-detected `assets/` if empty
             std::string initial_scene_path;   // `--scene <path.scene.json>`
@@ -104,6 +106,7 @@ namespace Genesis
             std::string current_scene_path_;
 
             WorkspaceTab workspace_ = WorkspaceTab::Space3D;
+            bool benchmark_legacy_main_ = false;
             bool simulation_playing_ = true;
             bool layout_initialized_ = false;
             bool request_reset_layout_ = false;

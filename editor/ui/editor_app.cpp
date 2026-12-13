@@ -18,8 +18,11 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <numeric>
+#include <vector>
 
 namespace Genesis
 {
@@ -110,7 +113,9 @@ namespace Genesis
             cfg.height = options.height;
             cfg.headless = options.headless;
             cfg.enable_validation = options.validation;
-            cfg.vsync = !options.headless;
+            cfg.vsync = !options.headless && !options.benchmark_frames;
+            if (options.benchmark_frames) cfg.fixed_delta_time = 1.0f / 60.0f;
+            benchmark_legacy_main_ = options.benchmark_legacy_main;
             cfg.enable_ui = !options.run_selftest && options.make_particles_gpkg.empty();
             cfg.asset_dir = asset_root_;
             cfg.quit_on_escape = false;      // Esc cancels Gizmo drags rather than quitting!
@@ -140,6 +145,12 @@ namespace Genesis
 
             if (!engine_.initialize(cfg))
                 return false;
+            if (options.benchmark_frames && !engine_.config().enable_ui)
+            {
+                std::fprintf(stderr, "[Benchmark] Editor UI did not initialize.\n");
+                engine_.shutdown();
+                return false;
+            }
 
             if (engine_.hasAssets())
                 engine_.assets().mountRoot(asset_root_);
@@ -155,8 +166,7 @@ namespace Genesis
                 }
             }
 
-            // Use Forward mode with our offscreen Viewport3D BeforeScene CommandBuffer;
-            // disable main backbuffer redundant 3D pass clear noise behind the full-screen DockSpace.
+            // The editor viewport owns a separate camera and command stream.
             engine_.render().settings().shadows_enabled = true;
             engine_.render().setSuppressPresentOverlays(cfg.enable_ui);
 
@@ -515,9 +525,10 @@ namespace Genesis
                 const bool loaded = !options.import_package_path.empty()
                     ? importGpkgForEditing(options.import_package_path)
                     : openSceneFrom(options.initial_scene_path);
-                if (!loaded && (options.headless || !options.export_package_path.empty() || options.max_frames))
+                if (!loaded && (options.headless || !options.export_package_path.empty() || options.max_frames ||
+                                options.benchmark_frames))
                 {
-                    std::fprintf(stderr, "[Editor] Cannot open requested scene or package. Export cancelled.\n");
+                    std::fprintf(stderr, "[Editor] Cannot open requested scene or package.\n");
                     shutdown();
                     return 4;
                 }
@@ -552,9 +563,19 @@ namespace Genesis
             }
 
             // Interactive or bounded-frame loop
-            uint32_t frames_run = 0;
-            while (engine_.tick())
+            using Clock = std::chrono::steady_clock;
+            constexpr uint32_t warmup = 30;
+            uint64_t frames_run = 0;
+            std::vector<double> samples;
+            samples.reserve(std::min(options.benchmark_frames, 1000000u));
+            uint64_t skipped = 0, draws = 0, passes = 0;
+            while (true)
             {
+                const auto before = options.benchmark_frames ? engine_.render().stats().frame_index : 0;
+                const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
+                if (!engine_.tick()) break;
+                if (options.benchmark_frames && engine_.render().stats().frame_index == before) continue;
+
                 for (const std::string &os_path : engine_.input().droppedFiles())
                 {
                     std::string err;
@@ -574,13 +595,41 @@ namespace Genesis
                 bottom_panels_.tick(dt > 0.0f ? dt : (1.0f / 60.0f), simulation_playing_);
                 selection_.pruneDead(engine_.world());
 
-                // Sync particle pause state when user pauses VFX simulation
-                engine_.world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &pe) {
-                    pe.enabled = simulation_playing_;
-                });
+                // Pausing the simulation must not unhide disabled scene nodes
+                // or persist the temporary pause as an authored component flag.
+                // Direct, fixed-step timeline scrubbing remains available.
+                engine_.particles().enabled = simulation_playing_;
 
                 ++frames_run;
-                if (options.max_frames > 0 && frames_run >= options.max_frames)
+                if (options.benchmark_frames)
+                {
+                    // frameTimeMs() reports the fixed simulation step. Time real
+                    // end-to-end latency, including asynchronous Metal submissions.
+                    if (frames_run < warmup) continue;
+                    engine_.device()->waitIdle();
+                    if (engine_.device()->deviceLost()) break;
+                    if (frames_run == warmup) continue;
+                    samples.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+                    const auto &stats = engine_.render().stats();
+                    skipped += stats.editor_skipped_main;
+                    draws += stats.draw_calls;
+                    passes += stats.passes;
+                    if (samples.size() < options.benchmark_frames) continue;
+                    std::sort(samples.begin(), samples.end());
+                    const double avg = std::accumulate(samples.begin(), samples.end(), 0.0) / samples.size();
+                    const auto percentile = [&](size_t percent) {
+                        return samples[(samples.size() * percent - 1) / 100]; // nearest rank
+                    };
+                    std::printf("[Benchmark] backend=%s frames=%zu warmup=%u fixed_hz=60 gpu_sync=per_frame "
+                                "avg=%.3f ms p95=%.3f ms p99=%.3f ms avg_draws=%.1f avg_passes=%.1f "
+                                "legacy_main=%d skip_main_scene=%s skipped_frames=%llu viewport=%ux%u\n",
+                                RHI::backendTypeName(engine_.device()->backend()), samples.size(), warmup,
+                                avg, percentile(95), percentile(99), double(draws) / samples.size(),
+                                double(passes) / samples.size(), int(benchmark_legacy_main_),
+                                skipped == samples.size() ? "1" : skipped ? "mixed" : "0",
+                                (unsigned long long)skipped, viewport_3d_.lastWidth(), viewport_3d_.lastHeight());
+                }
+                if (options.benchmark_frames || (options.max_frames > 0 && frames_run >= options.max_frames))
                 {
                     if (!options.screenshot_path.empty())
                         engine_.saveScreenshot(options.screenshot_path);
@@ -588,6 +637,13 @@ namespace Genesis
                 }
             }
 
+            if (samples.size() != options.benchmark_frames)
+            {
+                std::fprintf(stderr, "[Benchmark] Incomplete run: %zu/%u measured frames.\n",
+                             samples.size(), options.benchmark_frames);
+                shutdown();
+                return 5;
+            }
             shutdown();
             return 0;
         }
@@ -924,6 +980,7 @@ namespace Genesis
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
             engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
+            engine_.render().setEditorViewportOutput({}, false);
             engine_.render().setSuppressPresentOverlays(!open || (workspace_ != WorkspaceTab::GamePreview && !inspect));
             if (!inspect) pg_before_edit_.reset();
             if (!open || workspace_ != WorkspaceTab::Space3D) viewport_3d_.clearPreviewCommands();
@@ -941,11 +998,18 @@ namespace Genesis
                 if (engine_.hasGameUI()) engine_.gameUI().clearViewportInputOverride();
             }
             if (workspace_ == WorkspaceTab::Space3D)
+            {
                 viewport_3d_.draw(avail, /*game_preview_mode=*/false);
+                engine_.render().setEditorViewportOutput(viewport_3d_.ldrTarget(),
+                                                         !benchmark_legacy_main_ && ImGui::IsWindowDocked());
+            }
             else if (workspace_ == WorkspaceTab::GamePreview)
                 viewport_3d_.draw(avail, /*game_preview_mode=*/true);
             else if (workspace_ == WorkspaceTab::Space2D)
+            {
                 viewport_2d_.draw(avail, viewport_3d_.gizmoSettings());
+                if (!benchmark_legacy_main_ && ImGui::IsWindowDocked()) engine_.render().setEditorCanvasOnly();
+            }
             else
                 drawPipelineGraphCanvas(avail);
 

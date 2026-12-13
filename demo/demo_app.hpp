@@ -74,6 +74,7 @@ namespace Demo
         AssetPipelineLab,  // Godot-style runtime Asset Pipeline + FileSystem & Import verification stage
         AiSceneStudio,     // AI Native chat-to-scene studio (LLM + pluggable external 3D providers)
         GraphStudio,       // Visual drag-and-drop node graph pipeline editor
+        VideoSprite,       // Video + sequence-frame component showcase
         Count
     };
     const char *sceneName(SceneKind k);

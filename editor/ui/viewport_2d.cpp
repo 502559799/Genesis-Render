@@ -4,6 +4,7 @@
 #include "editor/ui/viewport_2d.hpp"
 #include "editor/ui/editor_theme.hpp"
 
+#include "animation/animation_system.hpp"
 #include "assets/asset_pipeline.hpp"
 
 #include <algorithm>
@@ -54,10 +55,10 @@ namespace Genesis
                 return;
             }
             ECS::Entity e = selection_->primaryEntity(engine_->world());
-            const auto *m = metaOf(engine_->world(), e);
-            if (m && isNodeKind2D(m->kind))
+            CanvasItem2D item;
+            if (readCanvasItem2D(engine_->world(), e, item))
             {
-                pan = Math::Vec2(240.0f - m->canvas_pos.x * zoom, 180.0f - m->canvas_pos.y * zoom);
+                pan = Math::Vec2(240.0f, 180.0f) - item.transform.position * zoom;
             }
         }
 
@@ -153,26 +154,57 @@ namespace Genesis
             struct DrawItem2D
             {
                 ECS::Entity entity;
-                EditorMetaComponent *meta;
+                const EditorMetaComponent *meta;
+                CanvasItem2D canvas;
+                Animation::AnimationSystem::MediaPreview frame;
+                ImVec2 quad[4];
             };
             std::vector<DrawItem2D> items;
             for (ECS::Entity e : world.entities())
             {
-                auto *m = metaOf(world, e);
-                if (!m || m->hidden_internal || !isNodeKind2D(m->kind) || !isVisibleInTree(world, e))
-                    continue;
-                items.push_back({e, m});
+                CanvasItem2D canvas;
+                if (!readCanvasItem2D(world, e, canvas)) continue;
+                if (canvas.source == CanvasSource::Video && world.hasComponent<ECS::SpriteAnimationComponent>(e))
+                {
+                    CanvasItem2D sprite;
+                    if (readCanvasItem2D(world, e, sprite, CanvasSource::Sprite))
+                        items.push_back({e, metaOf(world, e), sprite, {}, {}});
+                }
+                items.push_back({e, metaOf(world, e), canvas, {}, {}});
             }
             std::stable_sort(items.begin(), items.end(), [](const DrawItem2D &a, const DrawItem2D &b) {
-                return a.meta->z_index < b.meta->z_index;
+                return a.canvas.z_index < b.canvas.z_index;
             });
 
-            auto rotatedQuad = [&](const EditorMetaComponent &m, ImVec2 out_pts[4]) {
-                const float w = std::max(4.0f, m.canvas_size.x * m.canvas_scale.x);
-                const float h = std::max(4.0f, m.canvas_size.y * m.canvas_scale.y);
-                const float cx = m.canvas_pos.x + w * 0.5f;
-                const float cy = m.canvas_pos.y + h * 0.5f;
-                const float rad = Math::toRadians(m.canvas_rot_deg);
+            const DrawItem2D *primary = nullptr;
+            const DrawItem2D *dragged = nullptr;
+            for (auto &it : items)
+            {
+                const auto &m = *it.meta;
+                const auto &canvas = it.canvas;
+                const bool media = canvas.source != CanvasSource::CanvasItem;
+                if (selection_->primaryUid() == m.uid) primary = &it;
+                if (drag_uid_ == m.uid && drag_source_ == canvas.source) dragged = &it;
+
+                // Borrow submitted frames for this draw only. Never cache, re-upload or
+                // destroy them as if they were static editor-owned canvas textures.
+                auto &frame = it.frame;
+                if (media)
+                {
+                    if (!engine_->hasAnimation() || !engine_->animation().mediaPreview(
+                            world, it.entity, frame, canvas.source == CanvasSource::Video))
+                        frame = {};
+                }
+                else if (m.kind == EditorNodeKind::Sprite2D)
+                    frame.texture = resolvePreviewTexture(m.canvas_texture);
+
+                const auto &t = canvas.transform;
+                const Math::Vec2 extent = canvas.extent(frame.aspect);
+                const float w = extent.x;
+                const float h = extent.y;
+                const float cx = t.position.x + w * 0.5f;
+                const float cy = t.position.y + h * 0.5f;
+                const float rad = Math::toRadians(t.rotation_degrees);
                 const float cs = std::cos(rad);
                 const float sn = std::sin(rad);
                 const Math::Vec2 corners[4] = {
@@ -181,65 +213,67 @@ namespace Genesis
                     Math::Vec2( w * 0.5f,  h * 0.5f),
                     Math::Vec2(-w * 0.5f,  h * 0.5f),
                 };
+                auto &q = it.quad;
                 for (int i = 0; i < 4; ++i)
                 {
                     const Math::Vec2 r(cx + corners[i].x * cs - corners[i].y * sn,
                                        cy + corners[i].x * sn + corners[i].y * cs);
-                    out_pts[i] = canvasToScreen(r, canvas_pos);
+                    q[i] = canvasToScreen(r, canvas_pos);
                 }
-            };
 
-            for (const auto &it : items)
-            {
-                const EditorMetaComponent &m = *it.meta;
-                ImVec2 q[4];
-                rotatedQuad(m, q);
+                const auto &color = canvas.tint;
                 const ImU32 tint = ImGui::ColorConvertFloat4ToU32(
-                    ImVec4(m.canvas_color.r, m.canvas_color.g, m.canvas_color.b, m.canvas_color.a));
+                    ImVec4(color.r, color.g, color.b, color.a));
 
-                if (m.kind == EditorNodeKind::ColorRect2D)
+                if (media || m.kind == EditorNodeKind::Sprite2D)
                 {
-                    dl->AddQuadFilled(q[0], q[1], q[2], q[3], tint);
-                }
-                else if (m.kind == EditorNodeKind::Sprite2D)
-                {
-                    if (RHI::RHITexture *tex = resolvePreviewTexture(m.canvas_texture))
+                    if (frame.texture)
                     {
-                        dl->AddImageQuad((ImTextureID)tex, q[0], q[1], q[2], q[3],
-                                         ImVec2(0, 0), ImVec2(1, 0), ImVec2(1, 1), ImVec2(0, 1), tint);
+                        const auto &a = frame.uv0;
+                        const auto &b = frame.uv1;
+                        dl->AddImageQuad((ImTextureID)frame.texture, q[0], q[1], q[2], q[3],
+                                         ImVec2(a.x, a.y), ImVec2(b.x, a.y), ImVec2(b.x, b.y), ImVec2(a.x, b.y), tint);
                     }
                     else
                     {
-                        dl->AddQuadFilled(q[0], q[1], q[2], q[3], tint);
+                        if (!media) dl->AddQuadFilled(q[0], q[1], q[2], q[3], tint);
                         dl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(255, 255, 255, 90), 1.0f);
                     }
                 }
+                else if (m.kind == EditorNodeKind::ColorRect2D)
+                {
+                    dl->AddQuadFilled(q[0], q[1], q[2], q[3], tint);
+                }
                 else if (m.kind == EditorNodeKind::Label2D)
                 {
-                    const ImVec2 tp = canvasToScreen(m.canvas_pos, canvas_pos);
+                    const ImVec2 tp = canvasToScreen(t.position, canvas_pos);
                     dl->AddText(ImGui::GetFont(), std::max(8.0f, m.canvas_font_size * zoom), tp, tint, m.canvas_text.c_str());
                 }
                 else
                 {
                     // Node2D / Audio2D crosshair
-                    const ImVec2 cp = canvasToScreen(m.canvas_pos, canvas_pos);
+                    const ImVec2 cp = canvasToScreen(t.position, canvas_pos);
                     dl->AddCircle(cp, 7.0f, Theme::kNode2D, 12, 1.5f);
                 }
 
-                if (selection_->containsEntity(world, it.entity))
+                if (selection_->containsUid(m.uid))
                     dl->AddQuad(q[0], q[1], q[2], q[3], Theme::kGizmoActive, 2.0f);
             }
 
             // ---- 2D Gizmo handles on primary 2D selection -------------------
-            ECS::Entity primary = selection_->primaryEntity(world);
-            EditorMetaComponent *pm = metaOf(world, primary);
             bool gizmo_consumed = false;
             const bool snap_now = gizmo_settings.snap_enabled || io.KeyCtrl;
+            auto beginDrag = [&](const DrawItem2D &item) {
+                dragged = &item;
+                drag_uid_ = item.meta->uid;
+                drag_source_ = item.canvas.source;
+                drag_mouse_start_ = io.MousePos;
+                before_ = item.canvas.transform;
+            };
 
-            if (pm && isNodeKind2D(pm->kind) && !pm->locked)
+            if (primary && !primary->meta->locked)
             {
-                ImVec2 q[4];
-                rotatedQuad(*pm, q);
+                const auto &q = primary->quad;
                 const ImVec2 center((q[0].x + q[2].x) * 0.5f, (q[0].y + q[2].y) * 0.5f);
                 const ImVec2 x_end(center.x + 58.0f, center.y);
                 const ImVec2 y_end(center.x, center.y + 58.0f);
@@ -265,12 +299,7 @@ namespace Genesis
 
                     if (drag_kind_ != DragKind::None)
                     {
-                        drag_uid_ = pm->uid;
-                        drag_mouse_start_ = mp;
-                        before_pos_ = pm->canvas_pos;
-                        before_rot_ = pm->canvas_rot_deg;
-                        before_size_ = pm->canvas_size;
-                        before_scale_ = pm->canvas_scale;
+                        beginDrag(*primary);
                         gizmo_consumed = true;
                     }
                 }
@@ -279,62 +308,64 @@ namespace Genesis
             if (drag_kind_ != DragKind::None && drag_kind_ != DragKind::Marquee)
             {
                 gizmo_consumed = true;
-                ECS::Entity de = findEntityByUid(world, drag_uid_);
-                EditorMetaComponent *dm = metaOf(world, de);
-                if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                auto apply = [&world, uid = drag_uid_, source = drag_source_](const CanvasTransform2D &value) {
+                    setCanvasTransform2D(world, findEntityByUid(world, uid), source, value);
+                };
+                if (!dragged || dragged->meta->locked || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right))
                 {
-                    if (dm)
-                    {
-                        dm->canvas_pos = before_pos_;
-                        dm->canvas_rot_deg = before_rot_;
-                        dm->canvas_size = before_size_;
-                    }
+                    apply(before_);
                     drag_kind_ = DragKind::None;
                 }
-                else if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && dm)
+                else if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
                 {
                     const Math::Vec2 d_canvas((io.MousePos.x - drag_mouse_start_.x) / zoom,
                                               (io.MousePos.y - drag_mouse_start_.y) / zoom);
                     auto snapPx = [&](float v) {
                         return (snap_now && pixelSnap > 0.5f) ? std::round(v / pixelSnap) * pixelSnap : v;
                     };
+                    CanvasTransform2D next = before_;
                     if (drag_kind_ == DragKind::MoveFree)
-                        dm->canvas_pos = Math::Vec2(snapPx(before_pos_.x + d_canvas.x), snapPx(before_pos_.y + d_canvas.y));
+                        next.position = {snapPx(before_.position.x + d_canvas.x), snapPx(before_.position.y + d_canvas.y)};
                     else if (drag_kind_ == DragKind::MoveX)
-                        dm->canvas_pos.x = snapPx(before_pos_.x + d_canvas.x);
+                        next.position.x = snapPx(before_.position.x + d_canvas.x);
                     else if (drag_kind_ == DragKind::MoveY)
-                        dm->canvas_pos.y = snapPx(before_pos_.y + d_canvas.y);
+                        next.position.y = snapPx(before_.position.y + d_canvas.y);
+                    else if (drag_kind_ == DragKind::ResizeCorner && drag_source_ == CanvasSource::CanvasItem)
+                    {
+                        next.size.x = std::max(8.0f, snapPx(before_.size.x + d_canvas.x));
+                        next.size.y = std::max(8.0f, snapPx(before_.size.y + d_canvas.y));
+                    }
                     else if (drag_kind_ == DragKind::ResizeCorner)
                     {
-                        dm->canvas_size.x = std::max(8.0f, snapPx(before_size_.x + d_canvas.x));
-                        dm->canvas_size.y = std::max(8.0f, snapPx(before_size_.y + d_canvas.y));
+                        // Project onto the rotated diagonal, keeping the opposite corner fixed.
+                        const auto extent = dragged->canvas.extent(dragged->frame.aspect);
+                        const Math::Vec2 unit(1.f, extent.y / extent.x);
+                        const float angle = Math::toRadians(before_.rotation_degrees);
+                        const float cs = std::cos(angle), sn = std::sin(angle);
+                        const Math::Vec2 diagonal(cs - sn * unit.y, sn + cs * unit.y);
+                        const float dw = Math::dot(d_canvas, diagonal) / Math::dot(diagonal, diagonal);
+                        next.size.x = std::max(1.f, snapPx(before_.size.x + dw));
+                        next.position += (diagonal - unit) * ((next.size.x - before_.size.x) * 0.5f);
                     }
                     else if (drag_kind_ == DragKind::Rotate)
                     {
-                        float deg = before_rot_ + (io.MousePos.x - drag_mouse_start_.x) * 0.6f;
+                        float deg = before_.rotation_degrees + (io.MousePos.x - drag_mouse_start_.x) * 0.6f;
                         if (snap_now) deg = std::round(deg / 15.0f) * 15.0f;
-                        dm->canvas_rot_deg = deg;
+                        next.rotation_degrees = deg;
                     }
+                    if (d_canvas == Math::Vec2{}) next = before_;
+                    setCanvasTransform2D(world, dragged->entity, drag_source_, next);
                 }
                 else
                 {
-                    if (dm)
+                    const auto after = dragged->canvas.transform;
+                    if (!(after.position == before_.position && after.size == before_.size &&
+                          after.rotation_degrees == before_.rotation_degrees))
                     {
-                        const uint64_t uid = drag_uid_;
-                        const Math::Vec2 bp = before_pos_, ap = dm->canvas_pos;
-                        const float br = before_rot_, ar = dm->canvas_rot_deg;
-                        const Math::Vec2 bs = before_size_, as = dm->canvas_size;
-                        ECS::World *w_ptr = &world;
-                        undo_redo_->push(
-                            "Transform 2D CanvasItem",
-                            [w_ptr, uid, bp, br, bs]() {
-                                if (auto *m = metaOf(*w_ptr, findEntityByUid(*w_ptr, uid)))
-                                { m->canvas_pos = bp; m->canvas_rot_deg = br; m->canvas_size = bs; }
-                            },
-                            [w_ptr, uid, ap, ar, as]() {
-                                if (auto *m = metaOf(*w_ptr, findEntityByUid(*w_ptr, uid)))
-                                { m->canvas_pos = ap; m->canvas_rot_deg = ar; m->canvas_size = as; }
-                            });
+                        undo_redo_->push("Transform 2D CanvasItem",
+                            [apply, before = before_]() { apply(before); },
+                            [apply, after]() { apply(after); });
                     }
                     drag_kind_ = DragKind::None;
                 }
@@ -343,32 +374,33 @@ namespace Genesis
             // Click selection & Marquee box selection
             if (!gizmo_consumed && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             {
-                const Math::Vec2 cp = screenToCanvas(io.MousePos, canvas_pos);
-                ECS::Entity hit = ECS::nullEntity();
+                const DrawItem2D *hit = nullptr;
                 for (auto it = items.rbegin(); it != items.rend(); ++it)
                 {
-                    const auto &m = *it->meta;
-                    if (m.locked) continue;
-                    const float w = std::max(16.0f, m.canvas_size.x * m.canvas_scale.x);
-                    const float h = std::max(16.0f, m.canvas_size.y * m.canvas_scale.y);
-                    if (cp.x >= m.canvas_pos.x && cp.x <= m.canvas_pos.x + w &&
-                        cp.y >= m.canvas_pos.y && cp.y <= m.canvas_pos.y + h)
+                    if (it->meta->locked) continue;
+                    // Project the pointer onto both edges of the actual rotated quad.
+                    const auto &q = it->quad;
+                    const Math::Vec2 p(io.MousePos.x - q[0].x, io.MousePos.y - q[0].y);
+                    auto onEdge = [&](ImVec2 end) {
+                        const Math::Vec2 edge(end.x - q[0].x, end.y - q[0].y);
+                        const float projection = Math::dot(p, edge);
+                        const float length = Math::length(edge);
+                        const float min_size = it->canvas.source == CanvasSource::CanvasItem ? 16.f * zoom : 0.f;
+                        return length > 0 && projection >= 0 && projection <= length * std::max(length, min_size);
+                    };
+                    if (onEdge(q[1]) && onEdge(q[3]))
                     {
-                        hit = it->entity;
+                        hit = &*it;
                         break;
                     }
                 }
-                if (hit.valid())
+                if (hit)
                 {
-                    selection_->selectEntity(world, hit, io.KeyShift || io.KeySuper || io.KeyCtrl);
-                    if (auto *hm = metaOf(world, hit))
+                    selection_->selectEntity(world, hit->entity, io.KeyShift || io.KeySuper || io.KeyCtrl);
+                    if (selection_->containsUid(hit->meta->uid))
                     {
                         drag_kind_ = DragKind::MoveFree;
-                        drag_uid_ = hm->uid;
-                        drag_mouse_start_ = io.MousePos;
-                        before_pos_ = hm->canvas_pos;
-                        before_rot_ = hm->canvas_rot_deg;
-                        before_size_ = hm->canvas_size;
+                        beginDrag(*hit);
                     }
                 }
                 else
@@ -392,7 +424,7 @@ namespace Genesis
                     for (const auto &it : items)
                     {
                         if (it.meta->locked) continue;
-                        const Math::Vec2 p = it.meta->canvas_pos;
+                        const Math::Vec2 p = it.canvas.transform.position;
                         if (p.x >= c0.x && p.x <= c1.x && p.y >= c0.y && p.y <= c1.y)
                             selection_->addUid(it.meta->uid);
                     }

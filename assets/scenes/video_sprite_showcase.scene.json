@@ -1,0 +1,311 @@
+{
+  "name": "Video & Sequence Frame Showcase",
+  "version": 2,
+  "render": {
+    "tonemap": "aces",
+    "exposure": 1.0,
+    "gamma": 2.2,
+    "saturation": 1.0,
+    "shading": "cook_torrance",
+    "framegraph": false,
+    "shadows": true,
+    "ssao": false,
+    "bloom": false,
+    "ibl": true,
+    "skybox": true
+  },
+  "physics": {
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ],
+    "iterations": 8
+  },
+  "materials": [],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0.0,
+          2.0,
+          8.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "camera": {
+          "active": true,
+          "fov": 55.0,
+          "near": 0.05,
+          "far": 300.0,
+          "orthographic": false,
+          "clear_color": [
+            0.04,
+            0.05,
+            0.07,
+            1.0
+          ]
+        },
+        "controller": {
+          "mode": "orbit",
+          "target": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "distance": 8.0,
+          "yaw": 20.0,
+          "pitch": 15.0,
+          "move_speed": 4.0
+        }
+      }
+    },
+    {
+      "name": "Sun",
+      "transform": {
+        "position": [
+          0.0,
+          6.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "intensity": 3.0,
+          "color": [
+            1,
+            0.96,
+            0.9,
+            1
+          ],
+          "cast_shadow": false
+        }
+      }
+    },
+    {
+      "name": "Environment",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "environment": {
+          "hdr": "textures/sky_equirect.hdr",
+          "intensity": 1.0,
+          "rotation": 0.0,
+          "skybox": true,
+          "ibl": true
+        }
+      }
+    },
+    {
+      "name": "WorldSequence",
+      "transform": {
+        "position": [3.25, 0.6, -1.2]
+      },
+      "components": {
+        "sprite": {
+          "sequence": "textures/sequence_demo/demo.sprite.json",
+          "screen_space": false,
+          "size": 2.0,
+          "billboard": true,
+          "depth_test": true,
+          "play_mode": "reverse"
+        }
+      }
+    },
+    {
+      "name": "VideoPlayer",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "video": {
+          "path": "media/sample.mp4",
+          "poster": "",
+          "autoplay": true,
+          "playing": true,
+          "loop": true,
+          "speed": 1.0,
+          "frame": 0,
+          "audio_enabled": false,
+          "volume": 0.6,
+          "bus": "Master",
+          "max_dimension": 0,
+          "screen_space": true,
+          "size": 520,
+          "keep_aspect": true,
+          "screen_position": [
+            40,
+            80,
+            0
+          ],
+          "tint": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "visible": true,
+          "flip_h": false,
+          "flip_v": false
+        }
+      }
+    },
+    {
+      "name": "SequenceFrame",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "sprite": {
+          "texture": "textures/sprite_sheet.png",
+          "sequence": "",
+          "columns": 4,
+          "rows": 2,
+          "frame_count": 8,
+          "fps": 12.0,
+          "speed": 1.0,
+          "play_mode": "pingpong",
+          "loop": false,
+          "playing": true,
+          "screen_space": true,
+          "size": 160,
+          "screen_position": [
+            600,
+            60,
+            0
+          ],
+          "tint": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "visible": true,
+          "flip_h": false,
+          "flip_v": false,
+          "start_frame": 0,
+          "end_frame": 0,
+          "frame_id": 0
+        }
+      }
+    },
+    {
+      "name": "SequenceManifest",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": {
+        "sprite": {
+          "texture": "",
+          "sequence": "textures/sequence_demo/demo.sprite.json",
+          "speed": 1.0,
+          "playing": true,
+          "screen_space": true,
+          "size": 160,
+          "screen_position": [
+            600,
+            260,
+            0
+          ],
+          "tint": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "visible": true,
+          "flip_h": false,
+          "flip_v": false,
+          "start_frame": 0,
+          "end_frame": 0,
+          "frame_id": 0
+        }
+      }
+    }
+  ]
+}

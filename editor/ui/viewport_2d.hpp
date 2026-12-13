@@ -56,11 +56,9 @@ namespace Genesis
             };
             DragKind drag_kind_ = DragKind::None;
             uint64_t drag_uid_ = 0;
+            CanvasSource drag_source_ = CanvasSource::CanvasItem;
             ImVec2 drag_mouse_start_{0.0f, 0.0f};
-            Math::Vec2 before_pos_{0.0f, 0.0f};
-            float before_rot_ = 0.0f;
-            Math::Vec2 before_size_{100.0f, 100.0f};
-            Math::Vec2 before_scale_{1.0f, 1.0f};
+            CanvasTransform2D before_;
         };
 
     } // namespace Editor

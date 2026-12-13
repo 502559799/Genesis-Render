@@ -20,10 +20,12 @@ namespace Genesis
                 if (e.is_directory) return EditorIcon::Folder;
                 if (e.resource_type == Assets::ImportResourceType::AssetPackage) return EditorIcon::PackageFile;
                 if (e.resource_type == Assets::ImportResourceType::JsonScene) return EditorIcon::SceneFile;
+                if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return EditorIcon::Sprite2D;
                 if (Assets::isImageImportType(e.resource_type)) return EditorIcon::TextureFile;
                 if (Assets::isModelImportType(e.resource_type)) return EditorIcon::Mesh;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return EditorIcon::ScriptFile;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return EditorIcon::Audio;
+                if (e.resource_type == Assets::ImportResourceType::VideoStream) return EditorIcon::Sprite2D;
                 return EditorIcon::File;
             }
 
@@ -31,10 +33,12 @@ namespace Genesis
             {
                 if (e.is_directory) return IM_COL32(238, 192, 92, 255);
                 if (e.resource_type == Assets::ImportResourceType::AssetPackage) return Theme::kAccentBright;
+                if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return IM_COL32(255, 190, 120, 255);
                 if (Assets::isImageImportType(e.resource_type)) return IM_COL32(130, 215, 165, 255);
                 if (Assets::isModelImportType(e.resource_type)) return Theme::kNode3D;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return Theme::kWarning;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return Theme::kNodeAudio;
+                if (e.resource_type == Assets::ImportResourceType::VideoStream) return IM_COL32(150, 190, 255, 255);
                 return Theme::kText;
             }
         } // namespace
@@ -44,6 +48,7 @@ namespace Genesis
             engine_ = engine;
             bridge_ = asset_bridge;
             current_dir_ = "res://";
+            cached_dir_.clear();
         }
 
         void FileSystemImportDock::selectAssetVPath(const std::string &vpath)
@@ -127,10 +132,23 @@ namespace Genesis
                 }
             }
 
-            const auto entries = bridge_->listDirectory(current_dir_, search_filter_);
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            for (const auto &entry : entries)
+            // listAssets() copies all import metadata, including per-frame JSON.
+            // Keep only the lightweight rows; never retain pointers into the index.
+            const auto revision = bridge_->pipeline()->indexRevision();
+            if (revision != cached_revision_ || cached_dir_ != current_dir_ || cached_filter_ != search_filter_)
             {
+                entries_ = bridge_->listDirectory(current_dir_, search_filter_);
+                cached_revision_ = revision;
+                cached_dir_ = current_dir_;
+                cached_filter_ = search_filter_;
+            }
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            ImGuiListClipper clipper;
+            clipper.Begin(int(entries_.size()));
+            while (clipper.Step())
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+            {
+                const auto &entry = entries_[i];
                 ImGui::PushID(entry.virtual_path.c_str());
                 const bool is_sel = (selected_vpath_ == entry.virtual_path);
                 const ImVec2 rpos = ImGui::GetCursorScreenPos();
@@ -209,6 +227,23 @@ namespace Genesis
             ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", rec->virtual_path.c_str());
             ImGui::TextDisabled("UID: %s  |  State: %s",
                                 rec->uid.c_str(), Assets::importStateName(rec->state));
+            if (!rec->last_error.empty()) ImGui::TextWrapped("%s", rec->last_error.c_str());
+            if (rec->import_type == Assets::ImportResourceType::SpriteSequence &&
+                rec->state == Assets::ImportState::UpToDate && rec->metadata.contains("frame_count"))
+                ImGui::TextDisabled("%u frames | %.2f FPS%s", rec->metadata.value("frame_count", 0u),
+                                    rec->metadata.value("fps", 12.0),
+                                    rec->metadata.contains("durations") ? " | Variable timing" : "");
+            if (rec->import_type == Assets::ImportResourceType::VideoStream && rec->metadata.is_object())
+            {
+                const auto &info = rec->metadata;
+                if (info.value("decoded_probe", false))
+                    ImGui::TextDisabled("%dx%d | %.2f FPS | %.2fs | %s / %s", info.value("width", 0),
+                        info.value("height", 0), info.value("fps", 0.), info.value("duration_sec", 0.),
+                        info.value("video_codec", "").c_str(), info.value("audio_codec", "").c_str());
+                else if (info.contains("probe_note"))
+                    ImGui::TextWrapped("Video probe: %s", info.value("probe_note", "").c_str());
+                ImGui::TextDisabled("Video Player > Apply Import Defaults");
+            }
             ImGui::Separator();
 
             const auto compat_types = Assets::compatibleImportTypesForPath(rec->virtual_path);
@@ -219,10 +254,10 @@ namespace Genesis
                     for (auto t : compat_types)
                     {
                         const bool sel = (t == import_type_);
-                        if (ImGui::Selectable(Assets::importResourceTypeDisplayName(t), sel))
+                        if (ImGui::Selectable(Assets::importResourceTypeDisplayName(t), sel) && !sel)
                         {
                             import_type_ = t;
-                            import_params_ = Assets::builtInDefaultParams(t);
+                            import_params_ = engine_->assets().getDefaultImportParams(t);
                         }
                     }
                     ImGui::EndCombo();
@@ -262,15 +297,13 @@ namespace Genesis
                 }
                 else if (spec.kind == Assets::ImportParamKind::Enum && !spec.enum_options.empty())
                 {
-                    std::string cur = import_params_.value(
-                        spec.key, spec.default_value.is_string() ? spec.default_value.get<std::string>() : spec.enum_options.front());
-                    if (ImGui::BeginCombo(spec.label.c_str(), cur.c_str()))
+                    const int cur = std::clamp(import_params_.value(spec.key, spec.default_value.get<int>()),
+                                               0, static_cast<int>(spec.enum_options.size()) - 1);
+                    if (ImGui::BeginCombo(spec.label.c_str(), spec.enum_options[cur].c_str()))
                     {
-                        for (const auto &opt : spec.enum_options)
-                        {
-                            if (ImGui::Selectable(opt.c_str(), opt == cur))
-                                import_params_[spec.key] = opt;
-                        }
+                        for (int i = 0; i < static_cast<int>(spec.enum_options.size()); ++i)
+                            if (ImGui::Selectable(spec.enum_options[i].c_str(), i == cur))
+                                import_params_[spec.key] = i;
                         ImGui::EndCombo();
                     }
                 }
@@ -290,10 +323,10 @@ namespace Genesis
             ImGui::Spacing();
             if (ImGui::Button("Reimport", ImVec2(120.0f, 0.0f)))
             {
-                if (import_type_ != rec->import_type)
-                    engine_->assets().setAssetImportType(selected_vpath_, import_type_, true, false);
-                engine_->assets().setImportParams(selected_vpath_, import_params_, true);
-                if (onLog) onLog("Reimported " + selected_vpath_);
+                const bool ok = (import_type_ == rec->import_type ||
+                                 engine_->assets().setAssetImportType(selected_vpath_, import_type_, false, false)) &&
+                                engine_->assets().setImportParams(selected_vpath_, import_params_, true);
+                if (onLog) onLog((ok ? "Reimported " : "Reimport failed: ") + selected_vpath_);
             }
             ImGui::SameLine();
             if (ImGui::Button("Reset Defaults", ImVec2(120.0f, 0.0f)))

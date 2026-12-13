@@ -37,6 +37,9 @@ namespace Genesis
             std::string current_dir_ = "res://";
             std::string search_filter_;
             std::string selected_vpath_;
+            std::string cached_dir_, cached_filter_;
+            uint64_t cached_revision_ = 0;
+            std::vector<VfsBrowserEntry> entries_;
 
             Assets::ImportResourceType import_type_ = Assets::ImportResourceType::Keep;
             nlohmann::json import_params_ = nlohmann::json::object();

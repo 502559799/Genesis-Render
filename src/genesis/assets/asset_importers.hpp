@@ -55,6 +55,10 @@ namespace Genesis
                                nlohmann::json &out_metadata,
                                std::string *error = nullptr);
 
+        // Portable playback fields only. Source files and import settings stay in the editor cache.
+        nlohmann::json spriteSequenceDescriptor(const nlohmann::json &metadata,
+                                                const std::string &atlas_filename);
+
         // Executes a full import of `record` and writes generated artifacts into `imported_dir`.
         ImportExecutionResult executeAssetImport(const AssetRecord &record,
                                                  const std::string &asset_root,

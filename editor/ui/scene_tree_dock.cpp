@@ -214,7 +214,10 @@ namespace Genesis
             }
 
             if (parent.valid() && world.isAlive(parent))
+            {
                 world.setParent(e, parent);
+                syncVisibilityRecursive(world, e);
+            }
 
             const uint64_t created_uid = meta.uid;
             const uint64_t parent_uid = parent.valid() ? uidOf(world, parent) : 0;
@@ -268,10 +271,6 @@ namespace Genesis
             {
                 tc->position += Math::Vec3(0.6f, 0.0f, 0.6f);
                 tc->local_dirty = true;
-            }
-            if (auto *m = metaOf(world, dup))
-            {
-                if (isNodeKind2D(m->kind)) m->canvas_pos += Math::Vec2(24.0f, 24.0f);
             }
             makeEntityMaterialUnique(*engine_, dup);
 
@@ -389,6 +388,7 @@ namespace Genesis
                     Math::Vec3 pos, scl; Math::Quat rot;
                     decomposeTRS(wm, pos, rot, scl);
                     setEntityWorldTRS(w, c, pos, rot, scl);
+                    syncVisibilityRecursive(w, c);
                 },
                 [eng, child_uid, new_p_uid]() {
                     ECS::World &w = eng->world();
@@ -400,11 +400,14 @@ namespace Genesis
                     Math::Vec3 pos, scl; Math::Quat rot;
                     decomposeTRS(wm, pos, rot, scl);
                     setEntityWorldTRS(w, c, pos, rot, scl);
+                    syncVisibilityRecursive(w, c);
                 });
         }
 
         void SceneTreeDock::draw()
         {
+            // Components can be added or restored while the Scene dock is collapsed.
+            if (engine_ && uids_) ensureWorldEditorMeta(engine_->world(), *uids_);
             if (!ImGui::Begin("Scene"))
             {
                 ImGui::End();
@@ -417,7 +420,6 @@ namespace Genesis
             }
 
             ECS::World &world = engine_->world();
-            ensureWorldEditorMeta(world, *uids_);
 
             if (Theme::iconToolbarButton("##add_node_btn", EditorIcon::Plus, false,
                                          "Add a new 3D / 2D / VFX / Audio node (Cmd+A)", 24.0f))
@@ -578,9 +580,10 @@ namespace Genesis
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const float icon_cx = row_pos.x + 26.0f;
             const float icon_cy = row_pos.y + 9.5f;
+            const bool visible_in_tree = isVisibleInTree(world, entity);
             Theme::drawIcon(dl, Theme::iconForNodeKind(meta->kind),
                             ImVec2(icon_cx, icon_cy), 14.0f,
-                            meta->visible ? Theme::colorForNodeKind(meta->kind) : Theme::kTextDisabled);
+                            visible_in_tree ? Theme::colorForNodeKind(meta->kind) : Theme::kTextDisabled);
 
             if (renaming_uid_ == meta->uid)
             {
@@ -612,7 +615,7 @@ namespace Genesis
             else
             {
                 dl->AddText(ImVec2(icon_cx + 11.0f, row_pos.y + 2.0f),
-                            !meta->visible ? Theme::kTextDisabled : Theme::kText, name.c_str());
+                            visible_in_tree ? Theme::kText : Theme::kTextDisabled, name.c_str());
             }
 
             // Right-aligned [Eye visible] & [Lock] vector buttons
@@ -640,7 +643,9 @@ namespace Genesis
                 const ImVec2 b0 = ImGui::GetItemRectMin();
                 Theme::drawIcon(dl, meta->visible ? EditorIcon::EyeOpen : EditorIcon::EyeClosed,
                                 ImVec2(b0.x + 9.0f, b0.y + 9.0f), 13.0f,
-                                meta->visible ? Theme::kTextDim : Theme::kTextDisabled);
+                                visible_in_tree ? Theme::kTextDim : Theme::kTextDisabled);
+                if (meta->visible && !visible_in_tree && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Hidden by an ancestor");
             }
 
             ImGui::SameLine(0.0f, 2.0f);

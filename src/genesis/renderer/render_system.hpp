@@ -180,6 +180,7 @@ namespace Genesis
             double present_ms = 0.0;
             uint64_t uniform_bytes = 0;
             uint64_t frame_index = 0;
+            bool editor_skipped_main = false; // actual execution, not the host's request
         };
 
         //==================================================================
@@ -242,9 +243,27 @@ namespace Genesis
             void setRaySources(GraphImageSource ray, GraphImageSource hybrid)
             { ray_source_ = std::move(ray); hybrid_source_ = std::move(hybrid); }
 
-            // Editor-only display target for the actual game frame before host UI.
             // Host-owned commands run once per frame, independent of scene camera events.
-            void setEditorViewCommands(CommandBufferPtr commands) { editor_view_commands_ = std::move(commands); }
+            void setEditorViewCommands(CommandBufferPtr commands)
+            {
+                editor_view_commands_ = std::move(commands);
+                setEditorViewportOutput({}, false);
+            }
+            // One frame only. The host UI displays this resolved 3D viewport and
+            // may declare the main image behind it unused. Captures always keep it.
+            void setEditorViewportOutput(RenderTexturePtr output, bool allow_skip_main)
+            {
+                editor_viewport_output_ = std::move(output);
+                editor_allow_skip_main_ = allow_skip_main;
+                editor_canvas_only_ = false;
+            }
+            // A 2D canvas is composed by the UI callback, without a 3D resolve.
+            void setEditorCanvasOnly()
+            {
+                setEditorViewportOutput({}, true);
+                editor_canvas_only_ = true;
+            }
+            // Editor-only display target for the actual game frame before host UI.
             void setGameViewTarget(RenderTexturePtr target) { game_view_target_ = std::move(target); }
             const std::string &pipelineSourceError() const { return source_error_; }
             void inspectPasses(bool enable, int expanded = -1) { inspect_passes_ = enable; expanded_preview_ = expanded; }
@@ -304,6 +323,21 @@ namespace Genesis
             // Per-frame immediate buffers (cleared after each frame).
             CommandBuffer &immediate(CameraEvent event) { return immediate_[(size_t)event]; }
 
+            // Submit once per frame. Each scene pass resolves the entity after
+            // transform propagation and sorts the quad with its own camera.
+            struct WorldSprite
+            {
+                ECS::Entity entity;
+                RHI::RHITexture *texture;
+                RHI::RHISampler *sampler;
+                Math::Vec2 size;
+                Math::Vec4 uv;
+                Math::Color tint;
+                bool billboard;
+                bool depth_test;
+            };
+            void submitWorldSprite(const WorldSprite &sprite) { world_sprites_.push_back(sprite); }
+
             // Descriptor set binding `texture` for a batch / UI draw (cached,
             // released automatically when the texture goes away).
             RHI::RHIDescriptorSet *textureSet(RHI::RHIResourceLayout *layout, RHI::RHITexture *texture,
@@ -344,6 +378,7 @@ namespace Genesis
             RHI::RHITexture *createCubeTexture(uint32_t size, uint32_t mips, const std::string &name,
                                                RHI::PixelFormat &format_inout);
             void writeSceneDescriptorSet();
+            void writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex);
             void writeSkyboxDescriptorSet();
             void executeFrame(RHI::RHICommandBuffer *cmd, ECS::World &world, float delta_time, const TargetRef &present,
                               bool run_ui);
@@ -412,6 +447,12 @@ namespace Genesis
             int expanded_preview_ = -1;
             std::vector<RenderTexturePtr> graph_scene_targets_;
             CommandBufferPtr editor_view_commands_;
+            RenderTexturePtr editor_viewport_output_;
+            bool editor_allow_skip_main_ = false;
+            bool editor_canvas_only_ = false;
+            // The game and graph may consume their own shadow map in the same frame.
+            RenderTexturePtr editor_shadow_rt_;
+            RHI::RHIDescriptorSet *editor_scene_set_ = nullptr;
             RenderTexturePtr game_view_target_;
             std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)
@@ -425,7 +466,6 @@ namespace Genesis
             RenderTexturePtr shadow_rt_;
             uint32_t shadow_rt_size_ = 0;
             Math::Mat4 shadow_matrix_;
-            bool shadow_matrix_valid_ = false;
             // Half-resolution SSAO / bloom targets (created on demand).
             RenderTexturePtr fg_ssao_raw_;
             RenderTexturePtr fg_temp_a_;
@@ -449,6 +489,7 @@ namespace Genesis
 
             RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h);
             void ensureShadowMap();
+            bool ensureEditorSceneSet(bool needs_shadow);
             void ensureEffectChain(uint32_t full_w, uint32_t full_h);
             void destroyEffectChain();
             // Descriptor set for a single-source FG effect (dynamic FgParams
@@ -473,6 +514,7 @@ namespace Genesis
             std::vector<CommandBufferPtr> once_;
             std::vector<CommandBufferPtr> custom_;
             CommandBuffer immediate_[(size_t)CameraEvent::Count];
+            std::vector<WorldSprite> world_sprites_;
 
             PostPresentCallback post_present_callback_ = nullptr;
             void *post_present_user_ = nullptr;
@@ -506,6 +548,7 @@ namespace Genesis
                 struct TransparentEntry
                 {
                     float depth = 0.0f;
+                    uint32_t sprite_index = UINT32_MAX;
                     const RenderItem *item = nullptr;
                     const ECS::Particle *particle = nullptr;
                     RHI::RHITexture *particle_tex = nullptr;

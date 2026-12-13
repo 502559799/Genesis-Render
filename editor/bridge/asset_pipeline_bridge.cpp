@@ -191,6 +191,7 @@ namespace Genesis
                 if (rec.import_type == Assets::ImportResourceType::Texture2D ||
                     rec.import_type == Assets::ImportResourceType::Cubemap ||
                     rec.import_type == Assets::ImportResourceType::Image ||
+                    rec.import_type == Assets::ImportResourceType::SpriteSequence ||
                     ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" ||
                     (include_hdr && ext == "hdr"))
                 {

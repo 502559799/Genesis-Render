@@ -3,6 +3,7 @@
  */
 #include "editor/ui/editor_app.hpp"
 
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,7 +23,10 @@ namespace
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
             "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
             "  --headless                           Run without presenting an OS window\n"
+            "  --workspace <3d|2d|pipeline|game>     Select the initial editor workspace\n"
             "  --frames <N>                         Auto-exit after N rendered frames\n"
+            "  --benchmark <N>                      Time N frames after warmup (fixed 60 Hz simulation)\n"
+            "  --benchmark-legacy-main              Retain the main scene behind the 3D viewport for A/B\n"
             "  --screenshot <out.png>               Save final frame capture before exit\n"
             "  --selftest                           Run automated end-to-end verification\n"
             "  --validation                         Enable GPU API validation layers\n"
@@ -103,6 +107,21 @@ int main(int argc, char **argv)
             std::string n;
             if (nextArg(n)) opts.max_frames = (uint32_t)std::strtoul(n.c_str(), nullptr, 10);
         }
+        else if (arg == "--benchmark")
+        {
+            std::string n;
+            if (i + 1 < argc) nextArg(n);
+            const auto result = std::from_chars(n.data(), n.data() + n.size(), opts.benchmark_frames);
+            if (result.ec != std::errc{} || result.ptr != n.data() + n.size() || !opts.benchmark_frames)
+            {
+                std::fprintf(stderr, "--benchmark requires a positive integer frame count.\n");
+                return 2;
+            }
+        }
+        else if (arg == "--benchmark-legacy-main")
+        {
+            opts.benchmark_legacy_main = true;
+        }
         else if (arg == "--headless" || arg == "--no-window")
         {
             opts.headless = true;
@@ -131,6 +150,13 @@ int main(int argc, char **argv)
         {
             opts.validation = true;
         }
+    }
+
+    if (opts.benchmark_frames && (opts.max_frames || opts.run_selftest || !opts.make_particles_gpkg.empty() ||
+                                  !opts.export_package_path.empty()))
+    {
+        std::fprintf(stderr, "--benchmark cannot be combined with --frames, --selftest or package export.\n");
+        return 2;
     }
 
     Genesis::Editor::EditorApp app;

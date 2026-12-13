@@ -18,6 +18,7 @@
 #include <SDL2/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 
 namespace Genesis
 {
@@ -102,6 +103,21 @@ namespace Genesis
                 bindingsStorage().push_back(b);
             }
 
+            template <typename T>
+            void bindComponentAlias(const char *alias)
+            {
+                for (const ComponentBinding &b : bindingsStorage())
+                {
+                    if (b.name == T::kComponentName)
+                    {
+                        ComponentBinding copy = b;
+                        copy.name = alias;
+                        bindingsStorage().push_back(std::move(copy));
+                        return;
+                    }
+                }
+            }
+
             Render::RenderSystem *renderer() { return context().render; }
 
             Math::Vec3 eulerOf(const ECS::TransformComponent &t) { return t.eulerAnglesDegrees(); }
@@ -149,6 +165,16 @@ namespace Genesis
         {
             for (const ComponentBinding &b : bindingsStorage())
                 if (b.name == name) return &b;
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            for (const ComponentBinding &b : bindingsStorage())
+            {
+                std::string other = b.name;
+                std::transform(other.begin(), other.end(), other.begin(),
+                                [](unsigned char c) { return (char)std::tolower(c); });
+                if (other == lower) return &b;
+            }
             return nullptr;
         }
 
@@ -587,23 +613,144 @@ namespace Genesis
                     .property("layer", &Tag::layer);
                 bindComponent<Tag>();
 
+                const auto mediaIndex = [](int64_t n) {
+                    return static_cast<uint32_t>(std::clamp<int64_t>(n, 0, UINT32_MAX));
+                };
                 using SA = ECS::SpriteAnimationComponent;
-                registerClass<SA>("SpriteAnimation", "2D sprite-sheet sequence animation")
-                    .property("texture", &SA::texture)
+                const auto setSpritePath = [](std::string SA::*member) {
+                    return [member](SA &s, const std::string &path) {
+                        if (s.*member == path) return;
+                        s.*member = path;
+                        s.initial_frame = s.frame = s.frame_id = s.last_frame = s.last_frame_id = 0;
+                        s.time = 0.f;
+                        s.pingpong_dir = 1;
+                    };
+                };
+                const auto sequencePath = [](SA &s) { return s.sequence; };
+                const auto seekSprite = [mediaIndex](SA &s, int64_t n) {
+                    s.frame = s.frame_id = mediaIndex(n);
+                    s.time = 0.f;
+                    s.pingpong_dir = 1;
+                };
+                registerClass<SA>("SpriteAnimation", "2D sprite-sheet / sequence-frame animation")
+                    .property("texture", [](SA &s) { return s.texture; }, setSpritePath(&SA::texture))
+                    .property("sequence", sequencePath, setSpritePath(&SA::sequence))
+                    .property("sequence_animation", sequencePath, setSpritePath(&SA::sequence))
                     .property("columns", &SA::columns)
                     .property("rows", &SA::rows)
                     .property("frame_count", &SA::frame_count)
-                    .property("fps", &SA::fps).range(0.0f, 120.0f)
+                    .property("fps", &SA::fps).range(-1.0f, 240.0f)
+                    .property("use_sequence_loop", &SA::use_sequence_loop)
+                    .property("speed", &SA::speed).range(0.0f, 10.0f)
+                    .enumProperty("play_mode", names({"loop", "pingpong", "once", "reverse"}),
+                                  [](SA &s) { return (int)s.play_mode; },
+                                  [](SA &s, int v) { s.play_mode = (ECS::SpritePlayMode)std::clamp(v, 0, 3); s.loop = v == 0; s.use_sequence_loop = false; })
+                    .enumProperty("playmode", names({"loop", "pingpong", "once", "reverse"}),
+                                 [](SA &s) { return (int)s.play_mode; },
+                                 [](SA &s, int v) { s.play_mode = (ECS::SpritePlayMode)std::clamp(v, 0, 3); s.loop = v == 0; s.use_sequence_loop = false; })
+                    .property("frame_rate", &SA::fps)
+                    .property("playback_speed", &SA::speed)
                     .property("loop", &SA::loop)
                     .property("playing", &SA::playing)
                     .property("screen_space", &SA::screen_space)
-                    .property("size", &SA::size).range(1.0f, 2000.0f)
+                    .property("size", &SA::size).range(0.01f, 4096.0f)
                     .property("screen_position", &SA::screen_position)
+                    .property("rotation_degrees", &SA::rotation_degrees)
+                    .property("z_index", &SA::z_index)
                     .property("tint", &SA::tint)
                     .property("depth_test", &SA::depth_test)
-                    .readonly("frame", [](SA &s) { return (int64_t)s.frame; })
+                    .property("billboard", &SA::billboard)
+                    .property("visible", &SA::visible)
+                    .property("flip_h", &SA::flip_h)
+                    .property("flip_v", &SA::flip_v)
+                    .property("start_frame", &SA::start_frame)
+                    .property("end_frame", &SA::end_frame)
+                    .property("initial_frame", [](SA &s) { return s.initial_frame; },
+                              [seekSprite](SA &s, int64_t n) { seekSprite(s, n); s.initial_frame = s.frame_id; })
+                    .property("frame", [](SA &s) { return s.frame; }, seekSprite)
+                    .property("frame_id", [](SA &s) { return s.frame_id; }, seekSprite)
+                    .readonly("last_frame", [](SA &s) { return s.last_frame; })
+                    .readonly("last_frame_id", [](SA &s) { return s.last_frame_id; })
+                    .readonly("tree_visible", [](SA &s) { return s.tree_visible; })
                     .readonly("time", [](SA &s) { return s.time; });
                 bindComponent<SA>();
+                bindComponentAlias<SA>("Sprite");
+                bindComponentAlias<SA>("FrameAnimation");
+                bindComponentAlias<SA>("frame_animation");
+                bindComponentAlias<SA>("SequenceFrameAnimation");
+                bindComponentAlias<SA>("SpriteSequence");
+                bindComponentAlias<SA>("SequenceFrame");
+                bindComponentAlias<SA>("sequence_frame");
+                bindComponentAlias<SA>("Sequence");
+                bindComponentAlias<SA>("SequenceAnimation");
+                bindComponentAlias<SA>("sequence_animation");
+
+                using VD = ECS::VideoComponent;
+                const auto videoPath = [](VD &v) { return v.path; };
+                const auto setVideoPath = [](VD &v, const std::string &path) {
+                    if (v.path == path) return;
+                    v.path = path;
+                    v.initial_frame = v.frame_id = v.last_frame_id = 0;
+                    v.position = 0.f;
+                    v.playback_id = 0;
+                };
+                const auto videoSpeed = [](VD &v) { return v.speed; };
+                const auto setVideoSpeed = [](VD &v, float speed) { v.speed = std::max(0.f, speed); };
+                const auto videoFrame = [](VD &v) { return v.frame_id; };
+                const auto seekVideo = [mediaIndex](VD &v, int64_t n) { v.frame_id = mediaIndex(n); };
+                registerClass<VD>("Video", "In-process video playback component")
+                    .property("path", videoPath, setVideoPath)
+                    .property("source", videoPath, setVideoPath)
+                    .property("video", videoPath, setVideoPath)
+                    .property("video_path", videoPath, setVideoPath)
+                    .property("poster", &VD::poster)
+                    .property("autoplay", &VD::autoplay)
+                    .property("playing", &VD::playing)
+                    .property("loop", &VD::loop)
+                    .property("looping", &VD::loop)
+                    .enumProperty("play_mode", names({"once", "loop"}), [](VD &v) { return int(v.loop); },
+                                  [](VD &v, int mode) { v.loop = mode == 1; })
+                    .property("speed", videoSpeed, setVideoSpeed).range(0.0f, 10.0f)
+                    .property("playback_speed", videoSpeed, setVideoSpeed)
+                    .property("initial_frame", [](VD &v) { return v.initial_frame; },
+                              [mediaIndex](VD &v, int64_t n) { v.initial_frame = v.frame_id = mediaIndex(n); })
+                    .property("frame", videoFrame, seekVideo)
+                    .property("frame_id", videoFrame, seekVideo)
+                    .property("audio_enabled", &VD::audio_enabled)
+                    .property("play_audio", &VD::audio_enabled)
+                    .property("volume", [](VD &v) { return v.volume; },
+                              [](VD &v, float volume) { v.volume = std::clamp(volume, 0.f, 1.f); }).range(0.f, 1.f)
+                    .property("bus", &VD::bus)
+                    .property("max_dimension", [](VD &v) { return v.max_dimension; },
+                              [mediaIndex](VD &v, int64_t n) { v.max_dimension = mediaIndex(n); },
+                              "Longest output edge in pixels (0 = native)")
+                    .property("screen_space", &VD::screen_space)
+                    .property("size", &VD::size).range(0.01f, 4096.0f)
+                    .property("keep_aspect", &VD::keep_aspect)
+                    .property("screen_position", &VD::screen_position)
+                    .property("rotation_degrees", &VD::rotation_degrees)
+                    .property("z_index", &VD::z_index)
+                    .property("tint", &VD::tint)
+                    .property("billboard", &VD::billboard)
+                    .property("depth_test", &VD::depth_test)
+                    .property("visible", &VD::visible)
+                    .property("flip_h", &VD::flip_h)
+                    .property("flip_v", &VD::flip_v)
+                    .readonly("tree_visible", [](VD &v) { return v.tree_visible; })
+                    .readonly("last_frame_id", [](VD &v) { return v.last_frame_id; })
+                    .readonly("position", [](VD &v) { return v.position; })
+                    .readonly("duration", [](VD &v) { return v.duration; })
+                    .readonly("width", [](VD &v) { return (int64_t)v.width; })
+                    .readonly("height", [](VD &v) { return (int64_t)v.height; })
+                    .readonly("fps", [](VD &v) { return v.fps; })
+                    .readonly("has_video", [](VD &v) { return v.has_video; })
+                    .readonly("has_audio", [](VD &v) { return v.has_audio; })
+                    .readonly("decoding", [](VD &v) { return v.decoding; })
+                    .readonly("uploaded_frames", [](VD &v) { return (int64_t)v.uploaded_frames; })
+                    .readonly("last_error", [](VD &v) { return v.last_error; });
+                bindComponent<VD>();
+                bindComponentAlias<VD>("VideoPlayer");
+                bindComponentAlias<VD>("video_player");
 
                 using VA = ECS::VertexAnimationComponent;
                 registerClass<VA>("VertexAnimation", "3D vertex animation driven by a compute shader")

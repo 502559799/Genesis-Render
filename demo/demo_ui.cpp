@@ -163,7 +163,8 @@ namespace Demo
                                     "Audio Reactive Studio (MP3 + Bus/DSP + 3D Spatial + Particles)",
                                     "Asset Pipeline & Import Studio (Godot-style VFS + Import Dock)",
                                     "AI Native Scene Studio",
-                                    "Visual Pipeline Graph Studio (Drag & Drop)"};
+                                    "Visual Pipeline Graph Studio (Drag & Drop)",
+                                    "Video + Sequence Frames"};
             static_assert(sizeof(labels) / sizeof(labels[0]) == (size_t)SceneKind::Count,
                           "Scene menu labels must match SceneKind");
             for (uint32_t i = 0; i < (uint32_t)SceneKind::Count; ++i)
@@ -261,7 +262,8 @@ namespace Demo
                                 "Audio Reactive Studio (MP3 + DAW + Particles)",
                                 "Asset Pipeline & Import Studio",
                                 "AI Native Scene Studio",
-                                "Visual Pipeline Graph Studio (Drag & Drop)"};
+                                "Visual Pipeline Graph Studio (Drag & Drop)",
+                                "Video + Sequence Frames"};
         static_assert(sizeof(scenes) / sizeof(scenes[0]) == (size_t)SceneKind::Count,
                       "Engine scene labels must match SceneKind");
         int sc = (int)scene_;

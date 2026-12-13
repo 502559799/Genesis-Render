@@ -108,12 +108,66 @@ namespace Genesis
             return !isNodeKind2D(kind);
         }
 
+        Math::Vec2 CanvasItem2D::extent(float aspect) const
+        {
+            const auto &size = transform.size;
+            if (source == CanvasSource::CanvasItem)
+                return {std::max(4.f, size.x * scale.x), std::max(4.f, size.y * scale.y)};
+            return {size.x, aspect > 0 && std::isfinite(aspect) ? size.x / aspect : size.x};
+        }
+
+        bool readCanvasItem2D(const ECS::World &world, ECS::Entity e, CanvasItem2D &out, CanvasSource requested)
+        {
+            const auto *m = metaOf(world, e);
+            if (!m || m->hidden_internal) return false;
+            const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e);
+            const auto *vid = world.getComponent<ECS::VideoComponent>(e);
+            if (!sp && !vid && !isNodeKind2D(m->kind)) return false;
+            if (!isVisibleInTree(world, e)) return false;
+
+            auto readMedia = [&](const auto *media, CanvasSource source) {
+                if (!media || !media->screen_space || !media->visible || !media->tree_visible || !(media->size > 0))
+                    return false;
+                const auto &p = media->screen_position;
+                out = {source, {{p.x, p.y}, {media->size, 0.f}, media->rotation_degrees},
+                       {1.f, 1.f}, media->tint, media->z_index};
+                return true;
+            };
+            // Hidden or world-space media must not leak a static Sprite2D fallback.
+            if (requested == CanvasSource::Sprite) return readMedia(sp, requested);
+            if (requested == CanvasSource::Video) return readMedia(vid, requested);
+            if (sp || vid)
+                return readMedia(vid, CanvasSource::Video) || readMedia(sp, CanvasSource::Sprite);
+            out = {CanvasSource::CanvasItem, {m->canvas_pos, m->canvas_size, m->canvas_rot_deg},
+                   m->canvas_scale, m->canvas_color, m->z_index};
+            return true;
+        }
+
+        void setCanvasTransform2D(ECS::World &world, ECS::Entity e, CanvasSource source,
+                                  const CanvasTransform2D &transform)
+        {
+            // Keep undo targeted to the original component, even after a structural edit.
+            auto writeMedia = [&](auto *media) {
+                if (!media) return;
+                media->screen_position.x = transform.position.x;
+                media->screen_position.y = transform.position.y;
+                media->rotation_degrees = transform.rotation_degrees;
+                media->size = transform.size.x;
+            };
+            if (source == CanvasSource::Video)
+                writeMedia(world.getComponent<ECS::VideoComponent>(e));
+            else if (source == CanvasSource::Sprite)
+                writeMedia(world.getComponent<ECS::SpriteAnimationComponent>(e));
+            else if (auto *m = metaOf(world, e))
+            {
+                m->canvas_pos = transform.position;
+                m->canvas_rot_deg = transform.rotation_degrees;
+                m->canvas_size = transform.size;
+            }
+        }
+
         EditorNodeKind inferNodeKindFromComponents(const ECS::World &world, ECS::Entity e)
         {
-            if (const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e))
-            {
-                if (sp->screen_space) return EditorNodeKind::Sprite2D;
-            }
             if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
             {
                 if (txt->screen_space) return EditorNodeKind::Label2D;
@@ -142,6 +196,11 @@ namespace Genesis
                 return EditorNodeKind::Label3D;
             if (world.hasComponent<ECS::RigidBodyComponent>(e))
                 return EditorNodeKind::RigidBody3D;
+            // A screen overlay on a 3D host must not take away its 3D tools.
+            const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e);
+            const auto *vid = world.getComponent<ECS::VideoComponent>(e);
+            if ((sp && sp->screen_space) || (vid && vid->screen_space))
+                return EditorNodeKind::Sprite2D;
             return EditorNodeKind::Node3D;
         }
 
@@ -159,17 +218,9 @@ namespace Genesis
                     EditorMetaComponent created;
                     created.uid = uids.next();
                     created.kind = inferNodeKindFromComponents(world, e);
-                    if (created.kind == EditorNodeKind::Sprite2D)
-                    {
-                        if (const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e))
-                        {
-                            created.canvas_pos = Math::Vec2(sp->screen_position.x, sp->screen_position.y);
-                            created.canvas_size = Math::Vec2(sp->size, sp->size);
-                            created.canvas_color = sp->tint;
-                            created.canvas_texture = sp->texture;
-                        }
-                    }
-                    else if (created.kind == EditorNodeKind::Label2D)
+                    if (const auto *mesh = world.getComponent<ECS::MeshComponent>(e))
+                        created.visible = mesh->visible;
+                    if (created.kind == EditorNodeKind::Label2D)
                     {
                         if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
                         {
@@ -228,9 +279,10 @@ namespace Genesis
         bool isVisibleInTree(const ECS::World &world, ECS::Entity e)
         {
             ECS::Entity cur = e;
-            int guard = 0;
-            while (cur.valid() && world.isAlive(cur) && guard++ < 256)
+            size_t remaining = world.entityCount();
+            while (cur.valid() && world.isAlive(cur))
             {
+                if (remaining-- == 0) return false;
                 if (const auto *m = world.getComponent<EditorMetaComponent>(cur))
                 {
                     if (!m->visible) return false;
@@ -248,6 +300,8 @@ namespace Genesis
             if (auto *light = world.getComponent<ECS::LightComponent>(root)) light->active = vis;
             if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(root)) pe->enabled = vis;
             if (auto *txt = world.getComponent<ECS::TextComponent>(root)) txt->visible = vis;
+            if (auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(root)) sp->tree_visible = vis;
+            if (auto *vid = world.getComponent<ECS::VideoComponent>(root)) vid->tree_visible = vis;
 
             for (ECS::Entity child : world.childrenOf(root))
                 syncVisibilityRecursive(world, child);
@@ -276,15 +330,30 @@ namespace Genesis
             return false;
         }
 
+        static Math::Mat4 computeEntityWorldMatrixImpl(const ECS::World &world, ECS::Entity e, uint64_t &revision)
+        {
+            revision = 0;
+            if (!e.valid() || !world.isAlive(e)) return Math::Mat4::identity();
+            const ECS::Entity p = world.parentOf(e);
+            uint64_t parent_revision = 0;
+            const auto parent_world = p.valid() ? computeEntityWorldMatrixImpl(world, p, parent_revision)
+                                                : Math::Mat4::identity();
+            const auto *t = world.getComponent<ECS::TransformComponent>(e);
+            if (!t) return parent_world;
+            // An edit (or a grouping node without a Transform) invalidates the cached chain below it.
+            if ((!p.valid() || parent_revision != 0) && t->worldMatrixCurrent(p.id, parent_revision))
+            {
+                revision = t->world_revision;
+                return t->world_matrix;
+            }
+            const auto local = t->local_dirty ? Math::Mat4::compose(t->position, t->rotation, t->scale) : t->local_matrix;
+            return p.valid() ? parent_world * local : local;
+        }
+
         Math::Mat4 computeEntityWorldMatrix(const ECS::World &world, ECS::Entity e)
         {
-            if (!e.valid() || !world.isAlive(e)) return Math::Mat4::identity();
-            const auto *t = world.getComponent<ECS::TransformComponent>(e);
-            const Math::Mat4 local = t ? Math::Mat4::compose(t->position, t->rotation, t->scale) : Math::Mat4::identity();
-            const ECS::Entity p = world.parentOf(e);
-            if (p.valid() && world.isAlive(p))
-                return computeEntityWorldMatrix(world, p) * local;
-            return local;
+            uint64_t revision;
+            return computeEntityWorldMatrixImpl(world, e, revision);
         }
 
         void decomposeTRS(const Math::Mat4 &m, Math::Vec3 &pos, Math::Quat &rot, Math::Vec3 &scale)

@@ -113,6 +113,12 @@ namespace Genesis
             const AssetRecord *findAsset(const std::string &path) const;
             bool hasAsset(const std::string &path) const { return findAsset(path) != nullptr; }
             size_t assetCount() const;
+            // Invalidated by mount, scan, external insert, parameter edit or import.
+            uint64_t indexRevision() const
+            {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                return scan_epoch_;
+            }
 
             //------------------------------------------------------------------
             // Editing Import Type, Parameters & Sidecars

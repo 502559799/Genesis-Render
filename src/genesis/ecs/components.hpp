@@ -39,6 +39,15 @@ namespace Genesis
 
             bool local_dirty = true;
             bool world_dirty = true;
+            EntityId world_parent_id = kInvalidEntityId;
+            uint64_t parent_world_revision = 0;
+            uint64_t world_revision = 0;
+
+            bool worldMatrixCurrent(EntityId parent_id, uint64_t parent_revision) const
+            {
+                return !local_dirty && !world_dirty && world_revision != 0 &&
+                       world_parent_id == parent_id && parent_world_revision == parent_revision;
+            }
 
             void setPosition(const Math::Vec3 &p) { position = p; local_dirty = true; }
             void setEulerDegrees(float pitch_x, float yaw_y, float roll_z)
@@ -89,6 +98,8 @@ namespace Genesis
                 local_matrix = Math::Mat4::compose(position, rotation, scale);
                 local_dirty = false;
                 world_dirty = true;
+                // Gizmos can write a preview matrix and clear world_dirty before propagation.
+                world_revision = 0;
             }
         };
 
@@ -226,29 +237,122 @@ namespace Genesis
         //==================================================================
         // Animation
         //==================================================================
-        // 2D sprite-sheet sequence animation.  The texture is a grid of
-        // columns x rows frames; the AnimationSystem advances `time` and
+        // Playback modes for sequence-frame / sprite-sheet animation.
+        // `Loop` is the historical behaviour; the other modes are available
+        // to the editor, Lua/JS and scene JSON.
+        enum class SpritePlayMode : uint32_t
+        {
+            Loop = 0,
+            PingPong = 1,
+            Once = 2,
+            Reverse = 3,
+        };
+
+        const char *spritePlayModeName(SpritePlayMode mode);
+        bool spritePlayModeFromName(const std::string &name, SpritePlayMode &out);
+
+        // 2D sprite-sheet / sequence-frame animation.  The texture is a grid
+        // of columns x rows frames; the AnimationSystem advances `time` and
         // draws the current UV rect through the engine batch path.
         struct SpriteAnimationComponent
         {
             static constexpr const char *kComponentName = "SpriteAnimation";
 
-            std::string texture;          // sprite sheet path
+            std::string texture;          // sprite sheet / sequence atlas path
+            std::string sequence;         // optional .gseq.json frame descriptor
             uint32_t columns = 4;
             uint32_t rows = 1;
             uint32_t frame_count = 4;
             float fps = 12.0f;
-            bool loop = true;
+            float speed = 1.0f;           // playback multiplier (0 = frozen)
+            SpritePlayMode play_mode = SpritePlayMode::Loop;
+            bool loop = true;             // legacy false means Once in Loop mode
+            bool use_sequence_loop = false;
             bool playing = true;
-            bool screen_space = true;     // false: project the entity position
+            bool screen_space = true;     // false: transparent world-space quad
             float size = 160.0f;          // pixels (screen) / world units
+            float rotation_degrees = 0.0f; // screen-space rotation around center
+            int32_t z_index = 0;
             Math::Vec3 screen_position = Math::Vec3(40.0f, 40.0f, 0.0f);
             Math::Color tint = Math::Color(1.0f, 1.0f, 1.0f, 1.0f);
             bool depth_test = false;
+            bool billboard = true;
+            bool visible = true;
+            bool tree_visible = true;     // effective hierarchy mask, not the authored Visible switch
+            bool flip_h = false;
+            bool flip_v = false;
 
-            // Runtime (written by AnimationSystem).
+            // Optional frame range (0 / 0 means the whole sequence).
+            uint32_t start_frame = 0;
+            uint32_t end_frame = 0;
+
+            // Runtime (written by AnimationSystem; `frame_id` is an explicit
+            // editor/script-facing frame index and is kept in sync with
+            // `frame`).
             float time = 0.0f;
+            uint32_t initial_frame = 0;   // authored pose, independent from the advancing cursor
             uint32_t frame = 0;
+            uint32_t frame_id = 0;
+            uint32_t last_frame = 0;
+            uint32_t last_frame_id = 0;
+            int32_t pingpong_dir = 1;
+        };
+
+        // The grid and descriptor variants use one ECS slot and one cursor.
+        // C++ callers can use the same SequenceAnimation name as Lua/JS.
+        using SequenceAnimationComponent = SpriteAnimationComponent;
+
+        //==================================================================
+        // Video playback component
+        //
+        // Plays an in-process decoded video (libavcodec when available) and
+        // presents the current RGBA frame as a screen-space or world-space
+        // textured quad.  The player itself is owned by AnimationSystem so
+        // components remain plain, copyable data.
+        //==================================================================
+        struct VideoComponent
+        {
+            static constexpr const char *kComponentName = "Video";
+
+            std::string path;             // .mp4/.mov/.mkv/... or .gvid.json
+            std::string poster;           // optional poster / fallback texture
+            bool autoplay = true;
+            bool playing = true;
+            bool loop = false;
+            bool audio_enabled = false;  // opt-in through the shared AudioServer
+            float volume = 1.0f;
+            std::string bus = "Master";
+            uint32_t max_dimension = 0;   // longest RGBA output edge, 0 = native
+            uint32_t initial_frame = 0;   // serialized start pose
+            uint32_t frame_id = 0;        // writable cursor (including frame zero)
+            uint32_t last_frame_id = 0;
+            float speed = 1.0f;
+            bool screen_space = true;
+            float size = 320.0f;          // pixels (screen) / world units
+            float rotation_degrees = 0.0f;
+            int32_t z_index = 0;
+            bool keep_aspect = true;
+            bool depth_test = false;
+            bool billboard = true;
+            Math::Vec3 screen_position = Math::Vec3(40.0f, 40.0f, 0.0f);
+            Math::Color tint = Math::Color(1.0f, 1.0f, 1.0f, 1.0f);
+            bool visible = true;
+            bool tree_visible = true;
+            bool flip_h = false;
+            bool flip_v = false;
+
+            // Runtime state (updated by the video system; read-only in UI).
+            uint64_t playback_id = 0;
+            uint64_t uploaded_frames = 0;
+            float position = 0.0f;
+            float duration = 0.0f;
+            int32_t width = 0;
+            int32_t height = 0;
+            bool has_video = false;
+            bool has_audio = false;
+            float fps = 0.0f;
+            bool decoding = false;
+            std::string last_error;
         };
 
         // 3D vertex animation performed by a compute shader.  The system

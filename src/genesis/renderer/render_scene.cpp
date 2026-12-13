@@ -424,6 +424,7 @@ namespace Genesis
                 m->bound_revision = 0;
             }
             materials_.clear();
+            material_scope_begin_ = 0;
             for (auto &m : meshes_)
             {
                 if (m->vertex_buffer) device_->destroyBuffer(m->vertex_buffer);
@@ -571,8 +572,11 @@ namespace Genesis
 
         MaterialPtr RenderScene::findMaterial(const std::string &name) const
         {
-            for (const auto &m : materials_)
-                if (m->name == name) return m;
+            for (size_t i = material_scope_begin_; i < materials_.size(); ++i)
+                if (materials_[i]->name == name) return materials_[i];
+            // Cached models may still refer to a material created before the scope.
+            for (size_t i = material_scope_begin_; i > 0; --i)
+                if (materials_[i - 1]->name == name) return materials_[i - 1];
             return nullptr;
         }
 

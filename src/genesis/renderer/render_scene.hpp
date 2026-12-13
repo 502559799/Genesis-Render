@@ -189,6 +189,11 @@ namespace Genesis
             MaterialPtr materialPtr(int32_t index) { return (index >= 0 && (size_t)index < materials_.size()) ? materials_[index] : nullptr; }
             MaterialPtr findMaterial(const std::string &name) const;
             size_t materialCount() const { return materials_.size(); }
+            // Document replacement does not invalidate GPU mesh indices or
+            // outstanding command buffers. Only name resolution and saving
+            // need to distinguish this document from cached older resources.
+            void beginMaterialScope() { material_scope_begin_ = materials_.size(); }
+            size_t materialScopeBegin() const { return material_scope_begin_; }
             Material *defaultMaterial();
 
             // Builds / refreshes the descriptor set of a material (set 1).
@@ -215,6 +220,7 @@ namespace Genesis
             TextureCache texture_cache_;
             std::vector<std::unique_ptr<GpuMesh>> meshes_;
             std::vector<MaterialPtr> materials_;
+            size_t material_scope_begin_ = 0;
             int32_t default_material_index_ = -1;
         };
 

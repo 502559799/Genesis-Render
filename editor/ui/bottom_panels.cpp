@@ -159,6 +159,7 @@ namespace Genesis
                     engine_->particles().restart(world, e);
             }
 
+            auto *transforms = world.scheduler().find("TransformSystem");
             const float kStep = 1.0f / 60.0f;
             float sim_t = 0.0f;
             while (sim_t + 1e-5f < target_seconds)
@@ -166,15 +167,7 @@ namespace Genesis
                 const float dt = std::min(kStep, target_seconds - sim_t);
                 sim_t += dt;
                 applyParametricMotionsAt(sim_t);
-                // Refresh world matrices so local/world emitters track motion accurately!
-                for (ECS::Entity e : world.entities())
-                {
-                    if (auto *tc = world.getComponent<ECS::TransformComponent>(e))
-                    {
-                        tc->refreshLocalMatrix();
-                        tc->world_matrix = computeEntityWorldMatrix(world, e);
-                    }
-                }
+                if (transforms) transforms->update(world, dt);
                 engine_->particles().update(world, dt);
             }
             applyParametricMotionsAt(target_seconds);

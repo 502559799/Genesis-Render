@@ -57,6 +57,7 @@ namespace Demo
         case SceneKind::AssetPipelineLab: return "asset_pipeline";
         case SceneKind::AiSceneStudio: return "ai_studio";
         case SceneKind::GraphStudio: return "graph_studio";
+        case SceneKind::VideoSprite: return "video_sprite";
         default: return "?";
         }
     }
@@ -83,6 +84,12 @@ namespace Demo
         if (name == "rt" || name == "raytrace") { out = SceneKind::RayTracing; return true; }
         if (name == "hybrid" || name == "hybrid-rt" || name == "gbuffer_rt") { out = SceneKind::HybridRT; return true; }
         if (name == "video" || name == "player") { out = SceneKind::Media; return true; }
+        if (name == "video_sprite" || name == "sprite_video" || name == "video_sequence" ||
+            name == "sequence_video")
+        {
+            out = SceneKind::VideoSprite;
+            return true;
+        }
         if (name == "glb" || name == "pbr" || name == "result_glb" || name == "result.glb" || name == "car")
         {
             out = SceneKind::ResultGlb;
@@ -408,6 +415,17 @@ namespace Demo
             show_graph_studio_ = true;
             buildGraphStudioScene();
             break;
+        case SceneKind::VideoSprite:
+        {
+            const std::string scene_path = asset("scenes/video_sprite_showcase.scene.json");
+            const Scene::LoadResult lr = Scene::loadFromFile(engine, scene_path, engine.config().asset_dir);
+            if (!lr.ok)
+            {
+                GEN_LOG_ERROR("[Demo] video_sprite scene failed: %s", lr.error.c_str());
+                buildMinimalRig();
+            }
+            break;
+        }
         case SceneKind::Package:
             if (!engine.activePackage() && !options.package.empty())
             {

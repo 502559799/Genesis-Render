@@ -42,6 +42,7 @@ namespace Genesis
             engine.render().settings().pipeline_mode = Render::PipelineMode::Forward;
             engine.render().clearDebugLines();
             engine.world().clear();
+            engine.render().scene().beginMaterialScope();
             uids.reset(0);
         }
 

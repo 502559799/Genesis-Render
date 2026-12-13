@@ -3,6 +3,7 @@
  */
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "script/js_system.hpp"
 
@@ -33,6 +34,228 @@ namespace Genesis
             {
                 if (path.rfind("res://", 0) == 0) return path.substr(6);
                 return path;
+            }
+
+            bool mediaText(const char *label, std::string &value, bool asset = false)
+            {
+                // Keep the draft in ImGui until commit; opening a stream on each keystroke is expensive.
+                char buf[4096];
+                std::snprintf(buf, sizeof(buf), "%s", value.c_str());
+                const bool enter = ImGui::InputText(label, buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
+                if (asset && ImGui::BeginDragDropTarget())
+                {
+                    const auto *payload = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET");
+                    ImGui::EndDragDropTarget();
+                    if (payload)
+                    {
+                        const auto path = stripResPrefix(static_cast<const char *>(payload->Data));
+                        if (value == path) return false;
+                        value = path;
+                        return true;
+                    }
+                }
+                if ((!enter && !ImGui::IsItemDeactivatedAfterEdit()) || value == buf) return false;
+                value = buf;
+                return true;
+            }
+
+            bool mediaNumber(const char *label, uint32_t &value, uint32_t min, uint32_t max)
+            {
+                ImGui::BeginDisabled(min == max);
+                const bool changed = ImGui::DragScalar(label, ImGuiDataType_U32, &value, 1.f, &min, &max,
+                                                       "%u", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::EndDisabled();
+                return changed;
+            }
+
+            void seekFrame(ECS::SpriteAnimationComponent &sp, uint32_t frame)
+            {
+                sp.frame = sp.frame_id = std::min(frame, std::max(1u, sp.frame_count) - 1);
+                sp.time = 0.f;
+                sp.pingpong_dir = 1;
+            }
+
+            void seekFrame(ECS::VideoComponent &v, uint32_t frame)
+            {
+                // The animation system consumes frame_id != last_frame_id, including a seek to zero.
+                v.frame_id = frame;
+            }
+
+            template <typename Media>
+            bool drawMediaPlacement(Media &m)
+            {
+                if (!m.tree_visible) ImGui::TextDisabled("Hidden by scene tree");
+                bool changed = ImGui::Checkbox("Visible", &m.visible);
+                ImGui::SameLine();
+                changed |= ImGui::Checkbox("Flip H", &m.flip_h);
+                ImGui::SameLine();
+                changed |= ImGui::Checkbox("Flip V", &m.flip_v);
+                changed |= ImGui::Checkbox("Screen Space (2D)", &m.screen_space);
+                changed |= ImGui::DragFloat(m.screen_space ? "Width (px)" : "Width (units)", &m.size,
+                                            m.screen_space ? 1.f : 0.05f, 0.01f, 16384.f, "%.2f",
+                                            ImGuiSliderFlags_AlwaysClamp);
+                if (m.screen_space)
+                {
+                    changed |= ImGui::DragFloat2("Screen Position", &m.screen_position.x, 1.f);
+                    changed |= ImGui::DragFloat("Rotation (deg)", &m.rotation_degrees, 0.5f);
+                    changed |= ImGui::DragInt("Z Index", &m.z_index);
+                }
+                else
+                {
+                    changed |= ImGui::Checkbox("Billboard", &m.billboard);
+                    ImGui::SameLine();
+                    changed |= ImGui::Checkbox("Depth Test", &m.depth_test);
+                }
+                changed |= ImGui::ColorEdit4("Tint", &m.tint.r);
+                return changed;
+            }
+
+            bool drawMediaControls(ECS::SpriteAnimationComponent &sp)
+            {
+                bool changed = mediaText("Atlas Texture", sp.texture, true);
+                if (mediaText("Sequence", sp.sequence, true))
+                {
+                    sp.fps = sp.sequence.empty() ? 12.f : -1.f;
+                    sp.use_sequence_loop = !sp.sequence.empty();
+                    sp.play_mode = ECS::SpritePlayMode::Loop;
+                    sp.loop = true;
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sequence manifest (.sprite.json / .seq.json / .gseq.json)");
+                if (changed)
+                {
+                    sp.initial_frame = sp.last_frame = sp.last_frame_id = 0;
+                    seekFrame(sp, 0);
+                }
+                ImGui::BeginDisabled(!sp.sequence.empty());
+                changed |= mediaNumber("Columns", sp.columns, 1, 64);
+                changed |= mediaNumber("Rows", sp.rows, 1, 64);
+                if (mediaNumber("Frame Count", sp.frame_count, 1, 4096))
+                {
+                    sp.initial_frame = std::min(sp.initial_frame, sp.frame_count - 1);
+                    sp.frame = sp.frame_id = sp.last_frame = sp.last_frame_id = std::min(sp.frame_id, sp.frame_count - 1);
+                    changed = true;
+                }
+                ImGui::EndDisabled();
+                if (!sp.sequence.empty())
+                {
+                    bool inherit = sp.fps < 0;
+                    if (ImGui::Checkbox("Use sequence timing", &inherit))
+                    {
+                        sp.fps = inherit ? -1.f : 12.f;
+                        changed = true;
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use per-frame durations or manifest FPS. Disable for uniform FPS.");
+                    if (ImGui::Checkbox("Use sequence loop mode", &sp.use_sequence_loop))
+                    {
+                        if (sp.use_sequence_loop)
+                        {
+                            sp.play_mode = ECS::SpritePlayMode::Loop;
+                            sp.loop = true;
+                            sp.pingpong_dir = 1;
+                        }
+                        changed = true;
+                    }
+                }
+                if (sp.fps >= 0.f)
+                    changed |= ImGui::DragFloat("FPS", &sp.fps, 0.5f, 0.f, 240.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                changed |= ImGui::DragFloat("Speed", &sp.speed, 0.05f, 0.f, 10.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                const char *modes[] = {"Loop", "Ping-Pong", "Once", "Reverse"};
+                int mode = int(sp.play_mode == ECS::SpritePlayMode::Loop && !sp.loop ? ECS::SpritePlayMode::Once : sp.play_mode);
+                if (ImGui::Combo("Play Mode", &mode, modes, 4))
+                {
+                    sp.use_sequence_loop = false;
+                    sp.play_mode = static_cast<ECS::SpritePlayMode>(mode);
+                    sp.loop = sp.play_mode == ECS::SpritePlayMode::Loop;
+                    sp.pingpong_dir = 1;
+                    changed = true;
+                }
+                const auto last = std::max(1u, sp.frame_count) - 1;
+                changed |= mediaNumber("Start Frame", sp.start_frame, 0, last);
+                changed |= mediaNumber("End Frame (0 = all)", sp.end_frame, 0, last);
+                if (mediaNumber("Initial Frame", sp.initial_frame, 0, last))
+                {
+                    seekFrame(sp, sp.initial_frame);
+                    changed = true;
+                }
+                changed |= ImGui::Checkbox("Playing", &sp.playing);
+                changed |= drawMediaPlacement(sp);
+                return changed;
+            }
+
+            bool drawMediaControls(ECS::VideoComponent &v)
+            {
+                bool changed = mediaText("Video Path", v.path, true);
+                if (changed)
+                {
+                    v.initial_frame = v.frame_id = v.last_frame_id = 0;
+                    v.position = 0.f;
+                    v.playback_id = 0;
+                }
+                changed |= mediaText("Poster Texture", v.poster, true);
+                if (ImGui::SmallButton("Apply Import Defaults"))
+                {
+                    auto *assets = Assets::AssetPipeline::active();
+                    const auto *asset = assets ? assets->findAsset(v.path) : nullptr;
+                    if (asset && asset->import_type == Assets::ImportResourceType::VideoStream)
+                    {
+                        const auto params = assets->getImportParams(v.path);
+                        v.loop = params.value("loop", v.loop);
+                        v.speed = params.value("playback_speed", v.speed);
+                        v.audio_enabled = params.value("audio_track", v.audio_enabled);
+                        changed = true;
+                    }
+                    else ImGui::OpenPopup("##missing_video_import");
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copy Loop, Speed and Audio from the imported video into this instance.");
+                if (ImGui::BeginPopup("##missing_video_import"))
+                {
+                    ImGui::TextUnformatted("Assign an indexed Video Stream in Video Path first.");
+                    ImGui::EndPopup();
+                }
+                if (ImGui::Button(v.playing ? "Pause" : "Play"))
+                {
+                    v.playing = !v.playing;
+                    changed = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Checkbox("Autoplay", &v.autoplay))
+                {
+                    v.playing = v.autoplay;
+                    changed = true;
+                }
+                const char *modes[] = {"Once", "Loop"};
+                int mode = v.loop ? 1 : 0;
+                if (ImGui::Combo("Play Mode", &mode, modes, 2))
+                {
+                    v.loop = mode == 1;
+                    changed = true;
+                }
+                changed |= ImGui::DragFloat("Speed", &v.speed, 0.05f, 0.f, 8.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                if (mediaNumber("Initial Frame", v.initial_frame, 0, INT32_MAX))
+                {
+                    seekFrame(v, v.initial_frame);
+                    changed = true;
+                }
+                changed |= ImGui::Checkbox("Audio", &v.audio_enabled);
+                changed |= ImGui::SliderFloat("Volume", &v.volume, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                changed |= mediaText("Bus", v.bus);
+                // Changing output size can rebuild the decoder. Apply only the final value.
+                int edge = int(std::min<uint32_t>(v.max_dimension, INT32_MAX));
+                if (ImGui::InputInt("Max Dimension", &edge, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue))
+                {
+                    v.max_dimension = uint32_t(std::clamp(edge, 0, 8192));
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Longest output edge in pixels (0 = native). Press Enter to apply.");
+                changed |= ImGui::Checkbox("Keep Aspect", &v.keep_aspect);
+                changed |= drawMediaPlacement(v);
+                ImGui::TextDisabled("Video: %dx%d  %.2f fps  %s", v.width, v.height, v.fps,
+                                    v.has_video ? "decoded" : (v.last_error.empty() ? "waiting" : "unavailable"));
+                ImGui::TextDisabled("%.2f / %.2f s  Audio track: %s", v.position, v.duration, v.has_audio ? "yes" : "no");
+                if (!v.last_error.empty())
+                    ImGui::TextColored(ImVec4(1.f, 0.45f, 0.35f, 1.f), "%s", v.last_error.c_str());
+                return changed;
             }
 
             bool drawColoredVec3(const char *id, Math::Vec3 &v, float speed, float reset_val)
@@ -97,7 +320,9 @@ namespace Genesis
                                                         ECS::Entity entity,
                                                         const char *action_label)
         {
-            if (ImGui::IsItemDeactivatedAfterEdit() && engine_ && undo_redo_)
+            // Media groups also commit single-shot controls (combo, button and asset drop).
+            const bool media = desc.id == "sprite" || desc.id == "video";
+            if ((media ? !ImGui::IsItemActive() : ImGui::IsItemDeactivatedAfterEdit()) && engine_ && undo_redo_)
             {
                 const uint64_t uid = uidOf(engine_->world(), entity);
                 if (active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty())
@@ -161,9 +386,11 @@ namespace Genesis
             drawNodeHeader(entity, *meta);
             ImGui::Separator();
 
-            if (isNodeKind2D(meta->kind))
+            const auto *sprite = world.getComponent<ECS::SpriteAnimationComponent>(entity);
+            const auto *video = world.getComponent<ECS::VideoComponent>(entity);
+            if (isNodeKind2D(meta->kind) && !sprite && !video)
                 drawCanvasItem2DSection(entity, *meta);
-            else
+            else if (!isNodeKind2D(meta->kind) || (sprite && !sprite->screen_space) || (video && !video->screen_space))
                 drawTransform3DSection(entity);
 
             if (!isNodeKind2D(meta->kind))
@@ -579,31 +806,40 @@ namespace Genesis
                 ImGui::Checkbox("Billboard", &txt->billboard);
                 ImGui::DragFloat3("Offset", &txt->offset.x, 0.05f);
             }
-            else if (desc.id == "sprite")
+            else if (desc.id == "sprite" || desc.id == "video")
             {
-                auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(entity);
-                if (!sp) return;
-                char pbuf[256] = {};
-                std::snprintf(pbuf, sizeof(pbuf), "%s", sp->texture.c_str());
-                if (ImGui::InputText("Atlas Texture", pbuf, sizeof(pbuf))) sp->texture = pbuf;
-                if (ImGui::BeginDragDropTarget())
-                {
-                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
-                        sp->texture = stripResPrefix(std::string((const char *)pl->Data));
-                    ImGui::EndDragDropTarget();
-                }
-                int cols = (int)sp->columns, rows = (int)sp->rows, fcnt = (int)sp->frame_count;
-                if (ImGui::DragInt("Columns", &cols, 1, 1, 64)) sp->columns = (uint32_t)std::max(1, cols);
-                if (ImGui::DragInt("Rows", &rows, 1, 1, 64)) sp->rows = (uint32_t)std::max(1, rows);
-                if (ImGui::DragInt("Frame Count", &fcnt, 1, 1, 256)) sp->frame_count = (uint32_t)std::max(1, fcnt);
-                ImGui::DragFloat("FPS", &sp->fps, 0.5f, 0.0f, 120.0f);
-                ImGui::DragFloat("Size", &sp->size, 1.0f, 0.05f, 2048.0f);
-                ImGui::Checkbox("Loop", &sp->loop);
-                ImGui::SameLine();
-                ImGui::Checkbox("Playing", &sp->playing);
-                ImGui::SameLine();
-                ImGui::Checkbox("Screen Space", &sp->screen_space);
-                ImGui::ColorEdit4("Tint", &sp->tint.r);
+                const auto uid = uidOf(world, entity);
+                auto edit = [&](auto *media) {
+                    if (!media) return;
+                    // Edit a draft so the first change is included in undo even for one-click edits.
+                    auto draft = *media;
+                    ImGui::BeginGroup();
+                    const bool changed = drawMediaControls(draft);
+                    ImGui::EndGroup();
+                    const bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();
+                    if (changed)
+                    {
+                        if (!pending)
+                        {
+                            active_edit_uid_ = uid;
+                            active_comp_id_ = desc.id;
+                            active_before_json_ = desc.capture_json(*engine_, entity).dump();
+                        }
+                        *media = std::move(draft);
+                    }
+                    if (pending || changed) commitCompEditIfDeactivated(desc, entity, nullptr);
+
+                    // Preview seeks are separate from authoring the initial pose.
+                    int frame = int(std::min<uint32_t>(media->frame_id, INT32_MAX));
+                    if (ImGui::InputInt("Seek Frame", &frame, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue))
+                        seekFrame(*media, uint32_t(std::max(0, frame)));
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Press Enter to preview a frame. Initial Frame sets the saved pose.");
+                    if (ImGui::SmallButton("Go to Start")) seekFrame(*media, media->initial_frame);
+                };
+                ImGui::PushID(int(entity.id));
+                if (desc.id == "sprite") edit(world.getComponent<ECS::SpriteAnimationComponent>(entity));
+                else edit(world.getComponent<ECS::VideoComponent>(entity));
+                ImGui::PopID();
             }
             else if (desc.id == "script")
             {
@@ -1142,7 +1378,7 @@ namespace Genesis
             char sbuf[128] = {};
             std::snprintf(sbuf, sizeof(sbuf), "%s", add_comp_search_.c_str());
             ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::InputTextWithHint("##ac_s", "Search 18 engine components...", sbuf, sizeof(sbuf)))
+            if (ImGui::InputTextWithHint("##ac_s", "Search components (e.g. Video, Sequence)...", sbuf, sizeof(sbuf)))
                 add_comp_search_ = sbuf;
             ImGui::Separator();
 

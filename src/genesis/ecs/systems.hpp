@@ -33,6 +33,7 @@ namespace Genesis
             void update(World &world, float delta_time) override;
 
             size_t lastUpdatedCount() const { return last_count_; }
+            size_t lastRecomputedCount() const { return last_recomputed_count_; }
 
         private:
             struct CachedItem
@@ -42,6 +43,8 @@ namespace Genesis
                 EntityId parent_id = kInvalidEntityId;
             };
             size_t last_count_ = 0;
+            size_t last_recomputed_count_ = 0;
+            uint64_t next_world_revision_ = 0;
             const World *cached_world_ = nullptr;
             uint64_t cached_hierarchy_rev_ = 0;
             uint64_t cached_pool_rev_ = 0;

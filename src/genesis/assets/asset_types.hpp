@@ -73,6 +73,7 @@ namespace Genesis
             ShaderSource,   // GLSL / WGSL / MSL shader source
             GaussianSplat,  // 3D Gaussian Splatting point cloud (.ply / .splat)
             AssetPackage,   // Packed .gpkg archive
+            SpriteSequence,  // Numbered frame sequence / sprite manifest -> atlas + .gseq.json
 
             Count
         };

@@ -18,6 +18,7 @@ namespace Genesis
 {
     namespace Media
     {
+        class VideoAudioStream;
         struct MediaInfo
         {
             double duration = 0.0;
@@ -38,7 +39,11 @@ namespace Genesis
             MediaPlayer();
             ~MediaPlayer();
 
-            bool open(const std::string &path, bool enable_audio = true, std::string *error = nullptr);
+            // In video_only mode no SDL device or legacy audio queue is used.
+            // An optional external PCM sink is owned by the decoder worker.
+            bool open(const std::string &path, bool enable_audio = true, std::string *error = nullptr,
+                      bool video_only = false, uint32_t max_dimension = 0, VideoAudioStream *sink = nullptr);
+            bool setVideoAudioOutput(VideoAudioStream *sink);
             void close();
             bool isOpen() const;
 
@@ -61,6 +66,8 @@ namespace Genesis
             // presented, so callers can avoid re-uploading unchanged frames.
             const uint8_t *videoPixels() const;
             uint64_t videoSerial() const;
+            // Transfer a presented frame to a consumer without an RGBA copy.
+            std::vector<uint8_t> takeVideoFrame();
 
             // Number of decoded S16 stereo samples currently queued (also
             // filled when the audio device is disabled, for tests).

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <map>
 #include <vector>
 
 namespace Genesis
@@ -56,7 +57,8 @@ namespace Genesis
             bool isAlreadyCompressedExt(const std::string &path)
             {
                 const std::string ext = toLower(fs::path(path).extension().string());
-                return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg";
+                return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
+                       ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv";
             }
 
             // Resolves a texture/model/script/audio path via AssetPipeline or `asset_root`,
@@ -71,33 +73,42 @@ namespace Genesis
                 if (raw_ref.empty() || raw_ref.rfind("builtin:", 0) == 0 || raw_ref.rfind("rt:", 0) == 0)
                     return raw_ref;
 
+                std::error_code ec;
                 std::string phys = raw_ref;
-                if (engine.hasAssets())
-                    phys = engine.assets().resolvePhysicalPath(raw_ref);
-                if (!fs::exists(phys) && !asset_root.empty() && !fs::path(raw_ref).is_absolute())
+                if (raw_ref.rfind("res://", 0) == 0)
+                    phys = (fs::path(asset_root) / raw_ref.substr(6)).string();
+                else if (raw_ref.rfind("ext://", 0) == 0)
+                    phys = raw_ref.substr(6);
+                else if (!asset_root.empty() && !fs::path(raw_ref).is_absolute())
                 {
                     const fs::path cand = fs::path(asset_root) / raw_ref;
-                    if (fs::exists(cand)) phys = cand.string();
+                    if (fs::is_regular_file(cand, ec)) phys = cand.string();
+                    else if (engine.hasAssets()) phys = engine.assets().resolvePhysicalPath(raw_ref);
                 }
-                std::error_code ec;
-                if (!fs::is_regular_file(phys, ec))
-                    return raw_ref;
+                if (!fs::is_regular_file(phys, ec)) return {};
 
                 std::string pkg_rel;
                 if (!asset_root.empty())
                 {
                     fs::path rel = fs::relative(fs::path(phys), fs::path(asset_root), ec);
-                    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0)
+                    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0 &&
+                        rel.generic_string().rfind(".genesis/", 0) != 0)
                         pkg_rel = rel.generic_string();
                 }
                 if (pkg_rel.empty())
-                    pkg_rel = default_subdir + "/" + fs::path(phys).filename().string();
+                {
+                    // Keep siblings together, but never alias equally named files from two external folders.
+                    const auto parent = fs::path(ResourceIO::canonicalPathIdentity(phys)).parent_path();
+                    const auto id = Assets::hexUid64(Assets::fnv1a64String(parent.generic_string()));
+                    pkg_rel = default_subdir + "/" + id + "/" + fs::path(phys).filename().string();
+                }
 
-                if (copied_rel_paths.insert(pkg_rel).second)
+                if (!copied_rel_paths.count(pkg_rel))
                 {
                     const fs::path dst = staging_dir / pkg_rel;
                     fs::create_directories(dst.parent_path(), ec);
-                    fs::copy_file(phys, dst, fs::copy_options::overwrite_existing, ec);
+                    if (!fs::copy_file(phys, dst, fs::copy_options::overwrite_existing, ec)) return {};
+                    copied_rel_paths.insert(pkg_rel);
 
                     // If this is a multi-file `.gltf`, also copy sibling `.bin` and texture files in its folder
                     if (toLower(fs::path(phys).extension().string()) == ".gltf")
@@ -118,6 +129,178 @@ namespace Genesis
                 }
                 return pkg_rel;
             }
+
+            // Resolve media before writing scene JSON. A package must not depend on
+            // the editor's .genesis cache, even when exported before the first tick.
+            struct MediaStager
+            {
+                Engine &engine;
+                const fs::path &stage;
+                const std::string &root;
+                std::set<std::string> &copies;
+                std::string &error;
+                std::map<std::string, std::string> paths;
+                std::map<std::string, std::string> sequences;
+
+                std::string resolve(const std::string &ref, const fs::path &parent) const
+                {
+                    if (ref.empty() || fs::path(ref).is_absolute() || ref.rfind("builtin:", 0) == 0 ||
+                        ref.rfind("rt:", 0) == 0) return ref;
+                    if (ref.rfind("res://", 0) == 0) return (fs::path(root) / ref.substr(6)).string();
+                    if (ref.rfind("ext://", 0) == 0) return ref.substr(6);
+                    return (parent / ref).lexically_normal().string();
+                }
+
+                std::string copy(const std::string &file)
+                {
+                    if (file.empty() || file.rfind("builtin:", 0) == 0 || file.rfind("rt:", 0) == 0) return file;
+                    const auto key = ResourceIO::canonicalPathIdentity(file);
+                    auto it = paths.find(key);
+                    if (it != paths.end()) return it->second;
+                    const auto rel = "media/" + std::to_string(paths.size()) + "_" + fs::path(file).filename().string();
+                    std::error_code ec;
+                    fs::create_directories(stage / "media", ec);
+                    if (!fs::copy_file(file, stage / rel, fs::copy_options::none, ec))
+                    {
+                        error = "Cannot stage media: " + file + " (" + ec.message() + ")";
+                        return {};
+                    }
+                    copies.insert(rel);
+                    return paths[key] = rel;
+                }
+
+                bool resource(Json &value, const std::string &folder = "textures")
+                {
+                    const auto ref = value.get<std::string>();
+                    if (ref.empty() || ref.rfind("builtin:", 0) == 0 || ref.rfind("rt:", 0) == 0) return true;
+                    // A sequence can also be assigned directly to an image slot. Stage the
+                    // generated texture, not a manifest with missing loose source images.
+                    if (folder == "textures" && engine.hasAssets())
+                    {
+                        const auto file = resolve(ref, root);
+                        if (engine.assets().getAssetImportType(file) == Assets::ImportResourceType::SpriteSequence)
+                        {
+                            if (!engine.assets().reimport(file, &error)) return false;
+                            const auto *rec = engine.assets().findAsset(file);
+                            if (!rec || rec->artifact_path.empty())
+                            {
+                                error = "Missing sequence atlas: " + file;
+                                return false;
+                            }
+                            value = copy(rec->artifact_path);
+                            return error.empty();
+                        }
+                    }
+                    const auto rel = stageAssetFile(engine, ref, root, stage, folder, copies);
+                    if (rel.empty())
+                    {
+                        error = "Cannot stage " + folder + " asset: " + ref;
+                        return false;
+                    }
+                    value = rel;
+                    return true;
+                }
+
+                Json descriptor(const std::string &file)
+                {
+                    std::string text;
+                    ResourceIO::readFileTextDirect(file, text);
+                    Json doc = Json::parse(text, nullptr, false);
+                    if (doc.is_object()) return doc;
+                    error = "Invalid media descriptor: " + file;
+                    return {};
+                }
+
+                bool sprite(Json &sp)
+                {
+                    if (sp.contains("texture") && !resource(sp["texture"])) return false;
+                    std::string seq = resolve(sp.value("sequence", ""), root);
+                    if (seq.empty()) return true;
+                    const auto source = ResourceIO::canonicalPathIdentity(seq);
+                    if (sequences.count(source))
+                    {
+                        sp["sequence"] = sequences.at(source);
+                        return true;
+                    }
+                    // getAssetImportType also classifies new or external manifests not yet indexed.
+                    if (engine.hasAssets() &&
+                        engine.assets().getAssetImportType(seq) == Assets::ImportResourceType::SpriteSequence)
+                    {
+                        if (!engine.assets().reimport(seq, &error)) return false;
+                        const auto *rec = engine.assets().findAsset(seq);
+                        if (!rec || rec->secondary_artifact.empty())
+                        {
+                            error = "Missing sequence descriptor: " + seq;
+                            return false;
+                        }
+                        seq = rec->secondary_artifact;
+                    }
+                    const auto descriptor_key = ResourceIO::canonicalPathIdentity(seq);
+                    if (sequences.count(descriptor_key))
+                    {
+                        sp["sequence"] = sequences[source] = sequences.at(descriptor_key);
+                        return true;
+                    }
+                    auto doc = descriptor(seq);
+                    if (!error.empty()) return false;
+                    if (!doc.contains("atlas") && doc.contains("sheet")) doc["atlas"] = doc["sheet"];
+                    if (!doc.contains("atlas") && doc.contains("texture")) doc["atlas"] = doc["texture"];
+                    if (!doc["atlas"].is_string() || doc["atlas"].get<std::string>().empty())
+                    {
+                        error = "Missing atlas in sequence: " + seq;
+                        return false;
+                    }
+                    const auto atlas = copy(resolve(doc["atlas"].get<std::string>(), fs::path(seq).parent_path()));
+                    if (!error.empty()) return false;
+                    const Json packed = Assets::spriteSequenceDescriptor(doc, fs::path(atlas).filename().string());
+                    const auto rel = "media/" + std::to_string(sequences.size()) + ".gseq.json";
+                    const auto text = packed.dump();
+                    if (copies.count(rel) || !ResourceIO::writeFile((stage / rel).string(), text.data(), text.size()))
+                    {
+                        error = "Cannot write packaged sequence: " + rel;
+                        return false;
+                    }
+                    copies.insert(rel);
+                    sequences[source] = sequences[descriptor_key] = rel;
+                    sp["sequence"] = rel;
+                    return true;
+                }
+
+                bool video(Json &v)
+                {
+                    auto file = resolve(v.value("path", ""), root);
+                    auto poster = resolve(v.value("poster", ""), root);
+                    if (file.size() >= 10 && file.compare(file.size()-10, 10, ".gvid.json") == 0)
+                    {
+                        auto doc = descriptor(file);
+                        const auto parent = fs::path(file).parent_path();
+                        if (!doc.is_object() || !doc["source"].is_string() || doc["source"] == "")
+                        {
+                            error = "Missing video source: " + file;
+                            return false;
+                        }
+                        file = resolve(doc["source"].get<std::string>(), parent);
+                        if (poster.empty() && doc["poster"].is_string())
+                            poster = resolve(doc["poster"].get<std::string>(), parent);
+                    }
+                    if (!file.empty() && poster.empty() && engine.hasAssets())
+                    {
+                        auto *rec = engine.assets().findAsset(file);
+                        if (rec && rec->import_type == Assets::ImportResourceType::VideoStream)
+                        {
+                            if (rec->state != Assets::ImportState::UpToDate || rec->secondary_artifact.empty())
+                            {
+                                if (!engine.assets().reimport(file, &error)) return false;
+                                rec = engine.assets().findAsset(file);
+                            }
+                            if (rec) poster = rec->secondary_artifact;
+                        }
+                    }
+                    v["path"] = copy(file);
+                    v["poster"] = copy(poster);
+                    return error.empty();
+                }
+            };
         } // namespace
 
         bool PackageExporter::buildGpkgFromDirectory(const std::string &source_dir,
@@ -283,6 +466,7 @@ namespace Genesis
             fs::create_directories(stage_dir / "scenes", ec);
             fs::create_directories(stage_dir / "materials", ec);
             fs::create_directories(stage_dir / "textures", ec);
+            fs::create_directories(stage_dir / "media", ec);
             fs::create_directories(stage_dir / "scripts", ec);
             fs::create_directories(stage_dir / "config", ec);
 
@@ -304,20 +488,14 @@ namespace Genesis
             }
 
             std::set<std::string> copied_rel_paths;
+            MediaStager media{engine, stage_dir, asset_root, copied_rel_paths, res.error, {}, {}};
 
             if (scene_doc.contains("render") && scene_doc["render"].contains("pipeline_graph"))
             {
                 for (auto &node : scene_doc["render"]["pipeline_graph"]["nodes"])
                 {
                     if (!node.contains("asset")) continue;
-                    const auto rel = stageAssetFile(engine, node["asset"].get<std::string>(), asset_root,
-                                                    stage_dir, "splats", copied_rel_paths);
-                    if (!copied_rel_paths.count(rel) || !fs::is_regular_file(stage_dir / rel, ec))
-                    {
-                        res.error = "Cannot stage pipeline asset: " + rel;
-                        return res;
-                    }
-                    node["asset"] = rel;
+                    if (!media.resource(node["asset"], "splats")) return res;
                 }
             }
 
@@ -329,11 +507,7 @@ namespace Genesis
                     if (!mj.contains("textures") || !mj["textures"].is_object()) continue;
                     for (auto it = mj["textures"].begin(); it != mj["textures"].end(); ++it)
                     {
-                        if (it.value().is_string())
-                        {
-                            it.value() = stageAssetFile(engine, it.value().get<std::string>(), asset_root,
-                                                        stage_dir, "textures", copied_rel_paths);
-                        }
+                        if (it.value().is_string() && !media.resource(it.value())) return res;
                     }
                 }
                 res.material_count = scene_doc["materials"].size();
@@ -347,11 +521,7 @@ namespace Genesis
             if (scene_doc.contains("environment") && scene_doc["environment"].is_object())
             {
                 Json &env = scene_doc["environment"];
-                if (env.contains("hdr") && env["hdr"].is_string())
-                {
-                    env["hdr"] = stageAssetFile(engine, env["hdr"].get<std::string>(), asset_root,
-                                                stage_dir, "textures", copied_rel_paths);
-                }
+                if (env.contains("hdr") && env["hdr"].is_string() && !media.resource(env["hdr"])) return res;
             }
 
             // Stage entity models, particle textures, sprite textures, scripts & audio streams
@@ -365,54 +535,35 @@ namespace Genesis
                         auto stageModel = [&](const std::string &path) {
                             return stageAssetFile(engine, path, asset_root, stage_dir, "models", copied_rel_paths);
                         };
-                        auto model = stageModel(ej["mesh"]["model"].get<std::string>());
+                        const auto ref = ej["mesh"]["model"].get<std::string>();
+                        auto model = stageModel(ref);
                         if (!copied_rel_paths.count(model) && ej["mesh"].contains("fallback_model"))
                             model = stageModel(ej["mesh"]["fallback_model"].get<std::string>());
                         ej["mesh"].erase("fallback_model");
                         if (!copied_rel_paths.count(model) || !fs::is_regular_file(stage_dir / model, ec))
                         {
-                            res.error = "Cannot stage model: " + model;
+                            res.error = "Cannot stage model: " + ref;
                             return res;
                         }
                         ej["mesh"]["model"] = model;
                     }
                     if (!ej.contains("components") || !ej["components"].is_object()) continue;
                     Json &comps = ej["components"];
-                    if (comps.contains("environment") && comps["environment"].contains("hdr"))
-                    {
-                        comps["environment"]["hdr"] = stageAssetFile(
-                            engine, comps["environment"]["hdr"].get<std::string>(), asset_root,
-                            stage_dir, "textures", copied_rel_paths);
-                    }
-                    if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture"))
-                    {
-                        comps["particle_emitter"]["texture"] = stageAssetFile(
-                            engine, comps["particle_emitter"]["texture"].get<std::string>(), asset_root,
-                            stage_dir, "textures", copied_rel_paths);
-                    }
-                    if (comps.contains("sprite") && comps["sprite"].contains("texture"))
-                    {
-                        comps["sprite"]["texture"] = stageAssetFile(
-                            engine, comps["sprite"]["texture"].get<std::string>(), asset_root,
-                            stage_dir, "textures", copied_rel_paths);
-                    }
+                    if (comps.contains("environment") && comps["environment"].contains("hdr") &&
+                        !media.resource(comps["environment"]["hdr"])) return res;
+                    if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture") &&
+                        !media.resource(comps["particle_emitter"]["texture"])) return res;
+                    if (comps.contains("sprite") && !media.sprite(comps["sprite"])) return res;
+                    if (comps.contains("video") && !media.video(comps["video"])) return res;
                     if (comps.contains("script") && comps["script"].contains("path"))
                     {
                         const std::string sp = comps["script"]["path"].get<std::string>();
-                        if (sp != motion_script_rel)
-                        {
-                            comps["script"]["path"] = stageAssetFile(
-                                engine, sp, asset_root, stage_dir, "scripts", copied_rel_paths);
-                        }
+                        if (sp != motion_script_rel && !media.resource(comps["script"]["path"], "scripts")) return res;
                     }
                     for (const char *akey : {"audio_player", "audio_player_2d", "audio_player_3d"})
                     {
-                        if (comps.contains(akey) && comps[akey].contains("stream"))
-                        {
-                            comps[akey]["stream"] = stageAssetFile(
-                                engine, comps[akey]["stream"].get<std::string>(), asset_root,
-                                stage_dir, "audio", copied_rel_paths);
-                        }
+                        if (comps.contains(akey) && comps[akey].contains("stream") &&
+                            !media.resource(comps[akey]["stream"], "audio")) return res;
                     }
                 }
             }
@@ -422,15 +573,8 @@ namespace Genesis
             {
                 for (auto it = scene_doc["editor"]["nodes"].begin(); it != scene_doc["editor"]["nodes"].end(); ++it)
                 {
-                    if (it.value().contains("canvas") && it.value()["canvas"].contains("texture"))
-                    {
-                        const std::string ct = it.value()["canvas"]["texture"].get<std::string>();
-                        if (!ct.empty())
-                        {
-                            it.value()["canvas"]["texture"] = stageAssetFile(
-                                engine, ct, asset_root, stage_dir, "textures", copied_rel_paths);
-                        }
-                    }
+                    if (it.value().contains("canvas") && it.value()["canvas"].contains("texture") &&
+                        !media.resource(it.value()["canvas"]["texture"])) return res;
                 }
             }
 

@@ -8,7 +8,7 @@
 
 ### 1. 严格物理隔离与单向依赖
 - 全部编辑器代码独立存放在仓库根目录 [`editor/`](../editor/) 下，划分为三层：
-  - **`editor/core/`**：`EditorMetaComponent`（稳定 64-bit UID、节点分类、递归显隐/锁定、2D 画布变换、参数化轨迹）、有序多选集 `SelectionManager`、混合事务型 `UndoRedoManager`、全量 **18 类 ECS 组件动态注册表 `ComponentRegistry`** 与预设场景构建器 `SceneTemplates`。
+  - **`editor/core/`**：`EditorMetaComponent`（稳定 64-bit UID、节点分类、递归显隐/锁定、2D 画布变换、参数化轨迹）、有序多选集 `SelectionManager`、混合事务型 `UndoRedoManager`、ECS 组件动态注册表 `ComponentRegistry` 与预设场景构建器 `SceneTemplates`。
   - **`editor/bridge/`**：100% 单源桥接层——`AssetPipelineBridge`（直连 `engine.assets()`）、`SceneIoBridge`（直连 `Genesis::Scene::saveToText / loadFromText` Schema v2 + 顶层 `"editor"` 元数据块）、`PackageExporter`（2D+3D 混合场景一键导出标准 `GENPKG01` `.gpkg` 与反向重导入编辑）。
   - **`editor/ui/`**：Godot 4 Modern 深色圆角主题与自绘抗锯齿矢量图标库、`SceneTreeDock`、`InspectorDock`、`FileSystemImportDock`、离屏 `HDR -> ACES Tonemap -> LDR` `Viewport3D` + 94px 恒定屏幕尺寸 `Gizmo3D`、带像素标尺的 `Viewport2D`、`PipelineGraph` 可视化工作区与底部 5 合 1 工具栏（`VFX Timeline` / `Output` / `History` / `Debugger` / `AI Copilot`）。
 - **零引擎污染**：`src/genesis/` 不包含任何编辑器面板或私有格式逻辑，`GenesisEditor` 单向链接 `GenesisEngine`。
@@ -31,19 +31,22 @@
    - 每行最右侧对齐 **`[眼睛 visible]`（树级递归显隐传播）** 与 **`[锁 locked]`（防误选/防拖拽锁定）** 开关；
    - 支持搜索过滤、`F2` 内联重命名、`Cmd/Ctrl+D` 深拷贝（自动克隆独立材质实例）。
 2. **右侧全动态 `Inspector` 属性检查器**：
-   - 覆盖引擎全部 **18 种 ECS 组件**（`Transform`, `Mesh`, `Light`, `Camera`, `CameraController`, `Environment`, `ParticleEmitter`, `RigidBody`, `Collider`, `HingeJoint`, `GaussianSplat`, `Text`, `SpriteAnimation`, `AnimationPlayer`, `Script`, `Tag`, `AudioListener`, `AudioStreamPlayer` 等）；
+   - 除固定的 `Transform` 外，注册表支持 **19 种可动态增删的 ECS 组件**；
+   - [序列帧与视频](VIDEO_SPRITE.md)：在 `2D & UI` 下添加 `Sprite / Sequence Animation` 或 `Video Player`，从 `FileSystem` 拖入清单或视频。`Initial Frame` 会保存，`Seek Frame` 回车只定位预览。视频可在播放中切换 `Audio`、调整 `Volume`、`Bus` 和解码输出最长边；`Apply Import Defaults` 显式复制导入预设。序列帧可继承清单时长、循环或改用统一 FPS；
+   - 场景树眼睛和媒体组件自身 `Visible` 分开保存。父级隐藏时媒体不绘制、视频不再送出声音；恢复父级后，组件本地开关仍生效。取消 `Screen Space (2D)` 后，`3D` 和 `Game` 分别按自己的相机绘制世界空间内容；
    - 底部 **`+ Add Component...`** 分类搜索弹窗动态挂载任意缺失组件；
    - **每个非 `Transform` 组件折叠栏最右侧均提供红色 `[X]` 直接移除按钮**，移除与新增均通过单组件 JSON 快照推入 `UndoRedoManager`，`Cmd+Z` / `Cmd+Y` 100% 无损恢复；
    - **独立材质与 5 槽贴图编辑**：新建或复制几何体自动创建专属材质实例（杜绝共享默认材质连带污染），支持 `Lit / Subsurface / Cloth / Unlit` 着色模型及 **BaseColor / MetallicRoughness / Normal / Occlusion / Emissive** 5 大纹理槽位的下拉选择、从 `FileSystem` 拖拽赋图与 `[X]` 清空；
    - **6 种程序化基础几何体**：完整支持 `Box / Sphere / Cylinder / Capsule / Plane / Torus` 创建、实时切换、序列化与 `.gpkg` 导出。
 3. **中央四工作区（`3D | 2D | Pipeline | Game`）**：
    - **`3D`**：独立 `EditorCamera3D`（绝不覆盖场景内 `Camera3D` 实体位姿），离屏 `RGBA16F HDR -> ACES Tonemap -> RGBA8 LDR` 双缓冲渲染，94px 屏幕恒定像素尺寸平移/旋转/缩放 Gizmo（含双轴平面柄、Ctrl 步进吸附、Esc 取消回滚），相机视锥/点光球/聚光锥/粒子发射器形状辅助线框，右上角可点击 XYZ 方向标；
-   - **`2D`**：带顶部/左侧像素标尺与 `1280×720` 设计安全框的独立 2D 画布，支持 `Node2D / Sprite2D / Label2D / ColorRect2D` 框选与 2D 平移/旋转/缩放手柄；
+   - **`2D`**：带顶部/左侧像素标尺与 `1280×720` 设计安全框的独立 2D 画布，支持 `Node2D / Sprite2D / Label2D / ColorRect2D` 框选与 2D 平移/旋转/缩放手柄。屏幕空间媒体复用上次提交的预览纹理，直接编辑组件的位置、角度和宽度。最终效果以目标分辨率的 `Game` 为准；
    - **`Pipeline`** 提供渲染路径选择、节点连线和逐 Pass 附件预览，操作见下表。
    - **`Game`**：实时切换至场景主 `Camera3D` 预览最终运行时画面与 2D HUD 叠加效果。
 4. **底部 `VFX Timeline` 与一键 `.gpkg` 打包**：
    - 支持 **0 ~ 30s 确定性时间轴 Scrubbing**（固定时间步长 `1/60s` 重建任意时刻 `t` 的全部粒子发射器与参数化轨迹状态）；
    - 点击右上角 **`Export .gpkg`** 即可将 3D + 2D 混合场景（自动将 2D 画布元素烘焙为运行时 `screen_space` 组件、将参数化运动烘焙为 `scripts/editor_motion.lua`、收集全部纹理/HDR/模型/音频并计算 CRC32 + zlib 压缩）导出为标准 `GENPKG01` 单文件包。
+   - 原生媒体组件直接导出，避免旧画布再生成一层静态图片。包携带图集、描述符、原视频和可用海报。详见 [Mac 验收](MEDIA_MAC_ACCEPTANCE.md) 与 [编辑器渲染优化](MEDIA_PERFORMANCE.md)。
 
 ### Pipeline 工作区
 

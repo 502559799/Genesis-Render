@@ -65,6 +65,7 @@ namespace Genesis
             case ImportResourceType::ShaderSource: return "ShaderSource";
             case ImportResourceType::GaussianSplat: return "GaussianSplat";
             case ImportResourceType::AssetPackage: return "AssetPackage";
+            case ImportResourceType::SpriteSequence: return "SpriteSequence";
             case ImportResourceType::Count: break;
             }
             return "Keep";
@@ -96,6 +97,7 @@ namespace Genesis
             case ImportResourceType::ShaderSource: return "Shader Source";
             case ImportResourceType::GaussianSplat: return "3D Gaussian Splat";
             case ImportResourceType::AssetPackage: return "Genesis Asset Package (.gpkg)";
+            case ImportResourceType::SpriteSequence: return "Sprite Sequence / Frame Animation";
             case ImportResourceType::Count: break;
             }
             return "Keep File (Passthrough)";
@@ -140,6 +142,13 @@ namespace Genesis
             if (key == "mesh" || key == "mesh_library") { out = ImportResourceType::MeshLibrary; return true; }
             if (key == "audio" || key == "wav" || key == "mp3") { out = ImportResourceType::AudioStream; return true; }
             if (key == "video" || key == "media" || key == "mp4") { out = ImportResourceType::VideoStream; return true; }
+            if (key == "sprite_sequence" || key == "sprites" || key == "sequence" ||
+                key == "frames" || key == "frame_animation" || key == "sequence_frames" ||
+                key == "sprite_animation" || key == "sprite_atlas")
+            {
+                out = ImportResourceType::SpriteSequence;
+                return true;
+            }
             if (key == "font" || key == "ttf" || key == "otf") { out = ImportResourceType::FontSDF; return true; }
             if (key == "script" || key == "lua" || key == "js") { out = ImportResourceType::ScriptAsset; return true; }
             if (key == "shader") { out = ImportResourceType::ShaderSource; return true; }
@@ -170,6 +179,7 @@ namespace Genesis
             case ImportResourceType::AtlasTexture:
             case ImportResourceType::Image:
             case ImportResourceType::BitMap:
+            case ImportResourceType::SpriteSequence:
                 return true;
             default:
                 return false;
@@ -195,11 +205,19 @@ namespace Genesis
             if (ext == "wav" || ext == "mp3")
                 return ImportResourceType::AudioStream;
 
-            if (ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" || ext == "h264" || ext == "m4v")
+            if (ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" ||
+                ext == "h264" || ext == "m4v" || ext == "mpeg" || ext == "mpg" || ext == "ogv" ||
+                ext == "flv" || ext == "gif")
                 return ImportResourceType::VideoStream;
 
             if (ext == "ttf" || ext == "otf")
                 return ImportResourceType::FontSDF;
+
+            if (ext == "json" &&
+                (endsWithLower(fname, ".sprite.json") || endsWithLower(fname, ".sprites.json") ||
+                 endsWithLower(fname, ".seq.json") || endsWithLower(fname, ".sequence.json") ||
+                 endsWithLower(fname, ".frames.json") || endsWithLower(fname, ".sprite_sequence.json")))
+                return ImportResourceType::SpriteSequence;
 
             if (endsWithLower(fname, ".scene.json"))
                 return ImportResourceType::JsonScene;
@@ -249,6 +267,7 @@ namespace Genesis
                 pushUnique(ImportResourceType::AtlasTexture);
                 pushUnique(ImportResourceType::Image);
                 pushUnique(ImportResourceType::BitMap);
+                pushUnique(ImportResourceType::SpriteSequence);
             }
             else if (ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "obj")
             {
@@ -495,6 +514,21 @@ namespace Genesis
                     s.push_back(makeFloat("playback_speed", "Default Speed", "Playback", 1.0, 0.1, 4.0));
                     s.push_back(makeBool("extract_poster", "Bake Poster Thumbnail", "Preview", true));
                     s.push_back(makeInt("poster_max_size", "Poster Max Size (px)", "Preview", 256, 32, 1024));
+                    break;
+
+                case ImportResourceType::SpriteSequence:
+                    s.push_back(makeInt("columns", "Atlas Columns (0 = manifest/auto)", "Sequence", 0, 0, 64));
+                    s.push_back(makeInt("rows", "Atlas Rows (0 = manifest/auto)", "Sequence", 0, 0, 64));
+                    s.push_back(makeFloat("fps", "FPS (0 = manifest)", "Sequence", 0.0, 0.0, 240.0,
+                                          "Used for frames without an explicit duration. Defaults to 12 FPS."));
+                    s.push_back(makeEnum("loop_mode", "Playback", "Sequence", 0, {"Manifest", "Loop", "Once"}));
+                    s.push_back(makeInt("padding", "Cell Padding (px)", "Sequence", 0, 0, 64,
+                                        "0 uses the manifest. Extrude loose frames or inset prepacked grid cells."));
+                    s.push_back(makeBool("trim_alpha", "Trim Transparent Borders", "Loose Frames", false));
+                    s.push_back(makeInt("size_limit", "Max Cell Size (0 = Full)", "Loose Frames", 0, 0, 4096));
+                    s.push_back(makeBool("flip_y", "Flip Vertically", "Loose Frames", false));
+                    s.push_back(makeBool("srgb", "sRGB Color Space", "Sampling", true));
+                    s.push_back(makeEnum("filter", "Filter Mode", "Sampling", 0, {"Linear", "Nearest"}));
                     break;
 
                 case ImportResourceType::FontSDF:

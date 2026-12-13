@@ -3,7 +3,7 @@
  *
  * Covers:
  *   1. Hierarchy cycle guard, recursive tree visibility, world->local TRS math & Undo/Redo jumpTo/dirty
- *   2. Dynamic addition, `[X]` removal & JSON Undo/Redo across ALL 18 ECS component descriptors
+ *   2. Dynamic addition, `[X]` removal & JSON Undo/Redo across all ECS component descriptors
  *   3. 6 Procedural primitives (including Cylinder & Capsule) + Unique Material isolation + 5 texture slots
  *   4. Single-source AssetPipelineBridge VFS browsing & sidecar `.import` roundtrip
  *   5. Mixed 2D + 3D scene `.gpkg` zero-error export & runtime `Scene::loadFromFile` verification
@@ -20,10 +20,12 @@
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace Genesis;
@@ -120,13 +122,53 @@ int main()
         setEntityWorldTRS(w, b, Math::Vec3(15.0f, 4.0f, -2.0f), Math::Quat::identity(), Math::Vec3(1.0f));
         ED_CHECK(std::fabs(w.getComponent<ECS::TransformComponent>(b)->position.x - 5.0f) < 1e-4f);
 
-        // Visibility inheritance
+        // Media on a Node3D use the component, not the fallback CanvasItem fields.
+        auto &video = w.addComponent<ECS::VideoComponent>(b);
+        video.screen_position = Math::Vec3(25.f, 35.f, 7.f);
+        video.size = 320.f;
+        video.rotation_degrees = -30.f;
+        video.z_index = -5;
+        video.tint = Math::Color(0.25f, 1.f, 1.f, 0.5f);
+        auto &sprite = w.addComponent<ECS::SpriteAnimationComponent>(b);
+        sprite.visible = false;
+        CanvasItem2D item;
+        ED_CHECK(readCanvasItem2D(w, b, item) && item.source == CanvasSource::Video);
+        ED_CHECK(item.transform.position == Math::Vec2(25.f, 35.f));
+        ED_CHECK(item.extent(16.f / 9.f) == Math::Vec2(320.f, 180.f));
+        ED_CHECK(item.transform.rotation_degrees == -30.f && item.z_index == -5);
+        ED_CHECK(item.tint.r == 0.25f && item.tint.a == 0.5f);
+        const auto original_canvas_pos = metaOf(w, b)->canvas_pos;
+        setCanvasTransform2D(w, b, item.source, {{80.f, 45.f}, {400.f, 0.f}, 12.f});
+        ED_CHECK(video.screen_position.x == 80.f && video.screen_position.y == 45.f && video.screen_position.z == 7.f);
+        ED_CHECK(video.size == 400.f && video.rotation_degrees == 12.f);
+        ED_CHECK(metaOf(w, b)->canvas_pos == original_canvas_pos && metaOf(w, b)->kind == EditorNodeKind::Node3D);
+
+        // Both parent and local eye switches are independent from component visibility.
         metaOf(w, a)->visible = false;
         syncVisibilityRecursive(w, a);
         ED_CHECK(isVisibleInTree(w, b) == false);
+        ED_CHECK(!video.tree_visible && video.visible && !sprite.tree_visible && !sprite.visible);
+        ED_CHECK(!readCanvasItem2D(w, b, item));
         metaOf(w, a)->visible = true;
         syncVisibilityRecursive(w, a);
         ED_CHECK(isVisibleInTree(w, b) == true);
+        ED_CHECK(video.tree_visible && video.visible && sprite.tree_visible && !sprite.visible);
+        metaOf(w, b)->visible = false;
+        syncAllVisibility(w);
+        ED_CHECK(!video.tree_visible && video.visible && !sprite.tree_visible && !sprite.visible);
+        metaOf(w, b)->visible = true;
+        syncVisibilityRecursive(w, b);
+        video.screen_space = false;
+        ED_CHECK(!readCanvasItem2D(w, b, item));
+        sprite.visible = true;
+        ED_CHECK(readCanvasItem2D(w, b, item) && item.source == CanvasSource::Sprite);
+        setCanvasTransform2D(w, b, item.source, {{15.f, 20.f}, {128.f, 0.f}, 90.f});
+        ED_CHECK(sprite.screen_position.x == 15.f && sprite.size == 128.f && sprite.rotation_degrees == 90.f);
+        ED_CHECK(video.screen_position.x == 80.f && video.size == 400.f);
+        const auto snap = SceneIoBridge::serializeEntitySubtree(engine, b, asset_root);
+        const auto dup = SceneIoBridge::instantiateEntitySubtree(engine, snap, asset_root, uids, false);
+        ED_CHECK(readCanvasItem2D(w, dup, item) && item.transform.position == Math::Vec2(39.f, 44.f));
+        ED_CHECK(item.transform.rotation_degrees == 90.f && item.extent(2.f) == Math::Vec2(128.f, 64.f));
 
         // UndoRedo save-point tracking & jumpTo
         int val = 0;
@@ -149,7 +191,7 @@ int main()
     }
 
     // -----------------------------------------------------------------------
-    // 2. All 18 ECS components dynamic add / `[X]` remove / JSON restore
+    // 2. All registered ECS descriptors: dynamic add / `[X]` remove / JSON restore
     // -----------------------------------------------------------------------
     {
         SceneTemplates::resetSceneClean(engine, uids);
@@ -158,7 +200,9 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 18);
+        ED_CHECK(descs.size() == 19);
+        ED_CHECK(findComponentDescriptor("frame_animation") == findComponentDescriptor("sprite"));
+        ED_CHECK(findComponentDescriptor("video_player") == findComponentDescriptor("video"));
 
         for (const auto &d : descs)
         {
@@ -176,6 +220,277 @@ int main()
     }
 
     // -----------------------------------------------------------------------
+    // 2b. Video + Sequence Frame component scene roundtrip
+    // -----------------------------------------------------------------------
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        ECS::Entity host = engine.world().createEntity("VideoSpriteHost");
+        engine.world().addComponent<ECS::TransformComponent>(host);
+        auto &meta = engine.world().addComponent<EditorMetaComponent>(host);
+        meta.uid = uids.next();
+        meta.kind = EditorNodeKind::Sprite2D;
+
+        ECS::SpriteAnimationComponent sp;
+        sp.texture = "textures/sprite_sheet.png";
+        sp.columns = 4;
+        sp.rows = 2;
+        sp.frame_count = 8;
+        sp.fps = 16.0f;
+        sp.speed = 1.5f;
+        sp.play_mode = ECS::SpritePlayMode::PingPong;
+        sp.loop = false;
+        sp.frame_id = 3;
+        sp.screen_space = true;
+        sp.size = 220.0f;
+        sp.rotation_degrees = -18.f;
+        sp.z_index = -4;
+        sp.visible = false;
+        sp.screen_position = Math::Vec3(40.0f, 120.0f, 0.0f);
+        engine.world().addComponent<ECS::SpriteAnimationComponent>(host, sp);
+
+        ECS::VideoComponent vid;
+        vid.path = "media/sample.mp4";
+        vid.loop = true;
+        vid.speed = 1.25f;
+        vid.screen_space = true;
+        vid.size = 480.0f;
+        vid.rotation_degrees = 60.f;
+        vid.z_index = 9;
+        vid.initial_frame = 4;
+        vid.frame_id = vid.last_frame_id = 12; // playback cursor must not replace the authored pose
+        vid.audio_enabled = true;
+        vid.volume = 0.5f;
+        vid.bus = "Dialog";
+        vid.max_dimension = 640;
+        vid.keep_aspect = true;
+        vid.screen_position = Math::Vec3(40.0f, 300.0f, 0.0f);
+        engine.world().addComponent<ECS::VideoComponent>(host, vid);
+
+        const std::string text = SceneIoBridge::serializeSceneToText(engine, "VideoSpriteRoundtrip", asset_root);
+        ED_CHECK(text.find("\"video\"") != std::string::npos);
+        ED_CHECK(text.find("\"sprite\"") != std::string::npos);
+        ED_CHECK(text.find("\"frame_animation\"") == std::string::npos);
+        ED_CHECK(text.find("\"video_player\"") == std::string::npos);
+        ED_CHECK(text.find("\"play_mode\"") != std::string::npos);
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, asset_root, uids));
+
+        ECS::Entity restored = engine.world().findEntity("VideoSpriteHost");
+        ED_CHECK(restored.valid());
+        const auto *sp2 = engine.world().getComponent<ECS::SpriteAnimationComponent>(restored);
+        ED_CHECK(sp2 != nullptr);
+        if (sp2)
+        {
+            ED_CHECK(sp2->columns == 4 && sp2->rows == 2 && sp2->frame_count == 8);
+            ED_CHECK(std::fabs(sp2->speed - 1.5f) < 1e-5f);
+            ED_CHECK(sp2->play_mode == ECS::SpritePlayMode::PingPong);
+            ED_CHECK(sp2->initial_frame == 3 && sp2->frame_id == 3);
+            ED_CHECK(sp2->screen_space && !sp2->visible && sp2->tree_visible);
+            ED_CHECK(sp2->rotation_degrees == -18.f && sp2->z_index == -4);
+        }
+        const auto *v2 = engine.world().getComponent<ECS::VideoComponent>(restored);
+        ED_CHECK(v2 != nullptr);
+        if (v2)
+        {
+            ED_CHECK(v2->loop);
+            ED_CHECK(std::fabs(v2->speed - 1.25f) < 1e-5f);
+            ED_CHECK(v2->path.find("sample.mp4") != std::string::npos);
+            ED_CHECK(v2->screen_space);
+            ED_CHECK(v2->rotation_degrees == 60.f && v2->z_index == 9);
+            ED_CHECK(v2->initial_frame == 4 && v2->frame_id == 4 && v2->last_frame_id == 4);
+            ED_CHECK(v2->audio_enabled && v2->volume == 0.5f && v2->bus == "Dialog" && v2->max_dimension == 640);
+        }
+
+        auto &world = engine.world();
+        const auto group = world.createEntity("HiddenGroup");
+        world.addComponent<ECS::TransformComponent>(group);
+        world.addComponent<EditorMetaComponent>(group).uid = uids.next();
+        world.setParent(restored, group);
+        const auto panel = world.createEntity("HiddenPanel");
+        world.addComponent<ECS::TransformComponent>(panel);
+        world.addComponent<EditorMetaComponent>(panel).uid = uids.next();
+        metaOf(world, panel)->kind = EditorNodeKind::ColorRect2D;
+        world.setParent(panel, group);
+        metaOf(world, group)->visible = false; // export without another visibility sync
+
+        const auto movie_only = world.createEntity("VideoOnly");
+        world.addComponent<ECS::TransformComponent>(movie_only);
+        world.addComponent<ECS::VideoComponent>(movie_only, vid);
+        world.addComponent<EditorMetaComponent>(movie_only).uid = uids.next();
+        metaOf(world, movie_only)->kind = EditorNodeKind::Sprite2D;
+        metaOf(world, movie_only)->canvas_texture = "textures/missing-inactive-fallback.png";
+        ED_CHECK(inferNodeKindFromComponents(world, movie_only) == EditorNodeKind::Sprite2D);
+
+        const auto plain = world.createEntity("PlainSprite");
+        world.addComponent<ECS::TransformComponent>(plain);
+        auto &canvas = world.addComponent<EditorMetaComponent>(plain);
+        canvas.uid = uids.next();
+        canvas.kind = EditorNodeKind::Sprite2D;
+        canvas.canvas_texture = "textures/checker_albedo.png";
+        canvas.canvas_size = Math::Vec2(64.f, 128.f);
+        canvas.canvas_scale = Math::Vec2(1.5f, 2.f);
+        canvas.canvas_rot_deg = 15.f;
+        canvas.z_index = 2;
+
+        // Export before any playback. Require portable references, then reopen
+        // the same package in the editor to exercise real Sprite2D preservation.
+        auto *seq = engine.world().getComponent<ECS::SpriteAnimationComponent>(restored);
+        if (seq) seq->sequence = ResourceIO::joinPath(asset_root, "textures/sequence_demo/demo.sprite.json");
+        PackageExportOptions opts;
+        opts.asset_root = asset_root;
+        opts.package_name = "EditorMediaRoundtrip";
+        opts.package_path = (fs::temp_directory_path() / "genesis_media_roundtrip.gpkg").string();
+        const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(result.ok);
+        if (result.ok)
+        {
+            auto pkg = engine.loadAssetPackage(opts.package_path);
+            ED_CHECK(pkg != nullptr);
+            if (pkg)
+            {
+                const auto manifest = nlohmann::json::parse(pkg->manifestJson());
+                std::string scene;
+                ED_CHECK(pkg->readText(manifest.at("scene").get<std::string>(), scene));
+                ED_CHECK(scene.find(asset_root) == std::string::npos);
+                ED_CHECK(scene.find(".genesis/") == std::string::npos);
+                ED_CHECK(scene.find("missing-inactive-fallback") == std::string::npos);
+                SceneTemplates::resetSceneClean(engine, uids);
+                ED_CHECK(Scene::loadFromText(engine, scene, engine.packageRoot(), "media_runtime").ok);
+                const auto runtime_host = world.findEntity("VideoSpriteHost");
+                const auto *runtime_movie = world.getComponent<ECS::VideoComponent>(runtime_host);
+                const auto *runtime_sprite = world.getComponent<ECS::SpriteAnimationComponent>(runtime_host);
+                ED_CHECK(runtime_movie && !runtime_movie->visible && runtime_movie->z_index == 9);
+                ED_CHECK(runtime_sprite && !runtime_sprite->visible && runtime_sprite->rotation_degrees == -18.f);
+                ED_CHECK(!world.hasComponent<ECS::SpriteAnimationComponent>(world.findEntity("HiddenPanel")));
+                ED_CHECK(!world.hasComponent<ECS::SpriteAnimationComponent>(world.findEntity("VideoOnly")));
+                ED_CHECK(world.hasComponent<ECS::VideoComponent>(world.findEntity("VideoOnly")));
+                const auto *baked = world.getComponent<ECS::SpriteAnimationComponent>(world.findEntity("PlainSprite"));
+                ED_CHECK(baked && baked->size == 96.f && baked->rotation_degrees == 15.f && baked->z_index == 2);
+
+                ED_CHECK(SceneIoBridge::loadSceneFromText(engine, scene, engine.packageRoot(), uids));
+                const auto plain_restored = world.findEntity("PlainSprite");
+                ED_CHECK(!world.hasComponent<ECS::SpriteAnimationComponent>(plain_restored));
+                CanvasItem2D item;
+                ED_CHECK(readCanvasItem2D(world, plain_restored, item) && item.source == CanvasSource::CanvasItem);
+                ED_CHECK(item.extent(1.f) == Math::Vec2(96.f, 256.f));
+                const auto entity = engine.world().findEntity("VideoSpriteHost");
+                const auto *sprite = engine.world().getComponent<ECS::SpriteAnimationComponent>(entity);
+                const auto *movie = engine.world().getComponent<ECS::VideoComponent>(entity);
+                ED_CHECK(sprite && ResourceIO::fileExists(sprite->sequence));
+                ED_CHECK(movie && ResourceIO::fileExists(movie->path));
+                ED_CHECK(movie && movie->visible && !movie->tree_visible);
+                ED_CHECK(sprite && !sprite->visible && !sprite->tree_visible);
+                const auto parent = world.findEntity("HiddenGroup");
+                ED_CHECK(world.parentOf(entity) == parent && metaOf(world, parent));
+                if (auto *m = metaOf(world, parent)) m->visible = true;
+                syncVisibilityRecursive(world, parent);
+                ED_CHECK(movie && movie->visible && movie->tree_visible);
+                ED_CHECK(sprite && !sprite->visible && sprite->tree_visible);
+#if GENESIS_ENABLE_FFMPEG
+                ED_CHECK(movie && ResourceIO::fileExists(movie->poster));
+#endif
+                if (sprite)
+                {
+                    std::string descriptor;
+                    ED_CHECK(ResourceIO::readFileTextDirect(sprite->sequence, descriptor));
+                    const auto j = nlohmann::json::parse(descriptor, nullptr, false);
+                    ED_CHECK(j.is_object() && !j.contains("source") && !j.contains("frames"));
+                    if (j.is_object())
+                        ED_CHECK(fs::is_regular_file(fs::path(sprite->sequence).parent_path() /
+                                                     j.value("atlas", "")));
+                }
+                engine.unloadAssetPackage();
+            }
+        }
+        std::error_code ec;
+        fs::remove(opts.package_path, ec);
+    }
+
+#if GENESIS_ENABLE_FFMPEG
+    // Compare engine pixels before export and after the standalone loader.
+    // Overlap the two components on purpose; descriptor paths, Z, transforms,
+    // initial frames and alpha must all survive without editor metadata.
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        const auto json = R"({"entities":[
+            {"name":"Clip","components":{"video":{"path":"media/sample.mp4","playing":false,
+                "size":420,"frame":34,"screen_position":[12,24],"rotation_degrees":3,"z_index":2}}},
+            {"name":"Effect","components":{"sprite":{"sequence":"textures/sequence_demo/demo.sprite.json",
+                "frame":3,"playing":false,"size":154,"screen_position":[270,108],"flip_h":true,"z_index":9}}}
+        ]})";
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, json, asset_root, uids));
+        auto capture = [&](std::vector<uint8_t> &pixels) {
+            auto &world = engine.world();
+            const auto *movie = world.getComponent<ECS::VideoComponent>(world.findEntity("Clip"));
+            const auto *effect = world.getComponent<ECS::SpriteAnimationComponent>(world.findEntity("Effect"));
+            if (!movie || !effect) return false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!movie->has_video && movie->last_error.empty() && std::chrono::steady_clock::now() < deadline)
+            {
+                if (!engine.tick()) return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            uint32_t width = 0, height = 0;
+            return movie->has_video && movie->frame_id == 34 && effect->frame_id == 3 &&
+                   effect->frame_count == 6 && engine.captureFrame(pixels, width, height) && !pixels.empty();
+        };
+        std::vector<uint8_t> source, packaged, hidden;
+        ED_CHECK(capture(source));
+        if (auto *effect = engine.world().getComponent<ECS::SpriteAnimationComponent>(engine.world().findEntity("Effect")))
+        {
+            effect->visible = false;
+            ED_CHECK(capture(hidden) && hidden != source);
+            effect->visible = true;
+        }
+        PackageExportOptions opts;
+        opts.asset_root = asset_root;
+        opts.package_name = "MediaPixels";
+        opts.package_path = (fs::temp_directory_path() / "genesis_media_pixels.gpkg").string();
+        const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(result.ok);
+        SceneTemplates::resetSceneClean(engine, uids);
+        if (auto package = result.ok ? engine.loadAssetPackage(opts.package_path) : nullptr)
+        {
+            const auto manifest = nlohmann::json::parse(package->manifestJson());
+            std::string text;
+            ED_CHECK(package->readText(manifest.at("scene").get<std::string>(), text));
+            ED_CHECK(Scene::loadFromText(engine, text, engine.packageRoot(), "media_pixels").ok);
+            ED_CHECK(capture(packaged));
+            ED_CHECK(!source.empty() && source == packaged);
+            engine.unloadAssetPackage();
+        }
+        else ED_CHECK(false);
+        std::error_code ec;
+        fs::remove(opts.package_path, ec);
+    }
+#endif
+
+    // -----------------------------------------------------------------------
+    // Cached materials from a previous scene must neither shadow the next
+    // document nor multiply when it is opened and saved repeatedly.
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        auto &library = engine.render().scene();
+        library.createMaterial("previous_document");
+        library.createMaterial("paint")->base_color = Math::Color::red();
+        std::string text = R"({"materials":[{"name":"paint","base_color":[0,1,0,1]}],
+            "entities":[{"name":"Hidden","mesh":{"kind":"box","visible":false},"material":"paint"}]})";
+        for (int round = 0; round < 4; ++round)
+        {
+            ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, asset_root, uids));
+            auto &world = engine.world();
+            auto mesh = world.findEntity("Hidden");
+            auto *mc = world.getComponent<ECS::MeshComponent>(mesh);
+            ED_CHECK(mc && !mc->visible && !isVisibleInTree(world, mesh));
+            auto mat = activeEntityMaterial(engine, mesh);
+            ED_CHECK(mat && mat->base_color.g == 1 && mat->base_color.r == 0);
+            text = SceneIoBridge::serializeSceneToText(engine, "scoped", asset_root);
+            const auto doc = nlohmann::json::parse(text);
+            ED_CHECK(text.find("previous_document") == std::string::npos);
+            ED_CHECK(doc["materials"].size() <= 2);
+            ED_CHECK(doc["entities"][0]["mesh"].value("visible", true) == false);
+        }
+    }
+
     // 3. 6 Primitives (incl. Cylinder & Capsule) + Unique Material + 5 Tex Slots
     // -----------------------------------------------------------------------
     {

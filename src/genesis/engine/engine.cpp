@@ -187,6 +187,7 @@ namespace Genesis
             std::string layout_candidate = ResourceIO::joinPath(config_.asset_dir, "audio/default_bus_layout.json");
             if (ResourceIO::fileExists(layout_candidate)) aconf.default_bus_layout_path = std::move(layout_candidate);
             audio_server_->initialize(aconf);
+            if (audio_server_->isInitialized()) animation_->setAudioServer(audio_server_.get());
             audio_server_->setStreamLoadHook([this](const std::string &path, std::string *err) -> Audio::AudioStreamPtr {
                 if (assets_ && assets_->isInitialized())
                     return assets_->loadImportedAudioStream(path, err);
@@ -259,10 +260,10 @@ namespace Genesis
 
         // RenderSystem must release its GPU objects before the device dies.
         graph_ray_sources_.reset();
+        if (animation_) animation_->shutdown();
         if (render_) render_->shutdown();
         if (script_) script_->shutdown();
         if (js_) js_->shutdown();
-        if (animation_) animation_->shutdown();
         if (audio_system_) audio_system_->shutdown();
         if (particles_) particles_->shutdown();
         if (physics_) physics_->shutdown();
@@ -683,8 +684,24 @@ namespace Genesis
         if (!initialized_) return;
 
         // 1. Hot-reload GPU textures, materials, IBL & 2D sprite caches
+        if (record.import_type == Assets::ImportResourceType::VideoStream)
+        {
+            // Reimport rewrites the poster under the same UID as the old one.
+            if (!record.secondary_artifact.empty())
+            {
+                if (render_) render_->reloadImportedTexture(record.secondary_artifact);
+                if (animation_) animation_->invalidateSpriteTexture(record.secondary_artifact);
+            }
+            if (animation_) animation_->invalidateVideo(record.source_path);
+            return;
+        }
         if (Assets::isImageImportType(record.import_type))
         {
+            if (record.import_type == Assets::ImportResourceType::SpriteSequence)
+            {
+                if (render_) render_->reloadImportedTexture(record.artifact_path);
+                if (animation_) animation_->invalidateSpriteTexture(record.artifact_path);
+            }
             if (render_) render_->reloadImportedTexture(record.source_path);
             if (animation_) animation_->invalidateSpriteTexture(record.source_path);
             return;

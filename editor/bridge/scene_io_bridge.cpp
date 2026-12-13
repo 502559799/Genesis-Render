@@ -282,6 +282,7 @@ namespace Genesis
             Json nodes_meta = Json::object();
             bool has_active_camera = false;
             bool has_named_main_camera = false;
+            bool screen_media = false, world_content = false;
 
             if (doc.contains("entities") && doc["entities"].is_array())
             {
@@ -294,12 +295,42 @@ namespace Genesis
                     const auto *meta = metaOf(world, e);
                     if (meta && meta->hidden_internal) continue;
 
-                    if (meta)
+                    if (meta) nodes_meta[ename] = serializeMetaJson(*meta, asset_root);
+                    if (meta && bake_runtime_fallbacks)
                     {
-                        nodes_meta[ename] = serializeMetaJson(*meta, asset_root);
+                        const bool has_media = ej.contains("components") &&
+                            (ej["components"].contains("sprite") || ej["components"].contains("video"));
+                        world_content |= ej.contains("mesh") ||
+                            (ej.contains("components") && ej["components"].contains("particle_emitter"));
+                        if (has_media)
+                            for (const char *key : {"sprite", "video"})
+                                if (ej["components"].contains(key))
+                                {
+                                    const bool screen = ej["components"][key].value("screen_space", true);
+                                    screen_media |= screen;
+                                    world_content |= !screen;
+                                }
+                        // An inactive CanvasItem texture may even point at a deleted file.
+                        // Keep it in the project, but do not make it a package dependency.
+                        if (has_media) nodes_meta[ename].erase("canvas");
 
-                        // Seamless 2D -> Runtime `.gpkg` compilation (zero error on mixed 2D+3D scenes!)
-                        if (bake_runtime_fallbacks && isNodeKind2D(meta->kind) && meta->visible)
+                        // The standalone loader has no editor tree. Bake the effective
+                        // visibility into the package only, retaining local switches for re-import.
+                        const bool visible_in_tree = isVisibleInTree(world, e);
+                        if (!visible_in_tree && ej.contains("mesh")) ej["mesh"]["visible"] = false;
+                        if (has_media && !visible_in_tree)
+                        {
+                            auto &components = ej["components"];
+                            for (const char *key : {"sprite", "video"})
+                            {
+                                if (!components.contains(key)) continue;
+                                nodes_meta[ename]["media_visible"][key] = components[key].value("visible", true);
+                                components[key]["visible"] = false;
+                            }
+                        }
+
+                        // Only plain, visible CanvasItems need a runtime fallback.
+                        if (visible_in_tree && !has_media && isNodeKind2D(meta->kind))
                         {
                             if (!ej.contains("components") || !ej["components"].is_object())
                                 ej["components"] = Json::object();
@@ -318,12 +349,12 @@ namespace Genesis
                                     {"visible", true},
                                 };
                             }
-                            else if ((meta->kind == EditorNodeKind::Sprite2D || meta->kind == EditorNodeKind::ColorRect2D) &&
-                                     !ej["components"].contains("sprite"))
+                            else if (meta->kind == EditorNodeKind::Sprite2D || meta->kind == EditorNodeKind::ColorRect2D)
                             {
                                 const std::string tex = meta->canvas_texture.empty()
                                                             ? "builtin:soft"
                                                             : makeRel(meta->canvas_texture, asset_root);
+                                nodes_meta[ename]["baked_sprite"] = true;
                                 ej["components"]["sprite"] = {
                                     {"texture", tex},
                                     {"columns", 1u},
@@ -333,8 +364,9 @@ namespace Genesis
                                     {"loop", true},
                                     {"playing", false},
                                     {"screen_space", true},
-                                    {"size", std::max(meta->canvas_size.x * meta->canvas_scale.x,
-                                                      meta->canvas_size.y * meta->canvas_scale.y)},
+                                    {"size", std::max(4.0f, meta->canvas_size.x * meta->canvas_scale.x)},
+                                    {"rotation_degrees", meta->canvas_rot_deg},
+                                    {"z_index", meta->z_index},
                                     {"screen_position", Json::array({meta->canvas_pos.x, meta->canvas_pos.y, 0.0f})},
                                     {"tint", jCol(meta->canvas_color)},
                                     {"depth_test", false},
@@ -367,7 +399,20 @@ namespace Genesis
                             break;
                         }
                     }
-                    if (!promoted)
+                    if (!promoted && screen_media && !world_content)
+                    {
+                        // A canvas-only project without a camera uses the Game
+                        // view's background. An orbit camera would rotate it.
+                        const auto &cam = engine.render().camera();
+                        clean_entities.push_back({
+                            {"name", "MainCamera"},
+                            {"transform", {{"position", jVec3(cam.position)}, {"rotation", jQuat(cam.rotation)}}},
+                            {"components", {{"camera", {{"active", true}, {"fov", cam.fov_degrees},
+                                {"near", cam.near_plane}, {"far", cam.far_plane},
+                                {"orthographic", cam.orthographic}, {"ortho_size", cam.ortho_size}}}}},
+                        });
+                    }
+                    else if (!promoted)
                     {
                         const EditorCameraPersistState fallback_cam = view_state ? *view_state : EditorCameraPersistState{};
                         const float yaw = Math::toRadians(fallback_cam.orbit_yaw_deg);
@@ -559,6 +604,7 @@ namespace Genesis
             if (engine.hasScript()) engine.script().clearModuleCache();
             if (engine.hasJS()) engine.js().clearModuleCache();
             engine.world().clear();
+            engine.render().scene().beginMaterialScope();
             if (engine.hasGameUI()) engine.gameUI().clear();
             engine.render().clearCommandBuffers();
             engine.render().clearDebugLines();
@@ -593,12 +639,25 @@ namespace Genesis
                         else uids.bumpAtLeast(meta.uid);
                         world.addComponent<EditorMetaComponent>(e, meta);
 
+                        const auto &node = doc["editor"]["nodes"][ename];
+                        if (node.contains("media_visible"))
+                        {
+                            const auto &local = node["media_visible"];
+                            if (auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e);
+                                sp && local.contains("sprite") && local["sprite"].is_boolean())
+                                sp->visible = local["sprite"].get<bool>();
+                            if (auto *vid = world.getComponent<ECS::VideoComponent>(e);
+                                vid && local.contains("video") && local["video"].is_boolean())
+                                vid->visible = local["video"].get<bool>();
+                        }
+
                         // Strip runtime-baked 2D fallback components while editing in 2D Canvas
                         if (isNodeKind2D(meta.kind))
                         {
                             if (meta.kind == EditorNodeKind::Label2D)
                                 world.removeComponent<ECS::TextComponent>(e);
-                            else if (meta.kind == EditorNodeKind::Sprite2D || meta.kind == EditorNodeKind::ColorRect2D)
+                            else if ((meta.kind == EditorNodeKind::Sprite2D || meta.kind == EditorNodeKind::ColorRect2D) &&
+                                     node.contains("baked_sprite") && node["baked_sprite"] == true)
                                 world.removeComponent<ECS::SpriteAnimationComponent>(e);
                         }
                     }
@@ -736,8 +795,6 @@ namespace Genesis
                 if (!preserve_exact_uids || meta.uid == 0 || findEntityByUid(world, meta.uid).valid())
                 {
                     meta.uid = uids.next();
-                    if (isNodeKind2D(meta.kind) && i == 0)
-                        meta.canvas_pos += Math::Vec2(24.0f, 24.0f);
                 }
                 else
                 {
@@ -757,6 +814,17 @@ namespace Genesis
                             cj["material"]["name"] = final_name + "_Mat";
                         desc.restore_json(engine, e, cj);
                     }
+                }
+                if (!preserve_exact_uids && i == 0)
+                {
+                    // Offset the duplicate once, in the same space the viewport edits.
+                    auto *sprite = world.getComponent<ECS::SpriteAnimationComponent>(e);
+                    auto *video = world.getComponent<ECS::VideoComponent>(e);
+                    const Math::Vec3 offset(24.0f, 24.0f, 0.0f);
+                    if (sprite && sprite->screen_space) sprite->screen_position += offset;
+                    if (video && video->screen_space) video->screen_position += offset;
+                    if (isNodeKind2D(meta.kind) && !sprite && !video)
+                        metaOf(world, e)->canvas_pos += Math::Vec2(offset.x, offset.y);
                 }
                 spawned.push_back(e);
             }

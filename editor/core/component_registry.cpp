@@ -24,6 +24,12 @@ namespace Genesis
             Json jVec3(const Math::Vec3 &v) { return Json::array({v.x, v.y, v.z}); }
             Json jColor(const Math::Color &c) { return Json::array({c.r, c.g, c.b, c.a}); }
 
+            uint32_t mediaInitialFrame(const Json &j)
+            {
+                const auto frame = j.value("initial_frame", j.value("frame_id", j.value("frame", int64_t(0))));
+                return static_cast<uint32_t>(std::clamp<int64_t>(frame, 0, UINT32_MAX));
+            }
+
             Math::Vec2 toVec2(const Json &j, const Math::Vec2 &fb = Math::Vec2(0.0f))
             {
                 if (!j.is_array() || j.size() < 2) return fb;
@@ -149,14 +155,10 @@ namespace Genesis
             if (mc->model && !mc->model->materials.empty())
             {
                 const std::string &mname = mc->model->materials[0].name;
-                for (size_t i = 0; i < rscene.materialCount(); ++i)
+                if (auto ptr = rscene.findMaterial(mname))
                 {
-                    auto ptr = rscene.materialPtr((int32_t)i);
-                    if (ptr && ptr->name == mname)
-                    {
-                        if (out_index) *out_index = (int32_t)i;
-                        return ptr;
-                    }
+                    if (out_index) *out_index = ptr->index;
+                    return ptr;
                 }
             }
             return nullptr;
@@ -311,6 +313,75 @@ namespace Genesis
             empty_binding.entity = e;
             engine.render().bindEntityMeshes(empty_binding);
             engine.world().removeComponent<ECS::MeshComponent>(e);
+        }
+
+        Json captureSpriteComponent(const Engine &eng, ECS::Entity e)
+        {
+            const auto *s = eng.world().getComponent<ECS::SpriteAnimationComponent>(e);
+            if (!s) return Json();
+            const uint32_t frame = s->frame_id != s->last_frame_id ? s->frame_id :
+                                   s->frame != s->last_frame ? s->frame : s->initial_frame;
+            return Json{{"texture", s->texture}, {"sequence", s->sequence},
+                        {"columns", s->columns}, {"rows", s->rows},
+                        {"frame_count", s->frame_count}, {"fps", s->fps},
+                        {"speed", s->speed}, {"play_mode", (int)s->play_mode},
+                        {"use_sequence_loop", s->use_sequence_loop},
+                        {"loop", s->loop}, {"playing", s->playing},
+                        {"screen_space", s->screen_space}, {"size", s->size},
+                        {"rotation_degrees", s->rotation_degrees}, {"z_index", s->z_index},
+                        {"screen_position", jVec3(s->screen_position)}, {"tint", jColor(s->tint)},
+                        {"depth_test", s->depth_test}, {"billboard", s->billboard}, {"visible", s->visible},
+                        {"flip_h", s->flip_h}, {"flip_v", s->flip_v},
+                        {"start_frame", s->start_frame}, {"end_frame", s->end_frame},
+                        {"frame_id", frame}};
+        }
+
+        void restoreSpriteComponent(Engine &eng, ECS::Entity e, const Json &j)
+        {
+            if (j.is_null()) return;
+            ECS::SpriteAnimationComponent s;
+            s.texture = j.value("texture", std::string("builtin:soft"));
+            s.sequence = j.value("sequence", j.value("sequence_animation", std::string()));
+            s.columns = j.value("columns", 1u);
+            s.rows = j.value("rows", 1u);
+            s.frame_count = j.value("frame_count", 1u);
+            s.fps = j.value("fps", s.sequence.empty() ? 12.0f : -1.0f);
+            s.speed = j.value("speed", 1.0f);
+            if (j.contains("play_mode") && j["play_mode"].is_string())
+            {
+                ECS::SpritePlayMode mode;
+                if (ECS::spritePlayModeFromName(j["play_mode"].get<std::string>(), mode)) s.play_mode = mode;
+            }
+            else if (j.contains("play_mode") && j["play_mode"].is_number_integer())
+            {
+                s.play_mode = (ECS::SpritePlayMode)std::clamp(j["play_mode"].get<int>(), 0, 3);
+            }
+            else if (j.contains("playmode") && j["playmode"].is_string())
+            {
+                ECS::SpritePlayMode mode;
+                if (ECS::spritePlayModeFromName(j["playmode"].get<std::string>(), mode)) s.play_mode = mode;
+            }
+            s.use_sequence_loop = j.value("use_sequence_loop", !s.sequence.empty() &&
+                !j.contains("loop") && !j.contains("play_mode") && !j.contains("playmode"));
+            s.loop = j.value("loop", s.play_mode == ECS::SpritePlayMode::Loop);
+            s.playing = j.value("playing", true);
+            s.screen_space = j.value("screen_space", false);
+            s.size = j.value("size", 1.2f);
+            s.rotation_degrees = j.value("rotation_degrees", 0.f);
+            s.z_index = j.value("z_index", 0);
+            s.screen_position = toVec3(j.value("screen_position", Json::array()), s.screen_position);
+            s.tint = toColor(j.value("tint", Json::array()), s.tint);
+            s.depth_test = j.value("depth_test", false);
+            s.billboard = j.value("billboard", true);
+            s.visible = j.value("visible", true);
+            s.flip_h = j.value("flip_h", false);
+            s.flip_v = j.value("flip_v", false);
+            s.start_frame = j.value("start_frame", 0u);
+            s.end_frame = j.value("end_frame", 0u);
+            s.initial_frame = mediaInitialFrame(j);
+            s.frame = s.frame_id = s.last_frame = s.last_frame_id = s.initial_frame;
+            s.tree_visible = isVisibleInTree(eng.world(), e);
+            eng.world().addComponent<ECS::SpriteAnimationComponent>(e, s);
         }
 
         const std::vector<ComponentDescriptor> &allComponentDescriptors()
@@ -683,7 +754,7 @@ namespace Genesis
 
                 // 11. SpriteAnimationComponent
                 list.push_back({
-                    "sprite", "SpriteAnimation", "2D & UI",
+                    "sprite", "Sprite / Sequence Animation", "2D & UI",
                     "2D screen-space or 3D billboard sprite / sprite-sheet sequence.",
                     [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::SpriteAnimationComponent>(e); },
                     [](Engine &eng, ECS::Entity e) {
@@ -692,36 +763,80 @@ namespace Genesis
                         sp.columns = 1;
                         sp.rows = 1;
                         sp.frame_count = 1;
-                        sp.screen_space = false;
-                        sp.size = 1.2f;
+                        const auto *meta = metaOf(eng.world(), e);
+                        sp.screen_space = meta && isNodeKind2D(meta->kind);
+                        if (!sp.screen_space) sp.size = 1.2f;
+                        sp.tree_visible = isVisibleInTree(eng.world(), e);
                         eng.world().addComponent<ECS::SpriteAnimationComponent>(e, sp);
                     },
                     [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::SpriteAnimationComponent>(e); },
                     [](const Engine &eng, ECS::Entity e) -> Json {
-                        const auto *s = eng.world().getComponent<ECS::SpriteAnimationComponent>(e);
-                        if (!s) return Json();
-                        return Json{{"texture", s->texture}, {"columns", s->columns}, {"rows", s->rows},
-                                    {"frame_count", s->frame_count}, {"fps", s->fps}, {"loop", s->loop},
-                                    {"playing", s->playing}, {"screen_space", s->screen_space}, {"size", s->size},
-                                    {"screen_position", jVec3(s->screen_position)}, {"tint", jColor(s->tint)},
-                                    {"depth_test", s->depth_test}};
+                        return captureSpriteComponent(eng, e);
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        restoreSpriteComponent(eng, e, j);
+                    }
+                });
+
+                // 11c. VideoComponent
+                list.push_back({
+                    "video", "Video Player", "2D & UI",
+                    "In-process video playback (MP4/MOV/MKV/WebM) with speed, loop and screen/world placement.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::VideoComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        ECS::VideoComponent v;
+                        v.size = 320.0f;
+                        v.screen_space = true;
+                        v.tree_visible = isVisibleInTree(eng.world(), e);
+                        eng.world().addComponent<ECS::VideoComponent>(e, v);
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::VideoComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *v = eng.world().getComponent<ECS::VideoComponent>(e);
+                        if (!v) return Json();
+                        return Json{{"path", v->path}, {"poster", v->poster},
+                                    {"autoplay", v->autoplay}, {"playing", v->playing},
+                                    {"loop", v->loop}, {"speed", v->speed},
+                                    {"audio_enabled", v->audio_enabled}, {"volume", v->volume}, {"bus", v->bus},
+                                    {"max_dimension", v->max_dimension},
+                                    {"frame_id", v->frame_id != v->last_frame_id ? v->frame_id : v->initial_frame},
+                                    {"screen_space", v->screen_space}, {"size", v->size},
+                                    {"rotation_degrees", v->rotation_degrees}, {"z_index", v->z_index},
+                                    {"keep_aspect", v->keep_aspect},
+                                    {"screen_position", jVec3(v->screen_position)}, {"tint", jColor(v->tint)},
+                                    {"depth_test", v->depth_test}, {"billboard", v->billboard}, {"visible", v->visible},
+                                    {"flip_h", v->flip_h}, {"flip_v", v->flip_v}};
                     },
                     [](Engine &eng, ECS::Entity e, const Json &j) {
                         if (j.is_null()) return;
-                        ECS::SpriteAnimationComponent s;
-                        s.texture = j.value("texture", std::string("builtin:soft"));
-                        s.columns = j.value("columns", 1u);
-                        s.rows = j.value("rows", 1u);
-                        s.frame_count = j.value("frame_count", 1u);
-                        s.fps = j.value("fps", 12.0f);
-                        s.loop = j.value("loop", true);
-                        s.playing = j.value("playing", true);
-                        s.screen_space = j.value("screen_space", false);
-                        s.size = j.value("size", 1.2f);
-                        s.screen_position = toVec3(j.value("screen_position", Json::array()), s.screen_position);
-                        s.tint = toColor(j.value("tint", Json::array()), s.tint);
-                        s.depth_test = j.value("depth_test", false);
-                        eng.world().addComponent<ECS::SpriteAnimationComponent>(e, s);
+                        ECS::VideoComponent v;
+                        v.path = j.value("path", j.value("video", j.value("video_path", j.value("source", std::string()))));
+                        v.poster = j.value("poster", std::string());
+                        v.autoplay = j.value("autoplay", true);
+                        v.playing = j.value("playing", v.autoplay);
+                        v.loop = j.value("loop", j.value("play_mode", std::string()) == "loop");
+                        v.speed = std::max(0.f, j.value("speed", 1.0f));
+                        v.audio_enabled = j.value("audio_enabled", j.value("play_audio", false));
+                        v.volume = std::clamp(j.value("volume", 1.f), 0.f, 1.f);
+                        v.bus = j.value("bus", v.bus);
+                        v.max_dimension = static_cast<uint32_t>(std::clamp<int64_t>(
+                            j.value("max_dimension", int64_t(0)), 0, UINT32_MAX));
+                        v.initial_frame = mediaInitialFrame(j);
+                        v.frame_id = v.last_frame_id = v.initial_frame;
+                        v.screen_space = j.value("screen_space", v.screen_space);
+                        v.size = j.value("size", 320.0f);
+                        v.rotation_degrees = j.value("rotation_degrees", 0.f);
+                        v.z_index = j.value("z_index", 0);
+                        v.keep_aspect = j.value("keep_aspect", true);
+                        v.depth_test = j.value("depth_test", false);
+                        v.billboard = j.value("billboard", true);
+                        v.screen_position = toVec3(j.value("screen_position", Json::array()), v.screen_position);
+                        v.tint = toColor(j.value("tint", Json::array()), v.tint);
+                        v.visible = j.value("visible", true);
+                        v.flip_h = j.value("flip_h", false);
+                        v.flip_v = j.value("flip_v", false);
+                        v.tree_visible = isVisibleInTree(eng.world(), e);
+                        eng.world().addComponent<ECS::VideoComponent>(e, v);
                     }
                 });
 
@@ -924,6 +1039,18 @@ namespace Genesis
             for (const auto &desc : allComponentDescriptors())
             {
                 if (desc.id == id) return &desc;
+            }
+            // Friendly aliases used by external tools / older scene files.
+            std::string canonical = id;
+            if (id == "sprite_animation" || id == "sequence" || id == "sequence_animation") canonical = "sprite";
+            else if (id == "sequence_frame_animation" || id == "sequence_frame" || id == "frame_animation")
+                canonical = "sprite";
+            else if (id == "video_player" || id == "video_component")
+                canonical = "video";
+            if (canonical != id)
+            {
+                for (const auto &desc : allComponentDescriptors())
+                    if (desc.id == canonical) return &desc;
             }
             return nullptr;
         }
