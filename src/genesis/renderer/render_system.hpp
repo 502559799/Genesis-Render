@@ -309,9 +309,24 @@ namespace Genesis
             void addCommandBuffer(CameraEvent event, const CommandBufferPtr &cb);
             void removeCommandBuffer(CameraEvent event, const CommandBufferPtr &cb);
             void clearCommandBuffers();
+            // Tag registrations made during a script call, not the buffer itself:
+            // the same buffer may also be submitted independently by the host.
+            class ScriptCommandScope
+            {
+            public:
+                ScriptCommandScope(RenderSystem *render, const void *owner);
+                ~ScriptCommandScope();
+                ScriptCommandScope(const ScriptCommandScope &) = delete;
+                ScriptCommandScope &operator=(const ScriptCommandScope &) = delete;
+            private:
+                RenderSystem *render_;
+                const void *previous_;
+            };
+            // A null owner removes all script registrations on scene replacement.
+            void clearScriptCommandBuffers(const void *owner = nullptr);
             const std::vector<CommandBufferPtr> &commandBuffers(CameraEvent event) const
             {
-                return injected_[(size_t)event];
+                return injected_[(size_t)event].buffers;
             }
             // Executed once, next frame (Forward: before post; Custom: in
             // submission order), then dropped.
@@ -319,7 +334,7 @@ namespace Genesis
             // Command buffers that build the whole frame in PipelineMode::Custom.
             void addCustomCommandBuffer(const CommandBufferPtr &cb);
             void removeCustomCommandBuffer(const CommandBufferPtr &cb);
-            const std::vector<CommandBufferPtr> &customCommandBuffers() const { return custom_; }
+            const std::vector<CommandBufferPtr> &customCommandBuffers() const { return custom_.buffers; }
             // Per-frame immediate buffers (cleared after each frame).
             CommandBuffer &immediate(CameraEvent event) { return immediate_[(size_t)event]; }
 
@@ -510,9 +525,22 @@ namespace Genesis
             std::unordered_map<uint32_t, EntityMeshBinding> bindings_;
 
             // Programmable rendering
-            std::vector<CommandBufferPtr> injected_[(size_t)CameraEvent::Count];
-            std::vector<CommandBufferPtr> once_;
-            std::vector<CommandBufferPtr> custom_;
+            struct CommandList
+            {
+                std::vector<CommandBufferPtr> buffers;
+                std::vector<const void *> owners; // opaque identity only, null for host submissions
+                auto begin() const { return buffers.begin(); }
+                auto end() const { return buffers.end(); }
+                bool empty() const { return buffers.empty(); }
+                void clear() { buffers.clear(); owners.clear(); }
+                void add(const CommandBufferPtr &cb, const void *owner, bool once = false);
+                void remove(const CommandBufferPtr &cb);
+                void clearScripts(const void *owner);
+            };
+            const void *script_owner_ = nullptr;
+            CommandList injected_[(size_t)CameraEvent::Count];
+            CommandList once_;
+            CommandList custom_;
             CommandBuffer immediate_[(size_t)CameraEvent::Count];
             std::vector<WorldSprite> world_sprites_;
 

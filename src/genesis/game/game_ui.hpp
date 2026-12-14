@@ -19,6 +19,7 @@
 #include "text/font.hpp"
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Genesis
@@ -40,6 +41,8 @@ namespace Genesis
             float h = 0.0f;
             bool hovered = false;
             bool clicked = false;
+            bool sheet_fallback = false;
+            bool contrast_fallback = false;
         };
 
         class GameUI
@@ -66,11 +69,17 @@ namespace Genesis
                         const Math::Color &bg = Math::Color(0.16f, 0.24f, 0.38f, 0.94f),
                         const Math::Color &hover_bg = Math::Color(0.24f, 0.38f, 0.58f, 0.98f),
                         const Math::Color &text_color = Math::Color::white(),
-                        float font_size = 20.0f);
+                        float font_size = 20.0f, bool auto_contrast = false);
+            // Only the no-UV overload may repair a legacy, squeezed sprite strip.
             void image(const std::string &asset_path, float x, float y, float w, float h,
-                       const Math::Vec2 &uv0 = Math::Vec2(0.0f, 0.0f),
+                       const Math::Color &tint = Math::Color::white());
+            void image(const std::string &asset_path, float x, float y, float w, float h,
+                       const Math::Vec2 &uv0,
                        const Math::Vec2 &uv1 = Math::Vec2(1.0f, 1.0f),
                        const Math::Color &tint = Math::Color::white());
+            // One zero-based cell of a horizontal strip. Invalid input records nothing.
+            bool spriteFrame(const std::string &asset_path, float x, float y, float w, float h,
+                             int frames, int frame, const Math::Color &tint = Math::Color::white());
             void progressBar(float x, float y, float w, float h, float ratio,
                              const Math::Color &fill = Math::Color(0.22f, 0.82f, 0.45f, 1.0f),
                              const Math::Color &bg = Math::Color(0.12f, 0.14f, 0.18f, 0.90f),
@@ -85,6 +94,8 @@ namespace Genesis
         private:
             void ensureAttached();
             std::string resolveTexturePath(const std::string &path) const;
+            void recordImage(const std::string &asset_path, float x, float y, float w, float h,
+                             const Math::Vec2 &uv0, Math::Vec2 uv1, const Math::Color &tint, bool implicit_uv);
             bool pointInRect(float px, float py, float x, float y, float w, float h) const;
 
             Render::RenderSystem *render_ = nullptr;
@@ -103,6 +114,8 @@ namespace Genesis
             bool hovered_any_ = false;
             std::string clicked_id_;
             std::vector<UiWidgetInfo> widgets_;
+            // Includes negative results; survives begin(), reset on scene/UI clear.
+            std::unordered_map<std::string, int> sheet_frames_;
         };
     } // namespace Game
 } // namespace Genesis

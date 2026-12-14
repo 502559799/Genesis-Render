@@ -2,6 +2,8 @@
 
 `Genesis Editor`（可执行文件 `build/bin/genesis_editor`）是基于最新 `develop` 分支公共 API 构建的 **Godot 4 风格独立 3D / 2D / VFX 场景与资产包编辑器**。
 
+顶部 **AI Game Studio** 支持离线建游戏和通过模型改玩法。**Game Center** 是独立的本地游戏库。窗口较窄时，在 `Scene` 菜单也能打开这两个工作区。[完整操作与验收](GAME_STUDIO.md)。底部 `AI Copilot` 用于生成场景和模型，`Game` 用于试玩。
+
 ---
 
 ## 一、核心架构原则
@@ -38,11 +40,13 @@
    - **每个非 `Transform` 组件折叠栏最右侧均提供红色 `[X]` 直接移除按钮**，移除与新增均通过单组件 JSON 快照推入 `UndoRedoManager`，`Cmd+Z` / `Cmd+Y` 100% 无损恢复；
    - **独立材质与 5 槽贴图编辑**：新建或复制几何体自动创建专属材质实例（杜绝共享默认材质连带污染），支持 `Lit / Subsurface / Cloth / Unlit` 着色模型及 **BaseColor / MetallicRoughness / Normal / Occlusion / Emissive** 5 大纹理槽位的下拉选择、从 `FileSystem` 拖拽赋图与 `[X]` 清空；
    - **6 种程序化基础几何体**：完整支持 `Box / Sphere / Cylinder / Capsule / Plane / Torus` 创建、实时切换、序列化与 `.gpkg` 导出。
-3. **中央四工作区（`3D | 2D | Pipeline | Game`）**：
+3. **中央六工作区（`3D | 2D | Pipeline | Game | AI Game Studio | Game Center`）**：
    - **`3D`**：独立 `EditorCamera3D`（绝不覆盖场景内 `Camera3D` 实体位姿），离屏 `RGBA16F HDR -> ACES Tonemap -> RGBA8 LDR` 双缓冲渲染，94px 屏幕恒定像素尺寸平移/旋转/缩放 Gizmo（含双轴平面柄、Ctrl 步进吸附、Esc 取消回滚），相机视锥/点光球/聚光锥/粒子发射器形状辅助线框，右上角可点击 XYZ 方向标；
    - **`2D`**：带顶部/左侧像素标尺与 `1280×720` 设计安全框的独立 2D 画布，支持 `Node2D / Sprite2D / Label2D / ColorRect2D` 框选与 2D 平移/旋转/缩放手柄。屏幕空间媒体复用上次提交的预览纹理，直接编辑组件的位置、角度和宽度。最终效果以目标分辨率的 `Game` 为准；
    - **`Pipeline`** 提供渲染路径选择、节点连线和逐 Pass 附件预览，操作见下表。
    - **`Game`**：实时切换至场景主 `Camera3D` 预览最终运行时画面与 2D HUD 叠加效果。
+   - **`AI Game Studio`**：`Local templates` 用 `Apply prompt` 预览参数、`Create & Play` 创建或 `Update & Play` 调参。`Game Agent` 用 `Generate & Test` 生成和测试 Lua、场景与素材，在审阅截图和差异后 `Apply & Play` 或 `Discard draft`，支持继续对话和最近一次更新回退。已有标准工程可用 `Verify & Cover` 离线试玩并更新封面。
+   - **`Game Center`**：浏览 `~/GenesisGames`、内置包和最近项目。用 `Folders → Scan` 加入其他目录；点击 `Preview` 试玩，`Continue editing` 重开工程。自动验证包在 `Packages` 中单独列出。扫描不会加载游戏逻辑。
 4. **底部 `VFX Timeline` 与一键 `.gpkg` 打包**：
    - 支持 **0 ~ 30s 确定性时间轴 Scrubbing**（固定时间步长 `1/60s` 重建任意时刻 `t` 的全部粒子发射器与参数化轨迹状态）；
    - 点击右上角 **`Export .gpkg`** 即可将 3D + 2D 混合场景（自动将 2D 画布元素烘焙为运行时 `screen_space` 组件、将参数化运动烘焙为 `scripts/editor_motion.lua`、收集全部纹理/HDR/模型/音频并计算 CRC32 + zlib 压缩）导出为标准 `GENPKG01` 单文件包。
@@ -79,6 +83,10 @@
   --backend <metal|gl|vulkan|webgpu>   指定图形后端（macOS 默认 Metal）
   --assets <dir>                       指定项目 res:// 资产根目录（默认自动定位 assets/）
   --scene <file.scene.json>            启动时直接打开指定 Schema v2 场景文件
+  --workspace <3d|2d|pipeline|game|studio|agent|center>  指定工作区；agent 为 Studio 的 Game Agent 模式
+  --new-game <dir>                     创建新游戏工程并试玩，目录必须不存在
+  --game-template <id>                 指定模板，搭配 --new-game
+  --game-prompt <text>                 离线解析中英文描述，搭配 --new-game
   --import-package <file.gpkg>         将已有 .gpkg 解包还原回编辑器继续二次编辑
   --export-package <out.gpkg>          将加载的场景直接导出为 .gpkg
   --make-particles-replica <out.gpkg>  一键构建 1:1 复刻版原版 3d particles 场景并导出 .gpkg

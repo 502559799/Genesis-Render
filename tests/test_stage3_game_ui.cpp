@@ -6,11 +6,164 @@
 
 #include "engine/engine.hpp"
 #include "game/game_ui.hpp"
+#include "reflection/engine_bindings.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
+#include <vector>
 
 using namespace Genesis;
+
+namespace
+{
+    // Exercise the same reflection entry points as Lua without requiring a GPU.
+    struct UiRecording
+    {
+        Render::RenderSystem render{nullptr};
+        Game::GameUI ui;
+
+        UiRecording()
+        {
+            Reflect::registerEngineTypes();
+            ui.bind(&render, nullptr, nullptr);
+            ui.begin();
+        }
+
+        Reflect::Value call(const char *method, const std::vector<Reflect::Value> &args)
+        {
+            Reflect::Value result;
+            CHECK(Reflect::callMethod(Reflect::refRaw(&ui), method, args, result));
+            return result;
+        }
+
+        const std::vector<Render::DrawCommand> &commands() const
+        {
+            return render.commandBuffers(Render::CameraEvent::Overlay).at(0)->commands();
+        }
+    };
+}
+
+TEST(stage3_game_ui, button_contrast_preserves_explicit_color_and_input)
+{
+    UiRecording rec;
+    const Math::Color dark(0.30f, 0.40f, 0.51f), white = Math::Color::white();
+    const std::vector<Reflect::Value> legacy{"pause", "暂停", 10, 10, 63, 18, dark, white, 0};
+    CHECK(!rec.call("button", legacy).asBool());
+    const auto &label = rec.commands().back();
+    CHECK(label.type == Render::DrawCommand::Type::DrawText);
+    CHECK(label.c0.r > 0.9f && label.c0.g > 0.9f && label.c0.b > 0.9f);
+    CHECK(label.f0 > 0 && label.f0 <= 14);
+    CHECK(rec.ui.widgets().back().contrast_fallback);
+    CHECK(rec.ui.widgetsJson().find("\"contrast_fallback\":true") != std::string::npos);
+
+    rec.ui.setViewportInputOverride(true, Math::Vec2(11, 11), true, true);
+    rec.ui.begin();
+    CHECK(rec.call("button", legacy).asBool());
+    CHECK_EQ(rec.ui.clickedId(), std::string("pause"));
+    CHECK_EQ(rec.commands().back().c0.toRGBA8(), Math::Color::black().toRGBA8());
+    CHECK(rec.ui.widgetsJson().find("contrast_fallback") == std::string::npos);
+
+    rec.ui.clearViewportInputOverride();
+    rec.ui.begin();
+    const Math::Color explicit_ink(0, 0, 0, 0.6f);
+    rec.call("button", {"custom", "OK", 0, 0, 90, 30, dark, white, explicit_ink, 12});
+    CHECK_EQ(rec.commands().back().c0.toRGBA8(), explicit_ink.toRGBA8());
+    CHECK_NEAR(rec.commands().back().f0, 12, 1e-5f);
+    CHECK(!rec.ui.widgets().back().contrast_fallback);
+    rec.call("button", {"light", "OK", 0, 0, 90, 30, white});
+    CHECK_EQ(rec.commands().back().c0.toRGBA8(), Math::Color::black().toRGBA8());
+    CHECK(rec.ui.widgets().back().contrast_fallback);
+}
+
+TEST(stage3_game_ui, sprite_frame_is_zero_based_and_rejects_invalid_arguments)
+{
+    UiRecording rec;
+    const Math::Color tint(0.9f, 0.3f, 0.1f, 0.7f);
+    CHECK(rec.call("spriteFrame", {"strip.png", 1, 2, 38, 39, 8, 0}).asBool());
+    CHECK_NEAR(rec.commands().back().v1.x, 0, 1e-6f);
+    CHECK_NEAR(rec.commands().back().v1.z, 0.125f, 1e-6f);
+    CHECK(rec.call("spriteFrame", {"strip.png", 1, 2, 38, 39, 8, 7, tint}).asBool());
+    const auto &last = rec.commands().back();
+    CHECK(last.type == Render::DrawCommand::Type::DrawTexture);
+    CHECK_NEAR(last.v1.x, 0.875f, 1e-6f);
+    CHECK_NEAR(last.v1.y, 0, 1e-6f);
+    CHECK_NEAR(last.v1.z, 1, 1e-6f);
+    CHECK_NEAR(last.v1.w, 1, 1e-6f);
+    CHECK_EQ(last.c0.toRGBA8(), tint.toRGBA8());
+    CHECK(rec.ui.widgetsJson().find("sheet_fallback") == std::string::npos);
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const std::vector<Reflect::Value> &args : std::vector<std::vector<Reflect::Value>>{
+             {"", 0, 0, 38, 39, 8, 0}, {"strip.png", 0, 0, 38, 39, 0, 0},
+             {"strip.png", 0, 0, 38, 39, 8, -1}, {"strip.png", 0, 0, 38, 39, 8, 8},
+             {"strip.png", 0, 0, 38, 39, 8.5, 1}, {"strip.png", 0, 0, 38, 39, 8, 1.5},
+             {"strip.png", 0, 0, 38, 39, 8, nan}, {"strip.png", 0, 0, 38, 39, 8},
+             {"strip.png", nan, 0, 38, 39, 8, 1}, {"strip.png", 0, 0, 0, 39, 8, 1},
+             {"strip.png", 0, 0, 38, 39, "8", 1}, {"strip.png", 0, 0, 38, 39, 8, 1, "bad"}})
+        CHECK(!rec.call("spriteFrame", args).asBool());
+    CHECK_EQ(rec.ui.widgetCount(), (size_t)2);
+    CHECK_EQ(rec.commands().size(), (size_t)2);
+}
+
+TEST(stage3_game_ui, narrow_implicit_image_repairs_only_separated_horizontal_sprites)
+{
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path = (std::filesystem::temp_directory_path() / ("genesis_ui_" + std::to_string(stamp) + ".png")).string();
+    std::vector<uint8_t> pixels(512 * 64 * 4, 0);
+    for (int y = 8; y < 56; ++y)
+        for (int x = 0; x < 512; ++x)
+            if (x % 64 >= 16 && x % 64 < 48 && y >= 8 + x / 64) pixels[(y * 512 + x) * 4 + 3] = 255;
+    CHECK(ResourceIO::writeImagePNG(path, 512, 64, pixels.data()));
+
+    UiRecording rec;
+    const Math::Color tint(0.9f, 0.8f, 0.7f, 0.6f);
+    rec.call("image", {path, 0, 0, 38, 39, tint});
+    CHECK(rec.ui.widgets().back().sheet_fallback);
+    CHECK(rec.ui.widgetsJson().find("\"sheet_fallback\":true") != std::string::npos);
+    CHECK_EQ(rec.commands().back().c0.toRGBA8(), tint.toRGBA8());
+    CHECK_NEAR(rec.commands().back().v1.z, 0.125f, 1e-6f);
+    // A second begin() must reuse the result without reopening the image.
+    CHECK(std::filesystem::remove(path));
+    rec.ui.begin();
+    rec.ui.image(path, 0, 0, 126, 140);
+    CHECK(rec.ui.widgets().back().sheet_fallback);
+    CHECK_NEAR(rec.commands().back().v1.z, 0.125f, 1e-6f);
+
+    rec.ui.begin();
+    rec.ui.image(path, 0, 0, 256, 32);
+    CHECK_NEAR(rec.commands().back().v1.z, 1, 1e-6f);
+    rec.call("image", {path, 0, 0, 38, 39, tint, Math::Vec2(0), Math::Vec2(1)});
+    CHECK_NEAR(rec.commands().back().v1.z, 1, 1e-6f);
+    rec.call("image", {path, 0, 0, 38, 39, tint, Math::Vec2(0.25f, 0), Math::Vec2(0.5f, 1)});
+    CHECK_NEAR(rec.commands().back().v1.x, 0.25f, 1e-6f);
+    CHECK_NEAR(rec.commands().back().v1.z, 0.5f, 1e-6f);
+    CHECK(rec.ui.spriteFrame(path, 0, 0, 38, 39, 1, 0));
+    CHECK_NEAR(rec.commands().back().v1.z, 1, 1e-6f);
+    CHECK(rec.ui.widgetsJson().find("sheet_fallback") == std::string::npos);
+
+    // Reusing a path in another scene must not apply the previous sheet decision.
+    rec.ui.clear();
+    for (int y = 0; y < 64; ++y)
+        for (int cell = 1; cell < 8; ++cell)
+        {
+            auto *first = pixels.data() + y * 512 * 4;
+            std::copy_n(first, 64 * 4, first + cell * 64 * 4);
+        }
+    CHECK(ResourceIO::writeImagePNG(path, 512, 64, pixels.data()));
+    rec.ui.image(path, 0, 0, 38, 39);
+    CHECK(!rec.ui.widgets().back().sheet_fallback);
+    rec.ui.clear();
+    std::fill(pixels.begin(), pixels.end(), 255);
+    CHECK(ResourceIO::writeImagePNG(path, 512, 64, pixels.data()));
+    rec.ui.image(path, 0, 0, 38, 39);
+    CHECK(!rec.ui.widgets().back().sheet_fallback);
+    CHECK_NEAR(rec.commands().back().v1.z, 1, 1e-6f);
+    std::filesystem::remove(path);
+}
 
 TEST_GPU(stage3_game_ui, interactive_widgets_and_four_backend_parity)
 {
@@ -59,6 +212,9 @@ TEST_GPU(stage3_game_ui, interactive_widgets_and_four_backend_parity)
             "    game_ui:progressBar(24, 48, 132, 16, 0.65)\n"
             "    game_ui:image('textures/checker_albedo.png', 170, 24, 44, 44)\n"
             "    if game_ui:button('play_btn', 'Start', 24, 84, 120, 42) then\n"
+            "        assert(game_ui:spriteFrame('textures/checker_albedo.png', 170, 84, 44, 44, 2, 1))\n"
+            "        assert(not game_ui:spriteFrame('textures/checker_albedo.png', 170, 84, 44, 44, 2, 2))\n"
+            "        game_ui:button('fit', 'A long label', 24, 64, 64, 18, color(0.1,0.1,0.1), color(1,1,1), 0, 90)\n"
             "        clicks = clicks + 1\n"
             "        entity(id).Tag.tag = 'CLICKED_' .. tostring(clicks)\n"
             "    end\n"
@@ -97,8 +253,16 @@ TEST_GPU(stage3_game_ui, interactive_widgets_and_four_backend_parity)
     engine.input().injectMouseMove(80.0f, 105.0f);
     engine.input().injectMouseButton(0, true, 80.0f, 105.0f);
     CHECK(engine.tick());
+    CHECK_EQ(engine.collectScriptErrors().size(), (size_t)0);
     CHECK(engine.gameUI().hoveredAny());
     CHECK_EQ(engine.gameUI().clickedId(), std::string("play_btn"));
+    if (const auto *font = engine.render().font())
+    {
+        const auto &cmd = engine.render().commandBuffers(Render::CameraEvent::Overlay).back()->commands().back();
+        CHECK(cmd.type == Render::DrawCommand::Type::DrawText && cmd.text == "A long label");
+        const auto size = font->measure(cmd.text, cmd.f0);
+        CHECK(size.x > 0 && size.x <= 56.01f && size.y <= 14.01f);
+    }
     const ECS::TagComponent *tag = world.getComponent<ECS::TagComponent>(ui_ent);
     CHECK(tag != nullptr);
     if (tag) CHECK_EQ(tag->tag, std::string("CLICKED_1"));

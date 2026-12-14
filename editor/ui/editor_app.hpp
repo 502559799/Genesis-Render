@@ -8,10 +8,13 @@
 #include "editor/bridge/package_exporter.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "editor/core/game_studio.hpp"
 #include "editor/core/selection_manager.hpp"
+#include "editor/core/studio_agent.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/bottom_panels.hpp"
 #include "editor/ui/filesystem_import_dock.hpp"
+#include "editor/ui/game_center.hpp"
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/ui/scene_tree_dock.hpp"
 #include "editor/ui/viewport_2d.hpp"
@@ -19,6 +22,7 @@
 #include "engine/engine.hpp"
 
 #include <cstdint>
+#include <future>
 #include <optional>
 #include <string>
 
@@ -31,7 +35,9 @@ namespace Genesis
             Space3D = 0,
             Space2D = 1,
             Pipeline = 2,
-            GamePreview = 3
+            GamePreview = 3,
+            GameStudio = 4,
+            GameLibrary = 5
         };
 
         struct EditorLaunchOptions
@@ -39,7 +45,8 @@ namespace Genesis
             RHI::BackendType backend = RHI::BackendType::Metal;
             uint32_t width = 1600;
             uint32_t height = 960;
-            int initial_workspace = -1; // -1 = use scene default, 0=3D, 1=2D, 2=Pipeline, 3=Game
+            int initial_workspace = -1; // -1 = scene default, otherwise WorkspaceTab
+            bool game_agent = false; // Select the panel only; never send a prompt on startup.
             bool select_first_emitter = false;
             bool headless = false;
             bool validation = false;
@@ -49,6 +56,7 @@ namespace Genesis
 
             std::string asset_root;           // Auto-detected `assets/` if empty
             std::string initial_scene_path;   // `--scene <path.scene.json>`
+            std::string new_game_dir, game_template, game_prompt;
             std::string import_package_path;  // `--import-package <path.gpkg>`
             std::string export_package_path;  // `--export-package <out.gpkg>`
             std::string make_particles_gpkg;  // `--make-particles-replica <out.gpkg>`
@@ -70,6 +78,14 @@ namespace Genesis
             void drawTopMenuBar();
             void drawMainToolbar();
             void drawCentralWorkspaceWindow();
+            void drawGameStudio();
+            void drawAgentPanel();
+            void startAgent(Studio::AgentTask::Op op);
+            void pollAgent();
+            void handleGameCenterAction();
+            void applyStudioProject();
+            void bindStudioProject();
+            void requestPackageExport();
             void drawPipelineGraphCanvas(ImVec2 avail_size);
             void drawDialogs();
             void drawStatusBar();
@@ -106,6 +122,39 @@ namespace Genesis
             std::string current_scene_path_;
 
             WorkspaceTab workspace_ = WorkspaceTab::Space3D;
+            GameCenter game_center_;
+            GameCenter::Action game_action_;
+            struct StudioState
+            {
+                Studio::Project project;
+                Studio::Design draft;
+                char name[128] = "My Game";
+                char parent[768] = {};
+                char prompt[8192] = {};
+                bool editing = false, tunable = false, use_agent = false, pending_play = false;
+                std::string message, applied_prompt;
+                bool error = false;
+                Studio::Conversation chat;
+                std::shared_ptr<Studio::AgentTask> task, provider_query;
+                Studio::AgentTask::Op op = Studio::AgentTask::Op::Generate;
+                std::future<Studio::AgentTask::Result> running;
+                std::optional<Studio::AgentTask::Result> review, provider_status;
+                bool benchmark = false;
+                bool external_art = false, visual_review = false, external_3d = false, auto_rig = false;
+
+                void resetConsent()
+                {
+                    external_art = visual_review = external_3d = auto_rig = false;
+                }
+
+                bool pendingPrompt() const { return prompt[0] && applied_prompt != prompt; }
+                bool hasDraft() const
+                {
+                    const auto &saved = project.design;
+                    return pendingPrompt() || running.valid() || review || draft.theme != saved.theme || draft.speed != saved.speed ||
+                           draft.difficulty != saved.difficulty || draft.points != saved.points;
+                }
+            } studio_;
             bool benchmark_legacy_main_ = false;
             bool simulation_playing_ = true;
             bool layout_initialized_ = false;

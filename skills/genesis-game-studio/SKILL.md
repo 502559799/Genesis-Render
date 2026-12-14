@@ -10,7 +10,8 @@ Follow this deterministic 5-phase pipeline when creating or iterating on a game 
 ## Phase 1: Classify & Scaffold
 1. Choose the closest physics/interaction archetype (see `references/archetypes.md`):
    - `2d_platformer`: Side-view gravity platformer with 47-tile blob tilemap, sprite animation, coins/enemies, SFX/BGM.
-   - `2d_arcade`: 2D action, top-down shooter, runner, bullet-hell.
+   - `2d_top_down`: Top-down movement, survival, wave dodging and bullet-hell.
+   - `2d_arcade`: 2D action, item collection and runner.
    - `2d_ui_card`: Card battle, turn-based RPG, quiz, strategy, visual novel.
    - `3d_physics_arcade`: 3D rigid-body physics, launcher, platformer, sandbox.
 2. Call `genesis_init_project(dir, name, archetype, lang="lua")` (use `"lua"` for full Desktop + WebGPU parity; `"js"` when targeting V8 desktop builds).
@@ -29,7 +30,7 @@ Write `GAME_DESIGN.md` inside the project with:
 Follow this 4-layer architecture so every game stays Editor-inspectable, lightweight, and 4-backend deterministic:
 1. **Persistent Named World Objects -> Real ECS Nodes + Components (`.scene.json`)**:
    - All 3D stages, props, lights, cameras, rigged `.glb` characters (`Skeleton` + `AnimationPlayer`), procedural PBR meshes, `RigidBody`/`Collider`, and named interactive actors (e.g., board, stones, pipes, player, bowls) MUST be real ECS entities in `scenes/*.scene.json` (or spawned via `world:create` + `setMesh/setMaterial` and cleaned up on `reset()`), so Genesis Editor can directly inspect, select, and edit them in the scene hierarchy.
-   - For 2D archetypes (`2d_platformer`, `2d_arcade`), keeping `MainCamera` + `GameController` is permitted for ultra-lightweight 2D tilemaps/sprites; when Editor-editable 2D staging is desired, mount `SpriteAnimation` / `Text` components on named scene nodes.
+   - For 2D archetypes (`2d_platformer`, `2d_top_down`, `2d_arcade`), keeping `MainCamera` + `GameController` is permitted for ultra-lightweight 2D tilemaps/sprites; when Editor-editable 2D staging is desired, mount `SpriteAnimation` / `Text` components on named scene nodes.
 2. **High-Frequency Transient FX -> Lua Object Pools + `CommandBuffer`**:
    - Ephemeral/high-count objects (bullet curtains, hit sparks, dash ghosts, floating damage/score popups, 3D aiming guide lines, particle trails) stay in Lua pools rendered via a single pre-created `CommandBuffer` (`after_post` or `after_transparent`), never polluting the Editor scene tree.
 3. **All UI / Title / HUD / End Screens -> `game_ui`**:

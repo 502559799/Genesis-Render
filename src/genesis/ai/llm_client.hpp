@@ -12,6 +12,7 @@
 #define __GENESIS_AI_LLM_CLIENT_HPP__
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -26,6 +27,24 @@ namespace Genesis
             Auto = 0,          // Try /v1/chat/completions, auto-fallback to /v1/responses
             ChatCompletions,   // POST /v1/chat/completions
             Responses          // POST /v1/responses (Responses / Codex wire_api)
+        };
+
+        // A transport failure is not an HTTP status. Keep the category separate
+        // from error, which can also contain untrusted provider response text.
+        enum class TransportFailure
+        {
+            None, InvalidUrl, Dns, ProxyDns, Connect, ConnectTimeout, ResponseTimeout,
+            FirstTextTimeout, IdleTimeout, IncompleteStream, StreamFailed,
+            Tls, Disconnected, Cancelled, Other
+        };
+
+        // Metadata only: no prompts, generated text, reasoning or credentials.
+        struct LlmProgress
+        {
+            std::string model;
+            int64_t first_text_ms = -1;
+            uint64_t characters = 0;
+            bool reported_model = false;
         };
 
         struct LlmConfig
@@ -43,12 +62,19 @@ namespace Genesis
             bool prefer_stream_responses = false;
             std::string secondary_bearer_token;   // Optional alternate token
             std::vector<std::pair<std::string, std::string>> extra_headers;
+            bool retry_connect_once = false;     // Only before any request bytes have been sent
+            std::function<bool()> should_cancel;  // Polled on the calling thread during transfers
+            uint32_t first_text_timeout_seconds = 0; // Optional; timeout_seconds is still the hard cap
+            uint32_t idle_timeout_seconds = 0;
+            std::function<void(const LlmProgress &)> on_progress;
+            bool stream_chat = false;
         };
 
         struct LlmMessage
         {
             std::string role;    // "system" | "user" | "assistant"
             std::string content;
+            std::string png_base64; // Optional inline user image, never a file path or remote URL
         };
 
         struct LlmResponse
@@ -61,6 +87,7 @@ namespace Genesis
             std::string wire_used;
             double elapsed_ms = 0.0;
             std::string error;
+            TransportFailure transport_failure = TransportFailure::None;
         };
 
         class LlmClient
@@ -101,14 +128,16 @@ namespace Genesis
             struct RawHttpResult
             {
                 bool transport_ok = false;
+                bool streamed = false;
                 int status_code = 0;
                 std::string body;
                 std::string error;
+                TransportFailure transport_failure = TransportFailure::None;
             };
 
             RawHttpResult performHttp(const std::string &method, const std::string &url,
                                       const std::string &bearer_token, const std::string &json_body,
-                                      uint32_t timeout_sec) const;
+                                      uint32_t timeout_sec, const std::string &model_id = {}) const;
 
             LlmResponse completeAgainstGateway(const std::string &base_url,
                                                const std::string &model_id,

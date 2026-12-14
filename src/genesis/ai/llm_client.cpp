@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <sstream>
+#include <string_view>
+#include <thread>
 
 #if defined(GENESIS_ENABLE_CURL) && GENESIS_ENABLE_CURL
 #include <curl/curl.h>
@@ -262,12 +264,34 @@ namespace Genesis
                 std::call_once(once, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
             }
 
-            size_t curlWriteString(void *ptr, size_t size, size_t nmemb, void *userdata)
+            bool cancellationRequested(const LlmConfig &cfg) noexcept
             {
-                const size_t bytes = size * nmemb;
-                auto *out = static_cast<std::string *>(userdata);
-                out->append(static_cast<const char *>(ptr), bytes);
-                return bytes;
+                try { return cfg.should_cancel && cfg.should_cancel(); }
+                catch (...) { return true; } // Never unwind through libcurl.
+            }
+
+            TransportFailure transportFailure(CURLcode code, bool unsent)
+            {
+                switch (code)
+                {
+                case CURLE_URL_MALFORMAT:
+                case CURLE_UNSUPPORTED_PROTOCOL: return TransportFailure::InvalidUrl;
+                case CURLE_COULDNT_RESOLVE_HOST: return TransportFailure::Dns;
+                case CURLE_COULDNT_RESOLVE_PROXY: return TransportFailure::ProxyDns;
+                case CURLE_COULDNT_CONNECT: return TransportFailure::Connect;
+                case CURLE_OPERATION_TIMEDOUT:
+                    return unsent ? TransportFailure::ConnectTimeout : TransportFailure::ResponseTimeout;
+                case CURLE_SSL_CONNECT_ERROR:
+                case CURLE_SSL_CERTPROBLEM:
+                case CURLE_SSL_CACERT_BADFILE:
+                case CURLE_PEER_FAILED_VERIFICATION: return TransportFailure::Tls;
+                case CURLE_GOT_NOTHING:
+                case CURLE_PARTIAL_FILE:
+                case CURLE_SEND_ERROR:
+                case CURLE_RECV_ERROR: return TransportFailure::Disconnected;
+                case CURLE_ABORTED_BY_CALLBACK: return TransportFailure::Cancelled;
+                default: return TransportFailure::Other;
+                }
             }
 #endif
 
@@ -334,39 +358,179 @@ namespace Genesis
                 return extractChatCompletionText(doc);
             }
 
-            std::string extractResponsesSseText(const std::string &sse_body)
+#if defined(GENESIS_ENABLE_CURL) && GENESIS_ENABLE_CURL
+            // One receiver per HTTP attempt. libcurl boundaries need not coincide
+            // with SSE records, lines, or even UTF-8 code points.
+            struct TransferProgress
             {
-                std::string deltas;
-                std::string completed_text;
-                std::istringstream iss(sse_body);
-                std::string line;
-                while (std::getline(iss, line))
+                using Clock = std::chrono::steady_clock;
+                const LlmConfig &config;
+                CURL *curl;
+                std::string &body; // Raw JSON, or just the assembled assistant text for SSE
+                LlmProgress info;
+                Clock::time_point start = Clock::now(), last_text = start;
+                bool transferred = false, classified = false, stream = false, terminal = false;
+                TransportFailure failure = TransportFailure::None;
+                std::string line, event, data;
+
+                void notify() const noexcept
                 {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    if (line.rfind("data:", 0) != 0) continue;
-                    const std::string json_part = trimWhitespace(line.substr(5));
-                    if (json_part.empty() || json_part == "[DONE]") continue;
-                    try
+                    try { if (config.on_progress) config.on_progress(info); }
+                    catch (...) {} // UI callbacks must not unwind through libcurl.
+                }
+
+                bool stop() noexcept
+                {
+                    if (cancellationRequested(config)) failure = TransportFailure::Cancelled;
+                    if (failure != TransportFailure::None) return true;
+                    if (info.model.empty() || terminal) return false;
+                    const auto now = Clock::now();
+                    if (info.first_text_ms < 0 && config.first_text_timeout_seconds &&
+                        now - start >= std::chrono::seconds(config.first_text_timeout_seconds))
+                        failure = TransportFailure::FirstTextTimeout;
+                    if (info.first_text_ms >= 0 && config.idle_timeout_seconds &&
+                        now - last_text >= std::chrono::seconds(config.idle_timeout_seconds))
+                        failure = TransportFailure::IdleTimeout;
+                    return failure != TransportFailure::None;
+                }
+
+                void text(const std::string &value, bool replace = false)
+                {
+                    if (value.empty()) return;
+                    if (replace)
                     {
-                        Json ev = Json::parse(json_part);
-                        const std::string etype = ev.contains("type") && ev["type"].is_string()
-                                                      ? ev["type"].get<std::string>()
-                                                      : "";
-                        if (etype == "response.output_text.delta" && ev.contains("delta") && ev["delta"].is_string())
+                        body.clear();
+                        info.characters = 0;
+                    }
+                    body += value;
+                    last_text = Clock::now();
+                    if (info.first_text_ms < 0)
+                        info.first_text_ms = std::chrono::duration_cast<std::chrono::milliseconds>(last_text - start).count();
+                    info.characters += std::count_if(value.begin(), value.end(),
+                                                     [](unsigned char c) { return (c & 0xc0) != 0x80; });
+                    notify();
+                }
+
+                void dispatch()
+                {
+                    if (event == "error" || event == "response.failed" || event == "response.incomplete")
+                    {
+                        failure = TransportFailure::StreamFailed;
+                        return;
+                    }
+                    if (data.empty()) return;
+                    if (data == "[DONE]") { terminal = true; return; }
+                    const Json doc = Json::parse(data, nullptr, false);
+                    if (!doc.is_object()) { failure = TransportFailure::IncompleteStream; return; }
+                    const std::string type = doc.value("type", event);
+                    const Json &response = doc.contains("response") ? doc.at("response") : doc;
+                    if (type == "error" || type == "response.failed" || type == "response.incomplete" ||
+                        (response.contains("error") && !response.at("error").is_null()) ||
+                        (response.contains("status") && (response.at("status") == "failed" ||
+                                                         response.at("status") == "incomplete")))
+                    {
+                        failure = TransportFailure::StreamFailed;
+                        return;
+                    }
+                    if (response.contains("model") && response["model"].is_string())
+                    {
+                        const auto &model = response["model"].get_ref<const std::string &>();
+                        if (!model.empty() && (!info.reported_model || model != info.model) && model.size() <= 96)
                         {
-                            deltas += ev["delta"].get<std::string>();
-                        }
-                        else if (etype == "response.completed" && ev.contains("response") && ev["response"].is_object())
-                        {
-                            completed_text = extractResponsesApiText(ev["response"]);
+                            info.model = model;
+                            info.reported_model = true;
+                            notify();
                         }
                     }
-                    catch (...)
+                    if (type == "response.output_text.delta")
+                        text(doc.at("delta").get_ref<const std::string &>());
+                    else if (type == "response.completed")
                     {
+                        // Some providers send only a final snapshot, others send
+                        // deltas AND that snapshot. Never concatenate both.
+                        text(extractResponsesApiText(response), true);
+                        terminal = true;
+                    }
+                    else if (doc.contains("choices") && doc["choices"].is_array() && !doc["choices"].empty())
+                    {
+                        const auto &choice = doc["choices"][0];
+                        if (choice.contains("finish_reason") && !choice["finish_reason"].is_null() &&
+                            choice["finish_reason"] != "stop")
+                            failure = TransportFailure::StreamFailed;
+                        else if (choice.contains("delta") && choice["delta"].contains("content") &&
+                                 choice["delta"]["content"].is_string())
+                            text(choice["delta"]["content"].get_ref<const std::string &>());
                     }
                 }
-                return !deltas.empty() ? deltas : completed_text;
+
+                void consumeLine()
+                {
+                    if (line.empty())
+                    {
+                        dispatch();
+                        data.clear();
+                        event.clear();
+                        return;
+                    }
+                    const auto colon = line.find(':');
+                    if (colon == 0 || colon == std::string::npos) return; // comment / heartbeat
+                    auto value = std::string_view(line).substr(colon + 1);
+                    if (!value.empty() && value.front() == ' ') value.remove_prefix(1);
+                    if (line.compare(0, colon, "event") == 0) event = value;
+                    if (line.compare(0, colon, "data") == 0)
+                    {
+                        if (!data.empty()) data += '\n';
+                        data += value;
+                    }
+                }
+
+                bool receive(std::string_view chunk)
+                {
+                    transferred = true;
+                    if (stop()) return false;
+                    if (!classified && !info.model.empty())
+                    {
+                        // Accept JSON even when stream=true, and SSE from gateways
+                        // which omit/mislabel Content-Type. Never parse error bodies as completions.
+                        const auto p = chunk.find_first_not_of(" \r\n\t");
+                        if (p == std::string_view::npos) return true;
+                        long status = 0;
+                        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                        stream = status >= 200 && status < 300 && chunk[p] != '{' && chunk[p] != '[';
+                        classified = true;
+                    }
+                    if (!stream) { body += chunk; return true; }
+                    for (char c : chunk)
+                    {
+                        if (c != '\n') { line += c; continue; }
+                        if (!line.empty() && line.back() == '\r') line.pop_back();
+                        consumeLine();
+                        line.clear();
+                        if (terminal || failure != TransportFailure::None) return false;
+                    }
+                    return true;
+                }
+            };
+
+            size_t curlWriteString(char *ptr, size_t size, size_t nmemb, void *userdata) noexcept
+            {
+                auto &progress = *static_cast<TransferProgress *>(userdata);
+                const size_t bytes = size * nmemb;
+                try { return progress.receive({ptr, bytes}) ? bytes : 0; }
+                catch (...)
+                {
+                    progress.failure = TransportFailure::IncompleteStream;
+                    return 0;
+                }
             }
+
+            int trackTransfer(void *data, curl_off_t, curl_off_t downloaded, curl_off_t, curl_off_t uploaded) noexcept
+            {
+                auto &progress = *static_cast<TransferProgress *>(data);
+                if (uploaded || downloaded) progress.transferred = true;
+                return progress.stop() ? 1 : 0;
+            }
+#endif
 
             std::string extractApiErrorMessage(const std::string &body)
             {
@@ -568,7 +732,7 @@ namespace Genesis
 
         LlmClient::RawHttpResult LlmClient::performHttp(const std::string &method, const std::string &url,
                                                         const std::string &bearer_token, const std::string &json_body,
-                                                        uint32_t timeout_sec) const
+                                                        uint32_t timeout_sec, const std::string &model_id) const
         {
             RawHttpResult res;
 #if defined(GENESIS_ENABLE_CURL) && GENESIS_ENABLE_CURL
@@ -585,6 +749,7 @@ namespace Genesis
                 CURL *curl = static_cast<CURL *>(curl_handle_);
                 if (!curl)
                 {
+                    r.transport_failure = TransportFailure::Other;
                     r.error = "curl_easy_init failed";
                     return r;
                 }
@@ -594,7 +759,8 @@ namespace Genesis
 
                 struct curl_slist *headers = nullptr;
                 headers = curl_slist_append(headers, "Content-Type: application/json");
-                headers = curl_slist_append(headers, "Accept: application/json");
+                headers = curl_slist_append(headers, model_id.empty() ? "Accept: application/json" :
+                                             "Accept: application/json, text/event-stream");
 
                 const bool is_local = (url.find("127.0.0.1") != std::string::npos ||
                                        url.find("localhost") != std::string::npos);
@@ -616,12 +782,17 @@ namespace Genesis
                 curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
                 curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
                 curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // Enable gzip/deflate/br automatically
+                TransferProgress progress{cfg_, curl, r.body, {model_id}};
+                if (!model_id.empty()) progress.notify();
                 curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curlWriteString);
-                curl_easy_setopt(curl, CURLOPT_WRITEDATA, &r.body);
+                curl_easy_setopt(curl, CURLOPT_WRITEDATA, &progress);
                 curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
                 curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
                 curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)std::max(4u, timeout_sec));
                 curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+                curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+                curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, trackTransfer);
+                curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
 
                 if (method == "POST")
                 {
@@ -634,19 +805,55 @@ namespace Genesis
                     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
                 }
 
-                const CURLcode code = curl_easy_perform(curl);
-                if (code == CURLE_OK)
+                // On some libcurl builds REQUEST_SIZE is zero after a timeout
+                // even if the server received the entire POST. Keep upload progress too.
+                auto unsent = [&] {
+                    long sent = -1, redirects = -1;
+                    return !progress.transferred && r.body.empty() &&
+                           curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &sent) == CURLE_OK && sent == 0 &&
+                           curl_easy_getinfo(curl, CURLINFO_REDIRECT_COUNT, &redirects) == CURLE_OK && redirects == 0;
+                };
+                CURLcode code = curl_easy_perform(curl);
+                // A dropped reply can still represent a billable completion. Only
+                // retry transient failures where even the HTTP headers were not sent.
+                if (cfg_.retry_connect_once && method == "POST" &&
+                    (code == CURLE_COULDNT_CONNECT || code == CURLE_COULDNT_RESOLVE_HOST ||
+                     code == CURLE_COULDNT_RESOLVE_PROXY) && unsent())
                 {
-                    long status = 0;
-                    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    code = cancellationRequested(cfg_) ? CURLE_ABORTED_BY_CALLBACK : curl_easy_perform(curl);
+                }
+                long status = 0;
+                curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                // A completed SSE event, not the eventual end of the HTTP body,
+                // terminates the response. Only this intentional short write is OK.
+                const bool completed = code == CURLE_WRITE_ERROR && progress.terminal &&
+                                       status >= 200 && status < 300;
+                if (progress.failure != TransportFailure::None)
+                {
+                    r.transport_failure = progress.failure;
+                    r.error = "Model transfer stopped before completion";
+                }
+                else if (progress.stream && !progress.terminal && code == CURLE_OK)
+                {
+                    r.transport_failure = TransportFailure::IncompleteStream;
+                    r.error = "Missing final model stream event";
+                }
+                else if (code == CURLE_OK || completed)
+                {
                     r.transport_ok = true;
                     r.status_code = (int)status;
+                    r.streamed = progress.stream;
                 }
                 else
                 {
+                    r.transport_failure = transportFailure(code, unsent());
                     r.error = curl_easy_strerror(code);
                 }
 
+                curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+                curl_easy_setopt(curl, CURLOPT_XFERINFODATA, nullptr);
+                curl_easy_setopt(curl, CURLOPT_WRITEDATA, nullptr);
                 curl_slist_free_all(headers);
                 return r;
             };
@@ -665,6 +872,7 @@ namespace Genesis
             (void)bearer_token;
             (void)json_body;
             (void)timeout_sec;
+            (void)model_id;
             res.error = "HTTP client disabled in this build (GENESIS_ENABLE_CURL=0)";
 #endif
             return res;
@@ -785,6 +993,61 @@ namespace Genesis
         {
             LlmResponse out;
             const std::string base = trimTrailingSlash(base_url);
+            const auto started = std::chrono::steady_clock::now();
+
+            auto wireMessage = [](const LlmMessage &m, bool responses) {
+                Json message{{"role", m.role}, {"content", m.content}};
+                if (m.role == "user" && !m.png_base64.empty())
+                {
+                    const std::string uri = "data:image/png;base64," + m.png_base64;
+                    message["content"] = Json::array({
+                        Json{{"type", responses ? "input_text" : "text"}, {"text", m.content}},
+                        responses ? Json{{"type", "input_image"}, {"image_url", uri}}
+                                  : Json{{"type", "image_url"}, {"image_url", Json{{"url", uri}}}}
+                    });
+                }
+                return message;
+            };
+
+            auto accept = [&](RawHttpResult &raw, bool responses) -> bool
+            {
+                if (raw.streamed) out.text = std::move(raw.body);
+                else
+                {
+                    const auto doc = Json::parse(raw.body, nullptr, false);
+                    if (!doc.is_object())
+                    {
+                        out.error = "Invalid JSON in model response";
+                        return false;
+                    }
+                    if ((doc.contains("status") && (doc["status"] == "incomplete" || doc["status"] == "failed")) ||
+                        (doc.contains("choices") && doc["choices"].is_array() && !doc["choices"].empty() &&
+                         doc["choices"][0].contains("finish_reason") && doc["choices"][0]["finish_reason"] == "length"))
+                    {
+                        out.error = "Model stopped before completing the response";
+                        out.transport_failure = TransportFailure::StreamFailed;
+                        return false;
+                    }
+                    out.text = responses ? extractResponsesApiText(doc) : extractChatCompletionText(doc);
+                    if (!out.text.empty() && cfg_.on_progress)
+                    {
+                        LlmProgress info{model_id};
+                        if (doc.contains("model") && doc["model"].is_string() && !doc["model"].get_ref<const std::string &>().empty())
+                        {
+                            info.model = doc["model"].get<std::string>();
+                            info.reported_model = true;
+                        }
+                        info.first_text_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - started).count();
+                        info.characters = std::count_if(out.text.begin(), out.text.end(),
+                                                        [](unsigned char c) { return (c & 0xc0) != 0x80; });
+                        try { cfg_.on_progress(info); } catch (...) {}
+                    }
+                }
+                out.ok = !out.text.empty();
+                out.error = out.ok ? "" : "Empty assistant content in " + out.wire_used;
+                return out.ok;
+            };
 
             auto tryChatCompletions = [&]() -> bool
             {
@@ -792,10 +1055,10 @@ namespace Genesis
                 payload["model"] = model_id;
                 payload["temperature"] = cfg_.temperature;
                 payload["max_tokens"] = cfg_.max_tokens;
-                payload["stream"] = false;
+                payload["stream"] = cfg_.stream_chat;
                 Json msgs = Json::array();
                 for (const LlmMessage &m : messages)
-                    msgs.push_back(Json{{"role", m.role}, {"content", m.content}});
+                    msgs.push_back(wireMessage(m, false));
                 payload["messages"] = std::move(msgs);
 
                 std::vector<std::string> eps;
@@ -804,35 +1067,18 @@ namespace Genesis
 
                 for (const std::string &endpoint : eps)
                 {
-                    RawHttpResult raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds);
+                    RawHttpResult raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds, model_id);
                     out.http_status = raw.status_code;
                     out.resolved_url = endpoint;
                     out.resolved_model = model_id;
                     out.wire_used = "chat/completions";
+                    out.transport_failure = raw.transport_failure;
                     if (!raw.transport_ok)
                     {
                         out.error = raw.error;
                         return false;
                     }
-                    if (raw.status_code >= 200 && raw.status_code < 300)
-                    {
-                        try
-                        {
-                            Json doc = Json::parse(raw.body);
-                            out.text = extractChatCompletionText(doc);
-                            if (!out.text.empty())
-                            {
-                                out.ok = true;
-                                return true;
-                            }
-                            out.error = "empty assistant content in chat/completions";
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            out.error = std::string("JSON parse error: ") + ex.what();
-                        }
-                        return false;
-                    }
+                    if (raw.status_code >= 200 && raw.status_code < 300) return accept(raw, false);
                     out.error = "HTTP " + std::to_string(raw.status_code) + ": " + extractApiErrorMessage(raw.body);
                     if (raw.status_code != 404) break;
                 }
@@ -859,7 +1105,7 @@ namespace Genesis
                     }
                     else
                     {
-                        input_arr.push_back(Json{{"role", m.role}, {"content", m.content}});
+                        input_arr.push_back(wireMessage(m, true));
                     }
                 }
                 if (!instructions.empty()) payload["instructions"] = instructions;
@@ -877,53 +1123,26 @@ namespace Genesis
 
                 for (const std::string &endpoint : eps)
                 {
-                    RawHttpResult raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds);
+                    RawHttpResult raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds, model_id);
                     // Some Codex /responses gateways mandate `stream: true` (SSE); handle automatically!
-                    if (raw.transport_ok && raw.status_code == 400 &&
+                    if (raw.transport_ok && raw.status_code == 400 && !payload["stream"].get<bool>() &&
                         (raw.body.find("Stream must be set to true") != std::string::npos ||
                          raw.body.find("stream must be set to true") != std::string::npos))
                     {
                         payload["stream"] = true;
-                        raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds);
+                        raw = performHttp("POST", endpoint, cfg_.api_key, payload.dump(), cfg_.timeout_seconds, model_id);
                     }
                     out.http_status = raw.status_code;
                     out.resolved_url = endpoint;
                     out.resolved_model = model_id;
                     out.wire_used = "responses";
+                    out.transport_failure = raw.transport_failure;
                     if (!raw.transport_ok)
                     {
                         out.error = raw.error;
                         return false;
                     }
-                    if (raw.status_code >= 200 && raw.status_code < 300)
-                    {
-                        if (payload["stream"].get<bool>() || raw.body.find("data:") == 0 ||
-                            raw.body.find("\ndata:") != std::string::npos)
-                        {
-                            out.text = extractResponsesSseText(raw.body);
-                            if (!out.text.empty())
-                            {
-                                out.ok = true;
-                                return true;
-                            }
-                        }
-                        try
-                        {
-                            Json doc = Json::parse(raw.body);
-                            out.text = extractResponsesApiText(doc);
-                            if (!out.text.empty())
-                            {
-                                out.ok = true;
-                                return true;
-                            }
-                            out.error = "empty output_text in responses";
-                        }
-                        catch (const std::exception &ex)
-                        {
-                            out.error = std::string("JSON parse error: ") + ex.what();
-                        }
-                        return false;
-                    }
+                    if (raw.status_code >= 200 && raw.status_code < 300) return accept(raw, true);
                     out.error = "HTTP " + std::to_string(raw.status_code) + ": " + extractApiErrorMessage(raw.body);
                     if (raw.status_code != 404) break;
                 }
@@ -955,8 +1174,7 @@ namespace Genesis
             }
 
             if (tryChatCompletions()) return out;
-            if (out.http_status == 400 || out.http_status == 404 || out.http_status == 405 || out.http_status == 422 ||
-                (out.http_status >= 200 && out.http_status < 300))
+            if (out.http_status == 400 || out.http_status == 404 || out.http_status == 405 || out.http_status == 422)
             {
                 const std::string first_err = out.error;
                 if (tryResponsesApi()) return out;
@@ -985,6 +1203,9 @@ namespace Genesis
                     break;
                 }
 
+                // Image requests must stay on the explicitly selected model.
+                if (std::any_of(messages.begin(), messages.end(), [](const auto &m) { return !m.png_base64.empty(); }))
+                    break;
                 // If model ID was rejected (400/404), query /models or try common Sol model slugs
                 if (last.http_status == 400 || last.http_status == 404)
                 {
@@ -997,9 +1218,9 @@ namespace Genesis
                         GEN_LOG_INFO("[AI] Resolved gateway model '%s' -> '%s' on %s",
                                      requested_model.c_str(), best_model.c_str(), gw.c_str());
                         LlmResponse retry = completeAgainstGateway(gw, best_model, messages);
-                        if (retry.ok)
+                        if (retry.ok || (retry.http_status != 400 && retry.http_status != 404))
                         {
-                            cfg_.model = best_model;
+                            if (retry.ok) cfg_.model = best_model;
                             last = std::move(retry);
                             break;
                         }
@@ -1015,9 +1236,9 @@ namespace Genesis
                         {
                             if (alt_m.empty() || requested_model == alt_m) continue;
                             LlmResponse retry = completeAgainstGateway(gw, alt_m, messages);
-                            if (retry.ok)
+                            if (retry.ok || (retry.http_status != 400 && retry.http_status != 404))
                             {
-                                cfg_.model = alt_m;
+                                if (retry.ok) cfg_.model = alt_m;
                                 last = std::move(retry);
                                 break;
                             }

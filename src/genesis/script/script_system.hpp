@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 extern "C"
@@ -60,9 +61,11 @@ namespace Genesis
             // Compiles the script of `component` and calls its start() hook.
             bool loadComponentScript(ECS::Entity entity, ECS::ScriptComponent &component);
             void unloadComponentScript(ECS::ScriptComponent &component);
+            // Release all scene references, including components removed before World::clear().
+            void onWorldCleared();
 
             lua_State *state() { return lua_state_; }
-            size_t loadedScripts() const { return loaded_count_; }
+            size_t loadedScripts() const { return environments_.size(); }
             uint32_t errorCount() const { return error_count_; }
             const std::vector<std::string> &errors() const { return errors_; }
             void clearErrors()
@@ -89,7 +92,7 @@ namespace Genesis
             ECS::World *world_ = nullptr;
             Render::RenderSystem *render_ = nullptr;
             Platform::InputSystem *input_ = nullptr;
-            size_t loaded_count_ = 0;
+            std::unordered_map<int, const void *> environments_; // registry reference -> Lua table identity
             uint32_t error_count_ = 0;
             std::vector<std::string> errors_;
             double last_tick_ms_ = 0.0;

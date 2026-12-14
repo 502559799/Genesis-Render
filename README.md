@@ -1,6 +1,26 @@
 # Genesis Render
 
-> **最新更新 — [视频与序列帧](docs/VIDEO_SPRITE.md) · [macOS 验收步骤](docs/MEDIA_MAC_ACCEPTANCE.md) · [性能分析与优化方案](docs/MEDIA_PERFORMANCE.md)**
+> **最新更新 — [Game Agent：脚本接口修复与鼠标拖动回放](docs/GAME_STUDIO.md#脚本接口与本地修复)**
+>
+> Studio 向模型提供真实方法名、签名和只读属性。若草稿因 `input:mouseButtonDown` 校验失败而中断，保留当前窗口，点 `Resume draft`。匹配已知错误时先在本地修复鼠标与音频绑定，复用现有素材，在工程与独立包中试玩。确认结果后再 `Apply & Play`。
+>
+> **[素材超时与本地背景](docs/GAME_STUDIO.md#素材超时与原任务查询)**：有未完成的草稿时不要重启 Editor。支持的 AI Studio 适配器会显示任务 ID、耗时和服务返回的进度。超时后用 `Check original task` 查回原结果；独立背景失败也可选 `Use local background`。已打开的旧窗口仍用 `Review retry cost`，旧断点缺少任务 ID 时，先核对清单中的 `LOCAL background (0 credits)` 和剩余外部任务。
+>
+> **[模型与费用确认](docs/GAME_STUDIO.md#外部素材与费用确认)**：在 `AI Game Studio → Game Agent → Check providers` 查看语言模型、素材能力、单价和余额。默认不生成外部素材。`External artwork`、`External 3D` 和 `Auto-rig` 复用本机 Asset Hub CLI。`Generate & Test` 可能先产生文本费用；核对素材、上传内容和费用上限后，点 `Approve & continue` 才会提交清单中的付费任务。超时不等于未扣费。
+>
+> **已有游戏**：重新构建并重启 Editor，打开 `Game Center → Preview`。游戏文字按需加载字形并尝试本机中文字体；按钮会针对缺省或误传的文字色自动调整对比度。旧版误绘的部分横向图集会显示首帧，动画用 `game_ui:spriteFrame`。旧封面需重新执行 `Verify & Cover`，详见[游戏文字与图集](docs/GAME_STUDIO.md#游戏文字与图集)。
+>
+> **生成质量**：复杂游戏可分场景、玩法、HUD 三步实现。技术试玩、缺字与图集检查、画面和需求匹配度分开显示。`Visual review` 每份草稿单独选择，默认关闭，可能额外计费。[查看发送内容与验收范围](docs/GAME_STUDIO.md#素材与视觉复核)。
+>
+> **生成或修改玩法**：`AI Game Studio → Game Agent`，输入“给霓虹躲避加一个按 E 触发、冷却 3 秒的护盾，显示剩余时间”，点 `Generate & Test`。编辑器复用仓库 Skill、CLI、MCP 与 Player，在临时工程中修改 Lua 和场景，校验并回放独立 `.gpkg`。看过试玩截图和差异后点 `Apply & Play`。需配置模型及 Python，见[环境与数据说明](docs/GAME_STUDIO.md#game-agent)。
+>
+> **查看进度与续作**：生成时显示模型名、首段文本耗时、已生成字符数和最近一次输出时间。收到流式完成事件后立即进入下一步；若中断，点 `Resume draft` 重试当前阶段。仅当前编辑器会话保留临时草稿，详见[模型请求与续作](docs/GAME_STUDIO.md#模型请求与续作)。
+>
+> **浏览旧作**：顶部独立 `Game Center` 默认发现 `~/GenesisGames` 和内置包；其他位置用 `Folders → Scan`。可搜索、预览或继续编辑。已有标准 Lua 工程在 `Game Agent → Verify & Cover` 可离线补封面和游戏包。
+>
+> **不用模型**：在 `AI Game Studio → Local templates` 选择躲避、收集、平台跳跃、卡牌或 3D 街机模板，点 `Create & Play`。`Apply prompt` 只预览参数，`Update & Play` 应用，`Cmd+E` 导出 `.gpkg`。
+>
+> **[视频与序列帧](docs/VIDEO_SPRITE.md) · [macOS 验收步骤](docs/MEDIA_MAC_ACCEPTANCE.md) · [性能分析与优化方案](docs/MEDIA_PERFORMANCE.md)**
 >
 > 在 Editor 的 `+ Add Component... → 2D & UI` 添加 `Video Player` 或 `Sprite / Sequence Animation`，从 `FileSystem` 拖入素材，编辑初始帧、速度、循环和分层，在 `Game` 核对后导出 `.gpkg`。视频异步解码，可实时开关 `Audio`、调节音量和混音总线；序列帧支持规则图集、散图和变帧时长。运行 `./build/bin/genesis_demo --scene video_sprite` 体验示例。原生四后端使用 FFmpeg，浏览器或无 FFmpeg 构建仅显示可用海报。
 >
@@ -252,6 +272,9 @@ scripts/verify_macos.sh         # macOS：Metal 测试、两个新场景与原�
 ```bash
 # 1. 启动 Godot 4 风格独立编辑器（支持 metal | gl | vulkan | webgpu 四大后端）
 ./build/bin/genesis_editor --backend metal
+./build/bin/genesis_editor --backend metal --workspace studio  # 离线模板
+./build/bin/genesis_editor --backend metal --workspace agent   # 多轮生成、修改与试玩
+./build/bin/genesis_editor --backend metal --workspace center  # 游戏库
 
 # 2. 打开指定 Schema v2 场景，或将 .gpkg 资产包逆向重导回编辑器继续二次编辑
 ./build/bin/genesis_editor --backend metal --scene assets/scenes/particles_replica.scene.json
@@ -275,7 +298,8 @@ for b in metal gl vulkan webgpu; do ./build/bin/genesis_editor --backend "$b" --
 | `--scene FILE.scene.json` | 启动时直接打开 Schema v2 场景文件 |
 | `--import-package FILE.gpkg` / `--export-package OUT.gpkg` | 导入 `.gpkg` 二次编辑，或将当前混合 2D+3D 场景直接打包导出 |
 | `--make-particles-replica OUT.gpkg` | 无头生成 1:1 原版 `3d particles` 复刻工程与 `.gpkg` 资产包 |
-| `--workspace 3d\|2d\|pipeline\|game` | 指定启动时默认激活的中央工作区页签 |
+| `--workspace 3d\|2d\|pipeline\|game\|studio\|agent\|center` | `game` 试玩，`studio` 与 `agent` 是 AI Game Studio 的两种模式，`center` 打开 Game Center |
+| `--new-game DIR` / `--game-template ID` / `--game-prompt TEXT` | 在新目录生成游戏并打开；模板和离线描述可选 |
 | `--selftest` / `--headless` / `--frames N` / `--screenshot out.png` | 自动化端到端自检与无头截帧导出 |
 | **3D 视口相机与快捷键** | **右键按住 + `WASD/QE`** 原地环视与自由漫游（`0.15°/px` 正向 Y 轴，`Shift` 加速）；悬停视口按 **`↑/↓/←/→` + `PageUp/PageDown`** 免按鼠标平移推进；**中键 / `Alt+左键`** 轨道环绕；`Q/W/E/R` 切换选择/移动/旋转/缩放 Gizmo；`X` 切换 World/Local；`F` 聚焦；`Cmd+Z/Y` 撤销重做；`Cmd+S` 保存；`Cmd+E` 导出 `.gpkg` |
 
@@ -424,7 +448,8 @@ Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 | [`docs/VIDEO_SPRITE.md`](docs/VIDEO_SPRITE.md) | 媒体组件、音频总线、变时长图集、空间与遮挡、导入与打包 |
 | [`docs/MEDIA_MAC_ACCEPTANCE.md`](docs/MEDIA_MAC_ACCEPTANCE.md) | macOS 编译、编辑与换源、显隐、打包回放和四后端验收步骤 |
 | [`docs/MEDIA_PERFORMANCE.md`](docs/MEDIA_PERFORMANCE.md) | 渲染与解码性能分析、优化取舍、A/B 测量方法和局限 |
-| [`docs/EDITOR.md`](docs/EDITOR.md) | **独立编辑器** Godot 4 风格 `genesis_editor` 架构设计、单源复用机制、组件动态编辑、四工作区与快捷键手册 |
+| [`docs/GAME_STUDIO.md`](docs/GAME_STUDIO.md) | Game Agent、多轮编辑与回退、离线模板、Game Center、打包和跨后端试玩 |
+| [`docs/EDITOR.md`](docs/EDITOR.md) | **独立编辑器** Godot 4 风格 `genesis_editor` 架构设计、单源复用机制、组件动态编辑、六工作区与快捷键手册 |
 | [`docs/PARTICLE_SCENE_REPLICATION.md`](docs/PARTICLE_SCENE_REPLICATION.md) | **独立编辑器** 1:1 复刻原版 `3d particles` 场景并导出 `.gpkg` 在 `GenesisDemo` 加载验收完整步骤 |
 | [`docs/EDITOR_MAC_ACCEPTANCE.md`](docs/EDITOR_MAC_ACCEPTANCE.md) | **独立编辑器** macOS 四后端（Metal / OpenGL / Vulkan / WebGPU）编译、自测与人工交互验收指南 |
 | [`docs/FOUR_APIS.md`](docs/FOUR_APIS.md) | Rendering / Compute / Ray Tracing / Encoder-Decoder 四大 API |

@@ -7,6 +7,7 @@
 #include "json.hpp"
 #include "scene/scene_loader.hpp"
 #include "resource/asset_package.hpp"
+#include "script/js_system.hpp"
 
 #include <zlib.h>
 
@@ -15,8 +16,10 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <set>
 #include <map>
+#include <set>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Genesis
@@ -130,6 +133,115 @@ namespace Genesis
                 return pkg_rel;
             }
 
+            // Read literal dependencies without running project code. In particular,
+            // comments and strings containing examples of require() are not calls.
+            struct ScriptTokens
+            {
+                struct Token
+                {
+                    std::string_view text;
+                    bool literal = false;
+                };
+
+                std::string_view source;
+                bool js;
+                bool unterminated = false;
+
+                Token next()
+                {
+                    while (!source.empty())
+                    {
+                        const auto prefix = source.substr(0, 2);
+                        const bool comment = prefix == (js ? "//" : "--");
+                        if (comment) source.remove_prefix(2);
+                        if (!js && !source.empty() && source.front() == '[')
+                        {
+                            // Lua long strings and block comments: [[...]], [=[...]=], ...
+                            const auto end = source.find_first_not_of('=', 1);
+                            if (end < source.size() && source[end] == '[')
+                            {
+                                const auto close = "]" + std::string(end - 1, '=') + "]";
+                                source.remove_prefix(end + 1);
+                                const auto pos = source.find(close);
+                                if (pos == std::string_view::npos)
+                                {
+                                    unterminated = true;
+                                    return {};
+                                }
+                                const auto value = source.substr(0, pos);
+                                source.remove_prefix(pos + close.size());
+                                if (comment) continue;
+                                return {value, true};
+                            }
+                        }
+                        if (comment || (js && prefix == "/*"))
+                        {
+                            const auto end = comment ? source.find_first_of("\r\n") : source.find("*/", 2);
+                            if (end == std::string_view::npos)
+                            {
+                                unterminated = !comment;
+                                return {};
+                            }
+                            source.remove_prefix(end + (comment ? 1 : 2));
+                            continue;
+                        }
+                        const char c = source.front();
+                        if (std::isspace((unsigned char)c))
+                        {
+                            source.remove_prefix(1);
+                            continue;
+                        }
+                        if (c == '\'' || c == '"' || (js && c == '`'))
+                        {
+                            size_t i = 1;
+                            for (; i < source.size() && source[i] != c; ++i)
+                                if (source[i] == '\\') ++i;
+                            if (i >= source.size())
+                            {
+                                unterminated = true;
+                                return {};
+                            }
+                            const auto value = source.substr(1, i - 1);
+                            source.remove_prefix(i + 1);
+                            return {value, true};
+                        }
+                        size_t n = 0;
+                        while (n < source.size() && (std::isalnum((unsigned char)source[n]) ||
+                               source[n] == '_' || (js && source[n] == '$'))) ++n;
+                        if (!n) n = 1;
+                        const auto token = source.substr(0, n);
+                        source.remove_prefix(n);
+                        return {token};
+                    }
+                    return {};
+                }
+            };
+
+            bool modulePath(std::string name, bool js, std::string &rel)
+            {
+                if (js)
+                {
+                    std::string key;
+                    return name.find("${") == std::string::npos &&
+                           Script::JSSystem::normalizeSafeModuleKey(name, rel, key);
+                }
+                // Match lua_reflection.cpp's private normalizeSafeModuleKey. Unlike
+                // CommonJS, Lua does not strip a leading "./".
+                if (name.empty() || name.size() > 200 || name.find_first_of(":\\") != std::string::npos)
+                    return false;
+                if (name.size() > 4 && name.compare(name.size() - 4, 4, ".lua") == 0)
+                    name.resize(name.size() - 4);
+                for (char &c : name)
+                {
+                    if ((unsigned char)c < 0x20) return false;
+                    if (c == '.') c = '/';
+                }
+                if (name.front() == '/' || name.back() == '/' || name.find("//") != std::string::npos)
+                    return false;
+                rel = name + ".lua";
+                return true;
+            }
+
             // Resolve media before writing scene JSON. A package must not depend on
             // the editor's .genesis cache, even when exported before the first tick.
             struct MediaStager
@@ -141,6 +253,131 @@ namespace Genesis
                 std::string &error;
                 std::map<std::string, std::string> paths;
                 std::map<std::string, std::string> sequences;
+                std::set<std::string> scanned_scripts;
+
+                // Keep the exact path the sandbox will request. Don't let a missing
+                // dependency fall through to the editor's mounted assets or cwd.
+                bool scriptDependency(const std::string &rel)
+                {
+                    std::error_code ec;
+                    fs::path file(root);
+                    for (const auto &part : fs::path(rel))
+                    {
+                        const auto name = part.string();
+                        if (name.empty() || name.front() == '.' || name == "__pycache__" ||
+                            name.find_first_of(":\\") != std::string::npos || name.find('\0') != std::string::npos)
+                        {
+                            error = "Unsafe script dependency: " + rel;
+                            return false;
+                        }
+                        file /= part;
+                        if (fs::is_symlink(fs::symlink_status(file, ec)) || ec)
+                        {
+                            error = "Missing or linked script dependency: " + rel;
+                            return false;
+                        }
+                    }
+                    if (!fs::is_regular_file(file, ec) || fs::hard_link_count(file, ec) != 1 ||
+                        (!copies.count(rel) && fs::exists(stage / rel, ec)) ||
+                        stageAssetFile(engine, "res://" + rel, root, stage, "scripts", copies) != rel)
+                    {
+                        error = "Cannot stage script dependency: " + rel;
+                        return false;
+                    }
+                    return true;
+                }
+
+                bool script(Json &component)
+                {
+                    const bool js = component.value("language", "lua") == "js";
+                    const auto ref = component.value("path", "");
+                    std::vector<std::string> pending;
+                    if (ref.empty())
+                        pending.emplace_back(); // inline component
+                    else
+                    {
+                        fs::path path = ref.rfind("res://", 0) == 0 || ref.rfind("ext://", 0) == 0
+                                            ? ref.substr(6) : ref;
+                        std::error_code ec;
+                        if (path.is_absolute()) path = path.lexically_relative(fs::absolute(root, ec));
+                        auto rel = path.generic_string();
+                        while (rel.rfind("./", 0) == 0) rel.erase(0, 2);
+                        if (ec || rel.rfind("scripts/", 0) != 0 ||
+                            toLower(path.extension().string()) != (js ? ".js" : ".lua"))
+                        {
+                            error = "Expected a project script under scripts/: " + ref;
+                            return false;
+                        }
+                        component["path"] = rel;
+                        pending.push_back(rel);
+                    }
+
+                    // Follow only the reachable module graph; shared imports and
+                    // cycles need no additional copies or recursive stack frames.
+                    while (!pending.empty())
+                    {
+                        const auto rel = std::move(pending.back());
+                        pending.pop_back();
+                        std::string source;
+                        if (rel.empty()) source = component.value("code", "");
+                        else
+                        {
+                            if (!scanned_scripts.insert(rel).second) continue;
+                            if (!scriptDependency(rel)) return false;
+                            if (!ResourceIO::readFileTextDirect((stage / rel).string(), source))
+                            {
+                                error = "Cannot read staged script: " + rel;
+                                return false;
+                            }
+                        }
+                        const std::string location = rel.empty() ? "inline script" : rel;
+                        ScriptTokens tokens{source, js};
+                        for (;;)
+                        {
+                            const auto token = tokens.next();
+                            if (!token.literal && token.text.empty()) break;
+                            if (token.literal)
+                            {
+                                // The platformer passes these paths through Lua data
+                                // tables as well as drawTexture/playFile calls.
+                                const bool texture = token.text.substr(0, 9) == "textures/";
+                                const bool audio = token.text.substr(0, 6) == "audio/";
+                                if (!texture && !audio) continue;
+                                const std::string asset(token.text);
+                                const auto ext = ResourceIO::pathExtension(asset);
+                                const bool supported = texture ? (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "hdr")
+                                                               : (ext == "wav" || ext == "mp3" || ext == "ogg");
+                                if (supported && !scriptDependency(asset)) return false;
+                                continue;
+                            }
+                            if (token.text != "require") continue;
+                            auto arg = tokens.next();
+                            const bool parens = !arg.literal && arg.text == "(";
+                            if (parens) arg = tokens.next();
+                            std::string module;
+                            if (!arg.literal || (js && !parens) || (parens && tokens.next().text != ")") ||
+                                !modulePath(std::string(arg.text), js, module))
+                            {
+                                error = "Expected a safe literal require in " + location + ": " + std::string(arg.text);
+                                return false;
+                            }
+                            // The runtime tries scripts/<module>, then <module>.
+                            // Only allow the latter if it is still inside scripts/.
+                            auto dep = "scripts/" + module;
+                            std::error_code ec;
+                            if (module.rfind("scripts/", 0) == 0 &&
+                                fs::symlink_status(fs::path(root) / dep, ec).type() == fs::file_type::not_found)
+                                dep = module;
+                            pending.push_back(std::move(dep));
+                        }
+                        if (tokens.unterminated)
+                        {
+                            error = "Unterminated string or comment in " + location;
+                            return false;
+                        }
+                    }
+                    return true;
+                }
 
                 std::string resolve(const std::string &ref, const fs::path &parent) const
                 {
@@ -312,29 +549,42 @@ namespace Genesis
             std::error_code ec;
             const fs::path root(source_dir);
             const fs::path manifest_path = root / "package.json";
-            if (!fs::is_regular_file(manifest_path, ec))
+            if (!fs::is_regular_file(fs::symlink_status(manifest_path, ec)))
             {
                 if (error) *error = "Missing package.json in staging directory: " + source_dir;
                 return false;
             }
 
             std::string manifest_text;
-            if (!ResourceIO::readFileText(manifest_path.string(), manifest_text))
+            if (!ResourceIO::readFileTextDirect(manifest_path.string(), manifest_text))
             {
                 if (error) *error = "Cannot read package.json";
                 return false;
             }
 
             std::vector<std::string> rel_files;
-            for (const auto &entry : fs::recursive_directory_iterator(root, ec))
+            for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
             {
+                const auto name = it->path().filename().string();
+                if (!name.empty() && name.front() == '.')
+                {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                const auto status = it->symlink_status(ec);
                 if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                const std::string fname = entry.path().filename().string();
-                if (!fname.empty() && fname[0] == '.') continue;
-                const std::string rel = fs::relative(entry.path(), root, ec).generic_string();
-                if (!rel.empty() && rel.rfind("..", 0) != 0)
-                    rel_files.push_back(rel);
+                if (fs::is_symlink(status))
+                {
+                    if (error) *error = "Unexpected link in staging directory: " + it->path().string();
+                    return false;
+                }
+                if (fs::is_regular_file(status))
+                    rel_files.push_back(it->path().lexically_relative(root).generic_string());
+            }
+            if (ec)
+            {
+                if (error) *error = "Cannot enumerate staging directory: " + ec.message();
+                return false;
             }
             std::sort(rel_files.begin(), rel_files.end());
 
@@ -355,7 +605,7 @@ namespace Genesis
             for (const std::string &rel : rel_files)
             {
                 std::vector<uint8_t> raw;
-                if (!ResourceIO::readFile((root / rel).string(), raw))
+                if (!ResourceIO::readFileDirect((root / rel).string(), raw))
                 {
                     if (error) *error = "Failed reading staged file: " + rel;
                     return false;
@@ -461,21 +711,37 @@ namespace Genesis
             fs::path stage_dir = opts.staging_dir.empty()
                                      ? (fs::temp_directory_path(ec) / ("genesis_pkg_stage_" + slug))
                                      : fs::path(opts.staging_dir);
-            if (fs::exists(stage_dir, ec))
-                fs::remove_all(stage_dir, ec);
-            fs::create_directories(stage_dir / "scenes", ec);
-            fs::create_directories(stage_dir / "materials", ec);
-            fs::create_directories(stage_dir / "textures", ec);
-            fs::create_directories(stage_dir / "media", ec);
-            fs::create_directories(stage_dir / "scripts", ec);
-            fs::create_directories(stage_dir / "config", ec);
+            if (!ec) fs::remove_all(stage_dir, ec);
+            struct StageCleanup
+            {
+                const fs::path &dir;
+                bool temporary;
+                ~StageCleanup()
+                {
+                    std::error_code ignored;
+                    if (temporary) fs::remove_all(dir, ignored);
+                }
+            } cleanup{stage_dir, !ec && !opts.keep_staging_dir && opts.staging_dir.empty()};
+            for (const char *dir : {"scenes", "materials", "textures", "media", "scripts", "config"})
+            {
+                if (!ec) fs::create_directories(stage_dir / dir, ec);
+                if (ec)
+                {
+                    res.error = "Cannot prepare staging directory: " + ec.message();
+                    return res;
+                }
+            }
 
+            auto writeStaged = [&](const std::string &rel, const std::string &text) {
+                if (ResourceIO::writeFile((stage_dir / rel).string(), text.data(), text.size())) return true;
+                res.error = "Cannot write staged file: " + rel;
+                return false;
+            };
             std::string motion_script_rel;
             if (SceneIoBridge::hasParametricMotionNodes(engine.world()))
             {
                 motion_script_rel = "scripts/editor_motion.lua";
-                const std::string lua_code = SceneIoBridge::buildParametricMotionLua(engine.world());
-                ResourceIO::writeFile((stage_dir / motion_script_rel).string(), lua_code.data(), lua_code.size());
+                if (!writeStaged(motion_script_rel, SceneIoBridge::buildParametricMotionLua(engine.world()))) return res;
             }
 
             const std::string raw_scene_text = SceneIoBridge::serializeSceneToText(
@@ -488,7 +754,7 @@ namespace Genesis
             }
 
             std::set<std::string> copied_rel_paths;
-            MediaStager media{engine, stage_dir, asset_root, copied_rel_paths, res.error, {}, {}};
+            MediaStager media{engine, stage_dir, asset_root, copied_rel_paths, res.error, {}, {}, {}};
 
             if (scene_doc.contains("render") && scene_doc["render"].contains("pipeline_graph"))
             {
@@ -513,7 +779,7 @@ namespace Genesis
                 res.material_count = scene_doc["materials"].size();
                 const std::string mat_file_rel = "materials/" + slug + ".materials.json";
                 const std::string mat_text = Json{{"materials", scene_doc["materials"]}}.dump(2) + "\n";
-                ResourceIO::writeFile((stage_dir / mat_file_rel).string(), mat_text.data(), mat_text.size());
+                if (!writeStaged(mat_file_rel, mat_text)) return res;
                 scene_doc["material_files"] = Json::array({mat_file_rel});
                 scene_doc.erase("materials");
             }
@@ -555,10 +821,11 @@ namespace Genesis
                         !media.resource(comps["particle_emitter"]["texture"])) return res;
                     if (comps.contains("sprite") && !media.sprite(comps["sprite"])) return res;
                     if (comps.contains("video") && !media.video(comps["video"])) return res;
-                    if (comps.contains("script") && comps["script"].contains("path"))
+                    if (comps.contains("script"))
                     {
-                        const std::string sp = comps["script"]["path"].get<std::string>();
-                        if (sp != motion_script_rel && !media.resource(comps["script"]["path"], "scripts")) return res;
+                        const bool generated = !motion_script_rel.empty() && ej.value("name", "") == "__EditorMotionDriver" &&
+                                               comps["script"].value("path", "") == motion_script_rel;
+                        if (!generated && !media.script(comps["script"])) return res;
                     }
                     for (const char *akey : {"audio_player", "audio_player_2d", "audio_player_3d"})
                     {
@@ -579,12 +846,7 @@ namespace Genesis
             }
 
             const std::string scene_rel = "scenes/" + slug + ".scene.json";
-            const std::string final_scene_text = scene_doc.dump(2) + "\n";
-            if (!ResourceIO::writeFile((stage_dir / scene_rel).string(), final_scene_text.data(), final_scene_text.size()))
-            {
-                res.error = "Cannot write staged scene JSON";
-                return res;
-            }
+            if (!writeStaged(scene_rel, scene_doc.dump(2) + "\n")) return res;
 
             Json manifest = {
                 {"name", slug},
@@ -596,8 +858,7 @@ namespace Genesis
                 {"backends", Json::array({"OpenGL", "Vulkan", "Metal", "WebGPU"})},
                 {"created_utc", (int64_t)std::time(nullptr)},
             };
-            const std::string manifest_str = manifest.dump(2) + "\n";
-            ResourceIO::writeFile((stage_dir / "package.json").string(), manifest_str.data(), manifest_str.size());
+            if (!writeStaged("package.json", manifest.dump(2) + "\n")) return res;
 
             Json pkg_info = {
                 {"generator", "Genesis Editor 2.0"},
@@ -605,24 +866,13 @@ namespace Genesis
                 {"materials", res.material_count},
                 {"staged_assets", copied_rel_paths.size()},
             };
-            const std::string info_str = pkg_info.dump(2) + "\n";
-            ResourceIO::writeFile((stage_dir / "config" / "package_info.json").string(), info_str.data(), info_str.size());
+            if (!writeStaged("config/package_info.json", pkg_info.dump(2) + "\n")) return res;
 
             if (!buildGpkgFromDirectory(stage_dir.string(), res.package_path,
                                         &res.file_count, &res.package_bytes, &res.error))
-            {
-                if (!opts.keep_staging_dir && opts.staging_dir.empty())
-                    fs::remove_all(stage_dir, ec);
                 return res;
-            }
 
-            res.staging_dir = stage_dir.string();
-            if (!opts.keep_staging_dir && opts.staging_dir.empty())
-            {
-                fs::remove_all(stage_dir, ec);
-                res.staging_dir.clear();
-            }
-
+            if (!cleanup.temporary) res.staging_dir = stage_dir.string();
             if (engine.hasAssets()) engine.assets().scan();
             res.ok = true;
             return res;

@@ -267,7 +267,7 @@ class DebugProtocol:
                     )
 
             # Check game_ui widgets without game_ui:begin()
-            uses_ui_widget = bool(re.search(r"\bgame_ui[:.](panel|label|button|progressBar|image)\s*\(", text))
+            uses_ui_widget = bool(re.search(r"\bgame_ui[:.](panel|label|button|progressBar|image|spriteFrame)\s*\(", text))
             if uses_ui_widget and not re.search(r"\bgame_ui[:.]begin\s*\(", text):
                 # Only warn if this is the main script (helper modules may assume main calls begin())
                 if sf.name in ("main.lua", "main.js"):
@@ -310,7 +310,9 @@ class _PlaytestSession:
             [str(player_bin), "--playtest-ipc", "--backend", backend],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # The IPC loop consumes stdout only. Player logs must never fill a
+            # second pipe while four backends exercise the generated scripts.
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
         )
@@ -324,20 +326,17 @@ class _PlaytestSession:
         self.proc.stdin.flush()
         line = self.proc.stdout.readline()
         if not line:
-            stderr_tail = self.proc.stderr.read() if self.proc.stderr else ""
-            raise RuntimeError(f"genesis_player IPC EOF on op={op}: {stderr_tail[-500:]}")
+            raise RuntimeError(f"genesis_player IPC EOF on op={op}")
         return json.loads(line)
 
     def close(self) -> None:
-        try:
-            self.call("close")
-        except Exception:
-            pass
-        try:
-            self.proc.terminate()
-            self.proc.wait(timeout=3)
-        except Exception:
-            self.proc.kill()
+        with self.proc:
+            try:
+                if self.proc.poll() is None:
+                    self.call("close")
+                    self.proc.wait(timeout=3)
+            except Exception:
+                self.proc.kill()
 
 
 def _image_metrics(path: Path) -> dict[str, float]:

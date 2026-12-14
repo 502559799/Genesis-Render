@@ -8,8 +8,10 @@
 #include "resource/resource_types.hpp"
 
 #include "external/json.hpp"
+#include "external/stb_image.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace Genesis
 {
@@ -17,8 +19,59 @@ namespace Genesis
     {
         using Json = nlohmann::json;
 
+        namespace
+        {
+            float uiLuminance(const Math::Color &color)
+            {
+                const Math::Color c = color.toLinear();
+                return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+            }
+
+            int detectSpriteStrip(const std::string &path, Render::RenderSystem &render)
+            {
+                // tools/studio_checks.py requests 64px square cells, up to 8.
+                // Skip short strips (ambiguous with ordinary wide images) and
+                // require a visible subject, clear gutters and distinct frames.
+                constexpr int cell_size = 64;
+                int width = 0, height = 0, channels = 0;
+                if (ResourceIO::pathExtension(path) != "png" ||
+                    !stbi_info(path.c_str(), &width, &height, &channels) || channels != 4 ||
+                    height != cell_size || width % cell_size != 0)
+                    return 0;
+                const int frames = width / cell_size;
+                if (frames < 4 || frames > 8) return 0;
+
+                const auto image = ResourceIO::loadImage(path);
+                if (!image || image->width != (uint32_t)width || image->height != (uint32_t)height ||
+                    image->channels != 4 || image->pixels.size() != image->ldrSizeBytes())
+                    return 0;
+
+                // Share this decode with DrawTexture's normal path cache. Recording
+                // command buffers without a GPU (e.g. playtest inspection) also works.
+                if (render.hdrTarget())
+                    render.scene().textures().acquire(TextureRef{path, image, true, true}, true);
+
+                bool varied = false;
+                for (int cell = 0; cell < frames; ++cell)
+                {
+                    int visible = 0;
+                    for (int y = 0; y < height; ++y)
+                    {
+                        const auto *first = image->pixels.data() + y * width * 4;
+                        const auto *row = first + cell * cell_size * 4;
+                        if (row[3] || row[cell_size * 4 - 1]) return 0;
+                        if (row[(cell_size / 2) * 4 + 3] >= 128) ++visible;
+                        if (cell && !varied) varied = !std::equal(first, first + cell_size * 4, row);
+                    }
+                    if (visible < height / 4) return 0;
+                }
+                return varied ? frames : 0;
+            }
+        } // namespace
+
         void GameUI::bind(Render::RenderSystem *render, Platform::InputSystem *input, Engine *engine)
         {
+            sheet_frames_.clear();
             render_ = render;
             input_ = input;
             engine_ = engine;
@@ -27,6 +80,7 @@ namespace Genesis
         void GameUI::clear()
         {
             if (cb_) cb_->clear();
+            sheet_frames_.clear();
             widgets_.clear();
             hovered_any_ = false;
             clicked_id_.clear();
@@ -55,9 +109,7 @@ namespace Genesis
             if (render_ && cb_)
                 render_->removeCommandBuffer(Render::CameraEvent::Overlay, cb_);
             cb_.reset();
-            widgets_.clear();
-            hovered_any_ = false;
-            clicked_id_.clear();
+            clear();
         }
 
         void GameUI::ensureAttached()
@@ -151,7 +203,7 @@ namespace Genesis
 
         bool GameUI::button(const std::string &id, const std::string &text, float x, float y, float w, float h,
                             const Math::Color &bg, const Math::Color &hover_bg, const Math::Color &text_color,
-                            float font_size)
+                            float font_size, bool auto_contrast)
         {
             ensureAttached();
             if (!cb_) return false;
@@ -170,22 +222,77 @@ namespace Genesis
 
             cb_->drawRect(x, y, w, h, fill);
             cb_->drawRectOutline(x, y, w, h, border, hovered ? 2.5f : 1.5f);
-            const float text_y = y + std::max(2.0f, (h - font_size) * 0.5f);
-            cb_->drawText(text, x + w * 0.5f, text_y, font_size, text_color,
+            Math::Color ink = text_color;
+            bool corrected = false;
+            if (auto_contrast && fill.a >= 0.5f)
+            {
+                const float bg_lum = uiLuminance(fill), fg_lum = uiLuminance(ink);
+                if (std::max(bg_lum, fg_lum) + 0.05f < 4.5f * (std::min(bg_lum, fg_lum) + 0.05f))
+                {
+                    ink = bg_lum < 0.18f ? Math::Color::white() : Math::Color::black();
+                    corrected = true;
+                }
+            }
+
+            // Measure in ems so an oversized request never has to be laid out at
+            // that size. Keep the hit rectangle and the requested size when it fits.
+            const Text::Font *font = render_->font();
+            const Math::Vec2 em = font ? font->measure(text, 1.0f) : Math::Vec2(0.0f, 1.0f);
+            if (!std::isfinite(font_size) || font_size <= 0.0f) font_size = 20.0f;
+            if (em.x > 0.0f) font_size = std::min(font_size, std::max(0.0f, w - 8.0f) / em.x);
+            if (em.y > 0.0f) font_size = std::min(font_size, std::max(0.0f, h - 4.0f) / em.y);
+            const float text_y = y + (h - em.y * font_size) * 0.5f;
+            cb_->drawText(text, x + w * 0.5f, text_y, font_size, ink,
                           Text::TextAlign::Center, 0.14f, Math::Color(0.0f, 0.0f, 0.0f, 0.85f));
 
-            widgets_.push_back(UiWidgetInfo{id, "button", text, x, y, w, h, hovered, clicked});
+            widgets_.push_back(UiWidgetInfo{id, "button", text, x, y, w, h, hovered, clicked, false, corrected});
             return clicked;
+        }
+
+        void GameUI::image(const std::string &asset_path, float x, float y, float w, float h, const Math::Color &tint)
+        {
+            recordImage(asset_path, x, y, w, h, Math::Vec2(0.0f), Math::Vec2(1.0f), tint, true);
         }
 
         void GameUI::image(const std::string &asset_path, float x, float y, float w, float h,
                            const Math::Vec2 &uv0, const Math::Vec2 &uv1, const Math::Color &tint)
         {
+            recordImage(asset_path, x, y, w, h, uv0, uv1, tint, false);
+        }
+
+        bool GameUI::spriteFrame(const std::string &asset_path, float x, float y, float w, float h,
+                                 int frames, int frame, const Math::Color &tint)
+        {
+            if (!render_ || asset_path.empty() || frames < 1 || frames > 4096 || frame < 0 || frame >= frames ||
+                !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0 ||
+                !std::isfinite(tint.r) || !std::isfinite(tint.g) || !std::isfinite(tint.b) || !std::isfinite(tint.a))
+                return false;
+            image(asset_path, x, y, w, h, Math::Vec2(float(frame) / frames, 0.0f),
+                  Math::Vec2(float(frame + 1) / frames, 1.0f), tint);
+            return true;
+        }
+
+        void GameUI::recordImage(const std::string &asset_path, float x, float y, float w, float h,
+                                 const Math::Vec2 &uv0, Math::Vec2 uv1, const Math::Color &tint, bool implicit_uv)
+        {
             ensureAttached();
             if (!cb_) return;
-            cb_->drawTexture(resolveTexturePath(asset_path), x, y, w, h, uv0, uv1, tint,
-                             Render::Blend2D::Alpha, 0.0f, true);
-            widgets_.push_back(UiWidgetInfo{"", "image", asset_path, x, y, w, h, false, false});
+            const std::string path = resolveTexturePath(asset_path);
+            bool fallback = false;
+            if (implicit_uv && h > 0.0f && w >= h * 0.8f && w <= h * 1.25f)
+            {
+                auto [it, inserted] = sheet_frames_.try_emplace(path, 0);
+                if (inserted) it->second = detectSpriteStrip(path, *render_);
+                if (it->second > 0)
+                {
+                    // No reliable animation clock or pause state is supplied by image().
+                    // Keep legacy menus deterministic; explicit spriteFrame owns playback.
+                    uv1.x = 1.0f / it->second;
+                    fallback = true;
+                }
+            }
+            cb_->drawTexture(path, x, y, w, h, uv0, uv1, tint, Render::Blend2D::Alpha, 0.0f, true);
+            widgets_.push_back(UiWidgetInfo{"", "image", asset_path, x, y, w, h, false, false, fallback});
         }
 
         void GameUI::progressBar(float x, float y, float w, float h, float ratio, const Math::Color &fill,
@@ -213,6 +320,8 @@ namespace Genesis
                 item["y"] = w.y;
                 item["w"] = w.w;
                 item["h"] = w.h;
+                if (w.sheet_fallback) item["sheet_fallback"] = true;
+                if (w.contrast_fallback) item["contrast_fallback"] = true;
                 if (w.kind == "button")
                 {
                     item["hovered"] = w.hovered;

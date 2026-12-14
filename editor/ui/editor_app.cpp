@@ -11,6 +11,7 @@
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
+#include "script/script_system.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -221,8 +222,11 @@ namespace Genesis
                 if (SceneIoBridge::loadSceneFromText(engine_, json_text, asset_root_, uids_, &loaded_name, &cam_st, &err))
                 {
                     current_scene_name_ = loaded_name.empty() ? "AI Generated Scene" : loaded_name;
+                    current_scene_path_.clear();
+                    bindStudioProject();
                     applyCameraPersistState(cam_st);
                     undo_redo_.clear();
+                    undo_redo_.markExplicitDirty();
                     if (engine_.hasAssets()) engine_.assets().scan();
                 }
                 else
@@ -282,6 +286,13 @@ namespace Genesis
 
         void EditorApp::shutdown()
         {
+            if (studio_.task && studio_.running.valid())
+            {
+                if (studio_.op == Studio::AgentTask::Op::Generate || studio_.op == Studio::AgentTask::Op::Verify)
+                    studio_.task->cancel();
+                studio_.running.wait();
+            }
+            game_center_.shutdown(engine_);
             bottom_panels_.shutdown();
             viewport_2d_.shutdown();
             viewport_3d_.shutdown();
@@ -321,7 +332,7 @@ namespace Genesis
             st.ortho_size = viewport_3d_.camera().ortho_size;
             st.canvas2d_pan = viewport_2d_.pan;
             st.canvas2d_zoom = viewport_2d_.zoom;
-            st.active_workspace = (int)workspace_;
+            st.active_workspace = int(workspace_ >= WorkspaceTab::GameStudio ? WorkspaceTab::GamePreview : workspace_);
             return st;
         }
 
@@ -334,7 +345,11 @@ namespace Genesis
                 bottom_panels_.addLog(LogSeverity::Error, "Save failed: " + err);
                 return false;
             }
-            current_scene_path_ = path;
+            if (current_scene_path_ != path)
+            {
+                current_scene_path_ = path;
+                bindStudioProject();
+            }
             undo_redo_.markSaved();
             if (engine_.hasAssets()) engine_.assets().scan();
             bottom_panels_.addLog(LogSeverity::Success, "Saved Schema v2 scene -> " + path);
@@ -416,11 +431,14 @@ namespace Genesis
             }
             current_scene_path_ = clean_path;
             current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
+            bindStudioProject();
+            if (!engine_.config().headless) game_center_.remember(clean_path);
             selection_.clear();
             undo_redo_.clear();
             bottom_panels_.resetTimeline();
             applyCameraPersistState(st);
             autoSelectWorkspaceForLoadedScene();
+            if (studio_.editing) workspace_ = WorkspaceTab::GamePreview;
             bottom_panels_.addLog(LogSeverity::Success, "Opened scene '" + current_scene_name_ + "' from " + clean_path);
             return true;
         }
@@ -442,6 +460,7 @@ namespace Genesis
                 return false;
             }
             if (engine_.hasAssets()) engine_.assets().scan();
+            if (!engine_.config().headless) game_center_.remember(res.package_path);
             bottom_panels_.addLog(
                 LogSeverity::Success,
                 "Exported GENPKG01 '" + res.package_path + "' (" +
@@ -466,6 +485,8 @@ namespace Genesis
             }
             current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
             current_scene_path_.clear();
+            bindStudioProject();
+            if (!engine_.config().headless) game_center_.remember(clean_path);
             selection_.clear();
             undo_redo_.clear();
             bottom_panels_.resetTimeline();
@@ -520,7 +541,26 @@ namespace Genesis
             }
 
             // Load requested scene / package, or default Aurora Ember Studio showcase
-            if (!options.import_package_path.empty() || !options.initial_scene_path.empty())
+            if (!options.new_game_dir.empty())
+            {
+                Studio::Design design;
+                if (!options.game_template.empty()) design.archetype = options.game_template;
+                if (!options.game_prompt.empty())
+                    design = Studio::propose(options.game_prompt, design, !options.game_template.empty()).design;
+                Studio::Project project;
+                std::string error;
+                auto dir = fs::path(options.new_game_dir).lexically_normal();
+                if (dir.filename().empty()) dir = dir.parent_path();
+                if (!Studio::create(options.new_game_dir, dir.filename().string(), design, project, error) ||
+                    !openSceneFrom(project.scene))
+                {
+                    std::fprintf(stderr, "[Studio] %s\n", error.empty() ? "Cannot open generated scene." : error.c_str());
+                    shutdown();
+                    return 4;
+                }
+                std::printf("[Studio] %s: %s\n", design.archetype.c_str(), project.scene.c_str());
+            }
+            else if (!options.import_package_path.empty() || !options.initial_scene_path.empty())
             {
                 const bool loaded = !options.import_package_path.empty()
                     ? importGpkgForEditing(options.import_package_path)
@@ -541,8 +581,9 @@ namespace Genesis
                 undo_redo_.clear();
             }
 
-            if (options.initial_workspace >= 0 && options.initial_workspace <= 3)
+            if (options.initial_workspace >= 0 && options.initial_workspace <= int(WorkspaceTab::GameLibrary))
                 workspace_ = (WorkspaceTab)options.initial_workspace;
+            if (options.game_agent) studio_.use_agent = true;
 
             if (options.select_first_emitter)
             {
@@ -555,7 +596,7 @@ namespace Genesis
             if (!options.export_package_path.empty())
             {
                 const bool ok = exportCurrentSceneGpkg(options.export_package_path);
-                if (options.headless && options.max_frames == 0)
+                if (options.headless && (!ok || options.max_frames == 0))
                 {
                     shutdown();
                     return ok ? 0 : 3;
@@ -574,6 +615,10 @@ namespace Genesis
                 const auto before = options.benchmark_frames ? engine_.render().stats().frame_index : 0;
                 const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
                 if (!engine_.tick()) break;
+                // Switch projects only after this frame's UI draw lists have been submitted.
+                pollAgent();
+                if (game_action_.kind != GameCenter::Action::None) handleGameCenterAction();
+                if (studio_.pending_play) applyStudioProject();
                 if (options.benchmark_frames && engine_.render().stats().frame_index == before) continue;
 
                 for (const std::string &os_path : engine_.input().droppedFiles())
@@ -750,11 +795,14 @@ namespace Genesis
 
             if (ImGui::BeginMenu("Scene"))
             {
+                if (ImGui::MenuItem("AI Game Studio...")) workspace_ = WorkspaceTab::GameStudio;
+                if (ImGui::MenuItem("Game Center")) workspace_ = WorkspaceTab::GameLibrary;
                 if (ImGui::MenuItem("New Starter Scene", "Cmd+N"))
                 {
                     const auto st = SceneTemplates::buildEmptyStarterScene(engine_, uids_);
                     current_scene_name_ = "Untitled Scene";
                     current_scene_path_.clear();
+                    bindStudioProject();
                     selection_.clear();
                     undo_redo_.clear();
                     applyCameraPersistState(st);
@@ -764,6 +812,7 @@ namespace Genesis
                     const auto st = SceneTemplates::buildAuroraShowcase(engine_, uids_);
                     current_scene_name_ = "Aurora Ember Studio";
                     current_scene_path_.clear();
+                    bindStudioProject();
                     selection_.clear();
                     undo_redo_.clear();
                     applyCameraPersistState(st);
@@ -773,6 +822,7 @@ namespace Genesis
                     const auto st = SceneTemplates::buildOriginalParticlesReplica(engine_, uids_, asset_root_);
                     current_scene_name_ = "3D Particles Replica";
                     current_scene_path_.clear();
+                    bindStudioProject();
                     selection_.clear();
                     undo_redo_.clear();
                     applyCameraPersistState(st);
@@ -812,12 +862,7 @@ namespace Genesis
                     open_import_gpkg_dialog_ = true;
                 }
                 if (ImGui::MenuItem("Export Runtime Package (.gpkg)...", "Cmd+E"))
-                {
-                    const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
-                    std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
-                    export_staging_buf_[0] = '\0';
-                    open_export_dialog_ = true;
-                }
+                    requestPackageExport();
                 ImGui::Separator();
                 if (ImGui::MenuItem("Quit Editor", "Cmd+Q"))
                     engine_.requestQuit();
@@ -925,25 +970,34 @@ namespace Genesis
             if (Theme::iconToolbarButton("##tb_hlp", EditorIcon::Gizmo, viewport_3d_.showHelpers, "Toggle Spatial Helpers", 26.0f))
                 viewport_3d_.showHelpers = !viewport_3d_.showHelpers;
 
-            // Center: Godot 4 Signature Workspace Switcher (`3D | 2D | Pipeline | Game`)
-            const float center_x = std::max(380.0f, vp->Size.x * 0.5f - 145.0f);
+            // Compact windows can still reach both game workspaces through the Scene menu.
+            const float center_x = std::max(354.0f, vp->Size.x * 0.5f - 252.0f);
+            const bool wide = vp->Size.x >= 1000.f;
+            const bool compact = vp->Size.x < 1140.f;
             ImGui::SameLine(center_x);
-            auto wsTabBtn = [&](const char *label, WorkspaceTab tab) {
+            auto wsTabBtn = [&](const char *label, WorkspaceTab tab, float width = 68.f) {
                 const bool active = (workspace_ == tab);
                 if (active) ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccent);
-                if (ImGui::Button(label, ImVec2(68.0f, 26.0f))) workspace_ = tab;
+                if (ImGui::Button(label, ImVec2(width, 26.0f))) workspace_ = tab;
                 if (active) ImGui::PopStyleColor();
             };
-            wsTabBtn("3D", WorkspaceTab::Space3D);
+            wsTabBtn("3D", WorkspaceTab::Space3D, compact ? 40.f : 68.f);
             ImGui::SameLine(0.0f, 3.0f);
-            wsTabBtn("2D", WorkspaceTab::Space2D);
+            wsTabBtn("2D", WorkspaceTab::Space2D, compact ? 40.f : 68.f);
             ImGui::SameLine(0.0f, 3.0f);
             wsTabBtn("Pipeline", WorkspaceTab::Pipeline);
             ImGui::SameLine(0.0f, 3.0f);
-            wsTabBtn("Game", WorkspaceTab::GamePreview);
+            wsTabBtn("Game", WorkspaceTab::GamePreview, compact ? 48.f : 68.f);
+            if (wide)
+            {
+                ImGui::SameLine(0.0f, 3.0f);
+                wsTabBtn("AI Game Studio", WorkspaceTab::GameStudio, compact ? 115.f : 128.f);
+                ImGui::SameLine(0.0f, 3.0f);
+                wsTabBtn("Game Center", WorkspaceTab::GameLibrary, compact ? 98.f : 110.f);
+            }
 
             // Right: Simulation Play/Pause/Restart + One-click Export .gpkg
-            const float right_x = std::max(center_x + 295.0f, vp->Size.x - 230.0f);
+            const float right_x = std::max(center_x + (wide ? (compact ? 432.f : 537.f) : 222.f), vp->Size.x - 230.f);
             ImGui::SameLine(right_x);
             if (Theme::iconToolbarButton("##tb_play", simulation_playing_ ? EditorIcon::Pause : EditorIcon::Play,
                                          simulation_playing_, "Play / Pause VFX & Motion Simulation (Space)", 26.0f))
@@ -959,12 +1013,7 @@ namespace Genesis
             ImGui::SameLine(0.0f, 10.0f);
             ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccent);
             if (ImGui::Button("Export .gpkg", ImVec2(118.0f, 26.0f)))
-            {
-                const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
-                std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
-                export_staging_buf_[0] = '\0';
-                open_export_dialog_ = true;
-            }
+                requestPackageExport();
             ImGui::PopStyleColor();
 
             ImGui::End();
@@ -978,6 +1027,8 @@ namespace Genesis
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
+            if (engine_.hasScript() && !studio_.project.scene.empty())
+                engine_.script().enabled = workspace_ < WorkspaceTab::GameStudio;
             engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);
@@ -1005,9 +1056,13 @@ namespace Genesis
             }
             else if (workspace_ == WorkspaceTab::GamePreview)
                 viewport_3d_.draw(avail, /*game_preview_mode=*/true);
-            else if (workspace_ == WorkspaceTab::Space2D)
+            else if (workspace_ == WorkspaceTab::Space2D || workspace_ >= WorkspaceTab::GameStudio)
             {
-                viewport_2d_.draw(avail, viewport_3d_.gizmoSettings());
+                if (workspace_ == WorkspaceTab::GameStudio) drawGameStudio();
+                else if (workspace_ == WorkspaceTab::GameLibrary)
+                    game_action_ = game_center_.draw(engine_, current_scene_path_, !undo_redo_.isDirty() &&
+                                                     !studio_.running.valid() && !studio_.review);
+                else viewport_2d_.draw(avail, viewport_3d_.gizmoSettings());
                 if (!benchmark_legacy_main_ && ImGui::IsWindowDocked()) engine_.render().setEditorCanvasOnly();
             }
             else
@@ -1093,7 +1148,7 @@ namespace Genesis
             {
                 ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Genesis Render Standalone Editor (Godot 4 Modern Architecture)");
                 ImGui::Separator();
-                ImGui::BulletText("Workspaces: 3D (HDR->ACES LDR) | 2D (Rulers & Canvas Gizmo) | Pipeline DAG | Game Camera");
+                ImGui::BulletText("Workspaces: 3D | 2D | Pipeline DAG | Game Camera | AI Game Studio | Game Center");
                 ImGui::BulletText("Navigation: RMB + WASD/QE Fly | MMB / Alt+LMB Orbit | Shift+MMB Pan | Wheel Zoom | F Focus");
                 ImGui::BulletText("Gizmo Tools: Q Select | W Move | E Rotate | R Scale | X World/Local | Ctrl Snap | Esc Cancel");
                 ImGui::BulletText("Scene & History: Cmd+Z Undo | Cmd+Shift+Z Redo | Cmd+D Duplicate | Del Delete | Cmd+E Export .gpkg");
@@ -1182,11 +1237,7 @@ namespace Genesis
                 open_import_gpkg_dialog_ = true;
             }
             else if (mod && inp.keyPressed(SDL_SCANCODE_E))
-            {
-                const std::string def = ResourceIO::joinPath(asset_root_, "packages/particles_replica.gpkg");
-                std::snprintf(dialog_path_buf_, sizeof(dialog_path_buf_), "%s", def.c_str());
-                open_export_dialog_ = true;
-            }
+                requestPackageExport();
             else if (workspace_ != WorkspaceTab::GamePreview &&
                      (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)))
             {

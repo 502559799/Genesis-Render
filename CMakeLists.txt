@@ -756,12 +756,33 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
 
     add_library(GenesisEditorCore STATIC ${GENESIS_EDITOR_CORE_SOURCES})
     target_link_libraries(GenesisEditorCore PUBLIC GenesisEngine)
+    # Compile the same Lua sources used by genesis_cli init into the editor.
+    # Creating a game must not depend on a Python installation or the current directory.
+    set(_studio_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/game_templates")
+    file(GLOB _studio_scripts RELATIVE "${_studio_dir}" CONFIGURE_DEPENDS
+        "${_studio_dir}/*.lua" "${_studio_dir}/lib/*.lua")
+    set(_studio_sources "")
+    foreach(_script IN LISTS _studio_scripts)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_studio_dir}/${_script}")
+        file(READ "${_studio_dir}/${_script}" _lua)
+        string(APPEND _studio_sources "{\"${_script}\", R\"GENESIS_LUA(${_lua})GENESIS_LUA\"},\n")
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/studio_templates.inc" CONTENT "${_studio_sources}")
+    target_include_directories(GenesisEditorCore PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_include_directories(GenesisEditorCore PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
     target_compile_definitions(GenesisEditorCore PUBLIC
         GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(NOT Python3_Interpreter_FOUND)
+        set(Python3_EXECUTABLE "python3")
+    endif()
+    target_compile_definitions(GenesisEditorCore PRIVATE
+        GENESIS_STUDIO_WORKER="${CMAKE_CURRENT_SOURCE_DIR}/tools/studio_agent.py"
+        GENESIS_STUDIO_PYTHON="${Python3_EXECUTABLE}"
+        GENESIS_STUDIO_PLAYER="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/genesis_player${CMAKE_EXECUTABLE_SUFFIX}")
 
     add_executable(GenesisEditor ${CMAKE_CURRENT_SOURCE_DIR}/editor/main.cpp)
     target_link_libraries(GenesisEditor PRIVATE GenesisEditorCore)
@@ -774,6 +795,19 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
         set_target_properties(GenesisEditorTests PROPERTIES OUTPUT_NAME "genesis_editor_tests")
         enable_testing()
         add_test(NAME genesis_editor_tests COMMAND $<TARGET_FILE:GenesisEditorTests>)
+        add_executable(GenesisStudioTests editor/tests/test_game_studio.cpp)
+        target_link_libraries(GenesisStudioTests PRIVATE GenesisEditorCore)
+        set_target_properties(GenesisStudioTests PROPERTIES OUTPUT_NAME "genesis_studio_tests")
+        add_test(NAME genesis_studio_tests COMMAND $<TARGET_FILE:GenesisStudioTests>)
+        add_executable(GenesisGameLibraryTests editor/tests/test_game_library.cpp)
+        target_link_libraries(GenesisGameLibraryTests PRIVATE GenesisEditorCore)
+        set_target_properties(GenesisGameLibraryTests PROPERTIES OUTPUT_NAME "genesis_game_library_tests")
+        add_test(NAME genesis_game_library_tests COMMAND $<TARGET_FILE:GenesisGameLibraryTests>)
+        if(GENESIS_BUILD_TOOLS AND Python3_Interpreter_FOUND)
+            add_executable(GenesisAgentTests editor/tests/test_studio_agent.cpp)
+            target_link_libraries(GenesisAgentTests PRIVATE GenesisEditorCore)
+            set_target_properties(GenesisAgentTests PROPERTIES OUTPUT_NAME "genesis_agent_tests")
+        endif()
     endif()
 endif()
 
@@ -801,6 +835,12 @@ if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
     target_compile_definitions(GenesisPlayer PRIVATE
         GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
     set_target_properties(GenesisPlayer PROPERTIES OUTPUT_NAME "genesis_player")
+    if(TARGET GenesisEditor)
+        add_dependencies(GenesisEditor GenesisPlayer)
+    endif()
+    if(TARGET GenesisAgentTests)
+        add_dependencies(GenesisAgentTests GenesisPlayer)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

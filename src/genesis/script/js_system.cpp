@@ -1150,6 +1150,7 @@ namespace Genesis
             v8::Global<v8::Function> &fn = std::string(name) == "start" ? instance.start : instance.tick;
             const bool has = std::string(name) == "start" ? instance.has_start : instance.has_tick;
             if (!has || fn.IsEmpty()) return false;
+            Render::RenderSystem::ScriptCommandScope commands(render, &instance);
             v8::Local<v8::Context> context = instance.context.Get(isolate);
             v8::Context::Scope scope(context);
             v8::TryCatch try_catch(isolate);
@@ -1164,7 +1165,10 @@ namespace Genesis
 
         void JSSystem::Impl::resetInstance(uint32_t id)
         {
-            instances.erase(id);
+            auto it = instances.find(id);
+            if (it == instances.end()) return;
+            if (render) render->clearScriptCommandBuffers(it->second.get());
+            instances.erase(it);
         }
 
         void JSSystem::Impl::clearWrappers()
@@ -1268,6 +1272,7 @@ namespace Genesis
         bool JSSystem::executeString(const std::string &code, const std::string &name)
         {
             if (!available()) return false;
+            Render::RenderSystem::ScriptCommandScope commands(render_, this);
             v8::Isolate::Scope isolate_scope(impl_->isolate);
             v8::HandleScope handle_scope(impl_->isolate);
             v8::Local<v8::Context> context = impl_->console_context.Get(impl_->isolate);
@@ -1276,8 +1281,7 @@ namespace Genesis
             if (ctx.engine)
             {
                 const std::string &root = ctx.engine->packageRoot();
-                if (!root.empty())
-                    setGlobal(context, "__asset_root", makeString(impl_->isolate, root));
+                setGlobal(context, "__asset_root", makeString(impl_->isolate, root));
             }
             return impl_->runSource(context, code, name);
         }
@@ -1287,6 +1291,7 @@ namespace Genesis
             if (!available()) return false;
             auto it = impl_->instances.find(entity.id);
             if (it == impl_->instances.end()) return false;
+            Render::RenderSystem::ScriptCommandScope commands(render_, it->second.get());
             v8::Isolate::Scope isolate_scope(impl_->isolate);
             v8::HandleScope handle_scope(impl_->isolate);
             v8::Local<v8::Context> context = it->second->context.Get(impl_->isolate);
@@ -1345,12 +1350,14 @@ namespace Genesis
                 v8::Context::Scope context_scope(context);
                 impl_->installGlobals(context, entity, component.asset_root);
             }
+            auto instance = std::make_unique<Impl::Instance>();
+            Render::RenderSystem::ScriptCommandScope commands(render_, instance.get());
             if (!impl_->runSource(context, source, name))
             {
+                if (render_) render_->clearScriptCommandBuffers(instance.get());
                 return false;
             }
 
-            auto instance = std::make_unique<Impl::Instance>();
             instance->context.Reset(impl_->isolate, context);
             {
                 v8::Context::Scope context_scope(context);
@@ -1371,6 +1378,7 @@ namespace Genesis
             }
 
             const uint32_t key = entity.id;
+            impl_->resetInstance(key);
             impl_->instances[key] = std::move(instance);
             component.js_ref = (int64_t)key + 1;
             component.loaded = true;
@@ -1391,6 +1399,13 @@ namespace Genesis
             impl_->resetInstance((uint32_t)(component.js_ref - 1));
             component.js_ref = -1;
             component.loaded = false;
+        }
+
+        void JSSystem::onWorldCleared()
+        {
+            if (impl_) impl_->clearInstances();
+            clearModuleCache();
+            time_scale_ = 1.0f;
         }
 
         void JSSystem::clearModuleCache()
@@ -1450,7 +1465,11 @@ namespace Genesis
             for (ECS::Entity e : world.entities()) alive.insert(e.id);
             for (auto it = impl_->instances.begin(); it != impl_->instances.end();)
             {
-                if (alive.find(it->first) == alive.end()) it = impl_->instances.erase(it);
+                if (alive.find(it->first) == alive.end())
+                {
+                    if (render_) render_->clearScriptCommandBuffers(it->second.get());
+                    it = impl_->instances.erase(it);
+                }
                 else ++it;
             }
 
@@ -1482,6 +1501,7 @@ namespace Genesis
             (void)entity; (void)component; return false;
         }
         void JSSystem::unloadComponentScript(ECS::ScriptComponent &component) { (void)component; }
+        void JSSystem::onWorldCleared() {}
         void JSSystem::clearModuleCache() {}
         void JSSystem::update(ECS::World &world, float delta_time) { (void)world; (void)delta_time; }
 #endif

@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <unordered_set>
 
 // stb_truetype is vendored inside Dear ImGui (imstb_truetype.h).  A private
 // static copy keeps the rasteriser internal to this translation unit so it
@@ -75,7 +77,7 @@ namespace Genesis
                 }
             }
 
-            // Code points baked into the atlas: printable ASCII + Latin-1.
+            // Warm the common Latin set; additional glyphs are appended on demand.
             std::vector<uint32_t> bakedCodepoints()
             {
                 std::vector<uint32_t> cps;
@@ -83,7 +85,6 @@ namespace Genesis
                 for (uint32_t c = 160; c <= 255; ++c) cps.push_back(c);
                 cps.push_back(0x2022); // bullet
                 cps.push_back(0x2026); // ellipsis
-                cps.push_back(0x00B0); // degree (already in Latin-1, harmless)
                 cps.push_back(0xFFFD); // replacement
                 return cps;
             }
@@ -110,7 +111,8 @@ namespace Genesis
                     if (i + k >= n || (s[i + k] & 0xC0) != 0x80) { ok = false; break; }
                     c = (c << 6) | (s[i + k] & 0x3F);
                 }
-                if (!ok)
+                if (!ok || (extra == 1 && c < 0x80) || (extra == 2 && c < 0x800) ||
+                    (extra == 3 && c < 0x10000) || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff)
                 {
                     out.push_back(0xFFFD);
                     ++i;
@@ -122,26 +124,74 @@ namespace Genesis
             return out;
         }
 
+        struct Font::Cache
+        {
+            struct Face
+            {
+                std::string path;
+                std::vector<uint8_t> bytes;
+                stbtt_fontinfo info{};
+                bool attempted = false, loaded = false;
+
+                bool open()
+                {
+                    if (attempted) return loaded;
+                    attempted = true;
+                    if (!ResourceIO::fileExists(path) || !ResourceIO::readFile(path, bytes) || bytes.size() < 16)
+                        return false;
+                    const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
+                    loaded = offset >= 0 && (size_t)offset + 12 <= bytes.size() &&
+                             stbtt_InitFont(&info, bytes.data(), offset);
+                    return loaded;
+                }
+            };
+
+            // Keep face data alive: stbtt_fontinfo contains pointers into bytes.
+            std::vector<Face> faces;
+            std::unordered_set<uint32_t> missing;
+            // Only the last page can change. Older pages are immutable on the GPU.
+            std::vector<uint8_t> pixels;
+            int side = 0, x = 1, y = 1, row = 0;
+            bool dirty = false;
+        };
+
+        Font::Font() = default;
+        Font::~Font() { release(); }
+
         bool Font::load(RHI::RHIDevice *device, const std::string &ttf_path, uint32_t atlas_size, float glyph_pixels)
         {
             release();
+            if (!device || !atlas_size || atlas_size > 4096 || !std::isfinite(glyph_pixels) ||
+                glyph_pixels <= 0 || glyph_pixels > 160.0f) return false;
             device_ = device;
             path_ = ttf_path;
             glyph_pixels_ = glyph_pixels;
             spread_px_ = std::max(4.0f, glyph_pixels * 0.14f);
 
-            std::vector<uint8_t> ttf;
-            if (!ResourceIO::readFile(ttf_path, ttf) || ttf.empty())
+            cache_ = std::make_unique<Cache>();
+            cache_->side = (int)atlas_size;
+            auto &faces = cache_->faces;
+            faces.push_back({ttf_path});
+            if (const char *env = std::getenv("GENESIS_FONT_FALLBACK"); env && *env && env != ttf_path)
+                faces.push_back({env});
+#if defined(__APPLE__)
+            faces.push_back({"/System/Library/Fonts/PingFang.ttc"});
+            faces.push_back({"/System/Library/Fonts/STHeiti Medium.ttc"});
+            faces.push_back({"/System/Library/Fonts/Supplemental/Arial Unicode.ttf"});
+#elif defined(_WIN32)
+            faces.push_back({"C:/Windows/Fonts/msyh.ttc"});
+            faces.push_back({"C:/Windows/Fonts/seguisym.ttf"});
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+            faces.push_back({"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"});
+            faces.push_back({"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"});
+#endif
+            if (!faces[0].open())
             {
-                GEN_LOG_ERROR("[Font] cannot read '%s'", ttf_path.c_str());
+                GEN_LOG_ERROR("[Font] cannot open TrueType font '%s'", ttf_path.c_str());
+                release();
                 return false;
             }
-            stbtt_fontinfo font;
-            if (!stbtt_InitFont(&font, ttf.data(), stbtt_GetFontOffsetForIndex(ttf.data(), 0)))
-            {
-                GEN_LOG_ERROR("[Font] '%s' is not a valid TrueType font", ttf_path.c_str());
-                return false;
-            }
+            auto &font = faces[0].info;
             const float scale = stbtt_ScaleForMappingEmToPixels(&font, glyph_pixels);
             int ascent = 0, descent = 0, line_gap = 0;
             stbtt_GetFontVMetrics(&font, &ascent, &descent, &line_gap);
@@ -149,15 +199,63 @@ namespace Genesis
             descent_ = descent * scale;
             line_gap_ = line_gap * scale;
 
-            const int W = (int)atlas_size, H = (int)atlas_size;
-            const int margin = (int)std::ceil(spread_px_) + 1;
-            std::vector<uint8_t> atlas((size_t)W * H, 0);
-            int pen_x = 1, pen_y = 1, row_h = 0;
+            if (!addPage()) { release(); return false; }
+            for (uint32_t cp : bakedCodepoints()) bake(cp, true);
+            uploadPending();
 
-            for (uint32_t cp : bakedCodepoints())
+            RHI::SamplerDesc sd;
+            sd.min_filter = sd.mag_filter = RHI::FilterMode::Linear;
+            sd.mipmap_mode = RHI::MipmapMode::Nearest;
+            sd.address_u = sd.address_v = sd.address_w = RHI::AddressMode::ClampToEdge;
+            sd.max_lod = 0.0f;
+            sd.name = "font.sampler";
+            sampler_ = device_->createSampler(sd);
+            if (!sampler_) { release(); return false; }
+            GEN_LOG_INFO("[Font] baked %zu SDF glyphs from %s (%ux%u atlas, %.0f px, spread %.1f px)", glyphs_.size(),
+                         ResourceIO::pathFilename(ttf_path).c_str(), atlas_size, atlas_size, glyph_pixels, spread_px_);
+            return true;
+        }
+
+        bool Font::addPage() const
+        {
+            const uint32_t side = (uint32_t)cache_->side;
+            // Bound resident R8 storage without invalidating quads already recorded.
+            if (pages_.size() >= 64 || (pages_.size() + 1) * side * side > 16u * 1024 * 1024) return false;
+            RHI::TextureDesc td;
+            td.type = RHI::TextureType::Tex2D;
+            td.format = RHI::PixelFormat::R8_UNORM;
+            td.width = td.height = side;
+            td.mip_levels = 1;
+            td.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+            td.name = "font.sdf_atlas";
+            auto *page = device_->createTexture(td);
+            if (!page) return false;
+            uploadPending();
+            pages_.push_back(page);
+            cache_->pixels.assign(side * side, 0);
+            cache_->x = cache_->y = 1;
+            cache_->row = 0;
+            return true;
+        }
+
+        void Font::uploadPending() const
+        {
+            if (!cache_ || !cache_->dirty) return;
+            const uint32_t side = (uint32_t)cache_->side;
+            device_->writeTexture(pages_.back(), cache_->pixels.data(), cache_->pixels.size(), side, side, 0, 0, 1);
+            cache_->dirty = false;
+        }
+
+        bool Font::bake(uint32_t cp, bool preload) const
+        {
+            for (auto &face : cache_->faces)
             {
+                if (preload && &face != &cache_->faces.front()) return false;
+                if (!face.open()) continue;
+                auto &font = face.info;
                 int index = stbtt_FindGlyphIndex(&font, (int)cp);
                 if (index == 0 && cp != 0xFFFD && cp != 32) continue;
+                const float scale = stbtt_ScaleForMappingEmToPixels(&font, glyph_pixels_);
                 Glyph g;
                 int adv = 0, lsb = 0;
                 stbtt_GetGlyphHMetrics(&font, index, &adv, &lsb);
@@ -168,18 +266,21 @@ namespace Genesis
                 const int gw = x1 - x0, gh = y1 - y0;
                 if (gw > 0 && gh > 0)
                 {
+                    const int W = cache_->side, H = W;
+                    const int margin = (int)std::ceil(spread_px_) + 1;
+                    int &pen_x = cache_->x, &pen_y = cache_->y, &row_h = cache_->row;
                     const int cw = gw + margin * 2, ch = gh + margin * 2;
+                    if (cw + 1 >= W || ch + 1 >= H) return false;
                     if (pen_x + cw >= W)
                     {
                         pen_x = 1;
                         pen_y += row_h + 1;
                         row_h = 0;
                     }
-                    if (pen_y + ch >= H)
-                    {
-                        GEN_LOG_WARN("[Font] atlas %ux%u full - remaining glyphs skipped", atlas_size, atlas_size);
-                        break;
-                    }
+                    if (pen_y + ch >= H && !addPage()) return false;
+                    auto &atlas = cache_->pixels;
+                    cache_->dirty = true;
+                    g.page = (uint32_t)pages_.size() - 1;
                     std::vector<uint8_t> cov((size_t)gw * gh, 0);
                     stbtt_MakeGlyphBitmap(&font, cov.data(), gw, gh, gw, scale, scale, index);
 
@@ -225,47 +326,42 @@ namespace Genesis
                     row_h = std::max(row_h, ch);
                 }
                 glyphs_[cp] = g;
+                return true;
             }
-
-            RHI::TextureDesc td;
-            td.type = RHI::TextureType::Tex2D;
-            td.format = RHI::PixelFormat::R8_UNORM;
-            td.width = atlas_size;
-            td.height = atlas_size;
-            td.mip_levels = 1;
-            td.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
-            td.name = "font.sdf_atlas";
-            atlas_ = device_->createTexture(td);
-            if (!atlas_) return false;
-            device_->writeTexture(atlas_, atlas.data(), atlas.size(), atlas_size, atlas_size, 0, 0, 1);
-
-            RHI::SamplerDesc sd;
-            sd.min_filter = sd.mag_filter = RHI::FilterMode::Linear;
-            sd.mipmap_mode = RHI::MipmapMode::Nearest;
-            sd.address_u = sd.address_v = sd.address_w = RHI::AddressMode::ClampToEdge;
-            sd.max_lod = 0.0f;
-            sd.name = "font.sampler";
-            sampler_ = device_->createSampler(sd);
-            GEN_LOG_INFO("[Font] baked %zu SDF glyphs from %s (%ux%u atlas, %.0f px, spread %.1f px)", glyphs_.size(),
-                         ResourceIO::pathFilename(ttf_path).c_str(), atlas_size, atlas_size, glyph_pixels, spread_px_);
-            return sampler_ != nullptr;
+            return false;
         }
 
         void Font::release()
         {
             if (!device_) return;
-            if (atlas_) device_->destroyTexture(atlas_);
+            for (auto *page : pages_) device_->destroyTexture(page);
+            pages_.clear();
+            cache_.reset();
             if (sampler_) device_->destroySampler(sampler_);
-            atlas_ = nullptr;
             sampler_ = nullptr;
             glyphs_.clear();
             device_ = nullptr;
+        }
+
+        uint32_t Font::missingGlyphCount() const
+        {
+            return cache_ ? (uint32_t)cache_->missing.size() : 0;
         }
 
         const Font::Glyph *Font::find(uint32_t cp) const
         {
             auto it = glyphs_.find(cp);
             if (it != glyphs_.end()) return &it->second;
+            if (!cache_->missing.count(cp))
+            {
+                if (bake(cp, false)) return &glyphs_.at(cp);
+                if (cache_->missing.size() < 512)
+                {
+                    cache_->missing.insert(cp);
+                    if (cache_->missing.size() <= 8)
+                        GEN_LOG_WARN("[Font] cannot cache U+%04X (missing glyph or atlas limit)", cp);
+                }
+            }
             it = glyphs_.find(0xFFFD);
             if (it != glyphs_.end()) return &it->second;
             it = glyphs_.find('?');
@@ -321,6 +417,7 @@ namespace Genesis
                     if (g->has_bitmap)
                     {
                         GlyphQuad q;
+                        q.page = g->page;
                         const float x0 = pen + g->left * s;
                         const float x1 = x0 + g->width * s;
                         const float top_down = baseline - g->top * s; // top edge, y down

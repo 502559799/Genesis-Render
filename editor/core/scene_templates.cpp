@@ -2,9 +2,12 @@
  * Genesis Render Editor - Built-in Scene Templates & 1:1 `3d particles` Replica
  */
 #include "editor/core/scene_templates.hpp"
+#include "audio/audio_server.hpp"
 #include "editor/core/component_registry.hpp"
+#include "game/game_ui.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
+#include "script/js_system.hpp"
 
 #include <cmath>
 
@@ -32,16 +35,29 @@ namespace Genesis
         void SceneTemplates::resetSceneClean(Engine &engine, UidGenerator &uids)
         {
             if (engine.device()) engine.device()->waitIdle();
-            engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
-                if (sc.language == ECS::ScriptLanguage::Lua && engine.hasScript())
-                    engine.script().unloadComponentScript(sc);
-            });
-            engine.render().clearCommandBuffers();
+            if (engine.hasAudio()) engine.audio().stopAll();
+            // The world may no longer contain every script that registered commands.
+            engine.render().clearScriptCommandBuffers();
+            if (engine.hasGameUI())
+            {
+                engine.gameUI().detach();
+                engine.gameUI().clearViewportInputOverride();
+            }
+            engine.input().clearViewportMouseMap();
+            engine.input().clearSyntheticInputs();
+            // A discarded synthetic release must not leave a button held in the next game.
+            // Use the gameplay input's focus-loss path without resetting the editor UI.
+            SDL_Event focus_lost{};
+            focus_lost.type = SDL_WINDOWEVENT;
+            focus_lost.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+            engine.input().processEvent(focus_lost);
             engine.render().pipelineGraph() = Render::PipelineGraph{};
             engine.render().settings().use_pipeline_graph = false;
             engine.render().settings().pipeline_mode = Render::PipelineMode::Forward;
             engine.render().clearDebugLines();
             engine.world().clear();
+            if (engine.hasScript()) engine.script().onWorldCleared();
+            if (engine.hasJS()) engine.js().onWorldCleared();
             engine.render().scene().beginMaterialScope();
             uids.reset(0);
         }

@@ -288,13 +288,15 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
     return refs
 
 
+_LUA_NON_CODE = re.compile(
+    r"(?:--)?\[(=*)\[.*?(?:\]\1\]|\Z)|--[^\n]*"
+    r'''|"(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z)''', re.DOTALL)
+
+
 def strip_lua_comments_and_strings(src: str) -> str:
-    # Replace line comments and quoted strings with spaces for clean symbol scanning
-    out = re.sub(r"--\[\[[\s\S]*?\]\]", " ", src)
-    out = re.sub(r"--[^\n]*", "", out)
-    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', out)
-    out = re.sub(r"'(?:\\.|[^'\\])*'", "''", out)
-    return out
+    # Scan once so a "--" inside a string cannot hide real code. Preserve both
+    # line numbers and offsets for diagnostics and Studio's targeted repairs.
+    return _LUA_NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), src)
 
 
 def strip_js_comments_and_strings(src: str) -> str:
@@ -383,9 +385,11 @@ def validate_script_file(
                         f"does not exist on reflected type '{tname}'"
                     )
 
-    # 3. Check asset references inside drawTexture("...") / playFile("...") / loadScene("...")
+    # 3. Check literal asset references. Do not mistake a computed path prefix for a file.
     for fn_name, pattern in (
         ("drawTexture", r"""\bdrawTexture\s*\(\s*["']([^"']+)["']"""),
+        ("game_ui:image", r"""\bgame_ui\s*[:.]\s*image\s*\(\s*["']([^"']+)["']\s*,"""),
+        ("game_ui:spriteFrame", r"""\bgame_ui\s*[:.]\s*spriteFrame\s*\(\s*["']([^"']+)["']\s*,"""),
         ("playFile", r"""\bplayFile\s*\(\s*["']([^"']+)["']"""),
         ("loadScene", r"""\bloadScene\s*\(\s*["']([^"']+)["']"""),
     ):
@@ -556,9 +560,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    if archetype in ("2d_arcade", "2d_ui_card"):
-        pass
-    if archetype in ("2d_arcade", "2d_ui_card", "2d_platformer"):
+    is_2d = archetype in ("2d_top_down", "2d_arcade", "2d_ui_card", "2d_platformer")
+    if is_2d:
         scene = {
             "name": args.name,
             "render": {
@@ -674,162 +677,12 @@ function tick(dt, id) {
 """
         (proj_dir / "scripts" / "main.js").write_text(main_js, encoding="utf-8")
     else:
-        helper_lua = """local M = {}
-function M.clamp(v, lo, hi)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
-return M
-"""
-        (proj_dir / "scripts" / "lib" / "math_util.lua").write_text(helper_lua, encoding="utf-8")
-
-        # Shared 2D runtime libs (zero C++ overhead, 4-backend pixel-identical via CommandBuffer:drawTexture)
-        sprite_anim_lua = """local SpriteAnim = {}
-SpriteAnim.__index = SpriteAnim
-
-function SpriteAnim.new(texture, cols, rows, fps)
-    return setmetatable({
-        texture = texture,
-        cols = cols or 1,
-        rows = rows or 1,
-        fps = fps or 8,
-        time = 0,
-        frame = 0,
-        flip_x = false,
-    }, SpriteAnim)
-end
-
-function SpriteAnim:update(dt, playing)
-    if playing == false then
-        self.frame = 0
-        return
-    end
-    self.time = self.time + dt
-    local total = math.max(1, self.cols * self.rows)
-    self.frame = math.floor(self.time * self.fps) % total
-end
-
-function SpriteAnim:draw(cb, x, y, w, h, tint)
-    local col = self.frame % self.cols
-    local row = math.floor(self.frame / self.cols)
-    local u0 = col / self.cols
-    local u1 = (col + 1) / self.cols
-    local v0 = row / self.rows
-    local v1 = (row + 1) / self.rows
-    if self.flip_x then u0, u1 = u1, u0 end
-    cb:drawTexture(self.texture, x, y, w, h, tint or color(1, 1, 1, 1), vec2(u0, v0), vec2(u1, v1), 0, "alpha", true)
-end
-
-return SpriteAnim
-"""
-        juice_lua = """local Juice = {}
-Juice.__index = Juice
-
-function Juice.new()
-    return setmetatable({ shake_t = 0, shake_mag = 0, hitstop = 0, texts = {} }, Juice)
-end
-
-function Juice:shake(mag, duration)
-    self.shake_mag = math.max(self.shake_mag, mag or 6)
-    self.shake_t = math.max(self.shake_t, duration or 0.18)
-end
-
-function Juice:popup(text, x, y, col)
-    self.texts[#self.texts + 1] = { text = text, x = x, y = y, col = col or color(1, 0.92, 0.35, 1), life = 0.75, max_life = 0.75 }
-end
-
-function Juice:update(dt)
-    if self.shake_t > 0 then self.shake_t = math.max(0, self.shake_t - dt) end
-    if self.shake_t <= 0 then self.shake_mag = 0 end
-    local i = 1
-    while i <= #self.texts do
-        local item = self.texts[i]
-        item.life = item.life - dt
-        item.y = item.y - 36 * dt
-        if item.life <= 0 then table.remove(self.texts, i) else i = i + 1 end
-    end
-end
-
-function Juice:offset()
-    if self.shake_t <= 0 then return 0, 0 end
-    local s = self.shake_mag * (self.shake_t / 0.18)
-    return math.sin(engine.time * 95) * s, math.cos(engine.time * 117) * s
-end
-
-function Juice:draw(cb, ox, oy)
-    ox = ox or 0; oy = oy or 0
-    for i = 1, #self.texts do
-        local item = self.texts[i]
-        local a = math.max(0, math.min(1, item.life / item.max_life))
-        cb:drawText(item.text, item.x + ox, item.y + oy, 18, color(item.col.r, item.col.g, item.col.b, a), "center", 0.16)
-    end
-end
-
-return Juice
-"""
-        tilemap_lua = """local Tilemap = {}
-Tilemap.__index = Tilemap
-
-function Tilemap.new(spec)
-    return setmetatable({
-        width = spec.width,
-        height = spec.height,
-        tile_size = spec.tile_size or 32,
-        texture = spec.texture,
-        cols = spec.cols or 7,
-        rows = spec.rows or 7,
-        tiles = spec.tiles,
-    }, Tilemap)
-end
-
-function Tilemap:isSolid(tx, ty)
-    if tx < 0 or ty < 0 or tx >= self.width or ty >= self.height then return true end
-    return (self.tiles[ty * self.width + tx + 1] or 0) > 0
-end
-
-function Tilemap:collideRect(x, y, w, h)
-    local ts = self.tile_size
-    local x0 = math.floor(x / ts)
-    local y0 = math.floor(y / ts)
-    local x1 = math.floor((x + w - 0.01) / ts)
-    local y1 = math.floor((y + h - 0.01) / ts)
-    for ty = y0, y1 do
-        for tx = x0, x1 do
-            if self:isSolid(tx, ty) then return true end
-        end
-    end
-    return false
-end
-
-function Tilemap:draw(cb, ox, oy)
-    ox = ox or 0; oy = oy or 0
-    local ts = self.tile_size
-    for ty = 0, self.height - 1 do
-        for tx = 0, self.width - 1 do
-            local tid = self.tiles[ty * self.width + tx + 1] or 0
-            if tid > 0 then
-                local idx = tid - 1
-                local c = idx % self.cols
-                local r = math.floor(idx / self.cols)
-                cb:drawTexture(
-                    self.texture,
-                    tx * ts + ox, ty * ts + oy, ts, ts,
-                    color(1, 1, 1, 1),
-                    vec2(c / self.cols, r / self.rows),
-                    vec2((c + 1) / self.cols, (r + 1) / self.rows),
-                    0, "alpha", true
-                )
-            end
-        end
-    end
-end
-
-return Tilemap
-"""
-        (proj_dir / "scripts" / "lib" / "sprite_anim.lua").write_text(sprite_anim_lua, encoding="utf-8")
-        (proj_dir / "scripts" / "lib" / "juice.lua").write_text(juice_lua, encoding="utf-8")
-        (proj_dir / "scripts" / "lib" / "tilemap.lua").write_text(tilemap_lua, encoding="utf-8")
+        # The native editor copies these same scripts. Other archetypes keep the M0 fallback.
+        templates = Path(__file__).resolve().parent / "game_templates"
+        template = archetype if is_2d else "3d_physics_arcade"
+        shutil.copyfile(templates / f"{template}.lua", proj_dir / script_rel)
+        for module in (templates / "lib").glob("*.lua"):
+            shutil.copyfile(module, proj_dir / "scripts" / "lib" / module.name)
 
         if archetype == "2d_platformer":
             # Generate real procedural sprites, 47-tile blob tileset, ASCII tilemap, and WAV audio!
@@ -855,436 +708,18 @@ return Tilemap
                 "####################",
                 "####################",
             ]
-            tmap_info = hub.generate_tilemap_from_ascii(
+            hub.generate_tilemap_from_ascii(
                 ascii_map,
                 proj_dir / "maps" / "level1.tilemap.json",
                 "textures/terrain_7x7.png",
                 tile_size=32,
                 project_dir=proj_dir,
             )
-            tmap_doc = json.loads((proj_dir / "maps" / "level1.tilemap.json").read_text(encoding="utf-8"))
             hub.generate_audio(proj_dir / "audio" / "jump.wav", audio_type="sfx", preset="jump", project_dir=proj_dir)
             hub.generate_audio(proj_dir / "audio" / "coin.wav", audio_type="sfx", preset="coin", project_dir=proj_dir)
             hub.generate_audio(proj_dir / "audio" / "victory.wav", audio_type="sfx", preset="victory", project_dir=proj_dir)
             hub.generate_audio(proj_dir / "audio" / "bgm.wav", audio_type="bgm", tempo=136, project_dir=proj_dir)
 
-            tiles_lua = ",".join(str(t) for t in tmap_doc["tiles"])
-            objs_lua = ",\n".join(
-                f'    {{ type = "{o["type"]}", x = {o["x"]:.1f}, y = {o["y"]:.1f} }}'
-                for o in tmap_doc["objects"]
-            )
-            level_lua = (
-                "return {\n"
-                f"  width = {tmap_doc['width']},\n"
-                f"  height = {tmap_doc['height']},\n"
-                f"  tile_size = {tmap_doc['tile_size']},\n"
-                '  texture = "textures/terrain_7x7.png",\n'
-                "  cols = 7, rows = 7,\n"
-                f"  tiles = {{{tiles_lua}}},\n"
-                f"  objects = {{\n{objs_lua}\n  }}\n"
-                "}\n"
-            )
-            (proj_dir / "scripts" / "lib" / "level1_data.lua").write_text(level_lua, encoding="utf-8")
-
-            main_lua = """local SpriteAnim = require("lib.sprite_anim")
-local Tilemap = require("lib.tilemap")
-local Juice = require("lib.juice")
-local level_data = require("lib.level1_data")
-
-local map = Tilemap.new(level_data)
-local hero_anim = SpriteAnim.new("textures/hero_sheet.png", 4, 1, 9)
-local coin_anim = SpriteAnim.new("textures/coin_sheet.png", 4, 1, 8)
-local juice = Juice.new()
-local canvas = nil
-local bgm_voice = 0
-
-local state = {
-    phase = "title",
-    px = 64, py = 240, vx = 0, vy = 0,
-    pw = 24, ph = 28, on_ground = false,
-    score = 0, coins = {}, goal_x = 560, goal_y = 256,
-    seed = 42,
-}
-
-local function reset_level()
-    state.phase = "play"
-    state.vx, state.vy = 0, 0
-    state.on_ground = false
-    state.score = 0
-    state.coins = {}
-    for i = 1, #level_data.objects do
-        local o = level_data.objects[i]
-        if o.type == "player_spawn" then
-            state.px = o.x - state.pw * 0.5
-            state.py = o.y - state.ph * 0.5
-        elseif o.type == "coin" then
-            state.coins[#state.coins + 1] = { x = o.x, y = o.y, taken = false }
-        elseif o.type == "goal" then
-            state.goal_x, state.goal_y = o.x, o.y
-        end
-    end
-end
-
-__GENESIS_PLAYTEST__ = {
-    snapshot = function()
-        return {
-            phase = state.phase,
-            px = state.px,
-            py = state.py,
-            score = state.score,
-            on_ground = state.on_ground,
-            best = storage:get("best_score", 0),
-            seed = state.seed,
-        }
-    end,
-    reset = function()
-        state.phase = "title"
-        state.score = 0
-    end,
-    setSeed = function(s)
-        state.seed = s or 42
-        math.randomseed(state.seed)
-    end,
-}
-
-function start(id)
-    canvas = CommandBuffer.new("platformer_2d")
-    renderer:addCommandBuffer("after_post", canvas)
-    bgm_voice = audio:playFile("audio/bgm.wav", -14.0, "Master", 1.0, true)
-end
-
-function tick(dt, id)
-    local w = renderer.width
-    local h = renderer.height
-    juice:update(dt)
-    local ox, oy = juice:offset()
-
-    canvas:clear()
-    canvas:drawTexture("textures/bg_sky.png", 0, 0, w, h)
-    map:draw(canvas, ox, oy)
-
-    game_ui:begin()
-    if state.phase == "title" then
-        game_ui:panel(w * 0.5 - 150, h * 0.5 - 72, 300, 144)
-        game_ui:label("NEON PLATFORMER", w * 0.5, h * 0.5 - 52, 24, color(0.35, 0.90, 1.0, 1), "center")
-        if game_ui:button("start", "Start Adventure", w * 0.5 - 92, h * 0.5, 184, 44) or input:keyPressed("space") then
-            reset_level()
-        end
-        return
-    end
-
-    if state.phase == "play" then
-        local move = 0
-        if input:key("d") or input:key("right") then move = move + 1 end
-        if input:key("a") or input:key("left") then move = move - 1 end
-        state.vx = move * 165.0
-        if move < 0 then hero_anim.flip_x = true elseif move > 0 then hero_anim.flip_x = false end
-        if (input:keyPressed("space") or input:keyPressed("w") or input:keyPressed("up")) and state.on_ground then
-            state.vy = -310.0
-            state.on_ground = false
-            audio:playFile("audio/jump.wav", -6.0)
-        end
-        state.vy = math.min(480.0, state.vy + 760.0 * dt)
-
-        local nx = state.px + state.vx * dt
-        if not map:collideRect(nx, state.py, state.pw, state.ph) then state.px = nx end
-        local ny = state.py + state.vy * dt
-        if not map:collideRect(state.px, ny, state.pw, state.ph) then
-            state.py = ny
-            state.on_ground = false
-        else
-            if state.vy > 0 then state.on_ground = true end
-            state.vy = 0
-        end
-
-        local cx, cy = state.px + state.pw * 0.5, state.py + state.ph * 0.5
-        for i = 1, #state.coins do
-            local c = state.coins[i]
-            if not c.taken then
-                local dx, dy = cx - c.x, cy - c.y
-                if dx * dx + dy * dy < 24 * 24 then
-                    c.taken = true
-                    state.score = state.score + 10
-                    audio:playFile("audio/coin.wav", -5.0)
-                    juice:shake(4, 0.14)
-                    juice:popup("+10", c.x, c.y - 12)
-                    if state.score > storage:get("best_score", 0) then
-                        storage:set("best_score", state.score)
-                        storage:flush()
-                    end
-                end
-            end
-        end
-        if math.abs(cx - state.goal_x) < 22 and math.abs(cy - state.goal_y) < 28 then
-            state.phase = "victory"
-            audio:playFile("audio/victory.wav", -4.0)
-            juice:shake(7, 0.25)
-        end
-    end
-
-    hero_anim:update(dt, math.abs(state.vx) > 5 or not state.on_ground)
-    coin_anim:update(dt, true)
-    for i = 1, #state.coins do
-        local c = state.coins[i]
-        if not c.taken then coin_anim:draw(canvas, c.x - 12 + ox, c.y - 12 + oy, 24, 24) end
-    end
-    canvas:drawRect(state.goal_x - 10 + ox, state.goal_y - 16 + oy, 20, 32, color(1.0, 0.32, 0.68, 0.92))
-    hero_anim:draw(canvas, state.px - 6 + ox, state.py - 8 + oy, 36, 36)
-    juice:draw(canvas, ox, oy)
-
-    game_ui:label(string.format("Score: %d   Best: %d", state.score, storage:get("best_score", 0)), 16, 12, 18, color(1, 0.94, 0.5, 1))
-    if state.phase == "victory" then
-        game_ui:panel(w * 0.5 - 120, h * 0.5 - 56, 240, 112)
-        game_ui:label("STAGE CLEAR!", w * 0.5, h * 0.5 - 38, 22, color(0.35, 1.0, 0.55, 1), "center")
-        if game_ui:button("retry", "Play Again", w * 0.5 - 75, h * 0.5 + 4, 150, 38) then reset_level() end
-    end
-end
-"""
-        elif archetype == "2d_ui_card":
-            main_lua = """local math_util = require("lib.math_util")
-local state = {
-    phase = "title",
-    turn = 1,
-    player_hp = 30,
-    player_max_hp = 30,
-    player_shield = 0,
-    enemy_hp = 24,
-    enemy_max_hp = 24,
-    seed = 42,
-    log = "Welcome to Duel Arena",
-}
-
-local function reset_run()
-    state.phase = "play"
-    state.turn = 1
-    state.player_hp = state.player_max_hp
-    state.player_shield = 0
-    state.enemy_hp = state.enemy_max_hp
-    state.log = "Choose a card!"
-end
-
-local function enemy_turn()
-    if state.enemy_hp <= 0 then
-        state.phase = "victory"
-        local wins = storage:get("wins", 0) + 1
-        storage:set("wins", wins)
-        storage:flush()
-        state.log = "Victory!"
-        return
-    end
-    local dmg = math.max(0, 5 - state.player_shield)
-    state.player_shield = 0
-    state.player_hp = math_util.clamp(state.player_hp - dmg, 0, state.player_max_hp)
-    state.turn = state.turn + 1
-    if state.player_hp <= 0 then
-        state.phase = "defeat"
-        state.log = "Defeated!"
-    end
-end
-
-__GENESIS_PLAYTEST__ = {
-    snapshot = function()
-        return {
-            phase = state.phase,
-            turn = state.turn,
-            player_hp = state.player_hp,
-            player_shield = state.player_shield,
-            enemy_hp = state.enemy_hp,
-            wins = storage:get("wins", 0),
-            seed = state.seed,
-        }
-    end,
-    reset = function()
-        state.phase = "title"
-        state.turn = 1
-        state.player_hp = state.player_max_hp
-        state.enemy_hp = state.enemy_max_hp
-    end,
-    setSeed = function(s)
-        state.seed = s or 42
-        math.randomseed(state.seed)
-    end,
-}
-
-function tick(dt, id)
-    local w = renderer.width
-    local h = renderer.height
-    game_ui:begin()
-    game_ui:panel(16, 16, w - 32, h - 32, color(0.08, 0.10, 0.16, 0.94), color(0.32, 0.48, 0.78, 0.95), 2)
-
-    if state.phase == "title" then
-        game_ui:label("GENESIS CARD DUEL", w * 0.5, h * 0.28, 30, color(1, 0.90, 0.45, 1), "center")
-        if game_ui:button("start", "Start Duel", w * 0.5 - 90, h * 0.52, 180, 46) then
-            reset_run()
-        end
-        return
-    end
-
-    game_ui:label(string.format("Player HP %d/%d  Shield %d", state.player_hp, state.player_max_hp, state.player_shield), 36, 34, 18, color(0.65, 0.95, 0.72, 1))
-    game_ui:progressBar(36, 60, w * 0.42, 18, state.player_hp / state.player_max_hp, color(0.24, 0.84, 0.46, 1))
-    game_ui:label(string.format("Enemy HP %d/%d", state.enemy_hp, state.enemy_max_hp), w * 0.54, 34, 18, color(1.0, 0.62, 0.56, 1))
-    game_ui:progressBar(w * 0.54, 60, w * 0.40, 18, state.enemy_hp / state.enemy_max_hp, color(0.90, 0.28, 0.28, 1))
-    game_ui:label(state.log, w * 0.5, h * 0.42, 20, color(0.92, 0.95, 1.0, 1), "center")
-
-    if state.phase == "play" then
-        local bw = math.max(96, (w - 112) / 3)
-        local by = h - 96
-        if game_ui:button("card_strike", "Strike (8)", 36, by, bw, 50) then
-            state.enemy_hp = math_util.clamp(state.enemy_hp - 8, 0, state.enemy_max_hp)
-            state.log = "Dealt 8 damage!"
-            enemy_turn()
-        end
-        if game_ui:button("card_guard", "Guard (+6)", 56 + bw, by, bw, 50) then
-            state.player_shield = state.player_shield + 6
-            state.log = "Raised +6 shield!"
-            enemy_turn()
-        end
-        if game_ui:button("card_heal", "Heal (+6)", 76 + bw * 2, by, bw, 50) then
-            state.player_hp = math_util.clamp(state.player_hp + 6, 0, state.player_max_hp)
-            state.log = "Healed +6 HP!"
-            enemy_turn()
-        end
-    else
-        if game_ui:button("retry", "Play Again", w * 0.5 - 90, h - 96, 180, 46) then
-            reset_run()
-        end
-    end
-end
-"""
-        elif archetype == "2d_arcade":
-            main_lua = """local math_util = require("lib.math_util")
-local state = { phase = "title", px = 160, py = 120, tx = 240, ty = 90, score = 0, seed = 42 }
-local canvas = nil
-
-local function start_run()
-    state.phase = "play"
-    state.px = renderer.width * 0.3
-    state.py = renderer.height * 0.5
-    state.tx = renderer.width * 0.72
-    state.ty = renderer.height * 0.5
-    state.score = 0
-end
-
-__GENESIS_PLAYTEST__ = {
-    snapshot = function()
-        return {
-            phase = state.phase,
-            px = state.px,
-            py = state.py,
-            score = state.score,
-            best = storage:get("best_score", 0),
-            seed = state.seed,
-        }
-    end,
-    reset = function()
-        state.phase = "title"
-        state.score = 0
-    end,
-    setSeed = function(s)
-        state.seed = s or 42
-        math.randomseed(state.seed)
-    end,
-}
-
-function start(id)
-    canvas = CommandBuffer.new("arcade_2d")
-    renderer:addCommandBuffer("after_post", canvas)
-end
-
-function tick(dt, id)
-    local w = renderer.width
-    local h = renderer.height
-    canvas:clear()
-    canvas:drawRect(0, 0, w, h, color(0.06, 0.08, 0.14, 1.0))
-
-    game_ui:begin()
-    if state.phase == "title" then
-        game_ui:panel(w * 0.5 - 140, h * 0.5 - 70, 280, 140)
-        game_ui:label("2D ARCADE RUNNER", w * 0.5, h * 0.5 - 52, 22, color(1, 0.9, 0.4, 1), "center")
-        if game_ui:button("start", "Start Game", w * 0.5 - 75, h * 0.5, 150, 42) or input:keyPressed("space") then
-            start_run()
-        end
-        return
-    end
-
-    local spd = 190.0 * dt
-    if input:key("d") or input:key("right") then state.px = math_util.clamp(state.px + spd, 20, w - 20) end
-    if input:key("a") or input:key("left") then state.px = math_util.clamp(state.px - spd, 20, w - 20) end
-    if input:key("s") or input:key("down") then state.py = math_util.clamp(state.py + spd, 20, h - 20) end
-    if input:key("w") or input:key("up") then state.py = math_util.clamp(state.py - spd, 20, h - 20) end
-
-    local dx = state.px - state.tx
-    local dy = state.py - state.ty
-    if (dx * dx + dy * dy) < (28 * 28) or input:keyPressed("space") then
-        state.score = state.score + 10
-        state.tx = 40 + ((state.score * 37) % math.max(80, math.floor(w - 80)))
-        state.ty = 50 + ((state.score * 23) % math.max(80, math.floor(h - 90)))
-        if state.score > storage:get("best_score", 0) then
-            storage:set("best_score", state.score)
-            storage:flush()
-        end
-    end
-
-    canvas:drawRect(state.tx - 10, state.ty - 10, 20, 20, color(1.0, 0.78, 0.22, 1.0))
-    canvas:drawRect(state.px - 12, state.py - 12, 24, 24, color(0.28, 0.85, 1.0, 1.0))
-    game_ui:label(string.format("Score: %d   Best: %d", state.score, storage:get("best_score", 0)), 18, 14, 18, color(1, 0.95, 0.65, 1))
-end
-"""
-        else:
-            main_lua = """local math_util = require("lib.math_util")
-local state = { score = 0, x = 0.0, jumps = 0, seed = 42 }
-local hud = nil
-
-__GENESIS_PLAYTEST__ = {
-    snapshot = function()
-        return {
-            score = state.score,
-            x = state.x,
-            jumps = state.jumps,
-            seed = state.seed,
-            best = storage:get("best_score", 0),
-        }
-    end,
-    reset = function()
-        state.score = 0
-        state.x = 0.0
-        state.jumps = 0
-    end,
-    setSeed = function(s)
-        state.seed = s or 42
-        math.randomseed(state.seed)
-    end,
-}
-
-function start(id)
-    hud = CommandBuffer.new("m0_hud")
-    renderer:addCommandBuffer("overlay", hud)
-end
-
-function tick(dt, id)
-    local me = entity(id)
-    if input:key("d") or input:key("right") then
-        state.x = math_util.clamp(state.x + 2.5 * dt, -3.0, 3.0)
-    end
-    if input:key("a") or input:key("left") then
-        state.x = math_util.clamp(state.x - 2.5 * dt, -3.0, 3.0)
-    end
-    if input:keyPressed("space") then
-        state.jumps = state.jumps + 1
-        state.score = state.score + 10
-        if state.score > storage:get("best_score", 0) then
-            storage:set("best_score", state.score)
-            storage:flush()
-        end
-    end
-    me.Transform.position = vec3(state.x, 0.5 + math.sin(engine.time * 3.0) * 0.15, 0)
-
-    hud:clear()
-    hud:drawRect(14, 14, 240, 44, color(0.08, 0.1, 0.16, 0.78))
-    hud:drawText(string.format("Score: %d  Jumps: %d", state.score, state.jumps), 24, 24, 20, color(1, 0.92, 0.4, 1))
-end
-"""
-        (proj_dir / "scripts" / "main.lua").write_text(main_lua, encoding="utf-8")
     print(f"Initialized Genesis M0 ({lang}) project at {proj_dir}")
     return 0
 

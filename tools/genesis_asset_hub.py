@@ -5,7 +5,8 @@ Genesis Render - Multimodal Asset Generation & Post-Processing Hub
 Combines OhMyGame-style provider routing & sprite/video processing with
 OpenGame-style 47-Tile Blob AutoTiling and zero-cost ABC/SFX audio synthesis.
 
-External providers activate automatically when env vars are set:
+Image provider="external" requires a configured local image CLI and never
+falls back. The standalone "auto" mode also supports environment providers:
   - Image: GENESIS_IMAGE_API_URL, GENESIS_IMAGE_API_KEY, GENESIS_IMAGE_MODEL
   - 3D GLB: GENESIS_3D_API_URL, GENESIS_3D_API_KEY, GENESIS_3D_PROVIDER (tripo|meshy)
   - Audio: GENESIS_AUDIO_API_URL, GENESIS_AUDIO_API_KEY
@@ -19,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import shutil
 import struct
@@ -28,13 +30,85 @@ import time
 import urllib.request
 import wave
 from collections import deque
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
+
+if __package__:
+    from . import studio_provider_run
+else:
+    import studio_provider_run
 
 DEFAULT_PROVIDERS_CONFIG = Path.home() / ".config" / "genesis-render" / "providers.local.json"
+PROVIDER_CREDIT_LIMITS = {"image": 30, "3d": 100}
+_PROVIDER_ERRORS = {
+    "not_configured": "Configure a local Asset Hub provider CLI first.",
+    "timeout": "Asset generation timed out.",
+    "cli_timeout": "The local asset CLI exceeded its process time limit.",
+    "auth": "Provider authentication failed.",
+    "quota": "Insufficient provider credits.",
+    "budget": "Invalid or exceeded credit limit.",
+    "invalid_png": "External image generation returned an invalid PNG.",
+    "sheet_layout": "External image is not the requested horizontal sprite sheet.",
+    "provider": "Asset generation failed.",
+}
+
+
+class _ProviderError(Exception):
+    """Only a fixed code crosses the provider boundary."""
+
+
+def _provider_error_code(problem) -> str:
+    if isinstance(problem, _ProviderError):
+        return str(problem) if str(problem) in _PROVIDER_ERRORS else "provider"
+    if isinstance(problem, (subprocess.TimeoutExpired, TimeoutError)):
+        return "timeout"
+    if isinstance(problem, dict):
+        code = problem.get("error_code")
+        if isinstance(code, str) and code in _PROVIDER_ERRORS:
+            return code
+        problem = " ".join(str(problem.get(k, "")) for k in
+                           ("error_code", "error", "errors", "message", "rig_warning"))
+    if isinstance(problem, subprocess.CalledProcessError):
+        problem = problem.stderr or problem.stdout or ""
+    # Inspect diagnostics locally, but never return the diagnostic or command.
+    text = str(problem).lower()
+    if re.search(r"time[ _-]?out|timed out|\b(408|504)\b", text):
+        return "timeout"
+    if re.search(r"not logged|log[ -]?in|unauthori[sz]ed|forbidden|\bauth\b|authenticat|"
+                 r"(?:invalid|expired) token|token (?:is )?expired|\b(401|403)\b", text):
+        return "auth"
+    if re.search(r"insufficient (credits|balance)|not enough credits|\b(402|429)\b", text):
+        return "quota"
+    if re.search(r"max[ _-]credits|budget|credit limit", text):
+        return "budget"
+    if "quota" in text:
+        return "quota"
+    return "provider"
+
+
+def _safe_generation(generate):
+    """A failed job (including postprocessing) is never replayed or echoed."""
+    @wraps(generate)
+    def run(*args, **kwargs):
+        try:
+            return generate(*args, **kwargs)
+        except Exception as exc:
+            code = _provider_error_code(exc)
+            return {"ok": False, "error_code": code, "error": _PROVIDER_ERRORS[code]}
+
+    return run
+
+
+def _provider_credit_limit(kind: str, cfg: dict, requested: int) -> int:
+    ceiling = PROVIDER_CREDIT_LIMITS[kind]
+    configured = cfg.get("max_credits", ceiling)
+    if any(type(n) is not int or n <= 0 for n in (configured, requested)):
+        raise _ProviderError("budget")
+    return min(ceiling, configured, requested)
 
 
 def _load_external_provider_cfg(kind: str) -> Optional[Dict[str, Any]]:
@@ -52,8 +126,9 @@ def _load_external_provider_cfg(kind: str) -> Optional[Dict[str, Any]]:
     try:
         doc = json.loads(cfg_path.read_text(encoding="utf-8"))
         entry = doc.get(kind)
-        if isinstance(entry, dict) and entry.get("cmd"):
-            cmd = [str(Path(tok).expanduser()) if str(tok).startswith("~/") else str(tok) for tok in entry["cmd"]]
+        if (isinstance(entry, dict) and isinstance(entry.get("cmd"), list) and entry["cmd"]
+                and all(isinstance(tok, str) and tok for tok in entry["cmd"])):
+            cmd = [str(Path(tok).expanduser()) if tok.startswith("~/") else tok for tok in entry["cmd"]]
             out = dict(entry)
             out["cmd"] = cmd
             return out
@@ -63,12 +138,21 @@ def _load_external_provider_cfg(kind: str) -> Optional[Dict[str, Any]]:
 
 
 def _run_external_provider(cmd: List[str], args: List[str], timeout: int = 480) -> Dict[str, Any]:
-    proc = subprocess.run(cmd + args, capture_output=True, text=True, timeout=timeout)
+    try:
+        proc = studio_provider_run.run_cli(cmd, args, timeout)
+    except subprocess.TimeoutExpired:
+        raise _ProviderError("cli_timeout") from None
     stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
     if proc.returncode != 0:
-        raise RuntimeError(stderr or stdout or f"provider exited with code {proc.returncode}")
+        raise _ProviderError(_provider_error_code(proc.stderr or stdout))
     return json.loads(stdout) if stdout else {"ok": True}
+
+
+def _require_external_result(result: dict) -> None:
+    if (not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("provider") == "procedural" or result.get("fallback")):
+        raise _ProviderError(_provider_error_code(result))
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILTIN_ASSETS_DIR = REPO_ROOT / "assets"
@@ -126,8 +210,12 @@ def _palette_from_prompt(prompt: str) -> Tuple[Tuple[int, int, int], Tuple[int, 
     p = prompt.lower()
     if any(k in p for k in ("cyber", "neon", "sci-fi", "laser", "robot", "mecha", "赛博", "霓虹", "机甲")):
         return (36, 214, 255), (255, 64, 172), (18, 24, 48)
-    if any(k in p for k in ("forest", "jungle", "grass", "slime", "leaf", "森林", "草地")):
+    if any(k in p for k in ("forest", "jungle", "grass", "slime", "leaf", "森林", "草地", "史莱姆", "绿")):
         return (78, 206, 98), (242, 208, 72), (24, 58, 38)
+    if any(k in p for k in ("fox", "orange", "狐狸", "橙")):
+        return (246, 124, 57), (255, 234, 177), (77, 41, 47)
+    if any(k in p for k in ("ocean", "aqua", "blue", "海洋", "蓝")):
+        return (44, 164, 215), (142, 247, 229), (27, 46, 89)
     if any(k in p for k in ("fire", "lava", "dragon", "boss", "demon", "火焰", "熔岩")):
         return (248, 92, 46), (255, 212, 74), (58, 20, 22)
     if any(k in p for k in ("ice", "snow", "frost", "crystal", "冰雪", "水晶")):
@@ -141,6 +229,234 @@ def _palette_from_prompt(prompt: str) -> Tuple[Tuple[int, int, int], Tuple[int, 
     return (r1, g1, b1), (min(255, r1 + 65), min(255, g1 + 65), min(255, b1 + 65)), (24, 30, 46)
 
 
+def _motif(prompt, keywords, defaults):
+    text = prompt.casefold()
+    for name, terms in keywords.items():
+        if any(term in text for term in terms):
+            return name
+    return defaults[_seed_from_text(prompt) % len(defaults)]
+
+
+def _landscape(prompt):
+    """Compose on a common pixel grid, keeping the middle distance quiet for play."""
+    theme = _motif(prompt, {
+        "forest": ("forest", "pine", "jungle", "wood", "grove", "tree", "林", "树", "草地"),
+        "sea": ("ocean", "sea", "coast", "beach", "lake", "water", "海", "湖", "水面"),
+        "desert": ("desert", "dune", "canyon", "lava", "sand", "沙", "峡谷", "熔岩"),
+        "city": ("city", "skyline", "urban", "cyber", "neon", "城市", "街", "霓虹", "赛博"),
+        "space": ("space", "star", "galaxy", "planet", "cosmos", "星", "太空", "宇宙"),
+    }, ("sea", "desert", "forest", "city", "space"))
+    sky, horizon, far, near, ink, light = {
+        "city": ("#131536", "#a0508d", "#543868", "#2d2955", "#101832", "#54dce8"),
+        "forest": ("#205a71", "#afe4b4", "#64a996", "#327772", "#133f4c", "#fff4ae"),
+        "sea": ("#2967a0", "#ffbd9d", "#608bb1", "#336f99", "#1f436b", "#ffedbd"),
+        "desert": ("#693d76", "#ffb56c", "#bb5b59", "#803b57", "#452849", "#ffdf8d"),
+        "space": ("#0e1235", "#403464", "#655593", "#372b62", "#1d1941", "#92e0fa"),
+    }[theme]
+    rng = random.Random(_seed_from_text(prompt))
+    rand = rng.randint
+    gradient = Image.linear_gradient("L").resize((320, 180))
+    img = ImageOps.colorize(gradient, sky, horizon, whitepoint=170)
+    draw = ImageDraw.Draw(img)
+    sun = rng.choice((rand(52, 97), rand(222, 267)))
+    if theme == "space":
+        for _ in range(125):
+            x, y = rand(0, 319), rand(0, 179)
+            draw.point((x, y), rng.choice((far, light, "white")))
+            if rand(0, 16) == 0:
+                draw.line((x - 1, y, x + 1, y), light)
+                draw.line((x, y - 2, x, y + 2), light)
+        # A ring passes behind the planet, then in front of its shadow.
+        orbit = (sun - 67, 50, sun + 67, 76)
+        draw.ellipse(orbit, outline=light, width=2)
+        draw.ellipse((sun - 38, 25, sun + 38, 101), light)
+        draw.ellipse((sun - 34, 26, sun + 38, 101), far)
+        draw.ellipse((sun - 22, 33, sun + 38, 101), near)
+        draw.arc(orbit, 0, 180, light, width=2)
+        for x in range(-15, 350, 30):
+            y = rand(147, 184)
+            draw.polygon([(x - 19, y + 11), (x, y), (x + 20, y + 9), (x + 4, y + 23)], ink)
+            draw.line((x - 19, y + 11, x, y, x + 9, y + 4), far)
+        return img
+
+    draw.ellipse((sun - 20, 44, sun + 20, 84), light)
+    for _ in range(14):
+        x, y = rand(-20, 300), rand(30, 90)
+        draw.line((x, y, x + rand(12, 58), y), horizon, width=rand(1, 2))
+    if theme == "city":
+        for layer, color in enumerate((far, near, ink)):
+            x = -5
+            while x < 320:
+                w = rand(8, 24)
+                y = rand(43 + 25 * layer, 106 + 13 * layer)
+                draw.rectangle((x, y, x + w, 146), color)
+                draw.rectangle((x + 2, y - 4, x + w - 4, y), color)
+                if rand(0, 3) == 0:
+                    draw.line((x + 3, y - 13, x + 3, y), color)
+                    draw.point((x + 3, y - 13), light)
+                if layer:
+                    neon = rng.choice((light, "#fb80b2", "#f6c684"))
+                    for j in range(y + 3, 144, 5):
+                        if rand(0, 3) == 0:
+                            draw.line((x + 2, j, x + w // 2, j), neon)
+                    draw.line((x + w - 2, y + 3, x + w - 2, y + 11), neon)
+                x += w + 1
+        draw.rectangle((0, 147, 319, 179), near)
+        for _ in range(90):
+            x, y = rand(0, 319), rand(147, 179)
+            draw.line((x, y, x + rand(2, 9), y), rng.choice((far, ink, light)))
+    elif theme == "forest":
+        for layer, color in enumerate((far, near, ink)):
+            baseline = 124 + layer * 24
+            draw.rectangle((0, baseline, 319, 180), color)
+            for x in range(0, 330, 10 + 7 * layer):
+                height = rand(30, 67) + abs(x - 160) * layer // 4
+                tip = baseline - height
+                draw.rectangle((x - 2, tip, x + 2, baseline), color)
+                for tier in range(3):
+                    span = height * (tier + 3) // 19
+                    y = tip + tier * height // 5
+                    draw.polygon([(x, y), (x - span, y + height // 2), (x + span, y + height // 2)], color)
+        for _ in range(34):
+            x, y = rand(0, 320), rand(75, 177)
+            draw.rectangle((x, y, x + 1, y + 1), light)
+    elif theme == "sea":
+        for layer, color in enumerate((far, near, ink)):
+            wave = [(x, 103 + 23 * layer + round((2 + layer) * math.sin(x / 13 + layer))) for x in range(321)]
+            draw.polygon([(0, 180), *wave, (320, 180)], color)
+            draw.line(wave, horizon if not layer else far)
+        for _ in range(50):
+            x, y = sun + rand(-18, 18), rand(105, 175)
+            draw.line((x, y, x + rand(2, 13), y), light)
+        boat = 319 - sun
+        draw.polygon([(boat - 15, 117), (boat + 17, 117), (boat + 10, 123), (boat - 9, 123)], ink)
+        draw.polygon([(boat, 87), (boat, 114), (boat - 12, 114)], light)
+        draw.polygon([(boat + 3, 93), (boat + 15, 114), (boat + 3, 114)], near)
+    else:
+        for layer, color in enumerate((far, near, ink)):
+            base = 113 + 26 * layer
+            draw.rectangle((0, base, 319, 180), color)
+            for _ in range(6):
+                x, w = rand(-20, 285), rand(12, 38)
+                y = base - rand(6, 45)
+                draw.polygon([(x - 12, base), (x, y), (x + w, y), (x + w + 8, base)], color)
+                draw.line((x - 4, y + 13, x, y, x + w, y), horizon)
+    return img
+
+
+def _sprite_frame(motif, palette, phase):
+    """Draw each pose independently so animated silhouettes never cross cell edges."""
+    primary, accent, dark = palette
+    shade = tuple((p + d) // 2 for p, d in zip(primary, dark))
+    ink, gleam = "#121527", "#fff4db"
+    swing = round(3 * math.sin(phase))
+    bob = round(2 * math.cos(phase))
+    art = Image.new("RGBA", (32, 32))
+    draw = ImageDraw.Draw(art)
+    if motif == "burst":
+        # A one-shot expanding effect, with a stationary pivot across all cells.
+        t = phase / math.tau
+        radius = 3 + round(10 * t)
+        for i in range(8):
+            a = i * math.pi / 4 + t * .35
+            dx, dy = math.cos(a), math.sin(a)
+            start = radius - round(3 * (1 - t))
+            draw.line((16 + round(dx * start), 16 + round(dy * start),
+                       16 + round(dx * radius), 16 + round(dy * radius)),
+                      primary if i % 2 else accent, width=2 if t < .7 else 1)
+        r = 1 + round(7 * t)
+        draw.ellipse((16 - r, 16 - r, 16 + r, 16 + r), outline=gleam if t < .5 else primary)
+        return art
+    if motif == "ship":
+        draw.polygon([(12, 21), (16 + swing, 27), (20, 21)], accent)
+        draw.polygon([(14, 20), (16, 25), (18, 20)], gleam)
+        draw.polygon([(3, 24), (6, 16), (16, 9), (26, 16), (29, 24), (16, 19)], shade)
+        draw.line((4, 21, 16, 13, 28, 21), accent, width=2)
+        draw.polygon([(11, 21), (14, 7), (16, 4), (18, 7), (21, 21)], primary)
+        draw.polygon([(13, 17), (16, 9), (19, 17)], dark)
+        draw.line((15, 14, 16, 11), gleam)
+    elif motif == "fox":
+        draw.polygon([(13, 24), (4, 21), (2, 11 + swing), (11, 16 + swing)], primary)
+        draw.polygon([(2, 11 + swing), (8, 14 + swing), (4, 18 + swing)], accent)
+        draw.ellipse((9, 14, 23, 25), shade)
+        for x in (10 + swing, 19 - swing):
+            draw.rectangle((x, 22, x + 4, 26), primary)
+            draw.line((x, 26, x + 4, 26), accent)
+        draw.polygon([(11, 16), (12, 5), (18, 10), (23, 6), (25, 14), (29, 16),
+                      (23, 20), (17, 20)], primary)
+        draw.polygon([(13, 16), (19, 17), (26, 15), (28, 17), (21, 21)], accent)
+        draw.rectangle((21, 13, 22, 15), ink)
+        draw.line((27, 16, 29, 16), ink, width=2)
+    elif motif == "slime":
+        draw.ellipse((6, 9 + swing, 26, 26), primary)
+        draw.rounded_rectangle((4, 17, 28, 26), 4, primary)
+        draw.line((7, 25, 24, 25), shade, width=2)
+        draw.polygon([(15, 11 + swing), (10, 6 + swing), (14, 6 + swing),
+                      (16, 9 + swing), (22, 6 + swing), (21, 9 + swing)], accent)
+        draw.ellipse((9, 13 + swing, 12, 15 + swing), gleam)
+        for x in (15, 22):
+            draw.rectangle((x, 17 + swing // 2, x + 1, 20 + swing // 2), dark)
+        draw.line((17, 21, 19, 22, 21, 21), ink)
+    elif motif == "drone":
+        for x in (3, 24):
+            draw.rectangle((x, 12 - swing, x + 4, 21 - swing), shade)
+            draw.line((x, 14 - swing, x + 4, 14 - swing), accent, width=2)
+            draw.line((x + 2, 23 - swing, x + 2, 24 - swing), primary)
+        draw.line((13, 10, 10, 5), dark, width=2)
+        draw.ellipse((8, 4, 11, 7), accent)
+        draw.rounded_rectangle((7, 9, 24, 23), 4, primary)
+        draw.rounded_rectangle((9, 12, 23, 19), 3, ink)
+        draw.ellipse((14 + swing, 13, 18 + swing, 17), accent)
+        draw.point((15 + swing, 14), gleam)
+        draw.line((13, 22, 19, 22), shade)
+    elif motif == "moth":
+        for side in (-1, 1):
+            tip = 16 + 13 * side
+            draw.polygon([(16, 16), (tip, 7 + swing), (tip - 2 * side, 17),
+                          (16 + 9 * side, 24 - swing), (16, 20)], primary)
+            draw.line((tip - side, 10 + swing, 16, 17, tip - 4 * side, 21 - swing), shade, width=2)
+            x = 16 + 9 * side
+            draw.ellipse((x - 1, 13 + swing, x + 1, 15 + swing), accent)
+        draw.line((11, 6, 16, 13, 21, 6), dark)
+        draw.ellipse((13, 10, 19, 23), dark)
+        draw.rectangle((15, 12, 17, 14), gleam)
+    elif motif == "coin":
+        radius = 7 + round(3 * math.cos(phase))
+        draw.ellipse((15 - radius, 6, 17 + radius, 27), shade)
+        draw.ellipse((15 - radius, 5, 15 + radius, 25), primary, accent, width=2)
+        draw.polygon([(15, 9), (15 + radius // 2, 15), (15, 21), (15 - radius // 2, 15)], shade)
+        draw.line((13 + swing, 8, 15 + swing, 7), gleam, width=2)
+    elif motif in ("gem", "card"):
+        if motif == "card":
+            draw.rounded_rectangle((6, 4, 26, 27), 3, dark, accent, width=2)
+            draw.line((10, 24, 22, 24), shade)
+        draw.polygon([(8, 13), (12, 8), (20, 8), (24, 13), (16, 23)], primary)
+        draw.polygon([(8, 13), (19, 13), (16, 23)], shade)
+        draw.polygon([(12, 8), (20, 8), (18 + swing, 13), (8, 13)], accent)
+        draw.line((12, 10, 15, 9), gleam)
+    else:
+        # Wind-blown courier: asymmetric hood, short cape and two offset strides.
+        for x in (11 + swing, 18 - swing):
+            draw.rectangle((x, 21, x + 3, 26), dark)
+            draw.line((x, 26, x + 5, 26), accent, width=2)
+        draw.polygon([(14, 15), (8, 13), (3, 10 + swing), (5, 15 + swing),
+                      (2, 18 + swing), (12, 18)], accent)
+        draw.polygon([(9, 22), (14, 13), (21, 14), (24, 23), (17, 21)], shade)
+        draw.line((11, 21, 17, 19, 23, 21), primary, width=2)
+        draw.polygon([(8, 12), (12, 6), (18, 4), (24, 9), (25, 14), (17, 17), (10, 15)], primary)
+        draw.polygon([(14, 11), (22, 8), (25, 14), (17, 16)], ink)
+        draw.rectangle((20, 11, 21, 13), gleam)
+        draw.line((11, 15, 18, 17, 23, 16), accent, width=2)
+        draw.line((12, 8, 17, 6), gleam)
+
+    border = Image.new("RGBA", art.size, ink)
+    border.putalpha(art.getchannel("A").filter(ImageFilter.MaxFilter(3)))
+    border.alpha_composite(art)
+    cell = Image.new("RGBA", art.size)
+    cell.paste(border, (0, bob))
+    return cell
+
+
 def _synthesize_procedural_image(
     prompt: str,
     width: int,
@@ -150,37 +466,16 @@ def _synthesize_procedural_image(
 ) -> Image.Image:
     primary, accent, dark = _palette_from_prompt(prompt)
     outline = (16, 18, 28, 255)
-    seed = _seed_from_text(prompt)
 
     if kind == "background":
-        arr = np.zeros((height, width, 4), dtype=np.uint8)
-        ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
-        top = np.array(dark, dtype=np.float32)
-        mid = np.array(primary, dtype=np.float32) * 0.45 + top * 0.55
-        bot = np.array(dark, dtype=np.float32) * 0.65
-        rgb = np.where(ys < 0.65, top * (1.0 - ys / 0.65) + mid * (ys / 0.65), mid * (1.0 - (ys - 0.65) / 0.35) + bot * ((ys - 0.65) / 0.35))
-        arr[:, :, :3] = np.clip(rgb, 0, 255).astype(np.uint8)[:, None, :]
-        arr[:, :, 3] = 255
-        img = Image.fromarray(arr, "RGBA")
-        draw = ImageDraw.Draw(img)
-        # Parallax silhouettes + stars
-        rng = np.random.default_rng(seed)
-        for _ in range(max(18, width // 18)):
-            sx, sy = int(rng.integers(0, width)), int(rng.integers(0, int(height * 0.58)))
-            br = int(rng.integers(150, 255))
-            draw.rectangle([sx, sy, sx + 2, sy + 2], fill=(br, br, min(255, br + 20), 220))
-        # Layered hills / skyline
-        for layer, factor in ((0.62, 0.55), (0.76, 0.35)):
-            col = tuple(int(c * factor) for c in dark) + (255,)
-            pts = [(0, height)]
-            steps = 16
-            for i in range(steps + 1):
-                x = int(i * width / steps)
-                h_off = int(math.sin(i * 0.9 + seed * 0.01 + layer * 4.0) * height * 0.08)
-                pts.append((x, int(height * layer) + h_off))
-            pts.append((width, height))
-            draw.polygon(pts, fill=col)
-        return img
+        if __package__:
+            from .studio_backdrops import wood_backdrop
+        else:
+            from studio_backdrops import wood_backdrop
+        wood = wood_backdrop(prompt, width, height)
+        if wood is not None:
+            return wood
+        return _landscape(prompt).resize((width, height), Image.Resampling.NEAREST).convert("RGBA")
 
     if kind == "tileset_3x3":
         # Crisp 3x3 9-slice terrain sheet filling 100% of canvas with zero gaps
@@ -215,57 +510,24 @@ def _synthesize_procedural_image(
                     draw.rectangle([x1 - border, y0, x1, y1], fill=outline)
         return img
 
-    # Character / item / card sprite (supports multi-frame horizontal sprite sheets!)
+    motif = _motif(prompt, {
+        "burst": ("spark", "burst", "impact", "ripple", "涟漪", "火花", "光爆", "特效"),
+        "ship": ("ship", "rocket", "shuttle", "plane", "飞船", "飞机", "火箭"),
+        "fox": ("fox", "cat", "wolf", "dog", "狐", "猫", "狼", "狗"),
+        "slime": ("slime", "blob", "sprout", "史莱姆", "果冻", "幼苗"),
+        "drone": ("robot", "drone", "mecha", "机器人", "机甲", "无人机"),
+        "moth": ("wing", "butterfly", "moth", "bat", "bird", "蝶", "蛾", "蝙蝠", "鸟"),
+        "coin": ("coin", "token", "金币", "硬币"),
+        "card": ("card", "icon", "potion", "shield", "卡牌", "图标", "药水"),
+        "gem": ("gem", "orb", "star", "crystal", "宝石", "水晶", "星星"),
+        "runner": ("hero", "runner", "knight", "mage", "ninja", "英雄", "骑士", "法师", "忍者"),
+    }, ("fox", "runner", "moth", "drone", "slime"))
     n_frames = max(1, int(frames))
-    fw = max(16, width // n_frames) if n_frames > 1 else width
-    fh = height
-    out_w = fw * n_frames
-    # Render on crisp white background when remove_bg will clean it, or transparent directly
-    img = Image.new("RGBA", (out_w, fh), (255, 255, 255, 255))
-    draw = ImageDraw.Draw(img)
-    p_low = prompt.lower()
-    is_coin = any(k in p_low for k in ("coin", "gem", "orb", "star", "bullet", "proj", "金币", "宝石", "子弹"))
-    is_card = any(k in p_low for k in ("card", "icon", "potion", "shield", "sword", "卡牌", "图标"))
-
+    fw = width // n_frames
+    img = Image.new("RGBA", (fw * n_frames, height))
     for f in range(n_frames):
-        ox = f * fw
-        bob = int(round(math.sin((f / max(1, n_frames)) * math.pi * 2.0) * (fh * 0.04)))
-        leg_swing = int(round(math.sin((f / max(1, n_frames)) * math.pi * 2.0) * (fw * 0.12)))
-        cx = ox + fw // 2
-        cy = fh // 2 + bob
-
-        if is_coin:
-            rx = max(6, int(fw * (0.34 - 0.06 * abs(math.sin(f * 1.1)))))
-            ry = max(6, int(fh * 0.34))
-            draw.ellipse([cx - rx - 2, cy - ry - 2, cx + rx + 2, cy + ry + 2], fill=outline)
-            draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=primary + (255,))
-            draw.ellipse([cx - rx // 2, cy - ry // 2, cx + rx // 3, cy + ry // 3], fill=accent + (255,))
-        elif is_card:
-            pad_x, pad_y = max(4, fw // 10), max(4, fh // 10)
-            draw.rounded_rectangle([ox + pad_x, pad_y, ox + fw - pad_x, fh - pad_y], radius=8, fill=dark + (255,), outline=accent + (255,), width=3)
-            draw.polygon([(cx, pad_y + fh // 5), (cx + fw // 4, cy), (cx, fh - pad_y - fh // 5), (cx - fw // 4, cy)], fill=primary + (255,), outline=outline)
-        else:
-            # Articulated arcade character (head + visor + torso + swinging arms/legs + outline)
-            bw = max(10, int(fw * 0.36))
-            bh = max(12, int(fh * 0.32))
-            hr = max(8, int(min(fw, fh) * 0.18))
-            head_y = cy - bh // 2 - hr + 2
-            # Legs
-            leg_w = max(4, bw // 3)
-            leg_h = max(8, int(fh * 0.22))
-            ly0 = cy + bh // 2 - 2
-            draw.rectangle([cx - bw // 2 + leg_swing - 1, ly0, cx - bw // 2 + leg_swing + leg_w + 1, ly0 + leg_h], fill=outline)
-            draw.rectangle([cx - bw // 2 + leg_swing, ly0, cx - bw // 2 + leg_swing + leg_w, ly0 + leg_h - 1], fill=dark + (255,))
-            draw.rectangle([cx + bw // 2 - leg_w - leg_swing - 1, ly0, cx + bw // 2 - leg_swing + 1, ly0 + leg_h], fill=outline)
-            draw.rectangle([cx + bw // 2 - leg_w - leg_swing, ly0, cx + bw // 2 - leg_swing, ly0 + leg_h - 1], fill=dark + (255,))
-            # Torso
-            draw.rounded_rectangle([cx - bw // 2 - 2, cy - bh // 2 - 2, cx + bw // 2 + 2, cy + bh // 2 + 2], radius=4, fill=outline)
-            draw.rounded_rectangle([cx - bw // 2, cy - bh // 2, cx + bw // 2, cy + bh // 2], radius=3, fill=primary + (255,))
-            draw.rectangle([cx - bw // 4, cy - bh // 4, cx + bw // 4, cy + bh // 6], fill=accent + (255,))
-            # Head + visor (facing right)
-            draw.ellipse([cx - hr - 2, head_y - hr - 2, cx + hr + 2, head_y + hr + 2], fill=outline)
-            draw.ellipse([cx - hr, head_y - hr, cx + hr, head_y + hr], fill=primary + (255,))
-            draw.rectangle([cx, head_y - hr // 3, cx + hr - 1, head_y + hr // 4], fill=accent + (255,))
+        cell = _sprite_frame(motif, (primary, accent, dark), math.tau * f / n_frames)
+        img.paste(cell.resize((fw, height), Image.Resampling.NEAREST), (fw * f, 0))
     return img
 
 
@@ -337,6 +599,66 @@ def remove_background(
     }
 
 
+def _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits):
+    """One CLI job per image (including a whole strip), never one job per frame."""
+    limit = _provider_credit_limit("image", cfg, max_credits)
+    if kind == "sprite":
+        layout = (f"Exactly {frames} evenly spaced poses in one horizontal row, each centered in its own "
+                  f"{width // frames}x{height} cell. Keep the same scale and baseline. Leave clear margins "
+                  "around every pose. Transparent background or solid white, no cast shadows or grid.")
+    elif kind == "background":
+        layout = "Full bleed opaque landscape, layered depth, quiet center for gameplay, no characters or HUD."
+    else:
+        layout = "Seamless 3 by 3 terrain tile grid, no gutters."
+    description = f"Original 2D game {kind}, {width}x{height} PNG. {layout} No text or logos. Subject: {prompt}"
+
+    # Keep raw output and any provider sidecars out of the project. Responses
+    # are untrusted; use only the agreed file, not a returned path or URL.
+    with tempfile.TemporaryDirectory(prefix="genesis-image-") as tmp:
+        path = Path(tmp) / "image.png"
+        args = ["gen-image", "--prompt", description, "--out", str(path),
+                "--max-credits", str(limit)]
+        cap = capability or str(cfg.get("capability", "")).strip()
+        if cap:
+            args.extend(["--capability", cap])
+        result = _run_external_provider(cfg["cmd"], args, timeout=studio_provider_run.IMAGE_SECONDS)
+        _require_external_result(result)
+        studio_provider_run.finished()
+        return normalize_external_png(path, width, height, kind, frames)
+
+
+def normalize_external_png(path, width, height, kind, frames):
+    """Apply the same checks and resizing to first downloads and recovered jobs."""
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+        raise _ProviderError("invalid_png")
+    try:
+        with Image.open(path, formats=["PNG"]) as src:
+            if src.n_frames != 1 or src.width * src.height > 4096 ** 2:
+                raise _ProviderError("invalid_png")
+            if frames > 1 and (src.width % frames or src.width * height != src.height * width):
+                raise _ProviderError("sheet_layout")
+            if src.width < width or src.height < height:
+                raise _ProviderError("invalid_png")
+            src.verify()
+        with Image.open(path, formats=["PNG"]) as src:
+            image = src.convert("RGBA")
+    except _ProviderError:
+        raise
+    except Exception:
+        raise _ProviderError("invalid_png") from None
+    image.info.clear()  # Drop provider metadata, including embedded text and profiles.
+    size = (width, height)
+    if image.size == size:
+        return image
+    if kind == "background":
+        return ImageOps.fit(image, size, method=Image.Resampling.LANCZOS)
+    if kind == "sprite" and frames == 1:
+        matte = "white" if image.getextrema()[3][0] == 255 else (0, 0, 0, 0)
+        return ImageOps.pad(image, size, method=Image.Resampling.LANCZOS, color=matte)
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+@_safe_generation
 def generate_image(
     prompt: str,
     out_path: Path,
@@ -352,73 +674,54 @@ def generate_image(
 ) -> Dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     used_provider = "procedural"
-    api_url = os.environ.get("GENESIS_IMAGE_API_URL", "").strip()
-    api_key = os.environ.get("GENESIS_IMAGE_API_KEY", "").strip()
-    api_model = os.environ.get("GENESIS_IMAGE_MODEL", "gpt-image-1").strip()
+    # Studio passes an explicit provider. Its offline and CLI-only paths must
+    # not consult HTTP credentials, even when the caller has a configured API.
+    api_url = os.environ.get("GENESIS_IMAGE_API_URL", "").strip() if provider == "auto" else ""
+    api_key = os.environ.get("GENESIS_IMAGE_API_KEY", "").strip() if api_url else ""
     prefer_external = (
         provider == "external"
         or (provider == "auto" and os.environ.get("GENESIS_IMAGE_PROVIDER", "").strip().lower() == "external")
     )
-    ext_cfg = _load_external_provider_cfg("image") if prefer_external else None
-
-    if ext_cfg is not None:
+    if prefer_external:
+        cfg = _load_external_provider_cfg("image")
+        if cfg is None:
+            raise _ProviderError("not_configured")
+        img = _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits)
+        img.save(out_path, format="PNG")
+        used_provider = "external"
+    elif api_url and api_key:
+        api_model = os.environ.get("GENESIS_IMAGE_MODEL", "gpt-image-1").strip()
+        payload = json.dumps(
+            {
+                "model": api_model,
+                "prompt": prompt,
+                "size": f"{width}x{height}",
+                "response_format": "b64_json",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            api_url,
+            data=payload,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
         try:
-            cli_args = [
-                "gen-image",
-                "--prompt",
-                prompt,
-                "--out",
-                str(out_path),
-                "--max-credits",
-                str(int(max_credits or ext_cfg.get("max_credits", 30))),
-            ]
-            cap = capability or str(ext_cfg.get("capability", "")).strip()
-            if cap:
-                cli_args.extend(["--capability", cap])
-            ai_res = _run_external_provider(ext_cfg["cmd"], cli_args, timeout=240)
-            if ai_res.get("ok") and out_path.is_file():
-                used_provider = str(ai_res.get("provider", ext_cfg.get("name", "external")))
-                if width > 0 and height > 0:
-                    im = Image.open(out_path).convert("RGBA")
-                    if im.size != (width, height):
-                        im = im.resize((width, height), Image.Resampling.LANCZOS)
-                        im.save(out_path)
+            out_path.write_bytes(base64.b64decode(body["data"][0]["b64_json"]))
+            with Image.open(out_path, formats=["PNG"]) as src:
+                src.verify()
         except Exception:
-            img = _synthesize_procedural_image(prompt, width, height, kind=kind, frames=frames)
-            img.save(out_path)
-    elif provider != "procedural" and api_url and api_key:
-        try:
-            payload = json.dumps(
-                {
-                    "model": api_model,
-                    "prompt": prompt,
-                    "size": f"{width}x{height}",
-                    "response_format": "b64_json",
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                api_url,
-                data=payload,
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            b64 = body["data"][0]["b64_json"]
-            out_path.write_bytes(base64.b64decode(b64))
-            used_provider = f"remote:{api_model}"
-        except Exception:
-            img = _synthesize_procedural_image(prompt, width, height, kind=kind, frames=frames)
-            img.save(out_path)
-    else:
+            raise _ProviderError("invalid_png") from None
+        used_provider = f"remote:{api_model}"
+    elif provider in ("auto", "procedural"):
         img = _synthesize_procedural_image(prompt, width, height, kind=kind, frames=frames)
         img.save(out_path)
+    else:
+        raise _ProviderError("provider")
 
-    bg_info: Dict[str, Any] = {}
-    if remove_bg and kind not in ("background", "tileset_3x3"):
-        bg_info = remove_background(out_path, out_path)
-
-    final_img = Image.open(out_path)
-    fw, fh = final_img.size
+    bg_info = finish_image(out_path, kind, remove_bg)
+    with Image.open(out_path) as final_img:
+        fw, fh = final_img.size
     rel = str(out_path.relative_to(project_dir)) if (project_dir and out_path.is_relative_to(project_dir)) else str(out_path)
     register_project_asset(
         project_dir,
@@ -436,6 +739,21 @@ def generate_image(
         "frames": frames,
         **({"transparent_ratio": bg_info["transparent_ratio"]} if "transparent_ratio" in bg_info else {}),
     }
+
+
+def finish_image(out_path, kind, remove_bg):
+    bg_info: Dict[str, Any] = {}
+    if remove_bg and kind not in ("background", "tileset_3x3"):
+        # Native alpha is authoritative. Flood-filling transparent black can
+        # otherwise erase dark silhouettes and antialiasing inside a sprite.
+        with Image.open(out_path) as image:
+            alpha = image.convert("RGBA").getchannel("A").histogram()
+        if alpha[255] == sum(alpha):
+            bg_info = remove_background(out_path, out_path)
+        else:
+            bg_info = {"transparent_ratio": round(sum(alpha[:16]) / sum(alpha), 4)}
+
+    return bg_info
 
 
 # ---------------------------------------------------------------------------
@@ -950,6 +1268,7 @@ def search_builtin_assets(
     return {"ok": True, "count": len(results), "assets": results[:50]}
 
 
+@_safe_generation
 def generate_3d_asset(
     prompt: str,
     out_glb: Path,
@@ -960,68 +1279,68 @@ def generate_3d_asset(
     capability: str = "",
     project_id: Optional[int] = None,
     provider: str = "auto",
+    auto_rig: bool = False,
 ) -> Dict[str, Any]:
-    # 1. Preferred path: user-configured local external 3D provider CLI (~/.config/genesis-render/providers.local.json)
+    if type(auto_rig) is not bool or provider not in ("auto", "external", "custom_url"):
+        raise _ProviderError("provider")
     ext_cfg = _load_external_provider_cfg("3d") if provider in ("auto", "external") else None
+    if ext_cfg is None and (provider == "external" or auto_rig):
+        # HTTP cannot enforce the CLI-only route or perform the second rigging job.
+        raise _ProviderError("not_configured")
+    rel = str(out_glb.relative_to(project_dir)) if (project_dir and out_glb.is_relative_to(project_dir)) else str(out_glb)
     if ext_cfg is not None:
-        try:
+        limit = _provider_credit_limit("3d", ext_cfg, max_credits)
+        out_glb.parent.mkdir(parents=True, exist_ok=True)
+        # The adapter also writes a job record. Publish only the requested GLB.
+        with tempfile.TemporaryDirectory(dir=out_glb.parent, prefix=".genesis-model-") as tmp:
+            staged = Path(tmp) / "model.glb"
             cli_args = [
                 "gen-3d",
                 "--prompt",
                 prompt,
                 "--out",
-                str(out_glb),
+                str(staged),
                 "--face-limit",
                 str(int(face_limit or ext_cfg.get("face_limit", 40000))),
                 "--max-credits",
-                str(int(max_credits or ext_cfg.get("max_credits", 100))),
+                str(limit),
             ]
             cap = capability or str(ext_cfg.get("capability", "")).strip()
             if cap:
                 cli_args.extend(["--capability", cap])
-            if image_path is not None and image_path.is_file():
+            if image_path is not None:
+                if not image_path.is_file():
+                    raise _ProviderError("provider")
                 cli_args.extend(["--image", str(image_path)])
             if project_id is not None:
                 cli_args.extend(["--project", str(int(project_id))])
-            ai_res = _run_external_provider(ext_cfg["cmd"], cli_args, timeout=600)
-            rel = str(out_glb.relative_to(project_dir)) if (project_dir and out_glb.is_relative_to(project_dir)) else str(out_glb)
-            register_project_asset(
-                project_dir,
-                "model",
-                rel,
-                {
-                    "prompt": prompt,
-                    "provider": ai_res.get("provider", ext_cfg.get("name", "external_3d")),
-                    "task_id": ai_res.get("task_id"),
-                    "asset_id": ai_res.get("asset_id"),
-                    "credits_quoted": ai_res.get("credits_quoted"),
-                    "validation": ai_res.get("validation"),
-                },
-            )
+            if auto_rig:
+                cli_args.append("--rig")
+            timeout = studio_provider_run.RIGGED_SECONDS if auto_rig else studio_provider_run.MODEL_SECONDS
+            ai_res = _run_external_provider(ext_cfg["cmd"], cli_args, timeout=timeout)
+            _require_external_result(ai_res)
+            # The adapter can report a successful model and a failed rig together.
+            if auto_rig and (ai_res.get("rig_warning") or ai_res.get("rigged") is not True):
+                raise _ProviderError(_provider_error_code(ai_res))
+            studio_provider_run.finished()
+            if staged.is_symlink() or not staged.is_file() or staged.stat().st_nlink != 1 or not staged.stat().st_size:
+                raise _ProviderError("provider")
+            staged.replace(out_glb)
+        metadata = {"provider": "external", "rigged": ai_res.get("rigged") is True}
+        for key in ("credits_quoted", "quota_after"):
+            if type(ai_res.get(key)) is int and ai_res[key] >= 0:
+                metadata[key] = ai_res[key]
+    else:
+        api_url = os.environ.get("GENESIS_3D_API_URL", "").strip()
+        api_key = os.environ.get("GENESIS_3D_API_KEY", "").strip()
+        if not api_url or not api_key:
+            suggestions = search_builtin_assets(query="", media_type="model")["assets"]
             return {
-                **ai_res,
-                "relative_path": rel,
-                "recommended_scene_snippet": {"model": rel, "auto_normalize_size": 2.5, "ground_align": True},
+                "ok": False,
+                "error_code": "not_configured",
+                "error": _PROVIDER_ERRORS["not_configured"],
+                "available_builtin_models": [s["relative_path"] for s in suggestions[:10]],
             }
-        except Exception as exc:
-            return {"ok": False, "error": f"External 3D provider failed: {exc}"}
-
-    # 2. Optional custom HTTP 3D endpoint via env
-    api_url = os.environ.get("GENESIS_3D_API_URL", "").strip()
-    api_key = os.environ.get("GENESIS_3D_API_KEY", "").strip()
-    if not api_url or not api_key:
-        # Graceful fallback: recommend matching built-in GLB or procedural mesh
-        suggestions = search_builtin_assets(query="", media_type="model")["assets"]
-        return {
-            "ok": False,
-            "error": (
-                "No external 3D provider configured (~/.config/genesis-render/providers.local.json or "
-                "GENESIS_3D_API_URL / GENESIS_3D_API_KEY). Configure a local provider CLI or use "
-                "genesis_search_assets(media_type='model', copy_to_project=...) to reuse built-in GLBs."
-            ),
-            "available_builtin_models": [s["relative_path"] for s in suggestions[:10]],
-        }
-    try:
         payload = json.dumps({"prompt": prompt, "format": "glb"}).encode("utf-8")
         req = urllib.request.Request(
             api_url,
@@ -1032,13 +1351,12 @@ def generate_3d_asset(
             raw = resp.read()
         out_glb.parent.mkdir(parents=True, exist_ok=True)
         out_glb.write_bytes(raw)
-        rel = str(out_glb.relative_to(project_dir)) if (project_dir and out_glb.is_relative_to(project_dir)) else str(out_glb)
-        register_project_asset(project_dir, "model", rel, {"prompt": prompt, "provider": "remote_3d"})
-        return {
-            "ok": True,
-            "path": str(out_glb),
-            "relative_path": rel,
-            "recommended_scene_snippet": {"model": rel, "auto_normalize_size": 2.5, "ground_align": True},
-        }
-    except Exception as exc:
-        return {"ok": False, "error": f"3D generation request failed: {exc}"}
+        metadata = {"provider": "remote_3d"}
+    register_project_asset(project_dir, "model", rel, {"prompt": prompt, **metadata})
+    return {
+        "ok": True,
+        "path": str(out_glb),
+        "relative_path": rel,
+        "recommended_scene_snippet": {"model": rel, "auto_normalize_size": 2.5, "ground_align": True},
+        **metadata,
+    }

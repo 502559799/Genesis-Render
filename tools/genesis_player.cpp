@@ -786,6 +786,9 @@ namespace
             out["active_voices"] = engine->hasAudio() ? engine->audio().activeVoiceCount() : 0;
             out["last_scene_error"] = engine->lastSceneError();
             out["script_errors"] = engine->collectScriptErrors();
+            const auto *font = engine->render().font();
+            out["font_ready"] = font != nullptr;
+            out["missing_glyphs"] = font ? font->missingGlyphCount() : 0;
             if (engine->hasGameUI())
             {
                 try
@@ -865,15 +868,32 @@ namespace
                     engine->input().injectMouseMove(a.value("x", 0.0f), a.value("y", 0.0f));
                     engine->tick();
                 }
-                else if (type == "click")
+                else if (type == "click" || type == "drag")
                 {
+                    const bool drag = type == "drag";
+                    if (drag && (!a.contains("x") || !a.contains("y") || !a.contains("to_x") || !a.contains("to_y")))
+                        return Json{{"ok", false}, {"error", "drag needs x, y, to_x and to_y"}};
                     const float x = a.value("x", 0.0f);
                     const float y = a.value("y", 0.0f);
+                    const float end_x = drag ? a.at("to_x").get<float>() : x;
+                    const float end_y = drag ? a.at("to_y").get<float>() : y;
                     const int btn = a.value("button", 0);
-                    const int hold_frames = std::max(1, a.value("frames", 1));
+                    const int hold_frames = std::max(1, a.value("frames", drag ? 6 : 1));
+                    if (drag && (hold_frames < 2 || hold_frames > 180 || btn < 0 || btn > 2))
+                        return Json{{"ok", false}, {"error", "drag needs 2..180 frames and button 0..2"}};
                     engine->input().injectMouseButton(btn, true, x, y);
-                    for (int f = 0; f < hold_frames; ++f) engine->tick();
-                    engine->input().injectMouseButton(btn, false, x, y);
+                    engine->tick();
+                    for (int f = 1; f < hold_frames; ++f)
+                    {
+                        // Both endpoints must be sampled while held. Release gets its own tick.
+                        if (drag)
+                        {
+                            const float t = float(f) / float(hold_frames - 1);
+                            engine->input().injectMouseMove(x + (end_x - x) * t, y + (end_y - y) * t);
+                        }
+                        engine->tick();
+                    }
+                    engine->input().injectMouseButton(btn, false, end_x, end_y);
                     engine->tick();
                 }
                 else if (type == "click_button")

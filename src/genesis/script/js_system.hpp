@@ -49,6 +49,7 @@ namespace Genesis
 
             bool loadComponentScript(ECS::Entity entity, ECS::ScriptComponent &component);
             void unloadComponentScript(ECS::ScriptComponent &component);
+            void onWorldCleared();
 
             size_t loadedScripts() const;
             uint32_t errorCount() const { return error_count_; }

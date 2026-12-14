@@ -942,7 +942,7 @@ namespace Genesis
             if (!lua_state_) return;
             lua_close(lua_state_);
             lua_state_ = nullptr;
-            loaded_count_ = 0;
+            environments_.clear();
         }
 
         void ScriptSystem::reportError(const std::string &message)
@@ -956,6 +956,7 @@ namespace Genesis
         bool ScriptSystem::executeString(const std::string &code, const std::string &name)
         {
             if (!lua_state_) return false;
+            Render::RenderSystem::ScriptCommandScope commands(render_, this);
             Reflect::EngineContext &rctx = Reflect::context();
             lua_pushstring(lua_state_, rctx.engine ? rctx.engine->packageRoot().c_str() : "");
             lua_setglobal(lua_state_, "asset_root");
@@ -1071,20 +1072,25 @@ namespace Genesis
                 lua_pop(lua_state_, 2);
                 return false;
             }
-            // stack: env, chunk
+            // The environment has a stable identity until its registry reference is released.
+            // Include top-level code (and require) as well as start().
+            const void *owner = lua_topointer(lua_state_, -2);
+            Render::RenderSystem::ScriptCommandScope commands(render_, owner);
             status = lua_pcall(lua_state_, 0, 0, 0);
             if (status != LUA_OK)
             {
+                if (render_) render_->clearScriptCommandBuffers(owner);
                 reportError(std::string("chunk execution failed: ") + lua_tostring(lua_state_, -1));
                 lua_pop(lua_state_, 2);
                 return false;
             }
             // stack: env
+            if (component.lua_ref >= 0) unloadComponentScript(component);
             lua_pushvalue(lua_state_, -1);
             component.lua_ref = luaL_ref(lua_state_, LUA_REGISTRYINDEX);
             lua_pop(lua_state_, 1);
             component.loaded = true;
-            ++loaded_count_;
+            environments_[component.lua_ref] = owner;
 
             // start(entity_id) - keep the Lua stack balanced on every path.
             lua_rawgeti(lua_state_, LUA_REGISTRYINDEX, component.lua_ref); // [env]
@@ -1110,10 +1116,27 @@ namespace Genesis
         void ScriptSystem::unloadComponentScript(ECS::ScriptComponent &component)
         {
             if (!lua_state_ || component.lua_ref < 0) return;
-            luaL_unref(lua_state_, LUA_REGISTRYINDEX, component.lua_ref);
+            const auto it = environments_.find(component.lua_ref);
+            if (it != environments_.end())
+            {
+                if (render_) render_->clearScriptCommandBuffers(it->second);
+                luaL_unref(lua_state_, LUA_REGISTRYINDEX, it->first);
+                environments_.erase(it);
+            }
             component.lua_ref = -1;
             component.loaded = false;
-            if (loaded_count_) --loaded_count_;
+        }
+
+        void ScriptSystem::onWorldCleared()
+        {
+            if (!lua_state_) return;
+            for (const auto &env : environments_)
+                luaL_unref(lua_state_, LUA_REGISTRYINDEX, env.first);
+            environments_.clear();
+            clearModuleCache();
+            lua_pushnil(lua_state_);
+            lua_setglobal(lua_state_, "asset_root");
+            time_scale_ = 1.0f;
         }
 
         void ScriptSystem::clearModuleCache()
@@ -1128,6 +1151,7 @@ namespace Genesis
             lua_setglobal(lua_state_, "asset_root");
             // stack: [env]
             lua_rawgeti(lua_state_, LUA_REGISTRYINDEX, component.lua_ref);
+            Render::RenderSystem::ScriptCommandScope commands(render_, lua_topointer(lua_state_, -1));
             // stack: [env, hook]
             lua_getfield(lua_state_, -1, function);
             if (!lua_isfunction(lua_state_, -1))

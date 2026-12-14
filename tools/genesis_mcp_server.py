@@ -6,7 +6,7 @@ Exposes Genesis-Render's authoritative API schema, project scaffolding, Seed Deb
 static validator, headless 4-backend playtest driver (with semantic GameUI button clicking),
 and .gpkg packager to external Coding Agents (Codex, Claude Code, Cursor, OpenCode, OhMyGame).
 
-Zero external Python dependencies (stdlib only).
+Requires NumPy and Pillow for the bundled asset and playtest tools.
 
 Example client registration:
   codex mcp add genesis-render -- python3 /abs/path/to/tools/genesis_mcp_server.py
@@ -16,6 +16,7 @@ Example client registration:
 import json
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -65,7 +66,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "name": {"type": "string", "default": "GenesisGame"},
                 "archetype": {
                     "type": "string",
-                    "enum": ["2d_platformer", "2d_arcade", "2d_ui_card", "3d_physics_arcade"],
+                    "enum": ["2d_platformer", "2d_top_down", "2d_arcade", "2d_ui_card", "3d_physics_arcade"],
                     "default": "3d_physics_arcade",
                 },
                 "lang": {"type": "string", "enum": ["lua", "js"], "default": "lua"},
@@ -129,7 +130,8 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "genesis_playtest_act",
         "description": (
             "Send deterministic input/bridge actions to an active playtest session "
-            "(press, key_down, key_up, move, click, click_button, wheel, text, wait, bridge)."
+            "(press, key_down, key_up, move, click, drag, click_button, wheel, text, wait, bridge). "
+            "drag holds button 0..2 from (x,y) to (to_x,to_y) over 2..180 frames, then releases."
         ),
         "inputSchema": {
             "type": "object",
@@ -196,7 +198,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "remove_bg": {"type": "boolean", "default": True},
                 "provider": {"type": "string", "enum": ["auto", "external", "procedural"], "default": "auto"},
                 "capability": {"type": "string", "default": ""},
-                "max_credits": {"type": "integer", "default": 30},
+                "max_credits": {"type": "integer", "minimum": 1, "maximum": 30, "default": 30},
             },
             "additionalProperties": False,
         },
@@ -283,9 +285,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "genesis_generate_3d_asset",
         "description": (
-            "Generate a 2K PBR 3D GLB model via a user-configured external 3D provider CLI "
-            "(~/.config/genesis-render/providers.local.json or GENESIS_3D_API_URL), "
-            "or list reusable built-in GLBs."
+            "Generate a 2K PBR 3D GLB model. Select external for the configured local CLI only; "
+            "auto also supports GENESIS_3D_API_URL or lists reusable built-in GLBs."
         ),
         "inputSchema": {
             "type": "object",
@@ -296,7 +297,9 @@ TOOLS: List[Dict[str, Any]] = [
                 "project_dir": {"type": "string"},
                 "image_path": {"type": "string", "description": "Optional reference PNG/JPG for image->3D"},
                 "face_limit": {"type": "integer", "default": 40000},
-                "max_credits": {"type": "integer", "default": 100},
+                "max_credits": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100},
+                "auto_rig": {"type": "boolean", "default": False,
+                             "description": "CLI only. Rigging may spend up to max_credits a second time."},
                 "capability": {"type": "string", "default": ""},
                 "project_id": {"type": "integer"},
                 "provider": {"type": "string", "enum": ["auto", "external", "custom_url"], "default": "auto"},
@@ -394,12 +397,13 @@ class GenesisMcpServer:
         proc = self.sessions.pop(sid, None)
         if not proc:
             return {"ok": True, "already_closed": True}
-        try:
-            if proc.poll() is None:
-                self._send_ipc(proc, {"op": "close"})
-                proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
+        with proc:
+            try:
+                if proc.poll() is None:
+                    self._send_ipc(proc, {"op": "close"})
+                    proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
         return {"ok": True, "session_id": sid}
 
     def _send_ipc(self, proc: subprocess.Popen, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -407,13 +411,22 @@ class GenesisMcpServer:
         self._rpc_seq += 1
         payload = dict(payload)
         payload["id"] = self._rpc_seq
-        proc.stdin.write(json.dumps(payload) + "\n")
-        proc.stdin.flush()
-        line = proc.stdout.readline()
-        if not line:
-            stderr_tail = proc.stderr.read()[-1000:] if proc.stderr else ""
-            return {"ok": False, "error": f"genesis_player IPC closed unexpectedly: {stderr_tail}"}
-        return json.loads(line)
+        # An infinite loop in a Lua hook must not hang the editor (including close).
+        op = payload["op"]
+        timer = threading.Timer(5 if op == "close" else 60, proc.kill)
+        timer.start()
+        try:
+            proc.stdin.write(json.dumps(payload) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                cause = "timed out" if timer.finished.is_set() else "closed unexpectedly"
+                return {"ok": False, "error": f"genesis_player IPC {cause} during {op}"}
+            return json.loads(line)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"genesis_player IPC {op}: {exc}"}
+        finally:
+            timer.cancel()
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "genesis_get_api_schema":
@@ -491,17 +504,23 @@ class GenesisMcpServer:
             if len(self.sessions) >= MAX_SESSIONS:
                 return {"ok": False, "error": f"max concurrent playtest sessions ({MAX_SESSIONS}) reached"}
             backend = args.get("backend", "metal")
+            # A standalone package can supply its own empty resource directory.
+            root = Path(args.get("asset_root") or "")
+            isolated = root.is_absolute() and root.is_dir() and Path(args.get("package") or "").is_absolute()
             proc = subprocess.Popen(
-                [str(self.player_bin), "--playtest-ipc", "--backend", backend],
+                [str(Path(self.player_bin).resolve() if isolated else self.player_bin), "--playtest-ipc", "--backend", backend],
+                cwd=root if isolated else None,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                # Script errors are in the IPC response. Unread logs can fill a pipe mid-frame.
+                stderr=subprocess.DEVNULL,
                 text=True,
             )
             open_req = {"op": "open", **args}
             resp = self._send_ipc(proc, open_req)
             if not resp.get("ok"):
-                proc.kill()
+                with proc:
+                    proc.kill()
                 return resp
             sid = f"pt_{uuid.uuid4().hex[:10]}"
             self.sessions[sid] = proc
@@ -514,7 +533,7 @@ class GenesisMcpServer:
                 return self._close_session(sid)
             proc = self.sessions.get(sid)
             if not proc or proc.poll() is not None:
-                self.sessions.pop(sid, None)
+                self._close_session(sid)
                 return {"ok": False, "error": f"unknown or exited session_id: {sid}"}
             if name == "genesis_playtest_act":
                 return self._send_ipc(proc, {"op": "act", "actions": args.get("actions", [])})
@@ -541,7 +560,7 @@ class GenesisMcpServer:
                 provider=args.get("provider", "auto"),
                 project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
                 capability=args.get("capability", ""),
-                max_credits=int(args.get("max_credits", 30)),
+                max_credits=args.get("max_credits", 30),
             )
 
         if name == "genesis_process_spritesheet":
@@ -611,7 +630,8 @@ class GenesisMcpServer:
                 project_dir=Path(args["project_dir"]) if args.get("project_dir") else None,
                 image_path=Path(args["image_path"]) if args.get("image_path") else None,
                 face_limit=int(args.get("face_limit", 40000)),
-                max_credits=int(args.get("max_credits", 100)),
+                max_credits=args.get("max_credits", 100),
+                auto_rig=args.get("auto_rig", False),
                 capability=args.get("capability", ""),
                 project_id=int(args["project_id"]) if args.get("project_id") is not None else None,
                 provider=args.get("provider", "auto"),

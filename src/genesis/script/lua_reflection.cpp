@@ -644,7 +644,10 @@ namespace Genesis
                     }
                     else
                     {
-                        // Check module cache first
+                        // Components share a VM, but the same module name can refer
+                        // to different projects. Module names exclude control bytes.
+                        const std::string cur_root = currentAssetRoot(L);
+                        cache_key = cur_root + '\n' + cache_key;
                         lua_getfield(L, LUA_REGISTRYINDEX, kModuleCacheKey);
                         if (!lua_istable(L, -1))
                         {
@@ -663,7 +666,6 @@ namespace Genesis
 
                         // Resolve inside asset_root / packageRoot (scripts/<rel>.lua then <rel>.lua)
                         std::vector<std::string> roots;
-                        const std::string cur_root = currentAssetRoot(L);
                         if (!cur_root.empty()) roots.push_back(cur_root);
                         Reflect::EngineContext &ctx = Reflect::context();
                         if (ctx.engine)

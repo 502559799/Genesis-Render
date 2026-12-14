@@ -1,0 +1,201 @@
+# AI Game Studio 与 Game Center
+
+顶部的 **AI Game Studio** 负责创建与修改游戏，**Game Center** 负责找回旧作。窄窗口可从 `Scene` 菜单进入。`Game` 是试玩画面，底部的 `AI Copilot` 仍用于生成场景和模型。
+
+- 想修改规则、角色行为、界面或场景，选择 [Game Agent](#game-agent)。模型以 Lua 模板为起点，可以直接修改代码和场景。
+- 想在没有模型、网络或 Python 的环境中快速试玩，选择 [Local templates](#local-templates)。这个模式只改五个参数。
+- 想找回工程、预览包或生成旧游戏的截图，打开 [Game Center](#game-center)。
+
+## 在 Mac 上构建
+
+在仓库根目录执行。`GENESIS_BUILD_TOOLS=ON` 会构建配套的 `genesis_player`。保留源码目录中的 `tools/`、`skills/` 和 `assets/`。
+
+```bash
+cmake -S . -B build -DGENESIS_BUILD_EDITOR=ON -DGENESIS_BUILD_DEMO=ON -DGENESIS_BUILD_TOOLS=ON -DGENESIS_BUILD_TESTS=ON
+cmake --build build -j 8
+./build/bin/genesis_editor --backend metal --workspace center
+```
+
+## Game Agent
+
+macOS / Linux 下需要 Python 3.10+、NumPy 和 Pillow。使用已配好的 Python 或在仓库根目录执行：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install numpy pillow
+export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
+./build/bin/genesis_editor --backend metal --workspace agent
+```
+
+`GENESIS_STUDIO_PYTHON` 为可选的解释器绝对路径，默认使用构建时找到的 Python。生成玩法复用编辑器的 `LlmClient` 配置。也可在启动前设置 `GENESIS_LLM_BASE_URL`、`GENESIS_LLM_MODEL`、`GENESIS_LLM_API_KEY`，不要将密钥写进工程。打开页签不会发起生成请求。
+
+1. 新建时填 `Project name` 和父目录，目标文件夹必须不存在。已有工程可从 Game Center 点 `Continue editing`，选择 `Game Agent`。先用 `Cmd+S` 保存当前场景。
+2. 输入“做一款星空躲避游戏，按 E 开启持续 1 秒的护盾，冷却 3 秒，右上角显示冷却进度”，点 **`Generate & Test`**。已有游戏可以直接描述要改什么。等待模型时可查看阶段、模型名称和文本生成进度；`Cancel draft` 会停止本地请求并放弃临时工程，不能保证服务端停止计费。
+3. 如果有外部素材，先[确认任务与成本](#外部素材与费用确认)。工作区显示设计、写入、验证、修复、打包和回放进度。成功后看试玩截图、`Files & test results` 和文本差异。**`Apply & Play`** 才会写入目标目录并切到 `Game`；`Discard draft` 不改源文件。审阅期间如果外部修改了原工程，应用会被拒绝。
+4. 再打开 `AI Game Studio → Game Agent`，可在 `Conversation` 看已应用的对话。输入“护盾结束时播放提示音”继续修改。`Restore previous` 可撤销同一工程最近一次已应用的更新（含封面和包），不删除新建工程；如果要恢复的文件已被外部修改，会停止以免覆盖。
+
+**测试范围**：[`tools/studio_agent.py`](../tools/studio_agent.py) 读取仓库 [Genesis Game Studio 工作流](../skills/genesis-game-studio/SKILL.md)，通过 `GenesisMcpServer` 调用现有 CLI、引擎 API 反射、Asset Hub 和 Player。初次实现后最多再修复两轮。使用当前后端，固定步长与随机种子，在临时副本中发送输入，检查 Lua 错误、`__GENESIS_PLAYTEST__.snapshot()` 状态变化及非空截图。再在独立目录回放 `.gpkg`，校验输入前后快照与工程一致。可勾选 `Also run four-backend Bench`，此时还要求四后端画面一致性检查通过、评分至少 85 分。自动检查不能证明玩法完全符合描述，应用后还需亲自试玩。
+
+**数据与限制**：只对信任的工程和模型使用。`Generate & Test` 会把描述、最近最多 6 轮记录、设计、相关 Lua 和场景文本、资源名与帧规格、引擎 API 以及必要的诊断发给配置的模型。Player 在确认写入前就会本地运行草稿。支持以工程根目录为 `asset_root`，包含 `genesis.project.json`、`scenes/main.scene.json`、`scripts/main.lua` 的标准 Lua 工程。模型能改入口脚本、`scripts/lib` 模块和场景，不能直接执行终端命令。默认本地制作图片和音频，不调用外部生图或 3D 服务。
+
+### 游戏文字与图集
+
+- 重新构建 Editor 和 Player 后重启。`Game Center → Preview` 可直接看已有工程；以前保存的封面不会自动重绘。要离线检查并刷新封面，点 `Continue editing → Game Agent → Verify & Cover`，看完截图和提示后再 `Apply & Play`。不会重新设计关卡或重绘已有素材。
+- 游戏 HUD 和 3D 文字共用 SDF 字体缓存。英文字形预热，其余按需烘焙；图集分页追加，R8 纹理合计上限 16 MiB。中文依赖目标机器上的字体，不会把系统字体打进包。可在启动 Editor、Player 或 Demo 前设置 `GENESIS_FONT_FALLBACK` 指向可信的本机 `.ttf` 或 `.ttc` 文件（首个字库）；随后才尝试系统候选字体。缺字时查日志的 `U+…`，换有对应字形的字体后重启。没有覆盖所有文字系统、复杂排版或彩色表情。
+- `game_ui:button(id,text,x,y,w,h,bg,hover_bg,text_color,font_size)`：省略文字色或传 `nil` 时按背景明暗调整，兼容旧脚本在文字色位置传数字 `0`。显式 `color(0,0,0)` 仍是黑色。文字过长时缩小字号。
+- 水平等宽图集用 `game_ui:spriteFrame(path,x,y,w,h,frames,frame,tint)`；`frame` 从 0 开始，`tint` 可省略。例如 8 帧、每秒 10 帧用 `math.floor(elapsed * 10) % 8`，在游戏暂停时停止更新 `elapsed`。无效帧返回 `false`，不绘制。场景角色优先用 Sprite / Sequence Animation 组件。
+- 仅当旧版 `game_ui:image` 没传 UV、绘制区域近方形，且图片符合 4–8 个独立 64×64 透明角色单元等条件时，自动显示第 0 帧并提示 `sheet_fallback`。这不能推断跑步、待机或暂停时序。要强制绘制整图，显式传 `vec2(0,0), vec2(1,1)` 作为 UV。
+
+### 外部素材与费用确认
+
+在 `AI Game Studio → Game Agent` 操作，无需切到底部 Copilot。打开面板不会查询账户或提交素材。以下外部选项默认关闭，只随当前草稿生效。`Verify & Cover` 始终离线。
+
+1. **查看配置**：点 `Check providers`。语言模型取自 Editor 的本地配置，不发测试提示词。图片与模型复用 `~/.config/genesis-render/providers.local.json` 中的 `image.cmd`、`3d.cmd`（可信 CLI 的命令数组），可分别设 `capability`、`max_credits`。CLI 自行管理登录。查询会调用 `quota` 和 `capabilities`，可能联网；不提交生成，不发送工程或游戏描述。相同命令只查一次、合并计算额度。`Provider status` 为查询时的快照，不代表服务已接受任务。
+2. **选择素材**：`External artwork` 用 `gen-image` 生成角色、图集、特效、背景或概念图；音频仍在本地合成。`External 3D` 用 `gen-3d` 请求带材质的 GLB；不选外部图片时使用文字描述。`Auto-rig (humanoids)` 允许为适合的人形角色请求 `--rig`，道具无需绑定。已有工程会把可复用的模型路径提供给设计阶段，不强制重新生成。
+3. **检查清单**：点 `Generate & Test`，语言模型先设计玩法和素材，**文本费用从此时就可能产生**。如果计划包含外部素材，`REVIEW ASSET COSTS` 会列出相对路径、素材描述、概念图上传关系、模型、绑定、预计费用及扣费上限。没有外部任务就直接进行实现和试玩。发现计划不符可 `Discard draft` 后修改描述。
+4. **授权一次**：`Approve & continue` 会重新查价。若模型、相关报价、配置或素材计划改变，需重新确认；已知余额不足或超出单项预算会停止。仅经批准的待办项会实际提交。批准不等于写入工程，仍需通过试玩并手动 `Apply & Play`。
+5. **中断和重试**：已验证的素材保留在临时草稿中。素材失败时按下方步骤查原任务或重新报价；后续玩法实现中断时，`Resume draft` 只重试文字步骤。关闭编辑器、放弃草稿或切换工程会清理临时副本。
+
+**AI Studio CLI 示例**：本机适配器使用 CLI 配置的服务端点。典型能力为 `gpt-image-2.image_gen`、`tripo3d.model_gen` 和 `tripo3d.rigging`；具体可用性和价格以查询及服务结算为准。整张图集算一个图片任务，单次图片上限 30 credits，建模和绑定各自上限 100 credits，本机配置可进一步降低上限。`--rig` 会让同一个 `--max-credits` 分别作用于建模和绑定。例如某次概念图、建模、绑定分别报价 5、30、10，合计报价为 45，上限为 5 + 2 × 30 = 65。这是计算示例，不是实时价格。旧 CLI 明确不支持查询时按限额估算并提示未知项；查询鉴权失败或结果异常会中止提交。上限依赖配置的 CLI 执行，不含语言模型或视觉复核。
+
+**Mac 端人工验收**：用新目录测试，先核对清单，若不想产生外部素材费用，在批准前放弃。
+
+- 2D：只选 `External artwork`，输入“制作一款原创 2D 收集游戏，生成一张森林背景、一张四帧小机器人跑步图集，A/D 移动。”核对报价中按两张图片计费。实际批准并应用后，检查背景、角色边缘和分帧播放。实现阶段会检查外部精灵和背景是否在入口场景或其引用的 Lua 中有对应路径；未引用会要求修复代码。
+- 3D：勾选 `External artwork`、`External 3D` 和 `Auto-rig`，输入“做一个原创 3D 跳跃游戏。先画黄衣信使的全身正面 A 姿概念图，用它生成带骨骼的角色。角色静止待机，A/D 移动切换走路，空格跳跃。”检查报价中包含概念图、模型和绑定。实际批准后，检查 `Files & test results` 中的 `textures/*.png`、`models/*.glb` 和入口场景，应用后检查角色材质与移动时的动作。
+
+只允许将当前草稿新生成并校验过的概念图作为 3D 输入，不会上传已有工程图片。模型生成后会检查可绘制网格、内嵌资源、所需蒙皮和实际动画，并要求入口场景中有使用它的具名、可见、非零缩放实体。这些检查不能保证角色一定在镜头内、风格匹配或手感理想。
+
+### 素材超时与原任务查询
+
+**先保留窗口，不要点 `Discard draft`。** 超时只说明本次等待结束，不能据此判断服务端任务是否完成或扣费。按面板上实际出现的按钮操作：
+
+- `Check original task`：只查询已记录的任务，完成后下载同一资源，按首次生成的 PNG、图集或 GLB 规则校验。仍在运行、无法确认或下载中断时，保留任务 ID，稍后再查。不会自动重发。若已恢复最后一项，清单会显示新增素材费用为 0，仍需确认才继续请求玩法代码。
+- `Use local background`：仅限失败的独立背景。先检查 `LOCAL background: textures/…png (0 credits)` 和剩余付费项，再决定是否 `Approve & continue`。确认后按原文件名绘制 640×360 本地背景；木板舞台支持木纹、暗角与青绿色角饰。不会为该图发起新的生图请求，也不会取消或退款旧任务。此选项不适用于角色精灵、3D 参考图或模型。
+- `Review retry cost`：无任务 ID、原任务已失败或产物校验失败时，重新核对未完成项费用。若清单出现 `New submission`，意味着批准后将重新提交该项，**请先在服务端核对上次记录和扣费**。绑定任务有单独的 ID 时优先恢复该任务；若只拿到静态模型、无法恢复所需绑定，重新批准的单位仍是整个 `gen-3d --rig`。
+
+**已经打开的旧窗口**：同一源码目录的 Editor 每次续作会重新加载 Python 工作进程。旧界面仍显示 `Review retry cost`；若旧草稿停在无任务 ID 的独立背景上，会先给出本地替代清单，不会自动批准。若有可查的 ID，则先查原任务。完成或放弃当前草稿后再重启新版 Editor，使用独立按钮。旧断点中没有保存的任务 ID 无法事后推断。
+
+**进度和等待上限**：支持的 Python `aistudio_provider.py` 适配器在收到任务回执后显示阶段、任务 ID、服务返回的百分比和本次耗时，约每 5 秒刷新。其他 CLI 至少显示耗时，不保证提供任务 ID。`Provider timed out` 表示适配器报告超时；`Local CLI time limit reached` 表示本机进程达到上限。图片、普通模型、含绑定模型的进程上限分别为 600、900、1650 秒，含准备、轮询和下载；原任务查询及下载上限为 240 秒。这些上限不改变服务端排队时间。剩余时间不足时，工作进程会在提交下一项之前暂停，请复核剩余费用后继续。
+
+### 素材与视觉复核
+
+每轮最多 8 项新素材。图片与音频合计不超过 8 MiB，最多 4 张外部图片（含概念图）；最多 3 个 GLB，每个不超过 64 MiB。精灵每帧 64×64、单行 1–8 帧，背景为不透明的 640×360 PNG，概念图是独立的 768×768 PNG。检查图片尺寸、透明边距、可见内容和多帧变化；实际文件名、帧数、单帧宽高与 GLB 动作名称会交给实现阶段。旧项目中直接引用、符合 Studio 规格的部分横向图集也可识别。程序绘图是有限的像素风素材库，不保证任意美术风格。
+
+`Visual review` 默认关闭，需要当前模型支持图片输入，可能单独计费。仅在工程和独立包试玩通过后，额外发送原始需求、本次设计及一张去除元数据的 640×360 试玩截图。`Visual` 和 `Brief match` 分别估计画面质量、可见需求匹配度。任一低于 75、有具体问题且还有修复预算时，最多尝试一次定向修订，按相同操作重新试玩并复评。两项估分均不降低且至少一项提高才考虑采用，否则保留首个验证版本。审核失败显示 `Review unavailable`，未开启显示 `Not assessed`。单张图不能验证操作手感、动画过程或全部关卡，请实际试玩。
+
+`PLAYTEST PASSED` 只表示技术检查通过。`Technical Bench` 仅在勾选四后端测试时有分数。`Local checks` 检查试玩中记录的缺字和抽样界面里的图集、按钮回退；发现缺字会阻止通过，同后端工程与包截图任一 RGB 通道平均绝对差大于 2（0–255）会提示核对。`Files & test results` 可查看具体诊断和差异。不要用技术分替代游戏完成度。
+
+**素材文件名**：无需在提示词里指定路径。编辑器会把模型建议的名称整理为 `audio/name.wav`、`textures/name.png` 或 `models/name.glb`，并将实际路径传给生成代码的模型。例如 `audio/ui/start sound.ogg` 会生成 `audio/start_sound.wav`。这是为新素材命名，不会转换或覆盖已有文件。若出现重名、不支持的音效预设或非法路径，编辑器会在生成素材前要求模型修正清单，最多重试两次。
+
+### 脚本接口与本地修复
+
+Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求会携带方法名、签名和只读属性清单。旧草稿若只保存了 `(int) -> bool` 这样的匿名签名，续作时会重新读取本机接口，不必重做设计或素材。
+
+- **鼠标**：`input.mouse` 读取游戏视口坐标。`input:button(0)` 在左键按住期间每帧为真；`input:mousePressed(0)` 和 `input:mouseReleased(0)` 分别只在按下、松开当帧为真。中键为 1，右键为 2。
+- **音频**：场景使用 `"components":{"audio_player":{"stream":"audio/hit.wav"}}`。Lua 中通过 `node:get("AudioStreamPlayer")` 获取组件，用 `player:play(0)` 从头播放，不能写入只读的 `player.position`。
+- **旧窗口**：若最后一步因 `input:mouseButtonDown` 或 `input:mouseDown` 报 `UNKNOWN_API`，不要切换工程、重启或手改临时文件。点 `Resume draft`，工作进程会先检查断点、文件哈希、错误行和实际绑定。能明确识别时，会在草稿中改为 `input:button`，同时修复可识别的音频重播与场景字段，再按原输入验证工程和独立包。此路径不发起模型请求，即使勾选过 `Visual review` 也不上传截图。如果本地试玩失败，会保留断点。其他错误仍走常规续作流程，可能产生模型费用。
+
+**自动试玩坐标**：`click` 与 `drag` 的坐标是固定 640×360 试玩视口中的像素，与编辑器窗口大小无关。左上角为原点，横坐标 0–639，纵坐标 0–359。`320.0` 或 `"320"` 会直接转成整数。`{"type":"drag","x":220,"y":180,"to_x":420,"to_y":180,"frames":6}` 表示在 6 帧内按住左键从起点移到终点，下一帧松开。拖动时长为 2–180 帧，默认 6 帧，需要重新构建 `GenesisPlayer`。越界或无法无损转换时，`Playtest input repair` 只请求修正测试动作，保留游戏代码和素材。它与代码修复共用两轮自动修复机会。用完后若输入仍无效，可点 `Resume draft` 再修正一次。工程试玩与独立包回放使用同一组校验过的输入。
+
+### 模型请求与续作
+
+- 先做设计和素材准备。常规修改单步实现；新游戏、大型扩展或重做可拆为两步（场景与玩法、HUD 与交互）或三步（场景与实体、核心玩法、HUD 与交互）。各阶段使用最新文件，复用同一组试玩、打包和修复预算。
+- 明确要求改成另一种游戏时，模型可提出 `replan`，从目标模板重建入口场景和玩法，原工程清单、存档命名空间与旧资源仍保留。审阅差异后才生效。不兼容或要更换清单里的模板类型时，请用 `New game...` 新建独立目录，避免旧工程历史和资源相互干扰。
+- `Requested model` 是客户端本轮请求的模型名；流中有服务端报告的名称时改为 `Reported model`。`first text` 是收到首段可见文本的耗时，`chars` 按 Unicode 字符统计，不是 token 数。`elapsed` 是本次请求耗时，`last text` 表示上次收到正文距今多久。仅返回普通 JSON 的服务只能在整包到达时显示文本统计。
+- `response.completed` 或 `[DONE]` 到达就结束流式等待，不等 HTTP 断开。只有心跳、推理事件或不完整的文字不会当作成功。`Earlier steps` 可查看较早阶段，成功后也可在 `Files & test results` 查看记录。
+- 玩法实现、HUD 或代码修复时遇到可重试的通信错误，会显示 **`Resume draft`**。点击后会再次请求失败的阶段，可能再次计费；已完成的设计、素材和代码步骤无需重做。原工程变动会触发冲突检查。要修改描述，请点 `Discard draft` 后重新生成。取消、丢弃、打开其他工程或退出编辑器均会清理此临时副本；旧版已丢弃的任务无法恢复。
+
+**模型请求失败时**：查看 `Game Agent` 或 `Output` 中的阶段、请求序号和耗时。旧版的 `HTTP 0` 表示客户端没有完成 HTTP 传输，不能据此判断额度。
+
+- `DNS`、`Could not connect` 或 `TLS`：检查服务地址、网络、代理或证书。仅在解析域名或建立连接失败且尚未发出请求时自动重试一次；已发出请求后发生超时或断连，不自动重发。
+- `waiting for the first model text`：首段文本默认等 180 秒（`GENESIS_STUDIO_FIRST_TEXT_TIMEOUT`，1–360 秒）。`idle timeout`：已有正文后连续 60 秒没有新文字（`GENESIS_STUDIO_IDLE_TIMEOUT`，1–360 秒）。心跳不会重置这两个计时器。
+- `Model response timed out (total request limit)`：单次模型请求总上限默认 360 秒（`GENESIS_STUDIO_MODEL_TIMEOUT`，4–360 秒），持续有输出也受此限制。环境变量需要在启动 Editor 前设置。连接超时为 8 秒，普通工作进程总时限为 8 分钟，批准外部素材后的工作进程为 150 分钟（旧窗口仍为 60 分钟），末尾预留 5 秒保存中断进度。`HTTP 504` 是网关侧超时，本机延长等待不一定有效。
+- `HTTP 401/403` 检查模型服务的凭据和访问权限；`HTTP 429` 再检查限流或额度。排查时无需提供密钥。
+
+生成后 `GAME_DESIGN.md` 保存设计；`.studio/chat.json` 最多保留 20 轮对话与试玩输入；`.studio/preview.png` 为真实截图；`.studio/undo.json` 指向最近一次更新的备份。`packages/studio-verified.gpkg` 是独立回放通过的包。外部改动或离线调参后，要重新执行 `Verify & Cover` 才能更新这份快照。
+
+## Game Center
+
+用 `./build/bin/genesis_editor --backend metal --workspace center` 启动，或点顶部 `Game Center`。
+
+- 默认扫描 `~/GenesisGames` 和内置 `assets/packages`，还会显示最近打开的场景和包。工程在其他位置时，点 `Folders`，输入工程或集合目录，点 `Scan`；`Reset` 移除额外目录，不删除文件。`Refresh` 重扫。交互式编辑器将路径和最近记录保存在 `~/.config/genesis-render/game-center.json`，不会搬移工程。
+- 按标题、模板或路径搜索，按最近使用或名称排序。`All games` 中自动验证包跟源工程合并显示；切换 `Packages` 可找到独立的 `.gpkg`。`Projects` 只看源工程。无法打开的条目会标注原因。
+- `Preview` 打开工程并切到 `Game`，`Continue editing`（窄卡片为 `Edit`）继续编辑。`Preview package` 在编辑器中预览场景包；没有场景的内置运行包用 `Open in Player` 打开单独的 Player 窗口。只运行可信的游戏。
+- **给旧工程补封面**：打开已保存的标准 Lua 工程，进入 `Game Agent → Verify & Cover → Apply & Play`。不需要模型，需要 Python 和 Player。若产物已是最新，点 `Done` 即可。也可在工程根目录放置 `preview.png` 或 `cover.png`，或在游戏包旁放同名 `.png`。优先使用 `.studio/preview.png`，没有封面时显示分类插画。浏览列表本身不会执行游戏脚本。
+
+## Local templates
+
+启动 `./build/bin/genesis_editor --backend metal --workspace studio` 或点击 `AI Game Studio → Local templates`。
+
+1. 如果当前场景有未保存的改动，先按 `Cmd+S` 保存。新建时填写 `Project name`，例如 `NeonDrift`。默认位置为 `~/GenesisGames/NeonDrift`，目标目录必须尚不存在。
+2. 输入“做一个赛博霓虹弹幕躲避游戏，速度 1.25，每秒奖励 15 分”，按回车或点 `Apply prompt`。检查选中了 `Neon Dodge`、`neon`、`1.25x` 和 `15 pts`。也可直接点模板卡片并拖动滑块。
+3. 点 `Create & Play`，编辑器切到新工程的 `Game`。按空格或点击 `Start`，用 WASD 或方向键躲避。存活一秒加 15 分，碰撞后显示结算，再按空格重开。
+4. 回到 `AI Game Studio`，输入“改成海洋主题，慢一点，难度 0.75”，点 `Apply prompt`。此时只改草稿，速度应为 `1.00x`，奖励仍为 15。点 `Update & Play` 写入配置并从已保存场景重新开始；`Reset draft` 放弃草稿。要换游戏类型，请点 `New game...`，使用新目录。
+5. 按 `Cmd+E` 或点 `Export .gpkg`，确认路径后选择 `Export & Verify .gpkg`。默认路径是 `<工程>/packages/<目录名>.gpkg`。未应用的描述或参数不会写入包，先更新或重置草稿。
+
+用 Demo 独立打开导出的包，核对主题、移动、计分和重开：
+
+```bash
+./build/bin/genesis_demo --backend metal --scene package \
+  --package "$HOME/GenesisGames/NeonDrift/packages/NeonDrift.gpkg" \
+  --width 640 --height 360 --no-ui
+```
+
+## 模板与参数
+
+- `2d_top_down` · **Neon Dodge**：空格开始或重开，WASD / 方向键移动。难度影响波次间隔和来袭速度，按存活秒数计分。
+- `2d_arcade` · **Arcade**：空格开始，WASD / 方向键收集目标。难度影响目标大小和拾取范围。
+- `2d_platformer` · **Platformer**：空格开始，A/D 或左右键移动，空格、W 或上键跳跃。捡金币并到达出口。创建时从 `assets/studio/platformer/` 复制配套图集、背景和音频。
+- `2d_ui_card` · **Card Duel**：点 `Start Duel`，用攻击、防御、治疗卡对战，按住空格也可连续攻击。速度影响自动出牌间隔，难度影响对手生命，胜利后获得奖励。
+- `3d_physics_arcade` · **3D Arcade**：A/D 或左右键控制方块，在左上角指示条的移动区域内按空格跳跃得分。
+
+`Palette` 支持 `neon`、`ocean`、`sunset`、`forest`。`Speed` 和 `Difficulty` 范围均为 0.5–2 倍，`Reward` 为 1–100 的整数。离线模式识别中英文关键词、相对变化和明确数值；没有识别到变化时会保留当前设置。
+
+`Apply prompt` 只预览参数。如果要求超出参数范围，界面会明确提示没有变化，描述会保留，可直接切到 `Game Agent` 再点 `Generate & Test`。模型不可用时会显示错误，不会把原模板当成生成结果。
+
+## 继续编辑与打包
+
+保留源工程。通过 `Scene` 菜单或下面的命令打开 `scenes/main.scene.json`，即可回到 `AI Game Studio` 调参。`.gpkg` 是运行包，不能代替包含工程清单的源目录。
+
+```bash
+./build/bin/genesis_editor --backend metal \
+  --scene "$HOME/GenesisGames/NeonDrift/scenes/main.scene.json" --workspace studio
+```
+
+- `genesis.project.json` 记录入口、输入映射和存档命名空间。脚本与导出包使用同一个存档标识。
+- `scenes/main.scene.json` 和 `scripts/main.lua` 可手动扩展。调参时只替换 `scripts/lib/studio.lua`，不会重写场景或主脚本。手动改动配置文件会使 Studio 拒绝覆盖，建议把自定义逻辑放在其他模块中。
+- 脚本入口放在工程的 `scripts/` 下。导出器跟踪静态依赖，例如 `require("lib.palette")`、`"textures/hero_sheet.png"` 和 `"audio/jump.wav"`。缺失文件或动态拼接的 `require` 会导致导出失败；动态拼接的纹理、音频路径不能自动收集。
+
+## 命令行与回归测试
+
+`--workspace studio` 只打开工作区。`--new-game` 直接生成工程并启动试玩，可配 `--game-prompt` 离线解析描述。`--game-template` 显式指定模板时，描述只调整参数。下面的命令需要一个未使用过的工程目录：
+
+```bash
+./build/bin/genesis_editor --backend metal \
+  --new-game "$HOME/GenesisGames/ForestRun" --game-template 2d_platformer \
+  --game-prompt "森林主题，速度 1.5，每个金币 20 分" \
+  --headless --frames 15 --export-package "$HOME/GenesisGames/ForestRun.gpkg"
+```
+
+在启用了四种原生后端和 libcurl 的 Mac 构建上运行。如果按前文创建了虚拟环境，先执行 `source .venv/bin/activate`：
+
+```bash
+./build/bin/genesis_studio_tests
+./build/bin/genesis_editor_tests
+./build/bin/genesis_game_library_tests
+./build/bin/genesis_agent_tests
+./build/bin/genesis_tests --filter dynamic_font --all-backends
+./build/bin/genesis_tests --filter stage3_game_ui --backend metal
+./build/bin/genesis_tests --filter stage3_game_ui --all-backends
+GENESIS_STUDIO_GPU=metal GENESIS_STUDIO_TEST_BACKEND=metal \
+  python3 -B -W error::ResourceWarning -m unittest discover -s tools -p 'test_studio_*.py' -v
+python3 -B tools/test_game_templates.py
+python3 -B tools/test_stage3_mcp_and_templates.py
+python3 -B tools/test_editor_game_studio.py --backends metal,gl,vulkan,webgpu
+```
+
+`genesis_agent_tests` 默认使用本地模拟的模型回答和真实的 Skill、CLI、MCP、Player，故意使用错误 API 检验修复，再检查两轮编辑、冲突拦截、恢复和离线验证。`test_studio_checks.py` 的 GPU 用例会在 `127.0.0.1` 临时启动模拟服务，覆盖普通 JSON、完成后不关闭 HTTP 的分块流、超时、截断和手动续作，并在真实 Player 中断言每秒奖励 17 分。素材测试使用模拟 CLI、仓库自带 GLB 和临时工程，验证报价变化、重试、装配、动作切换和独立包，不验证远端账户或实际生成质量。
+
+**可选的真实模型验收（会消耗模型额度）**：确认服务配置及数据发送范围后，单独执行 `./build/bin/genesis_agent_tests --live-model`。仅以新建的临时工程测试，将固定的 17 分小游戏需求、工作流、模板、反射 API 及必要诊断发给已配置的模型，不读取你已有的游戏。必须实际改变得分并通过试玩、截图和包回放才算成功；不会自动切到离线模板，也不发布草稿。
+
+最后一项用第一个后端启动 Editor，从五条中文描述创建并导出游戏。测试移走源工程，用独立的 Player 在空资产目录下加载 `.gpkg`，模拟按键或点击，检查游戏状态和非空截图。这里的 `webgpu` 是原生后端，不是浏览器测试。

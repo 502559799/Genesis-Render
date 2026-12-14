@@ -479,7 +479,7 @@ namespace Genesis
         {
             if (!device_ || ttf_path.empty() || !ResourceIO::fileExists(ttf_path)) return false;
             device_->waitIdle();
-            if (font_.atlas()) forgetTexture(font_.atlas());
+            for (uint32_t page = 0; page < font_.pageCount(); ++page) forgetTexture(font_.atlas(page));
             return font_.load(device_, ttf_path, std::clamp(atlas_size, 256u, 4096u),
                               std::clamp(glyph_pixels, 12.0f, 160.0f));
         }
@@ -780,18 +780,66 @@ namespace Genesis
             return (it != bindings_.end() && it->second.entity.generation == e.generation) ? &it->second : nullptr;
         }
 
+        RenderSystem::ScriptCommandScope::ScriptCommandScope(RenderSystem *render, const void *owner)
+            : render_(render), previous_(render ? render->script_owner_ : nullptr)
+        {
+            if (render_) render_->script_owner_ = owner;
+        }
+
+        RenderSystem::ScriptCommandScope::~ScriptCommandScope()
+        {
+            if (render_) render_->script_owner_ = previous_;
+        }
+
+        void RenderSystem::CommandList::add(const CommandBufferPtr &cb, const void *owner, bool once)
+        {
+            if (!cb || (!once && std::find(begin(), end(), cb) != end())) return;
+            buffers.push_back(cb);
+            owners.push_back(owner);
+        }
+
+        void RenderSystem::CommandList::remove(const CommandBufferPtr &cb)
+        {
+            const auto it = std::find(begin(), end(), cb);
+            if (it == end()) return;
+            owners.erase(owners.begin() + (it - begin()));
+            buffers.erase(it);
+        }
+
+        void RenderSystem::CommandList::clearScripts(const void *owner)
+        {
+            size_t keep = 0;
+            for (size_t i = 0; i < buffers.size(); ++i)
+            {
+                if (owners[i] && (!owner || owners[i] == owner)) continue;
+                if (keep != i)
+                {
+                    buffers[keep] = std::move(buffers[i]);
+                    owners[keep] = owners[i];
+                }
+                ++keep;
+            }
+            buffers.resize(keep);
+            owners.resize(keep);
+        }
+
+        void RenderSystem::clearScriptCommandBuffers(const void *owner)
+        {
+            for (auto &list : injected_) list.clearScripts(owner);
+            once_.clearScripts(owner);
+            custom_.clearScripts(owner);
+        }
+
         void RenderSystem::addCommandBuffer(CameraEvent event, const CommandBufferPtr &cb)
         {
-            if (!cb || (uint32_t)event >= (uint32_t)CameraEvent::Count) return;
-            auto &list = injected_[(size_t)event];
-            if (std::find(list.begin(), list.end(), cb) == list.end()) list.push_back(cb);
+            if ((uint32_t)event >= (uint32_t)CameraEvent::Count) return;
+            injected_[(size_t)event].add(cb, script_owner_);
         }
 
         void RenderSystem::removeCommandBuffer(CameraEvent event, const CommandBufferPtr &cb)
         {
             if ((uint32_t)event >= (uint32_t)CameraEvent::Count) return;
-            auto &list = injected_[(size_t)event];
-            list.erase(std::remove(list.begin(), list.end(), cb), list.end());
+            injected_[(size_t)event].remove(cb);
         }
 
         void RenderSystem::clearCommandBuffers()
@@ -803,17 +851,17 @@ namespace Genesis
 
         void RenderSystem::executeCommandBuffer(const CommandBufferPtr &cb)
         {
-            if (cb) once_.push_back(cb);
+            once_.add(cb, script_owner_, true);
         }
 
         void RenderSystem::addCustomCommandBuffer(const CommandBufferPtr &cb)
         {
-            if (cb && std::find(custom_.begin(), custom_.end(), cb) == custom_.end()) custom_.push_back(cb);
+            custom_.add(cb, script_owner_);
         }
 
         void RenderSystem::removeCustomCommandBuffer(const CommandBufferPtr &cb)
         {
-            custom_.erase(std::remove(custom_.begin(), custom_.end(), cb), custom_.end());
+            custom_.remove(cb);
         }
 
         //==================================================================

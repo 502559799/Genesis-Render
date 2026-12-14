@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 namespace Genesis
 {
@@ -1494,19 +1495,43 @@ namespace Genesis
                     .method("button", [](GUI &u, std::string id, std::string text, float x, float y, float w, float h,
                                          Value bg, Value hover_bg, Value text_col, Value font_size)
                             {
+                                // Legacy scripts often put a numeric border width (0) in
+                                // the text slot. Never reinterpret an explicit color(0,0,0).
+                                const bool auto_contrast = text_col.isNil() || (text_col.isNumber() && text_col.asFloat() == 0);
                                 return u.button(id, text, x, y, w, h,
                                                 colorArg(bg, Math::Color(0.16f, 0.24f, 0.38f, 0.94f)),
                                                 colorArg(hover_bg, Math::Color(0.24f, 0.38f, 0.58f, 0.98f)),
                                                 colorArg(text_col, Math::Color::white()),
-                                                floatArg(font_size, 20.0f));
-                            }, "(id, label, x, y, w, h, [bg], [hover_bg], [text_color], [font_size=20]) -> bool clicked")
+                                                floatArg(font_size, 20.0f), auto_contrast);
+                            }, "(id, label, x, y, w, h, [bg], [hover_bg], [text_color], [font_size=20]) -> bool clicked. "
+                               "Use color(r,g,b,a) for explicit text, nil for auto contrast. Text shrinks to fit.")
                     .method("image", [](GUI &u, std::string path, float x, float y, float w, float h, Value tint, Value uv0, Value uv1)
                             {
-                                u.image(path, x, y, w, h,
-                                        uv0.isNil() ? Math::Vec2(0.0f, 0.0f) : uv0.asVec2(),
-                                        uv1.isNil() ? Math::Vec2(1.0f, 1.0f) : uv1.asVec2(),
-                                        colorArg(tint, Math::Color::white()));
-                            }, "(asset_path, x, y, w, h, [tint], [vec2 uv0], [vec2 uv1])")
+                                const Math::Color color = colorArg(tint, Math::Color::white());
+                                if (uv0.isNil() && uv1.isNil())
+                                    u.image(path, x, y, w, h, color);
+                                else
+                                    u.image(path, x, y, w, h,
+                                            uv0.isNil() ? Math::Vec2(0.0f) : uv0.asVec2(),
+                                            uv1.isNil() ? Math::Vec2(1.0f) : uv1.asVec2(), color);
+                            }, "(asset_path, x, y, w, h, [tint], [vec2 uv0], [vec2 uv1]). Normalized UVs; "
+                               "vec2(0,0), vec2(1,1) forces the whole image. Use spriteFrame for horizontal sheets.")
+                    .method("spriteFrame", [](GUI &u, Value path, Value x, Value y, Value w, Value h, Value frames, Value frame, Value tint)
+                            {
+                                if (path.type() != ValueType::String || !x.isNumber() || !y.isNumber() || !w.isNumber() ||
+                                    !h.isNumber() || !frames.isNumber() || !frame.isNumber()) return false;
+                                if (!tint.isNil() && tint.type() != ValueType::Color && tint.type() != ValueType::Vec3 &&
+                                    tint.type() != ValueType::Vec4) return false;
+                                // Check before conversion: tolerant integer conversion truncates fractions.
+                                const double n = frames.asFloat(), i = frame.asFloat();
+                                if (!(n >= 1 && n <= 4096 && i >= 0 && i < n) || n != std::trunc(n) || i != std::trunc(i))
+                                    return false;
+                                return u.spriteFrame(path.asString(), (float)x.asFloat(), (float)y.asFloat(),
+                                                     (float)w.asFloat(), (float)h.asFloat(), (int)n, (int)i,
+                                                     colorArg(tint, Math::Color::white()));
+                            }, "(path, x, y, w, h, frames, frame, [tint]) -> bool recorded. One horizontal strip of "
+                               "1..4096 equal cells, 0-based frame in [0, frames). Invalid input draws nothing. "
+                               "Example: game_ui:spriteFrame(path, x, y, 48, 48, 8, math.floor(t * 10) % 8)")
                     .method("progressBar", [](GUI &u, float x, float y, float w, float h, float ratio, Value fill, Value bg, Value border)
                             {
                                 u.progressBar(x, y, w, h, ratio,
@@ -1514,7 +1539,8 @@ namespace Genesis
                                               colorArg(bg, Math::Color(0.12f, 0.14f, 0.18f, 0.90f)),
                                               colorArg(border, Math::Color(0.35f, 0.40f, 0.50f, 0.95f)));
                             }, "(x, y, w, h, ratio_0_1, [fill_color], [bg_color], [border_color])")
-                    .method("widgetsJson", [](GUI &u) { return u.widgetsJson(); }, "JSON snapshot of active UI widgets for playtest");
+                    .method("widgetsJson", [](GUI &u) { return u.widgetsJson(); },
+                            "JSON snapshot for playtest; sheet_fallback and contrast_fallback appear only when applied.");
 
                 using In = Platform::InputSystem;
                 registerClass<In>("Input", "Keyboard / mouse state of the current frame")

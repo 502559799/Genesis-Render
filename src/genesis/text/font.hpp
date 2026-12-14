@@ -19,6 +19,7 @@
 #include "rhi/rhi.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -45,6 +46,7 @@ namespace Genesis
         {
             float x0, y0, x1, y1; // quad corners in layout space
             float u0, v0, u1, v1; // atlas uvs (v0 at y0)
+            uint32_t page = 0;
         };
 
         struct TextLayout
@@ -57,17 +59,22 @@ namespace Genesis
         class Font
         {
         public:
-            Font() = default;
-            ~Font() { release(); }
+            Font();
+            ~Font();
             Font(const Font &) = delete;
             Font &operator=(const Font &) = delete;
 
             bool load(RHI::RHIDevice *device, const std::string &ttf_path, uint32_t atlas_size = 1024,
                       float glyph_pixels = 56.0f);
             void release();
-            bool ready() const { return atlas_ != nullptr; }
+            bool ready() const { return !pages_.empty() && sampler_; }
 
-            RHI::RHITexture *atlas() const { return atlas_; }
+            RHI::RHITexture *atlas(uint32_t page = 0) const { return page < pages_.size() ? pages_[page] : nullptr; }
+            uint32_t pageCount() const { return (uint32_t)pages_.size(); }
+            // Render-thread only. Layout adds glyphs on demand. Upload once per
+            // dirty batch, not once per glyph or per frame.
+            void uploadPending() const;
+            uint32_t missingGlyphCount() const;
             RHI::RHISampler *sampler() const { return sampler_; }
             const std::string &path() const { return path_; }
             uint32_t glyphCount() const { return (uint32_t)glyphs_.size(); }
@@ -88,13 +95,18 @@ namespace Genesis
                 float width = 0, height = 0;            // bitmap size including the SDF margin (px)
                 float advance = 0;                      // px
                 bool has_bitmap = false;
+                uint32_t page = 0;
             };
+            struct Cache;
+            bool addPage() const;
+            bool bake(uint32_t codepoint, bool preload) const;
             const Glyph *find(uint32_t codepoint) const;
 
             RHI::RHIDevice *device_ = nullptr;
-            RHI::RHITexture *atlas_ = nullptr;
+            std::unique_ptr<Cache> cache_;
+            mutable std::vector<RHI::RHITexture *> pages_;
             RHI::RHISampler *sampler_ = nullptr;
-            std::unordered_map<uint32_t, Glyph> glyphs_;
+            mutable std::unordered_map<uint32_t, Glyph> glyphs_;
             std::string path_;
             float glyph_pixels_ = 56.0f;
             float spread_px_ = 8.0f;

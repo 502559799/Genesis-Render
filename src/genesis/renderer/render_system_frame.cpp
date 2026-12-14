@@ -1212,9 +1212,14 @@ namespace Genesis
                 Text::Font *font = rs_.font();
                 if (!font || text.empty()) return;
                 Text::TextLayout layout = font->layout(text, size, align, Text::TextAnchor::Top, true);
-                beginSegment(font->atlas(), font->sampler(), false);
+                RHI::RHITexture *page = nullptr;
                 for (const Text::GlyphQuad &q : layout.quads)
                 {
+                    if (page != font->atlas(q.page))
+                    {
+                        page = font->atlas(q.page);
+                        beginSegment(page, font->sampler(), false);
+                    }
                     const Math::Vec3 p[4] = {{x + q.x0, y + q.y0, 0}, {x + q.x1, y + q.y0, 0},
                                              {x + q.x1, y + q.y1, 0}, {x + q.x0, y + q.y1, 0}};
                     const float uv[4][2] = {{q.u0, q.v0}, {q.u1, q.v0}, {q.u1, q.v1}, {q.u0, q.v1}};
@@ -1274,10 +1279,15 @@ namespace Genesis
                 Text::Font *font = rs_.font();
                 if (!font || text.empty()) return;
                 Text::TextLayout layout = font->layout(text, size, align, Text::TextAnchor::Middle, false);
-                beginSegment(font->atlas(), font->sampler(), true);
+                RHI::RHITexture *page = nullptr;
                 const Math::Vec3 o = transform.translation();
                 for (const Text::GlyphQuad &q : layout.quads)
                 {
+                    if (page != font->atlas(q.page))
+                    {
+                        page = font->atlas(q.page);
+                        beginSegment(page, font->sampler(), true);
+                    }
                     Math::Vec3 p[4];
                     const float xs[4] = {q.x0, q.x1, q.x1, q.x0};
                     const float ys[4] = {q.y0, q.y0, q.y1, q.y1};
@@ -1297,6 +1307,7 @@ namespace Genesis
                 flushing_ = true;
                 if (!vertices_.empty() && has_target_)
                 {
+                    rs_.font_.uploadPending();
                     ensurePass();
                     TransientAllocation vb = rs_.frames_.uploadVertices(vertices_.data(), vertices_.size() * sizeof(BatchVertex));
                     TransientAllocation ib = rs_.frames_.uploadVertices(indices_.data(), indices_.size() * sizeof(uint32_t));

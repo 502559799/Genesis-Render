@@ -3,11 +3,8 @@
  */
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "assets/asset_pipeline.hpp"
-#include "audio/audio_server.hpp"
 #include "editor/core/component_registry.hpp"
-#include "game/game_ui.hpp"
-#include "script/js_system.hpp"
-#include "script/script_system.hpp"
+#include "editor/core/scene_templates.hpp"
 
 #include "json.hpp"
 #include "renderer/pipeline_graph.hpp"
@@ -593,21 +590,13 @@ namespace Genesis
                 return false;
             }
             if (before_replace) before_replace();
-            if (engine.device()) engine.device()->waitIdle();
-            if (engine.hasAudio()) engine.audio().stopAll();
-            engine.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &sc) {
-                if (sc.language == ECS::ScriptLanguage::Lua && engine.hasScript())
-                    engine.script().unloadComponentScript(sc);
-                if (sc.language == ECS::ScriptLanguage::JavaScript && engine.hasJS())
-                    engine.js().unloadComponentScript(sc);
-            });
-            if (engine.hasScript()) engine.script().clearModuleCache();
-            if (engine.hasJS()) engine.js().clearModuleCache();
-            engine.world().clear();
-            engine.render().scene().beginMaterialScope();
-            if (engine.hasGameUI()) engine.gameUI().clear();
-            engine.render().clearCommandBuffers();
-            engine.render().clearDebugLines();
+            // Document restore (including undo) must not rewind UID allocation.
+            const uint64_t last_uid = uids.current();
+            SceneTemplates::resetSceneClean(engine, uids);
+            uids.reset(last_uid);
+            // Relative script assets prefer the mounted package over the project.
+            if (!engine.packageRoot().empty() && !ResourceIO::samePhysicalFile(root, engine.packageRoot()))
+                engine.unloadAssetPackage();
 
             Scene::LoadResult loaded = Scene::loadFromText(engine, json_text, root, "editor_scene");
             if (!loaded.ok)

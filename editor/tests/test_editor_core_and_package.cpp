@@ -8,15 +8,19 @@
  *   4. Single-source AssetPipelineBridge VFS browsing & sidecar `.import` roundtrip
  *   5. Mixed 2D + 3D scene `.gpkg` zero-error export & runtime `Scene::loadFromFile` verification
  *   6. Exact 1:1 `3d particles` replica `.gpkg` export, runtime reload & parameter parity verification
+ *   7. Standalone game scripts, transitive require() modules & script-only assets
+ *   8. Switch Studio projects A -> B -> A on one graphics device
  */
 #include "editor/bridge/asset_pipeline_bridge.hpp"
 #include "editor/bridge/package_exporter.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "editor/core/game_studio.hpp"
 #include "editor/core/scene_templates.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
+#include "game/game_ui.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
 
@@ -734,6 +738,158 @@ int main()
         }
         std::error_code ec;
         fs::remove(rep_gpkg, ec);
+    }
+
+    // 7. Load a project as the Editor does, then run the package with no source tree.
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        const auto tmp = fs::temp_directory_path() /
+                         ("genesis_editor_game_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto project = tmp / "project";
+        auto write = [&](const std::string &rel, const std::string &text) {
+            const auto path = project / rel;
+            fs::create_directories(path.parent_path());
+            ED_CHECK(ResourceIO::writeFile(path.string(), text.data(), text.size()));
+        };
+        write("scenes/main.scene.json", R"json({"entities":[
+            {"name":"GameController","components":{"script":{"path":"res://scripts/main.lua"}}},
+            {"name":"Inline","components":{"script":{"code":"require('lib/juice.lua')"}}},
+            {"name":"JsController","components":{"script":{"path":"scripts/controller.js","language":"js"}}}
+        ]})json");
+        write("scripts/main.lua", R"lua(
+            -- require("lib.unused")
+            --[=[require("missing")]=]
+            local example = "require('missing')"
+            local score = require('lib.studio')
+            local level = require "lib.level1_data"
+            function start(id)
+                genesis.set_position(id, score, #asset_text(level.texture), #asset_text("audio/jump.wav"))
+            end
+        )lua");
+        write("scripts/lib/studio.lua", "return require('lib.math_util') + 2");
+        write("scripts/lib/level1_data.lua", "return {texture = 'textures/hero.png'}");
+        write("scripts/lib/juice.lua", "return {}");
+        write("scripts/controller.js", "/* require('missing') */ var math = require('./lib/math_util');");
+        write("scripts/lib/math_util.js", "exports.value = 40;");
+        write("scripts/lib/unused.lua", "return 0");
+        write("scripts/.genesis/cache.lua", "return 0");
+        write("scripts/main.lua.import", "metadata");
+        write("textures/hero.png", "hero");
+        write("textures/unused.png", "unused");
+        write("audio/jump.wav", "sfx");
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, (project / "scenes/main.scene.json").string(),
+                                                  project.string(), uids));
+        PackageExportOptions opts;
+        opts.asset_root = project.string();
+        opts.package_name = "EditorGameModules";
+        opts.package_path = (tmp / "game.gpkg").string();
+        opts.staging_dir = (tmp / "stage").string();
+
+        const auto missing = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(!missing.ok && missing.error.find("lib/math_util.lua") != std::string::npos);
+        ED_CHECK(!fs::exists(opts.package_path));
+        std::error_code ec;
+        const auto helper = project / "scripts/lib/math_util.lua";
+        fs::create_symlink(project / "scripts/lib/unused.lua", helper, ec);
+        if (!ec)
+        {
+            const auto linked = PackageExporter::exportSceneToGpkg(engine, opts);
+            ED_CHECK(!linked.ok && linked.error.find("lib/math_util.lua") != std::string::npos);
+            fs::remove(helper);
+        }
+        for (const char *invalid : {"return require('../outside')", "return require('lib.' .. name)"})
+        {
+            write("scripts/lib/math_util.lua", invalid);
+            const auto rejected = PackageExporter::exportSceneToGpkg(engine, opts);
+            ED_CHECK(!rejected.ok && rejected.error.find("require") != std::string::npos);
+            ED_CHECK(!fs::exists(opts.package_path));
+        }
+        write("scripts/lib/math_util.lua", "return 40");
+        const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(result.ok);
+        SceneTemplates::resetSceneClean(engine, uids);
+        fs::remove_all(project);
+        fs::remove_all(opts.staging_dir);
+        auto pkg = result.ok ? engine.loadAssetPackage(opts.package_path) : nullptr;
+        ED_CHECK(pkg != nullptr);
+        if (pkg)
+        {
+            for (const char *rel : {"scripts/main.lua", "scripts/lib/studio.lua", "scripts/lib/math_util.lua",
+                                    "scripts/lib/level1_data.lua", "scripts/controller.js", "scripts/lib/math_util.js",
+                                    "scripts/lib/juice.lua", "textures/hero.png", "audio/jump.wav"})
+                ED_CHECK(pkg->find(rel) != nullptr);
+            for (const char *rel : {"scripts/lib/unused.lua", "scripts/.genesis/cache.lua",
+                                    "scripts/main.lua.import", "textures/unused.png"})
+                ED_CHECK(pkg->find(rel) == nullptr);
+            const auto manifest = nlohmann::json::parse(pkg->manifestJson());
+            const auto &root = engine.packageRoot();
+            const auto scene = ResourceIO::joinPath(root, manifest.at("scene").get<std::string>());
+            const auto loaded = Scene::loadFromFile(engine, scene, root);
+            ED_CHECK(loaded.ok && loaded.scripts == 3);
+            auto &world = engine.world();
+            const auto entity = world.findEntity("GameController");
+            const auto *sc = world.getComponent<ECS::ScriptComponent>(entity);
+            ED_CHECK(sc && sc->asset_root == root && sc->script_path == ResourceIO::joinPath(root, "scripts/main.lua"));
+            if (engine.hasScript())
+            {
+                engine.script().clearModuleCache();
+                const auto errors = engine.script().errorCount();
+                engine.script().update(world, 1.f / 60.f);
+                ED_CHECK(sc && sc->loaded && engine.script().errorCount() == errors);
+                const auto *t = world.getComponent<ECS::TransformComponent>(entity);
+                ED_CHECK(t && t->position == Math::Vec3(42.f, 4.f, 3.f));
+            }
+            engine.unloadAssetPackage();
+        }
+        fs::remove_all(tmp, ec);
+    }
+
+    // 8. Reuse the engine and GPU, as the editor does when switching games.
+    {
+        const auto tmp = fs::temp_directory_path() /
+                         ("genesis_switch_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Studio::Project dodge, cards;
+        std::string error;
+        ED_CHECK(Studio::create((tmp / "A").string(), "Dodge", {"2d_top_down"}, dodge, error));
+        ED_CHECK(Studio::create((tmp / "B").string(), "Cards", {"2d_ui_card"}, cards, error));
+
+        using Event = Render::CameraEvent;
+        auto play = [&](const Studio::Project &project) {
+            const auto root = fs::path(project.scene).parent_path().parent_path().string();
+            const bool opened = SceneIoBridge::loadSceneFromFile(
+                engine, project.scene, root, uids, nullptr, nullptr, &error, [&] {
+                    engine.setAssetDir(root);
+                    engine.assets().mountRoot(root);
+                });
+            ED_CHECK(opened);
+            if (!opened) return;
+            ED_CHECK(engine.gameUI().widgets().empty());
+            ED_CHECK(engine.render().commandBuffers(Event::AfterPost).empty());
+            ED_CHECK(engine.render().commandBuffers(Event::Overlay).empty());
+            const auto frame = engine.render().stats().frame_index;
+            ED_CHECK(engine.tick() && engine.tick());
+            ED_CHECK(engine.render().stats().frame_index > frame);
+            ED_CHECK(!engine.input().spaceDown());
+            ED_CHECK(engine.collectScriptErrors().empty());
+            const bool is_dodge = project.design.archetype == "2d_top_down";
+            const auto &post = engine.render().commandBuffers(Event::AfterPost);
+            ED_CHECK(is_dodge ? post.size() == 1 && post.front()->name() == "neon_dodge" : post.empty());
+            ED_CHECK(engine.render().commandBuffers(Event::Overlay).size() == 1);
+            const auto &widgets = engine.gameUI().widgets();
+            ED_CHECK(!widgets.empty() && widgets.back().id == (is_dodge ? "launch" : "start"));
+        };
+
+        play(dodge);
+        engine.input().injectKey(SDL_SCANCODE_SPACE, true);
+        ED_CHECK(engine.tick() && engine.input().spaceDown()); // Leave a held key in A.
+        play(cards);
+        engine.input().injectKey(SDL_SCANCODE_SPACE, true); // Leave a queued event in B.
+        play(dodge);
+        SceneTemplates::resetSceneClean(engine, uids);
+        engine.setAssetDir(asset_root);
+        engine.assets().mountRoot(asset_root);
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
     }
 
     vfs.unbind();

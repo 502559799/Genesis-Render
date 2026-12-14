@@ -19,11 +19,14 @@ namespace
             "  --backend <metal|gl|vulkan|webgpu>   Select RHI graphics backend\n"
             "  --assets <dir>                       Mount project res:// root directory\n"
             "  --scene <file.scene.json>            Open Schema v2 scene on startup\n"
+            "  --new-game <new-directory>           Create a playable Lua project and open Game preview\n"
+            "  --game-template <id>                 2d_top_down | 2d_arcade | 2d_platformer | 2d_ui_card | 3d_physics_arcade\n"
+            "  --game-prompt <text>                 Apply a local description to a new game (no network)\n"
             "  --import-package <file.gpkg>         Import GENPKG01 package into Editor\n"
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
             "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
             "  --headless                           Run without presenting an OS window\n"
-            "  --workspace <3d|2d|pipeline|game>     Select the initial editor workspace\n"
+            "  --workspace <3d|2d|pipeline|game|studio|agent|center>  Select the initial editor workspace\n"
             "  --frames <N>                         Auto-exit after N rendered frames\n"
             "  --benchmark <N>                      Time N frames after warmup (fixed 60 Hz simulation)\n"
             "  --benchmark-legacy-main              Retain the main scene behind the 3D viewport for A/B\n"
@@ -85,6 +88,16 @@ int main(int argc, char **argv)
         {
             nextArg(opts.initial_scene_path);
         }
+        else if (arg == "--new-game" || arg == "--game-template" || arg == "--game-prompt")
+        {
+            auto &value = arg == "--new-game" ? opts.new_game_dir :
+                          arg == "--game-template" ? opts.game_template : opts.game_prompt;
+            if (!nextArg(value) || value.empty() || value.rfind("--", 0) == 0)
+            {
+                std::fprintf(stderr, "%s requires a value.\n", arg.c_str());
+                return 2;
+            }
+        }
         else if (arg == "--import-package")
         {
             nextArg(opts.import_package_path);
@@ -135,6 +148,12 @@ int main(int argc, char **argv)
                 else if (ws == "2d" || ws == "2D") opts.initial_workspace = 1;
                 else if (ws == "pipeline") opts.initial_workspace = 2;
                 else if (ws == "game") opts.initial_workspace = 3;
+                else if (ws == "studio" || ws == "agent")
+                {
+                    opts.initial_workspace = 4;
+                    opts.game_agent = ws == "agent";
+                }
+                else if (ws == "center") opts.initial_workspace = 5;
             }
         }
         else if (arg == "--select-emitter")
@@ -152,6 +171,17 @@ int main(int argc, char **argv)
         }
     }
 
+    if (opts.new_game_dir.empty() && (!opts.game_template.empty() || !opts.game_prompt.empty()))
+    {
+        std::fprintf(stderr, "--game-template and --game-prompt require --new-game.\n");
+        return 2;
+    }
+    if (!opts.new_game_dir.empty() && (!opts.initial_scene_path.empty() || !opts.import_package_path.empty() ||
+                                       !opts.make_particles_gpkg.empty() || opts.run_selftest))
+    {
+        std::fprintf(stderr, "--new-game cannot be combined with another startup action.\n");
+        return 2;
+    }
     if (opts.benchmark_frames && (opts.max_frames || opts.run_selftest || !opts.make_particles_gpkg.empty() ||
                                   !opts.export_package_path.empty()))
     {
