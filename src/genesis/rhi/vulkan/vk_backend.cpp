@@ -340,7 +340,7 @@ namespace Genesis
             info_.max_push_constant_size = props.limits.maxPushConstantsSize;
             VkPhysicalDeviceFeatures device_features{};
             vkGetPhysicalDeviceFeatures(physical_device_, &device_features);
-            info_.supports_compute = true;
+            info_.supports_compute = info_.probes.compute.state == ProbeState::Exposed;
             info_.supports_geometry_shader = device_features.geometryShader == VK_TRUE;
             info_.supports_tessellation = device_features.tessellationShader == VK_TRUE;
             info_.supports_multisample = true;
@@ -387,6 +387,7 @@ namespace Genesis
                 }
                 else
                 {
+                    info_.probes.rt_init_failed = true;
                     GEN_LOG_WARN("[VK] native RT initialization failed; using portable BVH: %s",
                                  native_rt ? native_rt->lastError() : "allocation failed");
                     delete native_rt;
@@ -537,6 +538,62 @@ namespace Genesis
             return true;
         }
 
+        // Query the physical adapter independently of the extension bundle used
+        // for vkCreateDevice. Never attach the diagnostic chain to device creation.
+        static void probeVulkanFeatures(VkPhysicalDevice adapter, const std::unordered_set<std::string> &extensions,
+                                        DeviceProbes &out)
+        {
+            VkPhysicalDeviceFeatures2 query{};
+            query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            auto append = [&](const char *extension, auto &features, VkStructureType type) {
+                if (!extensions.count(extension)) return;
+                features.sType = type;
+                features.pNext = query.pNext;
+                query.pNext = &features;
+            };
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR as{};
+            VkPhysicalDeviceRayQueryFeaturesKHR rays{};
+            VkPhysicalDeviceRayTracingPipelineFeaturesKHR pipeline{};
+            append(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, as, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR);
+            append(VK_KHR_RAY_QUERY_EXTENSION_NAME, rays, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR);
+            append(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, pipeline, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR);
+#ifdef VK_EXT_mesh_shader
+            VkPhysicalDeviceMeshShaderFeaturesEXT mesh{};
+            append(VK_EXT_MESH_SHADER_EXTENSION_NAME, mesh, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT);
+#endif
+#ifdef VK_KHR_fragment_shading_rate
+            VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate{};
+            append(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, rate, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR);
+#endif
+            vkGetPhysicalDeviceFeatures2(adapter, &query);
+            auto probe = [](bool exposed, const char *evidence) -> Probe {
+                return {exposed ? ProbeState::Exposed : ProbeState::DriverLimited, evidence};
+            };
+            // A zero-initialized bit from a skipped query is not an advertised
+            // extension with a false feature bit. Preserve that distinction.
+            out.acceleration = probe(as.accelerationStructure, as.sType ?
+                "VK_KHR_acceleration_structure / accelerationStructure" : "Missing VK_KHR_acceleration_structure");
+            out.inline_query = probe(rays.rayQuery, rays.sType ?
+                "VK_KHR_ray_query / rayQuery" : "Missing VK_KHR_ray_query");
+            out.trace_rays = probe(pipeline.rayTracingPipeline, pipeline.sType ?
+                "VK_KHR_ray_tracing_pipeline / rayTracingPipeline" : "Missing VK_KHR_ray_tracing_pipeline");
+            out.indirect_rays = probe(pipeline.rayTracingPipelineTraceRaysIndirect,
+                pipeline.sType ? "VK_KHR_ray_tracing_pipeline / rayTracingPipelineTraceRaysIndirect" :
+                "Missing VK_KHR_ray_tracing_pipeline");
+            out.sparse_2d = probe(query.features.sparseBinding && query.features.sparseResidencyImage2D,
+                                  "sparseBinding + sparseResidencyImage2D");
+#ifdef VK_EXT_mesh_shader
+            out.mesh = probe(mesh.meshShader, mesh.sType ? "VK_EXT_mesh_shader / meshShader" : "Missing VK_EXT_mesh_shader");
+            out.task = probe(mesh.taskShader, mesh.sType ? "VK_EXT_mesh_shader / taskShader" : "Missing VK_EXT_mesh_shader");
+#endif
+#ifdef VK_KHR_fragment_shading_rate
+            out.rate_map = probe(rate.pipelineFragmentShadingRate || rate.primitiveFragmentShadingRate ||
+                                 rate.attachmentFragmentShadingRate, rate.sType ?
+                                 "VK_KHR_fragment_shading_rate (pipeline, primitive or attachment)" :
+                                 "Missing VK_KHR_fragment_shading_rate");
+#endif
+        }
+
         bool VkDeviceRHI::createLogicalDevice()
         {
             uint32_t qf_count = 0;
@@ -553,6 +610,9 @@ namespace Genesis
                 }
             }
             if (graphics_queue_family_ == UINT32_MAX) return false;
+            info_.probes = {};
+            info_.probes.compute = {(qfs[graphics_queue_family_].queueFlags & VK_QUEUE_COMPUTE_BIT) ?
+                ProbeState::Exposed : ProbeState::DriverLimited, "VK_QUEUE_COMPUTE_BIT on selected graphics queue"};
 
             present_queue_family_ = graphics_queue_family_;
             if (surface_)
@@ -615,12 +675,13 @@ namespace Genesis
 #endif
             const size_t base_extension_count = device_extensions.size();
             uint32_t extension_count = 0;
-            vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, nullptr);
+            VkResult enumerated = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, nullptr);
             std::vector<VkExtensionProperties> available_extensions(extension_count);
             if (extension_count)
-                vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, available_extensions.data());
+                enumerated = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, available_extensions.data());
             std::unordered_set<std::string> extension_names;
             for (const auto &extension : available_extensions) extension_names.insert(extension.extensionName);
+            if (enumerated == VK_SUCCESS) probeVulkanFeatures(physical_device_, extension_names, info_.probes);
             const char *rt_extensions[] = {
                 VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
                 VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
@@ -677,6 +738,7 @@ namespace Genesis
             if (res != VK_SUCCESS && native_rt_enabled_)
             {
                 GEN_LOG_WARN("[VK] RT logical-device creation failed (%d); retrying without optional RT extensions", (int)res);
+                info_.probes.rt_init_failed = true;
                 native_inline_query_ = native_rt_enabled_ = false;
                 device_extensions.resize(base_extension_count);
                 ci.pNext = nullptr;

@@ -18,29 +18,67 @@ namespace Genesis::Editor
             ImGui::TextColored(Theme::vec4(color), "%s", RHI::supportName(level));
         }
 
+        const char *diagnosis(const RHI::Feature &feature)
+        {
+            switch (feature.cause)
+            {
+            case RHI::Cause::None: return RHI::implementationName(feature.implementation);
+            case RHI::Cause::ApiLimited: return "API limit";
+            case RHI::Cause::DriverLimited: return "Driver limit";
+            case RHI::Cause::HardwareUnsupported: return "Hardware limit";
+            case RHI::Cause::EngineMissing: return "Engine missing";
+            case RHI::Cause::NotEnabled: return "Not enabled";
+            case RHI::Cause::SceneInput: return "Scene input";
+            case RHI::Cause::RuntimeFailure: return "Runtime error";
+            case RHI::Cause::Unknown: return "Unknown";
+            }
+            return "Unknown";
+        }
+
         void routeRow(const RHI::Feature &feature, const char *reason, uint32_t node = 0)
         {
+            ImGui::PushID(feature.id);
+            ImGui::PushID(int(node));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            if (node) ImGui::TextWrapped("#%u  %s", node, feature.label);
-            else ImGui::TextWrapped("%s", feature.label);
+            constexpr auto flags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+            bool details = node ? ImGui::TreeNodeEx("##probe", flags, "#%u  %s", node, feature.label) :
+                                  ImGui::TreeNodeEx("##probe", flags, "%s", feature.label);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nClick for probe details", feature.label);
             ImGui::TableNextColumn();
             supportLabel(feature.support);
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", feature.path);
+            ImGui::TextWrapped("%s", diagnosis(feature));
+            ImGui::TableNextColumn();
+            if (feature.implementation == RHI::Implementation::None) ImGui::TextDisabled("-");
+            else ImGui::TextWrapped("%s", feature.path);
             ImGui::TableNextColumn();
             if (*reason) ImGui::TextWrapped("%s", reason);
             else ImGui::TextDisabled("-");
+            if (details)
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Implementation");
+                ImGui::TextWrapped("%s", RHI::implementationName(feature.implementation));
+                if (*feature.prerequisite.evidence)
+                {
+                    ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Prerequisite");
+                    ImGui::TextWrapped("%s (%s)", feature.prerequisite.evidence, RHI::probeName(feature.prerequisite.state));
+                }
+                else ImGui::TextDisabled("No device probe recorded");
+            }
+            ImGui::PopID();
+            ImGui::PopID();
         }
 
         bool beginRoutes(const char *name)
         {
-            if (!ImGui::BeginTable(name, 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+            if (!ImGui::BeginTable(name, 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                                    ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) return false;
             ImGui::TableSetupColumn("Feature", ImGuiTableColumnFlags_WidthStretch, 23);
-            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 14);
-            ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch, 17);
-            ImGui::TableSetupColumn("Reason", ImGuiTableColumnFlags_WidthStretch, 46);
+            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 12);
+            ImGui::TableSetupColumn("Diagnosis", ImGuiTableColumnFlags_WidthStretch, 16);
+            ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch, 15);
+            ImGui::TableSetupColumn("Reason", ImGuiTableColumnFlags_WidthStretch, 34);
             ImGui::TableHeadersRow();
             return true;
         }
@@ -121,7 +159,7 @@ namespace Genesis::Editor
         ImGui::Spacing();
         ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Device capabilities");
         ImGui::SameLine();
-        ImGui::TextDisabled("Available paths before scene and shader validation");
+        ImGui::TextDisabled("Expand a feature to inspect its prerequisites");
         if (beginRoutes("##capabilities"))
         {
             for (const auto &feature : rhi_features_)
@@ -242,7 +280,7 @@ namespace Genesis::Editor
                     if (route.node != item.node) continue;
                     supportLabel(route.feature.support);
                     ImGui::SameLine();
-                    ImGui::Text("%s", route.feature.path);
+                    ImGui::Text("%s  |  %s", diagnosis(route.feature), route.feature.path);
                     if (*route.reason()) ImGui::TextWrapped("%s", route.reason());
                 }
                 ImGui::TextDisabled("%s  %u x %u", item.attachment.c_str(), item.width, item.height);

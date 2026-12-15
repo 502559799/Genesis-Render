@@ -632,7 +632,7 @@ namespace Genesis
 #endif
                 info_.backend = BackendType::Metal;
                 info_.device_name = device.name ? device.name.UTF8String : "Metal device";
-                info_.api_version = "Metal (MSL 2.1)";
+                info_.api_version = "Metal (default shader target MSL 2.1)";
                 info_.max_texture_size = 16384;
                 info_.max_uniform_buffer_bindings = 31;
                 info_.max_texture_image_units = 31;
@@ -640,6 +640,38 @@ namespace Genesis
                 info_.min_uniform_buffer_offset_alignment = 256;
                 info_.max_push_constant_size = 4096;
                 info_.supports_compute = true;
+                auto &probes = info_.probes;
+                probes = {};
+                using P = ProbeState;
+                probes.compute = {P::Exposed, "Metal compute pipeline"};
+                // Family and OS checks do not compile test shaders or allocate a heap.
+                if (@available(macOS 13.0, iOS 16.0, *))
+                {
+                    if ([device supportsFamily:MTLGPUFamilyApple7])
+                    {
+                        probes.mesh = {P::Exposed, "Metal mesh stage (Apple7 family or newer)"};
+                        probes.task = {P::Exposed, "Metal object stage (Apple7 family or newer)"};
+                    }
+                    else if ([device supportsFamily:MTLGPUFamilyMetal3])
+                    {
+                        probes.mesh = {P::Exposed, "Metal mesh stage (Metal3 family)"};
+                        probes.task = {P::Exposed, "Metal object stage (Metal3 family)"};
+                    }
+                }
+                else probes.mesh = probes.task = {P::ApiLimited, "Mesh pipelines require macOS 13 / iOS 16"};
+                if (@available(macOS 10.15.4, iOS 13.0, *))
+                    probes.rate_map = {[device supportsRasterizationRateMapWithLayerCount:1] ?
+                        P::Exposed : P::DriverLimited, "Metal rasterization rate map (one layer)"};
+                if (@available(macOS 11.0, iOS 13.0, *))
+                {
+                    if ([device supportsFamily:MTLGPUFamilyApple6] && device.sparseTileSizeInBytes > 0)
+                        probes.sparse_2d = {P::Exposed, "Metal sparse tiles (Apple6+, nonzero tile size)"};
+                }
+                if (@available(macOS 12.0, iOS 14.0, *))
+                    probes.acceleration = probes.inline_query = {device.supportsRaytracing ?
+                        P::Exposed : P::DriverLimited, "MTLDevice.supportsRaytracing"};
+                else probes.acceleration = probes.inline_query = {P::ApiLimited, "Metal query provider requires macOS 12"};
+                probes.trace_rays = probes.indirect_rays = {P::ApiLimited, "Metal uses inline queries, no KHR shader groups or SBT"};
                 info_.supports_geometry_shader = false;
                 info_.supports_tessellation = false;
                 info_.supports_multisample = true;
@@ -657,6 +689,7 @@ namespace Genesis
                              depth24_supported ? "D24S8" : "D32S8");
                 ray_tracing = createSoftwareRayTracing(this);
                 native_queries = createMetalRayQueries(device, queue);
+                probes.rt_init_failed = probes.inline_query.state == P::Exposed && !native_queries;
                 return true;
             }
 

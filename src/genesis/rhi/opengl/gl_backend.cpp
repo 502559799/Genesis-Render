@@ -460,6 +460,17 @@ namespace Genesis
             }
 #endif
             info_.supports_geometry_shader = true;
+            auto &probes = info_.probes;
+            using P = ProbeState;
+            probes.compute = {info_.supports_compute ? P::Exposed : P::ApiLimited, "Compute path requires OpenGL 4.3 core"};
+            probes.acceleration = probes.inline_query = probes.trace_rays = probes.indirect_rays =
+                {P::ApiLimited, "OpenGL core has no standard hardware ray tracing API"};
+            auto extension = [](const char *name) -> Probe {
+                return {SDL_GL_ExtensionSupported(name) ? P::Exposed : P::DriverLimited, name};
+            };
+            probes.mesh = probes.task = extension("GL_NV_mesh_shader");
+            probes.rate_map = extension("GL_NV_shading_rate_image");
+            probes.sparse_2d = extension("GL_ARB_sparse_texture");
             info_.supports_tessellation = true;
             info_.supports_multisample = true;
             info_.supports_srgb_framebuffer = true;

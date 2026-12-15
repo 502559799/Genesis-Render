@@ -1866,8 +1866,11 @@ namespace Genesis
                 if (!inspecting_ && !rs_.inspect_routes_) return;
                 if (!error.empty())
                 {
+                    if (route.cause == RHI::Cause::None || route.cause == RHI::Cause::Unknown)
+                        route.cause = RHI::Cause::RuntimeFailure;
                     route.support = RHI::Support::Unavailable;
                     route.path = "none";
+                    route.implementation = RHI::Implementation::None;
                 }
                 rs_.pass_routes_.push_back({node.id, route, error.empty() ? reason : error});
             }
@@ -2767,6 +2770,8 @@ namespace Genesis
                             image.route = requested;
                             image.route.support = RHI::Support::Full;
                             image.route.path = "external";
+                            image.route.implementation = RHI::Implementation::External;
+                            image.route.cause = RHI::Cause::None;
                         }
                         recordRoute(*node, image.route, image.fallback_reason, image.error);
                         for (const auto &pass : image.passes)
@@ -2876,7 +2881,8 @@ namespace Genesis
                                     rs_.graph_splat_renderer_.record(rs_, cb, src.cloud, settings);
                                     execute(cb, dst_rt->target());
                                 }
-                                recordRoute(*node, {"gaussian_splats", "Gaussian splats", RHI::Support::Full, "raster"},
+                                recordRoute(*node, {"gaussian_splats", "Gaussian splats", RHI::Support::Full, "raster", "",
+                                            RHI::Implementation::Native, src.cloud.loaded() ? RHI::Cause::None : RHI::Cause::SceneInput},
                                             {}, !src.cloud.loaded() ?
                                                 (src.error.empty() ? "Choose a PLY point cloud" : src.error) : "");
                             }

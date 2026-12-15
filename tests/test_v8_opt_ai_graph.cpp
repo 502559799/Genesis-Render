@@ -867,6 +867,8 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
                 const auto &r = rs.passRoutes().front();
                 CHECK(r.node == source);
                 CHECK(r.feature.support != RHI::Support::Unavailable);
+                CHECK(r.feature.implementation != RHI::Implementation::None);
+                CHECK((r.feature.cause == RHI::Cause::None) == (r.feature.support == RHI::Support::Full));
                 CHECK(r.feature.support == RHI::Support::Full || *r.reason());
             }
         }
@@ -939,6 +941,8 @@ TEST_GPU(pipeline_inspector, routes_without_previews_and_forward_recovery)
     {
         const auto &route = rs.passRoutes().front();
         CHECK(route.feature.support == RHI::Support::Unavailable && route.node == source);
+        CHECK(route.feature.cause == RHI::Cause::SceneInput);
+        CHECK(route.feature.implementation == RHI::Implementation::None);
         CHECK(std::string(route.reason()).find("visible indexed mesh") != std::string::npos);
     }
     pg.clear();

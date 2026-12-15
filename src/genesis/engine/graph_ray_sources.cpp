@@ -172,7 +172,7 @@ namespace Genesis
                 if (rt.trace(camera, settings))
                 {
                     image.color = rt.outputTexture();
-                    image.route = RHI::sphereTrace(rt.stats().gpu);
+                    image.route = RHI::sphereTrace(rt.stats().gpu, engine_.device()->info().probes.compute);
                     image.fallback_reason = rt.stats().fallback_reason;
                 }
                 else image.error = rt.stats().fallback_reason.empty() ? "RayTracingAPI trace failed" : rt.stats().fallback_reason;
@@ -185,7 +185,13 @@ namespace Genesis
                 auto &state = slots[engine_.device()->currentFrameIndex()];
                 auto surfaces = collectSurfaces(engine_);
                 Render::GraphSourceImage image;
-                if (surfaces.empty()) { image.error = "Hybrid ray query requires a visible indexed mesh"; return image; }
+                if (surfaces.empty())
+                {
+                    image.route = RHI::selectHybrid(*engine_.device()).feature;
+                    image.route.cause = RHI::Cause::SceneInput;
+                    image.error = "Hybrid ray query requires a visible indexed mesh";
+                    return image;
+                }
                 const uint32_t w = 384, h = std::clamp(uint32_t(w / std::max(0.1f, cam.aspect)), 16u, 1536u);
                 if (!state || !state->update(surfaces))
                 {
@@ -220,7 +226,12 @@ namespace Genesis
                         }
                     }
                 }
-                else image.error = p.lastError();
+                else
+                {
+                    image.route = p.selectedRoute();
+                    if (image.route.support != RHI::Support::Unavailable) image.route.cause = RHI::Cause::RuntimeFailure;
+                    image.error = p.lastError();
+                }
                 return image;
             });
     }

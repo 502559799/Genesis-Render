@@ -287,6 +287,15 @@ namespace Genesis
                                      info_.min_uniform_buffer_offset_alignment;
 #endif
             info_.supports_compute = true;
+            // Describe the WebGPU API requested by Genesis, never the underlying
+            // Metal, Vulkan or D3D adapter hidden behind that API.
+            auto &probes = info_.probes;
+            probes.compute = {ProbeState::Exposed, "WebGPU compute pipeline"};
+            probes.acceleration = probes.inline_query = probes.trace_rays = probes.indirect_rays =
+                {ProbeState::ApiLimited, "No ray tracing in the WebGPU core profile"};
+            probes.mesh = probes.task = {ProbeState::ApiLimited, "WebGPU core exposes vertex and fragment stages"};
+            probes.rate_map = {ProbeState::ApiLimited, "No shading rate control in WebGPU core"};
+            probes.sparse_2d = {ProbeState::ApiLimited, "No sparse bindings in WebGPU core"};
             info_.supports_geometry_shader = false;   // no WebGPU equivalent
             info_.supports_tessellation = false;       // no WebGPU equivalent
             info_.supports_multisample = true;

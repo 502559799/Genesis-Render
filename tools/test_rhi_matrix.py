@@ -22,6 +22,7 @@ def probe(backend, output):
         data = json.loads(report.read_text())
         report.replace(output / f"{backend}.json")
     assert data["backend"] == BACKENDS[backend] and data["runtime"] == "desktop"
+    assert data["schema_version"] == 2
     assert not data["device_lost"]
     frame = data["frame"]
     assert frame["index"] and frame["preview_count"] == 0, frame
@@ -35,8 +36,22 @@ def probe(backend, output):
     for row in data["features"] + frame["routes"]:
         assert row["status"] in ("full", "degraded", "unavailable")
         assert row["status"] == "full" or row["reason"], row
+        assert (row["cause"] == "none") == (row["status"] == "full"), row
+        assert (row["implementation"] == "none") == (row["status"] == "unavailable"), row
+        assert row["probe"]["state"] == "unknown" or row["probe"]["evidence"], row
+        if row["cause"] == "hardware_unsupported":
+            assert row["probe"]["state"] == "hardware_unsupported", row
+    for key in ("mesh_shader", "task_shader", "vrs", "virtual_textures"):
+        row = features[key]
+        if row["probe"]["state"] == "exposed" and row["status"] == "unavailable":
+            assert row["cause"] == "engine_missing", row
+    if backend == "metal":
+        assert features["trace_rays"]["cause"] == "api_limited"
+    if backend == "webgpu":
+        assert features["inline_query"]["cause"] == "api_limited"
     for row in frame["routes"]:
         expected = features[row["id"]]
+        assert row["cause"] == expected["cause"] and row["implementation"] == expected["implementation"], row
         assert row["status"] == expected["status"] != "unavailable" and row["path"] == expected["path"], (expected, row)
         if row["id"] == "ray_trace":
             assert row["path"] == ("compute" if data["device_flags"]["compute"] else "cpu_upload")
@@ -68,7 +83,10 @@ def main():
     for doc in reports:
         for group, prefix in ((doc["frame"]["routes"], "Executed / "), (doc["features"], "Device / ")):
             for r in group:
-                rows.setdefault(prefix + r["label"], {})[doc["backend"]] = f'{r["status"]} ({r["path"]})'
+                detail = r["path"] if r["status"] == "full" else r["cause"]
+                if r["status"] == "degraded":
+                    detail += " / " + r["path"]
+                rows.setdefault(prefix + r["label"], {})[doc["backend"]] = f'{r["status"]} ({detail})'
     headers = [BACKENDS[b] for b in args.backends]
     lines = ["# Desktop RHI", "", "| Feature | " + " | ".join(headers) + " |",
              "|---" * (1 + len(headers)) + "|"]
@@ -76,7 +94,10 @@ def main():
         lines.append(f"| {label} | " + " | ".join(results.get(b, "probe failed") for b in headers) + " |")
     for doc in reports:
         lines += ["", f'## {doc["backend"]} · {doc["device"]}', "", doc["api"], ""]
-        lines += [f'- **{r["label"]}** · {r["reason"]}' for r in doc["features"] if r["reason"]]
+        for r in doc["features"]:
+            result = r["probe"]
+            evidence = f' · {result["evidence"]} ({result["state"]})' if result["evidence"] else ""
+            lines.append(f'- **{r["label"]}** · {r["implementation"]} · {r["cause"]} {r["reason"]}{evidence}')
     (output / "matrix.md").write_text("\n".join(lines) + "\n")
     if failures:
         raise SystemExit(f"Failed probes: {failures}")

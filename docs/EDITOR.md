@@ -182,6 +182,22 @@ build/bin/genesis_editor --backend metal --workspace rhi --scene assets/scenes/r
 | `degraded` | 有可用的替代实现。原因列说明计算着色器、片元着色器、CPU 上传或串行队列等路径的限制。 |
 | `unavailable` | 设备或 RHI 没有提供该功能，或当帧节点因场景输入、资源、着色器等条件无法产出图像。 |
 
+### 读懂 Diagnosis 列
+
+点击功能名展开详细信息。**Implementation** 显示实际采用的实现，**Prerequisite** 列出首选路径所需的设备能力及探测依据。比如混合光追可以用 `compute_bvh` 正常出图，同时显示驱动没有暴露原生内联查询。设备探测在初始化时进行，不额外创建测试管线或分配测试纹理。
+
+| 诊断 | 含义 |
+|---|---|
+| Native / Portable | 首选实现可用。原生路径和跨平台实现分别标记。 |
+| Engine missing | 缺少引擎实现。即使 Metal 提供对象与网格阶段，Genesis 仍需实现网格绘制管线。稀疏纹理也只是虚拟纹理的一种可选基础。 |
+| API limit | 当前 API 或所选标准版本没有对应接口。例如 Metal 内联求交可用，但没有 KHR 风格的 TraceRays 管线。 |
+| Driver limit | 当前驱动、转译层或所选队列没有暴露所需特性。查看展开项中的扩展、特性位和队列标志。不能据此判定芯片能力。 |
+| Not enabled | 物理设备暴露了能力，但当前逻辑设备或提供方未启用。Vulkan 仍要求整组 RT 管线条件成立后才启用内联查询。 |
+| Scene input / Runtime error | 场景输入不足，或初始化、创建资源、绑定及执行阶段出错。先检查当帧节点，再核对设备预判。 |
+| Hardware limit / Unknown | 只有直接证据能确认硬件缺失。探测证据不足时保留未知。 |
+
+Metal 通过系统版本、GPU family、光栅化速率图和稀疏页能力做预判。Vulkan 在独立的查询链上读取可用扩展和物理设备特性，不将探测项加入逻辑设备创建链。OpenGL 检查上下文版本和相关扩展。WebGPU 报告 Genesis 使用的核心 API 范围，不推断底层 Metal 或 Vulkan 设备的全部能力。
+
 在示例里隐藏 Sphere，混合光追节点应显示缺少可见索引网格，设备能力保持不变。恢复可见性后错误应消失。取消勾选 **RHI**，打开 **Pass inspector**，选中光追节点输出即可对照路径与附件画面。RHI 面板独立记录路径，关闭附件预览，不发起诊断用像素回读。图编译失败回退到 Forward 时，面板显示失败原因。编辑视口跳过主管线会显示 `editor_only`。
 
 ### 生成可复核的桌面矩阵
@@ -195,3 +211,5 @@ build/bin/genesis_tests --all-backends --filter hybrid_rhi
 脚本为每个后端启动独立 Editor，输出 `matrix.md`、各后端的 JSON、日志和截图。可以用 `--backends gl vulkan` 指定子集。初始化失败会使测试返回非零。报告只适用于当前机器、驱动和构建。桌面 WebGPU 通过 wgpu-native 运行，浏览器需要另外验证。
 
 单独导出可使用 `--headless --workspace rhi --frames 12 --rhi-report /tmp/device.json`。JSON 的 `features` 是设备预判，`frame.routes` 是实际执行的源节点，`frame.fallback` 是整条渲染管线回退的原因。空的节点列表表示当帧没有记录到受监测的节点。报告不包含逐 Pass GPU 耗时。
+
+报告版本 `schema_version = 2` 保留原有 `status`、`path` 和 `reason`。设备与当帧条目新增 `implementation`、`cause`、`probe.state` 和 `probe.evidence`。自动化优先使用这些结构化字段。举例来说，`probe.state = exposed` 与 `cause = engine_missing` 可以同时成立。替代路径可进一步区分 `portable`（可移植）、`emulated`（模拟）和 `fallback`（回退）。

@@ -12,7 +12,9 @@ namespace Genesis::Editor
         const auto &frame = rs.stats();
         auto feature = [](const RHI::Feature &f) -> Json {
             return {{"id", f.id}, {"label", f.label}, {"status", RHI::supportName(f.support)},
-                    {"path", f.path}, {"reason", f.reason}};
+                    {"path", f.path}, {"reason", f.reason}, {"implementation", RHI::implementationName(f.implementation)},
+                    {"cause", RHI::causeName(f.cause)}, {"probe", {{"state", RHI::probeName(f.prerequisite.state)},
+                                                                  {"evidence", f.prerequisite.evidence}}}};
         };
         auto provider = [](RHI::IRHIRayTracing *rt) -> Json {
             if (!rt) return nullptr;
@@ -25,7 +27,7 @@ namespace Genesis::Editor
                     {"max_recursion_depth", c.max_recursion_depth}, {"dedicated_compute_queue", c.dedicated_compute_queue}};
         };
         Json doc = {
-            {"schema_version", 1}, {"runtime", "desktop"}, {"backend", RHI::backendTypeName(device.backend())},
+            {"schema_version", 2}, {"runtime", "desktop"}, {"backend", RHI::backendTypeName(device.backend())},
             {"device", d.device_name}, {"api", d.api_version}, {"device_lost", device.deviceLost()},
             {"limits", {{"max_texture_size", d.max_texture_size}, {"texture_units", d.max_texture_image_units},
                         {"uniform_bindings", d.max_uniform_buffer_bindings}, {"uniform_bytes", d.max_uniform_buffer_range},
@@ -36,6 +38,7 @@ namespace Genesis::Editor
             {"depth", RHI::pixelFormatName(d.depth_format)}, {"clip_depth_zero_to_one", d.clip_depth_zero_to_one},
             {"present_row0_top", d.present_row0_top}, {"frames_in_flight", d.frames_in_flight},
             {"primary_rt", provider(device.rayTracing())}, {"portable_rt", provider(device.portableRayTracing())},
+            {"rt_init_failed", d.probes.rt_init_failed},
             {"features", Json::array()},
             {"frame", {{"index", frame.frame_index}, {"requested", frame.requested_pipeline},
                        {"effective", frame.effective_pipeline}, {"fallback", frame.pipeline_fallback},

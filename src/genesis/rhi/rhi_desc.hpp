@@ -9,6 +9,7 @@
 #define __GENESIS_RHI_DESC_HPP__
 
 #include "rhi_enums.hpp"
+#include "capabilities.hpp"
 #include <string>
 #include <vector>
 
@@ -330,6 +331,7 @@ namespace Genesis
             bool supports_task_shader = false;
             bool supports_vrs = false;
             bool supports_virtual_textures = false;
+            DeviceProbes probes;
 
             // Conventions the renderer must honour (never infer them from the
             // backend type):

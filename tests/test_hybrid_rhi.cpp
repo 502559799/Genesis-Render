@@ -70,6 +70,53 @@ TEST(hybrid_rhi, capability_decisions_use_provider_flags)
     CHECK(RHI::sphereTrace(false).support == RHI::Support::Degraded);
 }
 
+TEST(hybrid_rhi, distinguish_device_probes_from_enabled_routes)
+{
+    using namespace RHI;
+    DeviceInfo info;
+    info.backend = BackendType::Vulkan;
+    info.supports_compute = true;
+    info.probes.compute = {ProbeState::Exposed, "compute"};
+    RayTracingCapabilities portable;
+    portable.software_fallback = portable.acceleration_structures = portable.portable_compute_dispatch = true;
+    auto row = [&](const char *id) {
+        for (const auto &f : capabilityMatrix(info, &portable, &portable))
+            if (!std::strcmp(f.id, id)) return f;
+        CHECK(false);
+        return Feature{};
+    };
+    CHECK(row("mesh_shader").cause == Cause::Unknown);
+    info.probes.mesh = {ProbeState::Exposed, "meshShader"};
+    info.probes.task = {ProbeState::DriverLimited, "taskShader"};
+    CHECK(row("mesh_shader").cause == Cause::EngineMissing);
+    CHECK(row("mesh_shader").support == Support::Unavailable);
+    CHECK(row("task_shader").cause == Cause::DriverLimited);
+    info.supports_mesh_shader = true;
+    CHECK(row("mesh_shader").implementation == Implementation::Native);
+    CHECK(row("mesh_shader").cause == Cause::None);
+    info.probes.rate_map = {ProbeState::HardwareUnsupported, "explicit device rejection"};
+    CHECK(row("vrs").cause == Cause::HardwareUnsupported);
+    info.probes.sparse_2d = {ProbeState::ApiLimited, "no sparse API"};
+    CHECK(row("virtual_textures").cause == Cause::EngineMissing);
+    CHECK(row("virtual_textures").prerequisite.state == ProbeState::ApiLimited);
+    info.probes.sparse_2d = {ProbeState::Exposed, "sparse texture"};
+    CHECK(row("virtual_textures").support == Support::Unavailable);
+    info.probes.inline_query = {ProbeState::Exposed, "rayQuery"};
+    info.probes.trace_rays = {ProbeState::DriverLimited, "pipeline"};
+    CHECK(row("inline_query").cause == Cause::NotEnabled);
+    CHECK(std::strstr(row("inline_query").reason, "Vulkan RT pipeline") != nullptr);
+    CHECK(row("trace_rays").cause == Cause::DriverLimited);
+    CHECK(row("hybrid_trace").implementation == Implementation::Portable);
+    CHECK(row("hybrid_trace").cause == Cause::NotEnabled);
+    info.probes.rt_init_failed = true;
+    CHECK(row("hybrid_trace").cause == Cause::RuntimeFailure);
+    CHECK(row("inline_query").cause == Cause::RuntimeFailure);
+    CHECK(row("trace_rays").cause == Cause::DriverLimited);
+    CHECK(row("acceleration_structures").implementation == Implementation::Emulated);
+    CHECK(sphereTrace(false, info.probes.compute).cause == Cause::RuntimeFailure);
+    CHECK(sphereTrace(false, {ProbeState::ApiLimited, "GL 4.1"}).cause == Cause::ApiLimited);
+}
+
 TEST(hybrid_rhi, cpu_bvh_reference_and_binary_roundtrip)
 {
     RT::BLAS blas = makeReferenceBLAS();
