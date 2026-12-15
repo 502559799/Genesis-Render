@@ -61,6 +61,8 @@ namespace Genesis
     {
         config_ = config;
         timer_.reset();
+        sim_time_ = frame_start_seconds_ = suspended_seconds_ = last_pause_change_ = 0.0;
+        simulation_delta_ = 0.0f;
 
         // ---- window -----------------------------------------------------
         Platform::WindowDesc wdesc;
@@ -224,6 +226,12 @@ namespace Genesis
         camera_controller_system_ = world_->scheduler().addSystem<ECS::CameraControllerSystem>(&input_);
         transform_system_ = world_->scheduler().addSystem<ECS::TransformSystem>();
 
+        // Only these systems need to refresh the visible scene while paused.
+        transform_system_->update_mode = ECS::System::UpdateMode::Presentation;
+        skeleton_system_->update_mode = ECS::System::UpdateMode::Presentation;
+        animation_->update_mode = ECS::System::UpdateMode::Presentation;
+        render_->update_mode = ECS::System::UpdateMode::Presentation;
+
         // ---- UI ---------------------------------------------------------
         if (config_.enable_ui)
         {
@@ -330,8 +338,8 @@ namespace Genesis
         GS_ZONE_N("Engine::tick");
         if (!initialized_) return false;
 
-        double dt_seconds = timer_.tick();
-        float delta_time = stepDelta(dt_seconds);
+        const double dt_seconds = timer_.tick();
+        const float delta_time = beginFrameDelta(dt_seconds);
         frame_ms_ = dt_seconds * 1000.0;
 
         fps_accumulator_ += dt_seconds;
@@ -434,19 +442,19 @@ namespace Genesis
         {
             render_->resize(device_->swapchainWidth(), device_->swapchainHeight());
         }
-        if (pending_scene_load_.pending)
+        if (pending_scene_load_.pending && !simulationSuspended())
         {
             GS_ZONE_N("Scene/deferredLoad");
             processPendingSceneLoad();
         }
         {
             GS_ZONE_N("ECS/world.update");
-            world_->update(delta_time);
+            updateSimulation(delta_time);
         }
         {
             GS_ZONE_N("Render/renderFrame");
             graph_ray_sources_->releaseUnused();
-            render_->renderFrame(*world_, delta_time, !config_.headless);
+            render_->renderFrame(*world_, simulation_delta_, !config_.headless);
         }
         {
             GS_ZONE_N("RHI/endFrame+present");
@@ -475,23 +483,49 @@ namespace Genesis
         GEN_LOG_INFO("[Engine] main loop finished after %llu frames", (unsigned long long)frame_count_);
     }
 
-    double Engine::uptimeSeconds() const
+    void Engine::setSimulationSuspended(bool suspended)
     {
-        return config_.fixed_delta_time > 0.0f ? sim_time_ : timer_.seconds();
+        if (!world_ || suspended == simulationSuspended()) return;
+        const double now = timer_.seconds();
+        if (!suspended) suspended_seconds_ += now - last_pause_change_;
+        last_pause_change_ = now;
+        simulation_delta_ = 0.0f;
+        world_->setSimulationSuspended(suspended);
+        if (hasAudio()) audio_server_->setSimulationSuspended(suspended);
     }
 
-    float Engine::stepDelta(double real_seconds)
+    double Engine::uptimeSeconds() const
     {
-        float dt = config_.fixed_delta_time > 0.0f ? config_.fixed_delta_time
-                                                   : (float)std::min<double>(real_seconds, config_.max_delta_time);
-        sim_time_ += dt;
-        return dt;
+        if (config_.fixed_delta_time > 0.0f) return sim_time_;
+        return (simulationSuspended() ? last_pause_change_ : timer_.seconds()) - suspended_seconds_;
+    }
+
+    float Engine::beginFrameDelta(double real_seconds)
+    {
+        frame_start_seconds_ += real_seconds;
+        simulation_delta_ = 0.0f;
+        return config_.fixed_delta_time > 0.0f ? config_.fixed_delta_time
+                                               : (float)std::min<double>(real_seconds, config_.max_delta_time);
+    }
+
+    void Engine::updateSimulation(float frame_delta)
+    {
+        // UI can resume after the frame clock was sampled. Only count the
+        // portion of that interval after resume, including on the next tick.
+        if (!simulationSuspended())
+        {
+            simulation_delta_ = frame_delta;
+            if (config_.fixed_delta_time <= 0.0f)
+                simulation_delta_ = std::min(frame_delta, float(std::max(0.0, frame_start_seconds_ - last_pause_change_)));
+            sim_time_ += simulation_delta_;
+        }
+        world_->update(simulation_delta_);
     }
 
     bool Engine::captureFrame(std::vector<uint8_t> &rgba_out, uint32_t &width, uint32_t &height)
     {
         if (!initialized_ || !render_) return false;
-        float delta_time = stepDelta(timer_.tick());
+        const float delta_time = beginFrameDelta(timer_.tick());
         // Same order as tick(): UI frame, simulation systems, render.
         if (config_.enable_ui)
         {
@@ -499,9 +533,9 @@ namespace Genesis
             if (ui_draw_callback_) ui_draw_callback_(*this);
             ui_.endFrame();
         }
-        world_->update(delta_time);
+        updateSimulation(delta_time);
         graph_ray_sources_->releaseUnused();
-        return render_->renderAndCapture(*world_, delta_time, rgba_out, width, height);
+        return render_->renderAndCapture(*world_, simulation_delta_, rgba_out, width, height);
     }
 
     bool Engine::saveScreenshot(const std::string &path)

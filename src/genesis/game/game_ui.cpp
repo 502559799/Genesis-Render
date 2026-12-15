@@ -294,6 +294,7 @@ namespace Genesis
             // The HUD, like screen-space sprites, is drawn after the linear-to-display conversion.
             cb_->drawTexture(path, x, y, w, h, uv0, uv1, tint, Render::Blend2D::Alpha, 0.0f, false);
             widgets_.push_back(UiWidgetInfo{"", "image", asset_path, x, y, w, h, false, false, fallback});
+            widgets_.back().image_command = cb_->size() - 1;
         }
 
         void GameUI::progressBar(float x, float y, float w, float h, float ratio, const Math::Color &fill,
@@ -323,6 +324,14 @@ namespace Genesis
                 item["h"] = w.h;
                 if (w.sheet_fallback) item["sheet_fallback"] = true;
                 if (w.contrast_fallback) item["contrast_fallback"] = true;
+                if (w.kind == "image" && cb_ && w.image_command < cb_->size())
+                {
+                    // Inspect the selected cell, including legacy UV correction.
+                    // Don't expose the resolved filesystem path from the command.
+                    const auto &cmd = cb_->commands()[w.image_command];
+                    item["uv"] = {cmd.v1.x, cmd.v1.y, cmd.v1.z, cmd.v1.w};
+                    item["tint"] = {cmd.c0.r, cmd.c0.g, cmd.c0.b, cmd.c0.a};
+                }
                 if (w.kind == "button")
                 {
                     item["hovered"] = w.hovered;

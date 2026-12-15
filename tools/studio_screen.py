@@ -13,14 +13,27 @@ else:
 
 
 def screen_textures(project, required=None):
-    """Index authored PNGs from the isolated, path-checked entry scene, never IPC paths."""
+    """Index scene PNGs and Studio's Lua-only images locally, never open IPC paths."""
     manifest = json.loads((project / "genesis.project.json").read_text(encoding="utf-8"))
     root = project / manifest.get("asset_root", ".")
     scene = root / manifest["entry_scene"]
     if not scene.is_file():
         return {}
-    textures = {Path(rel).name: root / rel for group in (required or {}).values() for rel in group
-                if (root / rel).resolve().is_relative_to(project.resolve()) and (root / rel).is_file()}
+    textures = {}
+    base = project.resolve()
+
+    def index(path):
+        if not path.resolve().is_relative_to(base) or not path.is_file():
+            return
+        # Player strips absolute paths. Never guess when basenames collide.
+        if textures.setdefault(path.name, path) != path:
+            textures[path.name] = None
+
+    for group in (required or {}).values():
+        for rel in group:
+            index(root / rel)
+    for path in (root / "textures").glob("*.png"):
+        index(path)
     for node in json.loads(scene.read_text(encoding="utf-8")).get("entities", []):
         if not isinstance(node, dict) or not isinstance(node.get("components"), dict):
             continue
@@ -30,13 +43,7 @@ def screen_textures(project, required=None):
             rel = sprite.get("texture", sprite.get("atlas"))
             if not isinstance(rel, str) or not rel.lower().endswith(".png"):
                 continue
-            path = root / rel
-            if not path.resolve().is_relative_to(project.resolve()) or not path.is_file():
-                continue
-            # The Player deliberately strips absolute paths. Do not guess which
-            # image was drawn if multiple directories have the same basename.
-            if textures.setdefault(path.name, path) != path:
-                textures[path.name] = None
+            index(root / rel)
     return textures
 
 
@@ -46,25 +53,38 @@ def _match(frame, sprite, path, logical):
     Return None for ambiguous cases. Clip before sampling so a very large or
     partially offscreen quad never allocates a sprite-sized bitmap.
     """
-    if (not path or sprite.get("rotation") or sprite.get("tint") != [1, 1, 1, 1]
-            or not sprite.get("uv") or path.stat().st_size > 8 * 1024 * 1024):
+    tint, uv = sprite.get("tint"), sprite.get("uv")
+    if (not tint or not uv or len(tint) != 4 or len(uv) != 4 or path.stat().st_size > 8 * 1024 * 1024
+            or not all(type(v) in (float, int) and math.isfinite(v) for v in (*uv, *tint))
+            or tint[3] < .9 or not all(0 <= v <= 1 for v in uv)):
         return None
     x, y, w, h = sprite["rect"]
     sx, sy = frame.width / logical[0], frame.height / logical[1]
-    x, y, w, h = x * sx, y * sy, w * sx, h * sy
-    left, top = max(0, math.ceil(x)), max(0, math.ceil(y))
-    right, bottom = min(frame.width, math.floor(x + w)), min(frame.height, math.floor(y + h))
-    if right - left < 4 or bottom - top < 4:
+    cx, cy = x + w / 2, y + h / 2
+    angle = math.radians(sprite.get("rotation", 0))
+    c, s = math.cos(angle), math.sin(angle)
+    rx, ry = (abs(w*c) + abs(h*s)) / 2, (abs(w*s) + abs(h*c)) / 2
+    left, top = max(0, math.floor((cx-rx)*sx)), max(0, math.floor((cy-ry)*sy))
+    right, bottom = min(frame.width, math.ceil((cx+rx)*sx)), min(frame.height, math.ceil((cy+ry)*sy))
+    if (right - left < 4 or bottom - top < 4
+            or (right-left)*(bottom-top) < .10 * min(frame.width*frame.height, w*h*sx*sy)):
         return None
     with Image.open(path, formats=["PNG"]) as source:
         if source.width * source.height > 4 * 1024 * 1024:
             return None
-        u, v, u1, v1 = sprite["uv"]
-        du, dv = (u1 - u) * source.width / w, (v1 - v) * source.height / h
-        # PIL and the renderer both sample at pixel centres.
-        transform = (du, 0, u * source.width + (left - x) * du,
-                     0, dv, v * source.height + (top - y) * dv)
-        expected = source.convert("RGBA").transform(
+        u, v, u1, v1 = uv
+        # Crop first so a rotated atlas cell cannot sample an adjacent pose.
+        cell = source.crop((min(u, u1)*source.width, min(v, v1)*source.height,
+                            max(u, u1)*source.width, max(v, v1)*source.height)).convert("RGBA")
+        if not cell.width or not cell.height:
+            return None
+        du = math.copysign(cell.width / w, u1-u)
+        dv = math.copysign(cell.height / h, v1-v)
+        dx, dy = left / sx - cx, top / sy - cy
+        # Invert the screen rotation about the quad's centre, then map to the selected UVs.
+        transform = (du*c/sx, du*s/sy, cell.width/2 + du*(dx*c + dy*s),
+                     -dv*s/sx, dv*c/sy, cell.height/2 + dv*(-dx*s + dy*c))
+        expected = cell.transform(
             (right - left, bottom - top), Image.Transform.AFFINE, transform, Image.Resampling.BILINEAR)
     opaque = expected.getchannel("A").point(lambda a: 255 if a >= 240 else 0)
     count = opaque.histogram()[255]
@@ -72,9 +92,15 @@ def _match(frame, sprite, path, logical):
         return None
     # Allow texture filtering, quantization and partial occlusion by effects/UI.
     actual = frame.crop((left, top, right, bottom))
-    r, g, b = ImageChops.difference(expected.convert("RGB"), actual).split()
+    rgb = expected.convert("RGB")
+    if tint[:3] != [1, 1, 1]:
+        rgb = rgb.point([min(255, max(0, round(i*k))) for k in tint[:3] for i in range(256)])
+    r, g, b = ImageChops.difference(rgb, actual).split()
     errors = ImageChops.lighter(ImageChops.lighter(r, g), b)
-    fraction = sum(errors.histogram(opaque)[:33]) / count
+    matches = sum(errors.histogram(opaque)[:33])
+    if matches < 16:
+        return 0.0
+    fraction = matches / count
     # A uniform cover can still match all the black outlines of a detailed
     # sprite. Do not count that coincidence as evidence of the subject.
     if fraction < .5 and all(low == high for low, high in actual.getextrema()):
@@ -82,34 +108,35 @@ def _match(frame, sprite, path, logical):
     return fraction
 
 
-def _check_roles(sample, submitted, required, logical):
-    # Screen components and GameUI images are separate rendering paths.
-    assets = {s["asset"] for s in submitted}
+def _ui_images(sample, textures, logical):
     for widget in sample.get("ui_widgets", []):
-        if widget.get("kind") != "image" or not widget.get("label"):
+        if widget.get("kind") != "image" or not isinstance(widget.get("label"), str):
             continue
-        x, y, w, h = (widget.get(k, 0) for k in ("x", "y", "w", "h"))
+        name = Path(widget["label"]).name
+        if not textures.get(name):
+            continue
+        rect = [widget.get(k) for k in ("x", "y", "w", "h")]
+        if not all(type(v) in (float, int) and math.isfinite(v) for v in rect):
+            continue
+        x, y, w, h = rect
         if w > 0 and h > 0 and x < logical[0] and y < logical[1] and x + w > 0 and y + h > 0:
-            assets.add(Path(widget["label"]).name)
-    for role, names in required.items():
-        if not any(Path(name).name in assets for name in names):
-            raise ValueError(f"No generated {role} reached the gameplay viewport. Check visibility, texture "
-                             "binding and top-left coordinates; finish test inputs during active play.")
+            yield dict(asset=name, rect=rect, rotation=0, uv=widget.get("uv"), tint=widget.get("tint"))
 
 
-def check_screen(frame, sample, textures, required=None):
+def check_screen(frame, sample, textures, required=None, *, matched_assets=None):
     if "screen_sprites" not in sample and textures:
         raise ValueError("Rebuild GenesisPlayer for screen sprite diagnostics before verifying this project.")
     items = sample.get("screen_sprites", [])
     submitted = [s for s in items if s["status"] == "submitted"]
     logical = sample.get("logical_size", frame.size)
+    if len(logical) != 2 or not all(type(v) in (float, int) and v > 0 and math.isfinite(v) for v in logical):
+        raise ValueError("Invalid Player logical viewport.")
+    submitted.extend(_ui_images(sample, textures, logical))
     phase = (sample.get("snapshot") or {}).get("phase")
     overlay = phase in ("title", "menu", "pause", "paused", "over", "victory", "defeat", "win", "lose")
-    if required:
-        if overlay:
-            raise ValueError("End the playtest during active gameplay so generated artwork can be checked.")
-        _check_roles(sample, submitted, required, logical)
-    if not items:
+    if required and overlay:
+        raise ValueError("End the playtest during active gameplay so generated artwork can be checked.")
+    if not items and not submitted and not required:
         return {}
     failed = [s for s in items if s["status"] in ("invalid_size", "not_submitted")]
     if failed:
@@ -120,38 +147,51 @@ def check_screen(frame, sample, textures, required=None):
     if not submitted and any(s["asset"] in textures for s in items):
         raise ValueError("No screen sprite reached the viewport. Check top-left screen_position, size and tint alpha.")
     stats = dict(sprites_submitted=len(submitted), sprites_probed=0, sprites_matched=0)
-    if not textures or not submitted:
-        return stats
-    rgb = frame.convert("RGB")
-    actors = []
-    # Probe one instance per image, bounded independently of particle count.
-    seen = set()
+    rgb = frame if frame.mode == "RGB" else frame.convert("RGB")
+    # Give planned assets priority over decorations and try a second instance
+    # if the first is clipped. Bound the total work independently of particle count.
+    required = required or {}
+    planned = {Path(rel).name for group in required.values() for rel in group}
+    groups = {}
     for item in submitted:
         name = item["asset"]
-        if name in seen or not textures.get(name) or len(seen) >= 16:
-            continue
-        seen.add(name)
-        x, y, w, h = item["rect"]
-        full = abs(w / logical[0] - 1) < .01 and abs(h / logical[1] - 1) < .01 and not item["rotation"]
-        if full and not overlay:
-            coverage = max(0, min(x + w, logical[0]) - max(0, x)) * max(0, min(y + h, logical[1]) - max(0, y))
-            if coverage < w * h * .5 and sum(s["asset"] == name for s in submitted) == 1:
-                raise ValueError("Most of a viewport-sized sprite is offscreen. screen_position is the top-left; "
-                                 "place a full background at [0,0,0].")
-        ratio = _match(rgb, item, textures[name], logical)
-        if ratio is None:
-            continue
-        # A thin strip behind the HUD is not a visible full-screen scene.
-        # Smaller overlapping actors can legitimately be mostly occluded.
-        matched = ratio >= (.25 if full else .10)
-        stats["sprites_probed"] += 1
-        stats["sprites_matched"] += int(matched)
-        if full and not matched and not overlay:
+        if textures.get(name):
+            groups.setdefault(name, []).append(item)
+    matched, foreground = set(), set()
+    for name in sorted(groups, key=lambda n: n not in planned)[:16]:
+        probed = probed_full = False
+        for item in groups[name][:2]:
+            x, y, w, h = item["rect"]
+            full = abs(w / logical[0] - 1) < .01 and abs(h / logical[1] - 1) < .01 and not item["rotation"]
+            if full and not overlay and len(groups[name]) == 1:
+                coverage = max(0, min(x + w, logical[0]) - max(0, x)) * max(0, min(y + h, logical[1]) - max(0, y))
+                if coverage < w * h * .5:
+                    raise ValueError("Most of a viewport-sized sprite is offscreen. screen_position is the top-left; "
+                                     "place a full background at [0,0,0].")
+            ratio = _match(rgb, item, textures[name], logical)
+            if ratio is None:
+                continue
+            probed = True
+            probed_full |= full
+            if not full:
+                foreground.add(name)
+            if ratio >= (.25 if full else .10):
+                matched.add(name)
+                break
+        stats["sprites_probed"] += int(probed)
+        if probed_full and name not in matched and not overlay:
             raise ValueError("Submitted full-screen art is missing from the capture. Check opaque overlays, "
                              "background z_index and the final playtest actions.")
-        if not full:
-            actors.append(matched)
-    if actors and not any(actors) and not overlay:
+    for role, paths in required.items():
+        if not any(Path(path).name in matched for path in paths):
+            kind, _, detail = role.partition(" ")
+            raise ValueError(f"No generated {kind} reached the gameplay viewport with matching PNG pixels"
+                             f"{' ' + detail if detail else ''}. "
+                             "Check clipping, opacity, UVs and occlusion. Rebuild Player for GameUI UV/tint metadata.")
+    if foreground and not matched.intersection(foreground) and not overlay:
         raise ValueError("No sampled foreground sprite matches the gameplay capture. Check z_index, opaque "
                          "panels, and end the playtest with the actors visible.")
+    stats["sprites_matched"] = len(matched)
+    if matched_assets is not None:
+        matched_assets.update(matched)
     return stats

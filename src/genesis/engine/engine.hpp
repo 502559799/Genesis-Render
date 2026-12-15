@@ -113,6 +113,12 @@ namespace Genesis
         // Executes exactly one frame.  Returns false when the engine wants to quit.
         bool tick();
 
+        // Host pause: keep UI, asset polling and presentation alive without
+        // changing gameplay systems' own enabled, paused or time-scale settings.
+        void setSimulationSuspended(bool suspended);
+        bool simulationSuspended() const { return world_ && world_->simulationSuspended(); }
+        float simulationDelta() const { return simulation_delta_; }
+
         void requestQuit() { quit_requested_ = true; }
         bool quitRequested() const { return quit_requested_; }
 
@@ -191,6 +197,7 @@ namespace Genesis
         // start of the next world update in Engine::tick().
         void requestLoadScene(const std::string &scene_path, const std::string &asset_root = "",
                               bool clear_world = true);
+        void cancelPendingSceneLoad() { pending_scene_load_ = {}; }
         bool hasPendingSceneLoad() const { return pending_scene_load_.pending; }
         const std::string &lastSceneError() const { return last_scene_error_; }
 
@@ -260,7 +267,12 @@ namespace Genesis
         float fps_ = 0.0f;
         double frame_ms_ = 0.0;
         double sim_time_ = 0.0;
-        float stepDelta(double real_seconds);
+        double frame_start_seconds_ = 0.0;
+        double suspended_seconds_ = 0.0;
+        double last_pause_change_ = 0.0;
+        float simulation_delta_ = 0.0f;
+        float beginFrameDelta(double real_seconds);
+        void updateSimulation(float frame_delta);
         double fps_accumulator_ = 0.0;
         uint32_t fps_frames_ = 0;
         uint32_t frame_acquire_failures_ = 0;

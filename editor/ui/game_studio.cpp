@@ -14,6 +14,7 @@ namespace Genesis::Editor
 
     void EditorApp::bindStudioProject(bool keep_game_scene)
     {
+        if (game_scene_ && !keep_game_scene) preview_playback_.onGameReplaced(engine_);
         auto &s = studio_;
         if (s.task && s.running.valid() &&
             (s.op == Studio::AgentTask::Op::Generate || s.op == Studio::AgentTask::Op::Verify))

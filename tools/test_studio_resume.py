@@ -77,13 +77,23 @@ class StudioResumeTest(unittest.TestCase):
         elif name == "genesis_playtest_act":
             self.played.append(args["actions"])
         elif name == "genesis_playtest_inspect":
+            widgets = []
+            for widget in self.image_widgets:
+                with Image.open(self.work / "project" / widget["label"]) as src:
+                    u1 = 64 / src.width if src.height == 64 else 1
+                widgets.append(dict(widget, uv=[0, 0, u1, 1], tint=[1, 1, 1, 1]))
             return dict(ok=True, snapshot={"score": 1}, screen_sprites=[], logical_size=[640, 360],
-                        ui_widgets=self.image_widgets)
+                        ui_widgets=widgets)
         elif name == "genesis_playtest_capture":
-            image = Image.new("RGB", (2, 2))
+            image = Image.new("RGB", (640, 360))
+            for widget in self.image_widgets:
+                with Image.open(self.work / "project" / widget["label"]) as src:
+                    cell = src.crop((0, 0, 64, 64)) if src.height == 64 else src
+                    cell = cell.convert("RGBA").resize((widget["w"], widget["h"]))
+                    image.paste(cell, (widget["x"], widget["y"]), cell)
             image.putpixel((0, 0), (255, 255, 255))
             image.save(args["path"])
-            return dict(ok=True, is_blank=False)
+            return dict(ok=True, is_blank=False, frame=args.get("frame", 10))
         elif name == "genesis_pack_gpkg":
             Path(args["output"]).write_bytes(b"verified")
         elif name == "genesis_bench_evaluate":
@@ -197,11 +207,24 @@ class StudioResumeTest(unittest.TestCase):
                                         '\ngame_ui:spriteFrame("textures/hero_run.png",120,120,64,64,8,0)')
         self.image_widgets = [dict(kind="image", label="textures/sky.png", x=0, y=0, w=640, h=360),
                               dict(kind="image", label="textures/hero_run.png", x=120, y=120, w=64, h=64)]
-        result = self.worker(hud_edit, resume=True)
+        review = dict(visual=90, brief_match=90, issues=[], unverified=[])
+        result = self.worker(hud_edit, review, resume=True)
         self.assertEqual(result["kind"], "ready", result)
-        self.assertEqual(self.models, [hud])
+        self.assertEqual(self.models[0], hud)
+        self.assertEqual([m["stage"] for m in self.models[1:]], ["Visual review"])
+        self.assertEqual(json.loads(result["test"])["visual_review"], review)
         self.assertEqual(self.tools.count("genesis_generate_image"), 2)
         self.assertEqual(self.tools.count("genesis_validate_project"), 1)
+        self.assertEqual(self.worker(op="apply")["kind"], "ready")
+        turn = json.loads((self.root / rev.CHAT).read_text())[-1]
+        self.assertEqual(turn["screen_art"], {"textures/hero_run.png": "actor", "textures/sky.png": "background"})
+        self.image_widgets = []  # Re-verifying a HUD-only regression must fail without a model request.
+        recheck = self.work.parent / "recheck"
+        recheck.mkdir()
+        failed = self.worker(op="verify", new=False, work=str(recheck))
+        self.assertEqual(failed["kind"], "error", failed)
+        self.assertIn("No generated", failed["text"])
+        self.assertFalse(self.models)
 
     def test_replan_stages_only_gameplay_preserves_history_and_undo(self):
         init_project(self.root, "3d_physics_arcade")

@@ -172,6 +172,10 @@ namespace Genesis
         class System
         {
         public:
+            // Scheduling is independent of a game's enabled flag. Presentation
+            // still syncs edits with dt=0; Manual is stepped explicitly by tools.
+            enum class UpdateMode { Simulation, Presentation, Manual };
+            UpdateMode update_mode = UpdateMode::Simulation;
             virtual ~System() {}
             virtual const char *name() const = 0;
             // Lower order runs earlier.  Equal orders keep insertion order.
@@ -545,6 +549,8 @@ namespace Genesis
 
             // ---- systems ----------------------------------------------
             SystemScheduler &scheduler() { return scheduler_; }
+            void setSimulationSuspended(bool suspended) { simulation_suspended_ = suspended; }
+            bool simulationSuspended() const { return simulation_suspended_; }
             void update(float delta_time) { scheduler_.update(*this, delta_time); }
 
             // ---- misc --------------------------------------------------
@@ -590,6 +596,7 @@ namespace Genesis
             std::unordered_map<std::type_index, std::unique_ptr<IComponentPool>> pools_;
             std::vector<std::type_index> pool_order_;
             SystemScheduler scheduler_;
+            bool simulation_suspended_ = false;
         };
 
         //------------------------------------------------------------------
@@ -598,12 +605,14 @@ namespace Genesis
         inline void SystemScheduler::update(World &world, float delta_time)
         {
             sortSystems();
+            const bool suspended = world.simulationSuspended();
             for (auto &system : systems_)
             {
-                if (!system->enabled) continue;
+                if (!system->enabled || system->update_mode == System::UpdateMode::Manual) continue;
+                if (suspended && system->update_mode != System::UpdateMode::Presentation) continue;
                 GS_ZONE_DYNAMIC(std::string("ECS::") + system->name());
                 auto start = std::chrono::steady_clock::now();
-                system->update(world, delta_time);
+                system->update(world, suspended ? 0.0f : delta_time);
                 auto end = std::chrono::steady_clock::now();
                 system->last_duration_ms = std::chrono::duration<double, std::milli>(end - start).count();
             }

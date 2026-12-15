@@ -26,8 +26,13 @@ def _rotate(point, euler, inverse=False):
 
 def _angles(transform):
     # Editor serializes rotations as [x,y,z,w]; authored Euler angles override them.
-    if "euler" in transform or "rotation" not in transform:
-        return _vector(transform.get("euler"))
+    if "euler" in transform:
+        euler = transform["euler"]
+        if not isinstance(euler, list) or len(euler) != 3:
+            raise ValueError("Use transform.euler [pitch,yaw,roll] in degrees")
+        return _vector(euler)
+    if "rotation" not in transform:
+        return (0, 0, 0)
     q = transform["rotation"]
     if not isinstance(q, list) or len(q) != 4 or not all(
             type(v) in (int, float) and abs(v) <= 3.4028235e38 for v in q):
@@ -63,19 +68,26 @@ def _pose(entity, named):
     return pos, _angles(t), _vector(t.get("scale"), 1)
 
 
-def _corners(entity, mesh, geometry, pose):
+def _bounds(entity, mesh, geometry, pose):
     pos, angles, scale = pose
     size = mesh.get("auto_normalize_size", entity.get("auto_normalize_size", 0))
     if type(size) not in (int, float) or not abs(size) <= 3.4028235e38:
         raise ValueError("Use a numeric auto_normalize_size")
+    align = mesh.get("ground_align", entity.get("ground_align", size > 0))
+    if type(align) is not bool:
+        raise ValueError("Use a boolean ground_align")
     intervals = list(zip(geometry["min"], geometry["max"]))
     longest = max(b-a for a, b in intervals)
     factor = size / longest if size > 0 and longest > 1e-4 else 1
-    offsets = [_rotate([v*s*factor for v, s in zip(point, scale)], angles) for point in product(*intervals)]
-    if mesh.get("ground_align", entity.get("ground_align", size > 0)):
+    scale = tuple(s*factor for s in scale)
+    offsets = [_rotate([v*s for v, s in zip(point, scale)], angles) for point in product(*intervals)]
+    if align:
         x, y, z = zip(*offsets)
         pos = (pos[0]-(min(x)+max(x))/2, pos[1]-min(y), pos[2]-(min(z)+max(z))/2)
-    return [tuple(a+b for a, b in zip(pos, p)) for p in offsets]
+    points = [tuple(a+b for a, b in zip(pos, p)) for p in offsets]
+    center = tuple((a+b)/2 for a, b in zip(points[0], points[-1]))
+    half_size = tuple((b-a)*abs(s)/2 for (a, b), s in zip(intervals, scale))
+    return points, center, half_size
 
 
 def _outside(points, eye, angles, camera):
@@ -84,8 +96,9 @@ def _outside(points, eye, angles, camera):
     ortho = camera.get("orthographic", False)
     near, far = camera.get("near", .05), camera.get("far", 500)
     field = camera.get("ortho_size", 10) if ortho else camera.get("fov", 60)
-    if (not all(type(v) in (int, float) and abs(v) <= 3.4028235e38 for v in (near, far, field))
-            or near >= far or field <= 0 or (not ortho and field >= 180)):
+    if (type(ortho) is not bool
+            or not all(type(v) in (int, float) and abs(v) <= 3.4028235e38 for v in (near, far, field))
+            or near >= far or field <= 0 or (not ortho and (near <= 0 or field >= 180))):
         raise ValueError("Check camera near, far and field of view")
     planes = []
     for p in points:
@@ -96,50 +109,80 @@ def _outside(points, eye, angles, camera):
     return any(max(values) < -1e-5 for values in zip(*planes))
 
 
-def check_layout(named, instances, spec):
+def _turn_toward_camera(front, center, pose, eye, camera_angles, ortho):
+    """Return a corrective yaw only for a known side with a clear horizontal viewing direction."""
+    sides = {"+Z": (0, 0, 1), "+X": (1, 0, 0), "-Z": (0, 0, -1), "-X": (-1, 0, 0)}
+    if front not in sides:
+        return None
+    # A mirror reverses only its own axis. Project the rotated side so even
+    # a small tilt or an editor quaternion still permits a facing check.
+    side = tuple(v if s > 0 else -v for v, s in zip(sides[front], pose[2]))
+    fx, _, fz = _rotate(side, pose[1])
+    if ortho:
+        dx, _, dz = _rotate((0, 0, 1), camera_angles)
+    else:
+        dx, dz = eye[0]-center[0], eye[2]-center[2]
+    if min(math.hypot(dx, dz), math.hypot(fx, fz)) < 1e-4:
+        return None
+    heading = math.atan2(dx, dz)
+    if abs(math.remainder(math.degrees(heading - math.atan2(fx, fz)), 360)) > 60 + 1e-5:
+        return round(math.remainder(math.degrees(heading - math.atan2(side[0], side[2])), 360), 1)
+    return None
+
+
+def check_layout(named, instances, spec, *, entities=None):
     geom = spec["geometry"]
     anchor = spec.get("anchor")
     if anchor and (anchor not in named or not any(e.get("parent") == anchor for e, _ in instances)):
         raise ValueError(f"{spec['path']}: mount the mesh under the named interaction pivot '{anchor}' via parent")
     cameras = []
-    for node in named.values():
+    for node in named.values() if entities is None else entities:
         components = node.get("components", {})
         cam = components.get("camera") if isinstance(components, dict) else None
-        if isinstance(cam, dict) and cam.get("active", True):
+        if isinstance(cam, dict) and cam.get("active") is not False:
             cameras.append((node, cam))
     camera_pose = _pose(cameras[0][0], named) if len(cameras) == 1 else None
     failures = []
+    checked = 0
     placements = set()
     for entity, mesh in instances:
         name = entity["name"]
+        mounted = anchor and entity.get("parent") == anchor
         pose = _pose(entity, named)
         if pose is None:
-            return  # No reliable world space; let Player handle this scene.
-        points = _corners(entity, mesh, geom, pose)
-        placement = (pose, points[0], points[-1])
+            if mounted:
+                raise ValueError(f"{name}: use a separate translation-only root pivot '{anchor}' without a mesh.")
+            continue  # An unresolved parent must not suppress checks on other instances.
+        points, center, half_size = _bounds(entity, mesh, geom, pose)
+        # Compare ordered, transformed corners, not the raw authored pose: a
+        # full turn or compensating normalization and scale can be identical.
+        placement = tuple(round(v, 6) for point in points for v in point)
         if placement in placements:
             raise ValueError(f"{name}: duplicate {spec['path']} at the same pose. Remove the redundant instance.")
         placements.add(placement)
-        if anchor and entity.get("parent") == anchor:
+        if anchor:
+            if not mounted:
+                continue  # A decorative copy cannot stand in for the interactive instance.
             target = _pose(named[anchor], named)[0]
-            if any(not min(axis)-1e-4 <= v <= max(axis)+1e-4 for v, axis in zip(target, zip(*points))):
+            # Undo rotation before testing the box: its world AABB also
+            # contains empty wedges along the sides of a turned prop.
+            offset = _rotate([a-b for a, b in zip(target, center)], pose[1], inverse=True)
+            if any(abs(v) > h+1e-4 for v, h in zip(offset, half_size)):
                 raise ValueError(f"{name}: '{anchor}' lies outside the mesh. Offset the mesh relative to its pivot.")
         if not camera_pose or spec.get("rigged") or spec.get("animations"):
             continue
+        checked += 1
         eye, angles, _ = camera_pose
-        if _outside(points, eye, angles, cameras[0][1]):
+        camera = cameras[0][1]
+        if _outside(points, eye, angles, camera):
             failures.append(f"{name} is outside the initial camera frustum. Check position, size and camera (-Z).")
             continue
         front = geom.get("front_hint")
-        headings = {"+Z": 0, "+X": 90, "-Z": 180, "-X": -90}
-        if spec.get("face_camera") and front in headings and not any((pose[1][0], pose[1][2])) and min(pose[2]) > 0:
-            x, _, z = ((a+b)/2 for a, b in zip(points[0], points[-1]))
-            if math.hypot(eye[0]-x, eye[2]-z) < 1e-4:
-                continue
-            yaw = math.degrees(math.atan2(eye[0]-x, eye[2]-z)) - headings[front]
-            if abs(math.remainder(yaw-pose[1][1], 360)) > 60:
+        if spec.get("face_camera"):
+            yaw = _turn_toward_camera(front, center, pose, eye, angles, camera.get("orthographic"))
+            if yaw is not None:
                 failures.append(f"{name}: low/open side {front} faces away or sideways. "
-                                f"Try transform.euler [0,{round(math.remainder(yaw, 360), 1)},0] and realign its pivot.")
+                                f"Try transform.euler [0,{yaw},0] and realign its pivot.")
     # Repeated scenery can extend offscreen; require only one usable instance per asset.
-    if failures and len(failures) == len(instances):
+    if failures and len(failures) == checked:
         raise ValueError(failures[0])

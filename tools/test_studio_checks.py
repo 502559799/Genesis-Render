@@ -84,6 +84,7 @@ class StudioChecksTest(unittest.TestCase):
     def test_package_replay_is_isolated_and_required(self):
         actions = [{"type": "click", "x": 320, "y": 190}]
         played = []
+        captures = []
         failure = "script"
 
         def respond(name, args):
@@ -100,12 +101,18 @@ class StudioChecksTest(unittest.TestCase):
                 if len(played) == 2 and failure == "script":
                     return dict(ok=True, script_errors=["broken package script"])
             if name == "genesis_playtest_inspect":
-                return dict(ok=True, snapshot={"score": 1, "custom": len(played) if failure == "state" else 1})
+                different = failure == "state" or (failure == "follow-state" and len(captures) == 4)
+                return dict(ok=True, frame=30, snapshot={"score": 1, "custom": len(played) if different else 1})
             if name == "genesis_playtest_capture":
+                captures.append(args.get("frame"))
                 image = Image.new("RGB", (16, 16))
                 image.putpixel((0, 0), (255, 255, 255))
+                if len(captures) == 4 and failure in ("drift", "area", "small"):
+                    color, edge = {"drift": (16, 16), "area": (40, 8), "small": (4, 16)}[failure]
+                    image.paste((color, 0, 0), (0, 1, edge, 16))
                 image.save(args["path"])
-                return dict(ok=True, is_blank=False)
+                number = 30 if len(captures) == 4 and failure == "stalled" else args.get("frame", 30)
+                return dict(ok=True, is_blank=False, frame=number)
             if name == "genesis_pack_gpkg":
                 self.assertFalse((Path(args["project"]) / ".genesis_save").exists())
                 Path(args["output"]).write_bytes(b"fixture")
@@ -118,11 +125,61 @@ class StudioChecksTest(unittest.TestCase):
         server.call_tool.side_effect = respond
         for failure, cause in (("script", "Package replay: Player: broken package script"),
                                ("state", "Package replay: Gameplay state differs"),
+                               ("stalled", "Package replay: Player did not reach"),
+                               ("follow-state", "Package replay: Gameplay state differs after capture 2"),
+                               ("drift", "Package replay: Visual mismatch at capture 2"),
+                               ("area", "Package replay: Visual mismatch at capture 2"),
                                ("score", "Bench: 84/100"), ("parity", "Bench: 95/100")):
             played.clear()
+            captures.clear()
             with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, cause):
                 verify(server, self.project, self.work, "metal", actions, self.progress.append, benchmark=True)
             self.assertEqual(played, [actions, actions])
+            self.assertEqual(list(self.work.iterdir()), [self.project])
+        failure = "small"
+        played.clear()
+        captures.clear()
+        result = verify(server, self.project, self.work, "metal", actions, self.progress.append)
+        self.assertEqual(captures, [None, 35, None, 35])
+        self.assertEqual(played, [actions, actions])
+        self.assertEqual(result["visual_checks"]["frames_checked"], 2)
+        self.assertEqual(result["visual_checks"]["package_frame_delta"], 3.75)
+        self.assertFalse((self.work / "preview.follow.png").exists())
+
+    def test_matching_counts_cannot_hide_swapped_or_disappearing_ui_art(self):
+        (self.project / "scenes").mkdir(exist_ok=True)
+        (self.project / "scenes/main.scene.json").write_text('{"entities":[]}')
+        (self.project / "textures").mkdir(exist_ok=True)
+        for name in ("a.png", "b.png"):
+            Image.new("RGB", (16, 16), "red").save(self.project / "textures" / name)
+
+        def respond(name, args):
+            nonlocal package, follow
+            if name == "genesis_playtest_open":
+                package, follow = "package" in args, False
+                return dict(ok=True, session_id="test", snapshot={"score": 0})
+            if name == "genesis_playtest_capture":
+                follow = "frame" in args
+                image = Image.new("RGB", (32, 32))
+                image.paste("red" if swap or not follow else "blue", (0, 0, 16, 16))
+                image.save(args["path"])
+                return dict(ok=True, is_blank=False, frame=args.get("frame", 10))
+            if name == "genesis_playtest_inspect":
+                label = "textures/b.png" if package and follow else "textures/a.png"
+                widget = dict(kind="image", label=label, x=0, y=0, w=16, h=16, uv=[0, 0, 1, 1], tint=[1]*4)
+                return dict(ok=True, screen_sprites=[], ui_widgets=[widget], snapshot={"score": 1})
+            if name == "genesis_pack_gpkg":
+                Path(args["output"]).write_bytes(b"fixture")
+            return dict(ok=True)
+
+        package = follow = False
+        server = Mock()
+        server.call_tool.side_effect = respond
+        for swap, error in ((False, "No generated sprite"), (True, "Package replay: Visible PNG assets differ")):
+            with self.subTest(swap=swap), self.assertRaisesRegex(ValueError, error):
+                verify(server, self.project, self.work, "metal", [], self.progress.append,
+                       required={"sprite": {"textures/a.png", "textures/b.png"}})
+            server.call_tool.assert_called_with("genesis_playtest_close", {"session_id": "test"})
             self.assertEqual(list(self.work.iterdir()), [self.project])
 
     def test_assets_are_local_and_exclusive(self):
@@ -556,9 +613,9 @@ function tick()
  %s
 end
 """
-        def play():
+        def play(required=None):
             return verify(self.server, project, self.work, os.environ["GENESIS_STUDIO_GPU"],
-                          [dict(type="wait", frames=4)], self.progress.append)
+                          [dict(type="wait", frames=4)], self.progress.append, required=required)
         # A changing Lua state and visible top strip must not pass.
         script.write_text(gameplay % "game_ui:panel(0,42,640,318,color(0,0,0,1),nil,0)")
         with self.assertRaisesRegex(ValueError, "full-screen"):
@@ -568,6 +625,21 @@ end
         checks = play()["visual_checks"]
         self.assertEqual((checks["sprites_submitted"], checks["sprites_matched"]), (2, 2))
         self.assertEqual(checks["package_frame_delta"], 0)
+        self.assertEqual(checks["frames_checked"], 2)
+        # No ECS sprites: only a GameUI atlas cell, first visible and then occluded.
+        scene["entities"] = scene["entities"][-1:]
+        (project / "scenes/main.scene.json").write_text(json.dumps(scene))
+        strip = Image.new("RGBA", (64, 32), "red")
+        strip.paste("lime", (32, 0, 64, 32))
+        strip.save(project / "textures/ui.png")
+        ui = 'game_ui:spriteFrame("textures/ui.png",180,120,52,52,2,1)'
+        required = {"sprite": {"textures/ui.png"}}
+        script.write_text(gameplay % (ui + "\n if n>=9 then game_ui:panel(180,120,52,52,color(0,0,0,1),nil,0) end"))
+        with self.assertRaisesRegex(ValueError, "No generated sprite"):
+            play(required)
+        script.write_text(gameplay % ui)
+        checks = play(required)["visual_checks"]
+        self.assertEqual((checks["sprites_submitted"], checks["sprites_matched"]), (1, 1))
         self.assertFalse(self.server.sessions)
 
     @unittest.skipUnless(os.environ.get("GENESIS_STUDIO_GPU"), "opt-in real GPU test")

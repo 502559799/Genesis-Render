@@ -30,7 +30,8 @@ class VisualReviewTest(unittest.TestCase):
         def tool(name, args):
             result = self.f.tool(name, args)
             if name == "genesis_playtest_capture":
-                image = Image.new("RGB", (640, 360))
+                with Image.open(args["path"]) as capture:
+                    image = capture.copy()
                 revised = "recheck" in Path(args["path"]).parts and not self.same_frame
                 image.putpixel((110 if revised else 100, 90), (255, 255, 255))
                 meta = PngImagePlugin.PngInfo()
@@ -39,7 +40,7 @@ class VisualReviewTest(unittest.TestCase):
             if name == "genesis_playtest_inspect":
                 result.update(font_ready=True, missing_glyphs=int(self.missing))
                 if self.sheet and len(self.f.played) <= 2:
-                    result["ui_widgets"] = [dict(kind="image", sheet_fallback=True)]
+                    result["ui_widgets"][0]["sheet_fallback"] = True
                 self.missing = False
             return result
 
@@ -78,6 +79,7 @@ class VisualReviewTest(unittest.TestCase):
 
     def test_sheet_fallback_triggers_text_repair_without_uploading(self):
         self.sheet = True
+        self.f.image_widgets = [dict(kind="image", label="textures/hero.png", x=0, y=0, w=64, h=64)]
         plan = dict(fixture.PLAN, assets=[dict(kind="sprite", path="textures/hero.png", frames=8)])
         result = self.f.worker(plan, fixture.edit("0", "1", actions=fixture.ACTIONS),
                                fixture.edit("1", "2"), visual_review=False)

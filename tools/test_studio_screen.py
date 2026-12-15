@@ -9,7 +9,9 @@ from unittest.mock import Mock
 from PIL import Image
 
 from genesis_cli import collect_scene_asset_refs, validate_media_fields
-from studio_agent import api_reference
+from studio_agent import api_reference, required_art
+from studio_asset_jobs import asset_spec
+from studio_checks import validate_assets
 from studio_screen import check_screen, screen_textures
 
 
@@ -83,8 +85,51 @@ class ScreenTest(unittest.TestCase):
                                                                x=-32, y=0, w=16, h=16)])
         with self.assertRaisesRegex(ValueError, "No generated sprite"):
             check_screen(self.frame, sample, self.textures, required)
-        sample["ui_widgets"][0]["x"] = 0
+        widget = sample["ui_widgets"][0]
+        widget.update(x=0, uv=[0, 0, .5, 1], tint=[1, 1, 1, 1])
+        with self.assertRaisesRegex(ValueError, "No generated sprite"):
+            check_screen(self.frame, sample, self.textures, required)
+        self.frame.paste("red", (0, 0, 16, 16))
+        self.assertEqual(check_screen(self.frame, sample, self.textures, required)["sprites_matched"], 2)
+        for change in (dict(x=-15), dict(uv=[.5, 0, 1, 1]), dict(tint=[1, 1, 1, 0]), dict(uv=None)):
+            sample["ui_widgets"] = [dict(widget, **change)]
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "No generated sprite"):
+                check_screen(self.frame, sample, self.textures, required)
+
+    def test_ui_only_duplicate_instance_and_tint(self):
+        item = dict(kind="image", label="textures/runner.png", x=16, y=12, w=16, h=16,
+                    uv=[0, 0, .5, 1], tint=[.5, 1, 1, 1])
+        sample = dict(screen_sprites=[], ui_widgets=[dict(item, x=50), item])
+        required = {"sprite": {"textures/runner.png"}}
+        self.frame.paste("#800000", (16, 12, 32, 28))
         self.assertEqual(check_screen(self.frame, sample, self.textures, required)["sprites_matched"], 1)
+        sample["snapshot"] = dict(phase="paused")
+        with self.assertRaisesRegex(ValueError, "active gameplay"):
+            check_screen(self.frame, sample, self.textures, required)
+
+    def test_roles_survive_generation_and_require_independent_subjects(self):
+        root = self.textures["runner.png"].parent
+        (root / "textures").mkdir()
+        target = dict(kind="sprite", path="textures/goal.png", role="target")
+        ((_, _, args),) = validate_assets(root, [target])
+        self.assertNotIn("role", args)
+        with self.assertRaisesRegex(ValueError, "role"):
+            validate_assets(root, [dict(target, role="unknown")])
+        Image.new("RGB", (64, 64), "lime").save(root / target["path"])
+        specs = [asset_spec(root, target), dict(kind="sprite", path="runner.png"),
+                 dict(kind="sprite", path="later.png", role="variant"),
+                 dict(kind="sprite", path="spark.png", role="effect")]
+        task = dict(new_project=True, target_archetype="2d_arcade", asset_specs=specs,
+                    generated_assets=[s["path"] for s in specs])
+        required = required_art(Mock(task=task, completed_assets=[]))
+        self.assertEqual(len(required), 2)
+        sample = dict(screen_sprites=[dict(self.actor, asset="goal.png", rect=[60, 0, 16, 16]),
+                                      dict(self.actor, uv=[0, 0, .5, 1])])
+        self.frame.paste("lime", (60, 0, 76, 16))
+        with self.assertRaisesRegex(ValueError, "actor: runner"):
+            check_screen(self.frame, sample, screen_textures(root), required)
+        self.frame.paste("red", (16, 12, 32, 28))
+        self.assertEqual(check_screen(self.frame, sample, screen_textures(root), required)["sprites_matched"], 2)
 
     def test_top_left_and_visibility(self):
         with self.assertRaisesRegex(ValueError, "top-left"):
@@ -107,7 +152,11 @@ class ScreenTest(unittest.TestCase):
             self.check(self.bg, dict(self.actor, uv=[0, 0, .5, 1]))
         self.frame.paste("yellow", (0, 12, 8, 28))
         self.assertEqual(self.check(dict(self.actor, rect=[-8, 12, 16, 16]))["sprites_matched"], 1)
-        self.assertEqual(self.check(dict(self.actor, rotation=30))["sprites_probed"], 0)
+        self.frame.paste("cyan", (16, 12, 32, 20))
+        self.frame.paste("yellow", (16, 20, 32, 28))
+        self.assertEqual(self.check(dict(self.actor, rotation=90))["sprites_matched"], 1)
+        with self.assertRaisesRegex(ValueError, "foreground"):
+            self.check(dict(self.actor, rotation=-90))
 
     def test_intentional_dark_scene_and_pause_overlay(self):
         self.frame.paste("#030402", (0, 0, 96, 48))

@@ -389,7 +389,9 @@ namespace Genesis
             time_ += delta_time;
             retireTextures();
             screen_items_.clear();
-            updatePlayers(world, delta_time);
+            // Media still has to submit quads at dt=0. Evaluating animation
+            // trees even at zero, however, can fire events and overwrite edits.
+            if (!world.simulationSuspended()) updatePlayers(world, delta_time);
 
             world.each<ECS::SpriteAnimationComponent>([&](ECS::Entity entity, ECS::SpriteAnimationComponent &sprite)
                                                       { updateSprite(entity, sprite, delta_time); });

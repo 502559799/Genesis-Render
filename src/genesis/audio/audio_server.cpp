@@ -35,6 +35,7 @@ namespace Genesis
                 buffer_frames_ = std::clamp<uint32_t>(config.buffer_frames, 64, 4096);
                 deterministic_ = config.deterministic;
                 suspended_ = false;
+                simulation_suspended_ = false;
                 playback_speed_scale_ = 1.0f;
                 deterministic_frame_accum_ = 0.0;
                 total_mixed_frames_ = 0;
@@ -151,6 +152,12 @@ namespace Genesis
         {
             std::lock_guard<std::mutex> lock(mutex_);
             suspended_ = suspended;
+        }
+
+        void AudioServer::setSimulationSuspended(bool suspended)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            simulation_suspended_ = suspended;
         }
 
         float AudioServer::playbackSpeedScale() const
@@ -1209,7 +1216,7 @@ namespace Genesis
         uint32_t AudioServer::activeVoiceCount() const
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (suspended_) return 0;
+            if (suspendedLocked()) return 0;
             uint32_t n = 0;
             for (const auto &v : voices_)
             {
@@ -1414,7 +1421,7 @@ namespace Genesis
         {
             if (!out_frames || frame_count == 0) return;
 
-            if (suspended_ || buses_.empty())
+            if (suspendedLocked() || buses_.empty())
             {
                 std::memset(out_frames, 0, sizeof(StereoFrame) * frame_count);
                 return;
@@ -1677,7 +1684,7 @@ namespace Genesis
             std::lock_guard<std::mutex> lock(mutex_);
             if (!deterministic_) return;
 
-            if (suspended_ && !captured_out) return;
+            if (suspendedLocked() && !captured_out) return;
             deterministic_frame_accum_ += dt_seconds * static_cast<double>(sample_rate_);
             const uint32_t total_frames = static_cast<uint32_t>(std::floor(deterministic_frame_accum_));
             deterministic_frame_accum_ -= static_cast<double>(total_frames);

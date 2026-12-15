@@ -15,14 +15,18 @@ else:
 
 MODEL_RULES = """Put every generated GLB in scenes/main.scene.json's top-level entities array, e.g.
 {"name":"Hero","transform":{"position":[0,0,0]},"mesh":{"model":"models/hero.glb","auto_normalize_size":1.8,"ground_align":true}}.
-Use the exact asset path and a unique entity name. Place it in camera view, +Y up. With no rotation a camera
-looks down -Z. geometry.min/max are measured model-space bounds, NOT scene positions. auto_normalize_size
+Use the exact asset path and unique entity names. Each GLB owns its listed parts: do not recreate them with
+another mesh. Reuse a GLB at distinct poses only. Keep at least one instance (the anchored one if specified)
+in the initial 640x360 view. Use a single active components.camera, +Y up, looking down -Z at zero rotation.
+geometry.min/max are measured model-space bounds, NOT scene positions. auto_normalize_size
 sets the longest dimension before transform.scale and rotation. ground_align (default true with normalization)
 puts the rotated bottom center at position; use false for centered moving objects. geometry.front_hint estimates
-the low/open side of high-backed static props, not character facing. For face_camera and a camera at +Z,
-turn +X via transform.euler [0,-90,0], -X via [0,90,0], -Z via [0,180,0]. Never guess from 'unknown'.
-Keep the approach and flight path clear. Never duplicate parts already in a model. For 'anchor', make that
-named pivot the parent of the mesh, offset its local transform so the interaction point is at the pivot.
+the low/open side of high-backed static props, not character facing. For face_camera:true aim that side
+toward the camera. With positive scale and a camera at +Z use transform.euler [0,-90,0] for +X,
+[0,90,0] for -X, [0,180,0] for -Z, [0,0,0] for +Z. Never guess from 'unknown'.
+Keep the approach and flight path clear. For anchor, create a separate uniquely named root pivot with that
+exact name, position only, no mesh. Set the mesh entity's top-level "parent" to that name. Offset the mesh
+locally so its interaction point is at the pivot, inside the rotated and scaled model bounds.
 Use the same pivot and dimensions for collisions, scoring and FX; do not hardcode a separate target in Lua.
 drawLine3D thickness is in world units (try 0.02), not pixels. Leave the action unobstructed by HUD.
 Omit material to keep GLB textures. The first clip autoplays;
@@ -550,4 +554,5 @@ def check_scene(project: Path, specs: list[dict]) -> None:
     for spec in specs:
         if spec.get("kind") == "model" and spec.get("geometry"):
             instances = [(named[n], _mesh(named[n])) for n, path in attached.items() if path == spec["path"]]
-            check_layout(named, instances, spec)
+            # A camera need not be addressable by name for the Player to use it.
+            check_layout(named, instances, spec, entities=entities)

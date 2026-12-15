@@ -232,7 +232,9 @@ columns=N, rows=1, frame_count=N and fps (N=1 for a static image). Never display
 For screen_space sprites, size is ONE number (width), never [w,h] or vec2. Height = width * frameHeight/frameWidth.
 screen_position is the TOP LEFT in logical pixels. Center on (cx,cy) with sp.size=w and
 sp.screen_position=vec3(cx-w/2,cy-h/2,0). Put the background at [0,0,0], lower z_index than actors.
-Scale both position and width for the viewport. Keep actors visible under effects and HUD in the final playtest frame.
+Scale both position and width for the viewport. End playtest actions during active play. Keep every generated actor
+and target (default sprite role: actor) and one planned background clearly visible for at least 100 ms after input.
+Use opaque, unobstructed sprites then. Separate variant poses, later levels and transient effects need not coincide.
 In GameUI use
 game_ui:spriteFrame(path,x,y,w,h,frames,frame,[tint]) with integer frame 0..frames-1 for sheets.
 For HUD and menus call game_ui:begin(), game_ui:label(text,x,y,[size],[color],[align],[outline]) and
@@ -679,17 +681,41 @@ def validate_asset_use(draft, project):
                              + ", ".join(sorted(images)))
 
 
-def required_art(draft):
-    # For a new 2D scene, require evidence of each planned role, not every
-    # individual effect, level or costume. Iterations can target later scenes.
+def screen_art(draft):
+    """Keep the expected subjects with the actions that put them in view."""
     task = draft.task
+    if not task:
+        # Verify & Cover replays the last accepted actions, not a new plan.
+        # History is project data; do not accept arbitrary paths or labels.
+        saved = draft.history[-1].get("screen_art", {}) if draft.history else {}
+        if not isinstance(saved, dict) or len(saved) > 8 or any(
+                not re.fullmatch(r"textures/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.png", path)
+                or role not in ("actor", "target", "background") for path, role in saved.items()):
+            raise ValueError("Invalid screen_art in .studio/chat.json")
+        return saved
     if not ((task.get("new_project") or task.get("replan")) and task.get("target_archetype", "").startswith("2d_")):
         return {}
     roles = {}
+    generated = set(task.get("generated_assets", ())).union(draft.completed_assets)
     for spec in task["asset_specs"]:
-        if spec["kind"] in ("sprite", "background") and spec["path"] in draft.completed_assets:
-            roles.setdefault(spec["kind"], set()).add(spec["path"])
+        path = spec["path"]
+        if path not in generated:
+            continue
+        if spec["kind"] == "background":
+            roles[path] = "background"
+        elif spec["kind"] == "sprite" and spec.get("role") not in ("effect", "variant"):
+            roles[path] = spec.get("role", "actor")
     return roles
+
+
+def required_art(draft):
+    # Each persistent sprite has to match independently; alternative backgrounds
+    # are interchangeable. Later iterations may target different scenes.
+    groups = {}
+    for path, role in screen_art(draft).items():
+        group = "background" if role == "background" else f"sprite ({role}: {Path(path).name})"
+        groups.setdefault(group, set()).add(path)
+    return groups
 
 
 def refine_visuals(draft, project, checks, results, job, server, skill):
@@ -835,7 +861,7 @@ def prepare(request, root, work, server):
             checks = rev.local(work, f"checks{draft.repairs}")
             checks.mkdir(exist_ok=True)  # An explicit repair can revisit a failed playtest.
             results = verify(server, project, checks, request["backend"], draft.actions, report,
-                             benchmark=request.get("benchmark", False), required=required_art(draft) if generate else {})
+                             benchmark=request.get("benchmark", False), required=required_art(draft))
             if (generate and results["visual_checks"]["sheet_fallback"]
                     and any(s.get("frames", 1) > 1 for s in draft.task["asset_specs"])):
                 raise ValueError("A sprite strip is displayed as a static fallback. Use game_ui:spriteFrame "
@@ -882,6 +908,8 @@ def prepare(request, root, work, server):
                      f"{draft.task['current']}; choose New game to change the template.\n{title}")
         draft.history.append(dict(prompt=request["prompt"], summary=title, actions=draft.actions,
                                   replan=draft.task["replan"], target_archetype=draft.task["target_archetype"]))
+        if subjects := screen_art(draft):
+            draft.history[-1]["screen_art"] = subjects
         rev.local(project, rev.CHAT).write_text(rev.dump(draft.history[-20:]), encoding="utf-8")
     review = rev.review(root, work, draft.base, new, title)
     review["test"] = json.dumps(results, ensure_ascii=False)

@@ -43,8 +43,50 @@ class LayoutTest(unittest.TestCase):
             self.check(dict(PROP, parent="Unrelated"))
         with self.assertRaisesRegex(ValueError, "outside the mesh"):
             self.check(dict(PROP, transform=dict(position=[0, 1, 0])))
+        for fields in ({}, dict(transform=dict(PROP["transform"], euler=[0, 270, 0])),
+                       dict(mesh=dict(MESH, auto_normalize_size=2), transform=dict(PROP["transform"], scale=[2]))):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "redundant"):
+                self.check(PROP, dict(PROP, name="Duplicate", **fields))
+
+    def test_anchor_requires_a_separate_translating_pivot_and_oriented_bounds(self):
+        for fields in (dict(mesh="box"), dict(components=dict(mesh="box")), dict(parent="Other"),
+                       dict(transform=dict(euler=[0, 45, 0])), dict(transform=dict(scale=[0]))):
+            pivot = dict(PIVOT, **fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "root pivot"):
+                check_layout({"Target": pivot, "Panel": PROP}, [(PROP, MESH)], SPEC)
+        with self.assertRaisesRegex(ValueError, "root pivot"):
+            self.check(dict(PROP, name="Target"))  # self-parent
+        # Inside the turned prop's world AABB, but beyond its narrow local Z extent.
+        turned = dict(PROP, transform=dict(position=[1.5, -2, 1.5], euler=[0, 45, 0]))
+        with self.assertRaisesRegex(ValueError, "outside the mesh"):
+            self.check(turned, spec=dict(SPEC, face_camera=False))
+
+    def test_unresolved_or_decorative_copy_cannot_hide_an_invalid_instance(self):
+        unresolved = dict(PROP, name="Nested", parent="Other")
+        visible = dict(PROP, name="Copy", parent="", transform=dict(position=[3, 0, -2], euler=[0, -90, 0]))
+        with self.assertRaisesRegex(ValueError, "outside the mesh"):
+            self.check(unresolved, dict(PROP, transform=dict(position=[0, 1, 0])))
         with self.assertRaisesRegex(ValueError, "redundant"):
-            self.check(PROP, dict(PROP, name="Duplicate"))
+            self.check(unresolved, PROP, dict(PROP, name="Duplicate"))
+        with self.assertRaisesRegex(ValueError, "sideways"):
+            self.check(visible, dict(PROP, transform=dict(position=[0, -2, 0])))
+        scenery = dict(SPEC, anchor=None, face_camera=False)
+        self.check(unresolved, spec=scenery)  # no reliable world pose to test
+        with self.assertRaisesRegex(ValueError, "frustum"):
+            self.check(unresolved, dict(PROP, transform=dict(position=[0, 0, 50])), spec=scenery)
+
+    def test_facing_respects_mirrors_tilt_and_parallel_orthographic_rays(self):
+        mirrored = dict(PROP, transform=dict(PROP["transform"], scale=[-1, 1, 1]))
+        with self.assertRaisesRegex(ValueError, r"sideways.*\[0,90"):
+            self.check(mirrored)
+        self.check(dict(mirrored, transform=dict(mirrored["transform"], euler=[0, 90, 0])))
+        with self.assertRaisesRegex(ValueError, "sideways"):
+            self.check(dict(PROP, transform=dict(PROP["transform"], euler=[1, 90, 0])))
+        ortho = dict(CAMERA, transform=dict(position=[20, 2, 1]),
+                     components=dict(camera=dict(orthographic=True, ortho_size=30)))
+        self.check(PROP, camera=ortho)
+        with self.assertRaisesRegex(ValueError, "sideways"):
+            self.check(dict(PROP, transform=dict(position=[0, -2, 0])), camera=ortho)
 
     def test_frustum_includes_partial_intersection_and_repeated_scenery(self):
         def prop(x, z):
@@ -66,13 +108,20 @@ class LayoutTest(unittest.TestCase):
         settings = dict(external_3d=True)
         project = Path(__file__).parent
         validate_assets(project, [MODEL, other], **settings)
-        with self.assertRaisesRegex(AssetPlanError, "every model"):
-            validate_assets(project, [MODEL, {k: v for k, v in other.items() if k != "parts"}], **settings)
+        unowned = [{k: v for k, v in item.items() if k != "parts"} for item in (MODEL, other)]
+        validate_assets(project, unowned[:1], **settings)  # Single-model plans remain compatible.
+        for batch in (unowned, [MODEL, unowned[1]], [unowned[0], other]):
+            with self.subTest(batch=batch), self.assertRaisesRegex(AssetPlanError, "every model"):
+                validate_assets(project, batch, **settings)
         for fields in (dict(parts=["shell", "ring"]), dict(parts="shell"), dict(parts=[]),
+                       dict(parts=["a__b"]), dict(parts=["shell_"]), dict(parts=["x" * 33]),
                        dict(parts=["shell", "shell"]), dict(face_camera=1), dict(anchor="../Target"),
+                       dict(anchor="Target"), dict(anchor="Target点"), dict(anchor="a" * 49),
                        dict(prompt="  GOAL panel with a ring  ")):
             with self.subTest(fields=fields), self.assertRaises(AssetPlanError):
                 validate_assets(project, [MODEL, dict(other, **fields)], **settings)
+        with self.assertRaisesRegex(AssetPlanError, "static props"):
+            validate_assets(project, [dict(MODEL, rig=True), other], auto_rig=True, **settings)
 
     def test_geometry_survives_resume_and_repair_does_not_regenerate_assets(self):
         case = jobs.AssetWorkflowTest()
@@ -85,7 +134,10 @@ class LayoutTest(unittest.TestCase):
         case.model = mesh.path
         result = case.f.worker(dict(jobs.PLAN, assets=[MODEL]))
         self.assertIn("Owns: panel, ring", result["approval"])
+        self.assertIn("Interaction pivot: Target", result["approval"])
+        self.assertIn("low/open side", result["approval"])
         self.assertTrue(case.approve(resume.DISCONNECT)["resumable"])
+        case.quote.reset_mock()
         checkpoint = case.f.work / "resume.json"
         old = json.loads(checkpoint.read_text())
         spec = old["draft"]["task"]["asset_specs"][0]
@@ -99,8 +151,11 @@ class LayoutTest(unittest.TestCase):
         result = case.f.worker(answer(dict(PROP, transform=dict(position=[0, -2, 0]))), answer(PROP), resume=True)
         self.assertEqual(result["kind"], "ready", result)
         self.assertEqual(len(case.generated), 1)
-        self.assertNotIn("parts", case.generated[0])
+        case.quote.assert_not_called()
         repair = json.loads(case.f.models[-1]["user"])
+        for key in ("parts", "anchor", "face_camera"):
+            self.assertNotIn(key, case.generated[0])
+            self.assertEqual(repair["asset_specs"][0][key], MODEL[key])
         self.assertIn("sideways", repair["diagnostic"])
         self.assertEqual(repair["asset_specs"][0]["geometry"], SPEC["geometry"])
         self.assertEqual(len(case.f.played), 2)

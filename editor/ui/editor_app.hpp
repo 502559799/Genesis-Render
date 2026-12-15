@@ -42,15 +42,11 @@ namespace Genesis
 
         // Only game previews own the workspace pause. Normal scene editing,
         // per-player pause settings and the VFX timeline remain independent.
-        class GamePreviewPlayback
+        struct GamePreviewPlayback
         {
-        public:
-            void sync(Engine &engine, bool game_scene, WorkspaceTab workspace);
-
-        private:
-            bool suspended_ = false;
-            bool lua_enabled_ = false;
-            bool js_enabled_ = false;
+            bool vfx_playing = true;
+            void sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const;
+            void onGameReplaced(Engine &engine) const;
         };
 
         struct EditorLaunchOptions
@@ -171,7 +167,6 @@ namespace Genesis
                 }
             } studio_;
             bool benchmark_legacy_main_ = false;
-            bool simulation_playing_ = true;
             bool layout_initialized_ = false;
             bool request_reset_layout_ = false;
             bool theme_applied_ = false;

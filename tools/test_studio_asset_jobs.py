@@ -93,6 +93,72 @@ class AssetWorkflowTest(unittest.TestCase):
         self.quote.assert_not_called()
         self.assertFalse(self.generated or self.f.models or self.f.tools)
 
+    def test_multi_model_ownership_repairs_precede_quotes_and_local_generation(self):
+        chassis = dict(kind="model", path="models/frame.glb", prompt="Frame and wheels")
+        wheel = dict(kind="model", path="models/wheel.glb", prompt="Wheel")
+        audio = PLAN["assets"][-1]
+        plan = dict(PLAN, assets=[chassis, wheel, audio])
+        partial = dict(plan, assets=[chassis, dict(wheel, parts=["wheel"]), audio])
+        overlap = dict(plan, assets=[dict(chassis, parts=["frame", "wheel"]), *partial["assets"][1:]])
+        result = self.f.worker(plan, partial, overlap)
+        self.assertIn("Duplicate part 'wheel'", result["text"])
+        self.assertEqual([m["stage"] for m in self.f.models], ["Game design", "Asset repair", "Asset repair"])
+        for repair in self.f.models[1:]:
+            self.assertIn('"parts" on every model', json.loads(repair["user"])["diagnostic"])
+        self.quote.assert_not_called()
+        self.assertFalse(self.generated)
+        self.assertNotIn("genesis_generate_audio", self.f.tools)
+        self.assertFalse((self.f.work / "resume.json").exists())
+
+    def test_duplicate_3d_source_cannot_be_disguised_by_new_ids_or_rigging(self):
+        actor = dict(HERO, parts=["actor"])
+        copy = dict(HERO, path="models/other.glb", parts=["other"], rig=False)
+        other = dict(CONCEPT, path="textures/other.png", prompt="  " + CONCEPT["prompt"].upper())
+        self.project.mkdir()
+        with self.assertRaisesRegex(AssetPlanError, "Duplicate model"):
+            validate_assets(self.project, [actor, copy], external_3d=True, auto_rig=True)
+        for concepts in ([CONCEPT], [CONCEPT, other]):
+            items = [*concepts, dict(actor, image=CONCEPT["path"]),
+                     dict(copy, prompt="Different caption", image=concepts[-1]["path"])]
+            with self.subTest(concepts=concepts), self.assertRaisesRegex(AssetPlanError, "Duplicate model"):
+                validate_assets(self.project, items, provider="external", external_3d=True, auto_rig=True)
+
+    def test_stale_queue_cannot_requote_or_resubmit_a_completed_model(self):
+        self.assertIn("approval", self.f.worker(dict(PLAN, assets=[dict(HERO, rig=False)])))
+        self.assertTrue(self.approve(fixture.DISCONNECT)["resumable"])
+        checkpoint = self.f.work / "resume.json"
+        record = json.loads(checkpoint.read_text())
+        record["draft"]["pending_assets"] = [dict(HERO, rig=False)]
+        checkpoint.write_text(rev.dump(record))
+        self.quote.reset_mock()
+        result = self.f.worker(resume=True)
+        self.assertIn("already staged", result["text"])
+        self.assertTrue(result["resumable"])
+        self.quote.assert_not_called()
+        self.assertEqual(len(self.generated), 1)
+
+    def test_pre_parts_approved_batch_resumes_only_unfinished_models(self):
+        self.model = MODELS / "webgpu_validation.glb"
+        models = [dict(kind="model", path=f"models/{name}.glb", prompt=name)
+                  for name in ("frame", "wheel", "seat")]
+        plan = dict(PLAN, assets=[dict(m, parts=[m["prompt"]]) for m in models])
+        self.assertIn("approval", self.f.worker(plan))
+        with patch("studio_provider_run.time_limit", side_effect=[1, 3600]):
+            self.assertIn("Paused before models/wheel.glb", self.approve()["text"])
+        checkpoint = self.f.work / "resume.json"
+        record = json.loads(checkpoint.read_text())
+        draft = record["draft"]
+        self.assertEqual(draft["completed_assets"], [models[0]["path"]])
+        for item in draft["pending_assets"] + draft["task"]["asset_specs"]:
+            item.pop("parts", None)  # Emulate a partial batch approved by the earlier worker.
+        checkpoint.write_text(rev.dump(record))
+
+        self.assertIn("Already verified", self.f.worker(resume=True)["approval"])
+        self.assertEqual(self.quote.call_args.args[0], models[1:])
+        self.assertTrue(self.approve(fixture.DISCONNECT)["resumable"])
+        self.assertEqual([call["prompt"] for call in self.generated], ["frame", "wheel", "seat"])
+        self.assertEqual([m["stage"] for m in self.f.models], ["Gameplay generation"])
+
     def test_reprice_before_upload_and_resume_without_double_billing(self):
         result = self.f.worker(PLAN)
         self.assertIn("approval", result, result)

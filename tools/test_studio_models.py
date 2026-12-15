@@ -202,6 +202,22 @@ class ModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uniquely"):
             models.check_scene(self.project, self.specs)
 
+    def test_camera_selection_counts_unnamed_cameras_like_the_player(self):
+        self.doc["nodes"][0].pop("skin")
+        self.doc.pop("animations")
+        self.doc["meshes"][0]["primitives"][0]["attributes"] = {"POSITION": 0}
+        self.path.write_bytes(glb(self.doc, self.blob))
+        specs = [dict(kind="model", path=HERO, **models.inspect_glb(self.path, include_geometry=True))]
+        camera = dict(components=dict(camera={}), transform=dict(position=[0, 0, -10]))
+        self.scene(ENTITY, camera)
+        with self.assertRaisesRegex(ValueError, "frustum"):
+            models.check_scene(self.project, specs)
+        self.scene(ENTITY, camera, dict(camera, name="Other"))
+        models.check_scene(self.project, specs)  # Multiple active views are intentionally ambiguous.
+        self.scene(ENTITY, camera, dict(camera, name="Other", components=dict(camera=dict(active=False))))
+        with self.assertRaisesRegex(ValueError, "frustum"):
+            models.check_scene(self.project, specs)
+
     def test_review_apply_undo(self):
         for path in ("models/sub/hero.glb", "models/.hero.glb", "models/-hero.glb", "models/中文.glb",
                      "models/" + "a" * 49 + ".glb", "models/hero.gltf", "models/../hero.glb", "Hero.glb"):

@@ -67,8 +67,11 @@ def describe(results, requested, revision=""):
     local = results["visual_checks"]
     lines = ["Technical Bench: " + (f"{bench}/100" if bench is not None else "Not run"),
              "Local checks: " + ("no missing glyphs detected" if local["font_checked"] else "font data unavailable")]
+    if local.get("frames_checked"):
+        lines.append(f"Project / package: {local['frames_checked']} frame pairs checked. "
+                     f"Worst RGB channel mean error: {local['package_frame_delta']:.3f}/255.")
     if local.get("sprites_submitted"):
-        lines.append(f"Screen sprites: {local['sprites_submitted']} submitted inside viewport. "
+        lines.append(f"Cover sprites and UI images: {local['sprites_submitted']} submitted inside viewport. "
                      f"PNG pixel matches: {local['sprites_matched']}/{local['sprites_probed']} sampled assets.")
     if local["sheet_fallback"]:
         lines.append("Sprite strip shown as frame 0. Use game_ui:spriteFrame for animation.")

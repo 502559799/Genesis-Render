@@ -26,7 +26,7 @@
 - **确定性录制与无头测试模式**：当检测到 `--headless`、`--fixed-dt`、`--screenshot`、`--record` 或 `--selftest` 时，自动切换为确定性锁步模式（`stepDeterministic(dt)`），按精确帧率推进混音采样帧，确保无声卡服务器、自动化单元测试与离线逐帧视频录制均具备 100% 可复现的频谱响应与节拍序列。
 
 - **播放器生命周期**：全局、2D 和 3D 播放器共用 `play([秒])`、`stop()`、`seek(秒)`。`autoplay` 只触发一次，持续循环由 `loop` 控制。SDL 回调可能在两次 ECS 更新之间回收已结束的声音；此时只有新的 `play()` 请求才会重播，旧的 `playing` 状态或一次 `seek()` 都不会启动新声音。播放中再次 `play()` 在原声部上定位，不叠加第二条声音。
-- **宿主暂停**：`AudioServer::setSuspended(true)` 令回调和离线混音输出静音，保留播放位置、各声部的 `paused` 标记和总线设置。编辑器将它用于离开游戏试玩工作区；切换场景时仍由 `stopAll()` 释放旧场景声音。
+- **宿主暂停**：`AudioServer::setSuspended(true)` 独立暂停混音。编辑器离开游戏试玩工作区时通过 `Engine::setSimulationSuspended(true)` 同步暂停游戏时钟和混音。任一暂停仍有效时，回调和离线混音均输出静音，保留播放位置、各声部的 `paused` 标记和总线设置；切回 `Game` 只解除工作区暂停，切换场景时由 `stopAll()` 释放旧场景声音。
 
 ### 2.2 多级总线 DAG 拓扑级联与严格 DAW Solo 隔离
 - **任意多级拓扑路由**：每次混音按各总线到 `Master (0)` 的有向路径深度**从叶到根降序求值**（例如 `Pad -> SubMix -> Ambient -> Music -> Master` 任意级联均在同一音频块内无延迟逐级汇入），`setBusSend` 内置 `wouldCreateCycleLocked` 环路拦截。

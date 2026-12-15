@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -43,6 +44,8 @@ ASSET_RULES = f"""Optional game assets: return [] or up to {_MAX_ASSETS} objects
 sprite/background: textures/name.png, optional visual prompt (max 240 characters). Describe an original subject,
 palette and setting, not services, URLs or commands. Backgrounds are opaque 640x360. Sprites have 1..8 frames
 (optional frames field), each 64x64 with transparent margins, in a single horizontal row.
+Give each sprite a role: actor (default), target, effect (transient only) or variant (alternate pose or later level).
+For new 2D gameplay every actor and target must be visible together at the end of the test, plus a background if planned.
 Use separate assets for player poses, other actors, distinct environments and effects (e.g. a spark burst sprite).
 Choose only assets the game actually uses. For multiple levels vary layout, mechanics and scenery, not just tint.
 sfx: audio/name.wav, preset must be one of {', '.join(_PRESETS)}.
@@ -62,12 +65,15 @@ For 3D games use up to {_MAX_MODELS} original GLB assets, one per distinct actor
 project model if suitable. For a new 3D game include the main subject. Example:
 {{"kind":"model","path":"models/courier.glb","parts":["courier"],"prompt":"Original humanoid courier, clean silhouette, relaxed A pose"}}.
 All models need a short visual prompt (max 240 printable characters). No commands, links or local file references.
-Plan one visible named entity per model. List its unique physical parts in "parts" (1..8 short snake_case IDs).
-Each part has ONE owner. Explicitly exclude moving actors and separately modeled parts in both shell and concept
-prompts. Prefer primitives for precise collision surfaces. For a basketball arcade use an EMPTY shell without
-balls, rim or board; one board/rim/net; one movable ball. Never request both a complete machine and its parts.
-Set "face_camera":true on static props whose low/open side must face the player. For an interaction point
-inside a model specify "anchor":"HoopCenter" (the name of its scene pivot). Do not invent prices or flags."""
+With two or more models, "parts" is REQUIRED on every model (optional for a single model). List all physical
+parts it owns: 1..8 distinct lowercase snake_case IDs, 1..32 ASCII characters each, starting with a letter.
+Use one ID and ONE owner per physical part across the entire plan. Exclude other models' parts and separate
+moving actors from both model and concept prompts. Never request a complete assembly plus its components.
+Use distinct descriptions and concepts. Generate repeated props once and instance the GLB at different poses.
+Plan a visible, uniquely named entity per model. Optional "face_camera":true is for static props with a low/open
+side facing the player, never rigged actors. For an interaction point inside the model, set "anchor":"TargetPivot":
+a unique translation-only root pivot, not the mesh name (1..48 ASCII letters/digits/underscores, no leading digit).
+Prefer primitives for precise collision surfaces. Do not invent prices or flags."""
     if auto_rig:
         rules += '\nSet "rig":true on humanoid actors only; use a full body A pose, separated limbs, no props.'
     else:
@@ -222,6 +228,14 @@ def _visual_checks(*samples):
     return totals
 
 
+@dataclass
+class _Frame:
+    image: Image.Image
+    state: dict
+    stats: dict
+    matched: set
+
+
 def _play(server, backend, actions, capture, *, textures=None, required=None, **target):
     opened = _call(server, "genesis_playtest_open", **target, backend=backend, headless=True,
                    width=_WIDTH, height=_HEIGHT, fixed_dt=1 / 60, seed=42)
@@ -236,21 +250,59 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, **
         after = _snapshot(inspected)
         if before == after:
             raise ValueError("Lua snapshot unchanged after input; check controls and snapshot fields")
-        frame = _call(server, "genesis_playtest_capture", session_id=sid, path=str(capture))
-        _check_runtime(frame)
-        # captureFrame also ticks Lua, but its response doesn't include script_errors.
-        final = _call(server, "genesis_playtest_inspect", session_id=sid)
-        _check_runtime(final)
-        if frame.get("is_blank") is not False or not capture.is_file():
-            raise ValueError("Player capture is missing or blank")
-        visual = _visual_checks(opened, acted, inspected, final)
-        with Image.open(capture) as image:
-            if image.format != "PNG" or not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
+        frames, diagnostics = [], [opened, acted, inspected]
+        # The first capture is the cover. captureFrame itself ticks Lua without
+        # incrementing frameCount; five normal steps + capture sample ~100 ms later.
+        target_frame = None
+        for path in (capture, capture.with_suffix(".follow.png")):
+            advance = {} if target_frame is None else {"frame": target_frame}
+            frame = _call(server, "genesis_playtest_capture", session_id=sid, path=str(path), **advance)
+            _check_runtime(frame)
+            final = _call(server, "genesis_playtest_inspect", session_id=sid)
+            _check_runtime(final)
+            if frame.get("is_blank") is not False or not path.is_file():
+                raise ValueError("Player capture is missing or blank")
+            if type(frame.get("frame")) is not int or frame["frame"] < 0:
+                raise ValueError("Player did not report a capture frame number.")
+            if target_frame is not None and frame["frame"] != target_frame:
+                raise ValueError("Player did not reach the requested follow-up frame.")
+            target_frame = frame["frame"] + 5
+            diagnostics.append(final)
+            state, matched = _snapshot(final), set()
+            # Keep 640x360 RGB data for the comparison, not a second PNG decode.
+            with Image.open(path, formats=["PNG"]) as png:
+                image = png.convert("RGB")
+            if not any(lo != hi for lo, hi in image.getextrema()):
                 raise ValueError("Player capture is not a nonblank PNG")
-            visual.update(check_screen(image, final, textures or {}, required))
-        return before, after, visual
+            stats = check_screen(image, final, textures or {}, required, matched_assets=matched)
+            frames.append(_Frame(image, state, stats, matched))
+        visual = _visual_checks(*diagnostics)
+        visual.update(frames[0].stats, frames_checked=len(frames))
+        return before, after, visual, frames
     finally:
         _call(server, "genesis_playtest_close", session_id=sid)
+
+
+def _compare_frame(source, replay, index):
+    if source.state != replay.state:
+        raise ValueError(f"Gameplay state differs after capture {index}.")
+    if source.matched != replay.matched:
+        raise ValueError(f"Visible PNG assets differ at capture {index}. Check packaged textures.")
+    if any(replay.stats.get(k, 0) < n for k, n in source.stats.items()):
+        raise ValueError(f"Fewer screen sprites reached package capture {index}. Check packaged textures.")
+    if source.image.size != replay.image.size:
+        raise ValueError("Capture size differs from the source project.")
+    diff = ImageChops.difference(source.image, replay.image)
+    if not diff.getbbox():
+        return 0.0
+    delta = max(ImageStat.Stat(diff).mean)
+    r, g, b = diff.split()
+    maximum = ImageChops.lighter(r, ImageChops.lighter(g, b))
+    changed = sum(maximum.histogram()[33:]) / (diff.width * diff.height)
+    if delta > 12 or changed > .10:
+        raise ValueError(f"Visual mismatch at capture {index}: max channel mean error {delta:.2f}/255, "
+                         f"{changed:.1%} of pixels differ by >32. Check assets and deterministic effects.")
+    return round(delta, 3)
 
 
 def _check_relative(path):
@@ -304,7 +356,7 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             art = dict(textures=screen_textures(clean, required), required=required)
             shutil.copytree(clean, run)
             preview = root / "preview.png"
-            before, after, visual = _play(server, backend, inputs, preview, project=str(run), **art)
+            before, after, visual, frames = _play(server, backend, inputs, preview, project=str(run), **art)
             report("Packing game.gpkg")
             standalone.mkdir()
             package = standalone / "game.gpkg"
@@ -314,24 +366,17 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             report("Replaying standalone package")
             try:
                 replay_path = root / "replay.png"
-                replay = _play(server, backend, inputs, replay_path, package=str(package), asset_root=str(standalone),
-                               **art)
+                start, end, diagnostics, replay = _play(server, backend, inputs, replay_path, package=str(package),
+                                                         asset_root=str(standalone), **art)
                 # Same backend, fixed seed and timestep. Compare full snapshots locally,
                 # including custom fields that are never sent back to the editor.
-                if replay[:2] != (before, after):
+                if (start, end) != (before, after):
                     raise ValueError("Gameplay state differs from the source project for identical inputs.")
-                for key in ("sprites_submitted", "sprites_probed", "sprites_matched"):
-                    if replay[2].get(key, 0) < visual.get(key, 0):
-                        raise ValueError("Fewer screen sprites reached the package frame. Check packaged textures.")
-                visual["font_checked"] &= replay[2]["font_checked"]
+                pairs = zip(frames, replay, strict=True)
+                visual["package_frame_delta"] = max(_compare_frame(a, b, i) for i, (a, b) in enumerate(pairs, 1))
+                visual["font_checked"] &= diagnostics["font_checked"]
                 for key in ("sheet_fallback", "contrast_fallback"):
-                    visual[key] |= replay[2][key]
-                with Image.open(preview) as a, Image.open(replay_path) as b:
-                    if a.size != b.size:
-                        raise ValueError("Capture size differs from the source project.")
-                    diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
-                    # Warn about visible drift without rejecting nondeterministic effects.
-                    visual["package_frame_delta"] = round(max(ImageStat.Stat(diff).mean), 3)
+                    visual[key] |= diagnostics[key]
             except ValueError as exc:
                 raise ValueError(f"Package replay: {exc}") from None
 
@@ -407,7 +452,9 @@ def _asset_request(item, provider, *, external_3d=False, auto_rig=False):
     if kind == "model":
         allowed.update(("image", "rig", "parts", "face_camera", "anchor"))
     elif kind == "sprite":
-        allowed.add("frames")
+        allowed.update(("frames", "role"))
+        if item.get("role", "actor") not in ("actor", "target", "effect", "variant"):
+            raise ValueError("Use sprite role actor, target, effect or variant")
     elif kind == "sfx":
         allowed.add("preset")
     if item.keys() - allowed:
@@ -432,14 +479,17 @@ def _asset_request(item, provider, *, external_3d=False, auto_rig=False):
             raise ValueError("Rigging requires the Auto-rig option and a boolean rig flag")
         if type(item.get("face_camera", False)) is not bool:
             raise ValueError("face_camera must be boolean")
+        if rig and item.get("face_camera"):
+            raise ValueError("Use face_camera only for static props, not rigged actors")
         if "anchor" in item and (not isinstance(item["anchor"], str)
-                                 or not re.fullmatch(r"[A-Za-z_]\w{0,47}", item["anchor"])):
-            raise ValueError("Use a short scene entity name for anchor")
+                                 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", item["anchor"])):
+            raise ValueError("Use a short ASCII scene entity name for anchor")
         if "parts" in item:
             parts = item["parts"]
             if not isinstance(parts, list) or not 1 <= len(parts) <= 8 or not all(
-                    isinstance(p, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", p) for p in parts):
-                raise ValueError("Use 1..8 short snake_case physical part IDs")
+                    isinstance(p, str) and len(p) <= 32 and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", p)
+                    for p in parts):
+                raise ValueError("Use 1..8 lowercase snake_case physical part IDs of up to 32 characters")
         return path, "genesis_generate_3d_asset", dict(prompt=prompt, provider="external", auto_rig=rig)
     if kind == "concept":
         if provider != "external" or "prompt" not in item:
@@ -534,26 +584,35 @@ def validate_assets(project, requests, *, provider="procedural", external_3d=Fal
     models = [item for item in requests if item["kind"] == "model"]
     if len(models) > _MAX_MODELS:
         raise AssetPlanError(f"Use at most {_MAX_MODELS} models per draft.")
-    concepts = {item["path"] for item in requests if item["kind"] == "concept"}
+    concepts = {item["path"]: item["prompt"] for item in requests if item["kind"] == "concept"}
     refs = [m["image"] for m in models if "image" in m]
     if provider == "external" and any(m.get("rig") and "image" not in m for m in models):
         raise AssetPlanError("With External artwork, each rigged model needs a front-view concept in this draft.")
     if any(not isinstance(ref, str) or ref not in concepts for ref in refs):
         raise AssetPlanError("Model image must reference a concept requested in this draft, never an existing file.")
-    if any("parts" in model for model in models) and not all("parts" in model for model in models):
-        raise AssetPlanError("List the physical parts of every model, not just one side of an assembly.")
+    if len(models) > 1 and any("parts" not in model for model in models):
+        raise AssetPlanError('Multiple GLBs require "parts" on every model. Assign each physical part to one GLB.')
     parts = set()
+    anchors = set()
     descriptions = set()
     for model in models:
         for part in model.get("parts", []):
             if part in parts:
                 raise AssetPlanError(f"Duplicate part '{part}'. Give it one owner and omit it from other prompts.")
             parts.add(part)
-        description = (" ".join(model["prompt"].casefold().split()), model.get("image"), model.get("rig", False))
+        if "anchor" in model:
+            anchor = model["anchor"]
+            if anchor in anchors:
+                raise AssetPlanError(f"Duplicate anchor '{anchor}'. Give each interaction pivot a unique name.")
+            anchors.add(anchor)
+        # Image-to-3D may ignore the model prompt. Renaming a concept or requesting
+        # rigging does not make a second copy of the same subject a distinct asset.
+        source = concepts[model["image"]] if "image" in model else model["prompt"]
+        description = " ".join(source.casefold().split())
         if description in descriptions:
-            raise AssetPlanError("Duplicate model description. Generate once and instance the same GLB in the scene.")
+            raise AssetPlanError("Duplicate model description or concept. Generate once and instance the same GLB.")
         descriptions.add(description)
-    if concepts != set(refs) and not (approved_concept and len(requests) == len(concepts) == 1):
+    if set(concepts) != set(refs) and not (approved_concept and len(requests) == len(concepts) == 1):
         raise AssetPlanError("Only request a concept if it is used as a model reference.")
     paths = [path for path, _, _ in checked]
     if len({path.lower() for path in paths}) != len(paths):

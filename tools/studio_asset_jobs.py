@@ -30,6 +30,8 @@ def asset_spec(project, item):
             raise ValueError(f"{item['path']} cannot be divided into {frames} horizontal frames.")
         spec.update(width=width, height=height, frames=frames, layout="horizontal" if frames > 1 else "single",
                     frame_width=width // frames, frame_height=height)
+        if item["kind"] == "sprite" and "role" in item:
+            spec["role"] = item["role"]
     return spec
 
 
@@ -81,6 +83,10 @@ def _review_text(estimate, draft, changed):
         lines.append(f"{item['path']} ({kind}): {item.get('prompt', Path(item['path']).stem)}")
         if item.get("parts"):
             lines.append("Owns: " + ", ".join(item["parts"]))
+        if item.get("anchor"):
+            lines.append("Interaction pivot: " + item["anchor"])
+        if item.get("face_camera"):
+            lines.append("Face the low/open side toward the camera.")
         if item.get("image"):
             lines.append("Upload this draft's concept to the 3D service: " + item["image"])
         if item.get("rig"):
@@ -230,6 +236,14 @@ def process_pending(draft, project, server, approved, report, *, budget_seconds=
 
     deadline = time.monotonic() + budget_seconds
     items = draft.pending_assets
+    # A checkpoint may predate ownership metadata or hold only part of an
+    # assembly. Never rebuild that queue from the plan or resubmit a verified file.
+    seen = {path.lower() for path in draft.completed_assets}
+    for item in items:
+        name = item["path"].lower()
+        if name in seen or rev.local(project, item["path"]).exists():
+            raise AssetRetry(f"{item['path']}: duplicate or already staged asset. No new job was submitted.")
+        seen.add(name)
     if draft.local_background and (not items or items[0]["kind"] != "background"
                                    or items[0]["path"] != draft.local_background):
         raise AssetRetry("Local background no longer matches the pending plan.")

@@ -44,10 +44,12 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 - 静态图使用 `columns=1, rows=1, frame_count=1`。`playing=false` 冻结当前帧，隐藏用 `visible=false`。场景 `size:[w,h]` 会在 CLI 校验和场景加载时报告实体与字段，Lua 中 `sp.size=vec2(w,h)` 会报告脚本行和实际类型，旧值不会被写成 0。
 - 合成顺序为场景及后处理、按 `z_index` 排序的屏幕精灵与视频、`after_post` 特效、屏幕文字、`Overlay`（含 GameUI）。全屏背景的层级应低于角色。屏幕 PNG 默认保留显示色，世界空间材质继续参与线性光照。
-- `Generate & Test` 和 `Verify & Cover` 都会在源工程与独立包里执行离线检查，不需要开启 `Visual review`。Player 的 `screen_sprites` 区分真实进入媒体队列、无效宽度、未提交、透明和离屏；队列不是像素证明。Studio 用截图、实际 UV 和目标矩形比对入口场景中可识别 PNG 的不透明区域。`PNG pixel matches` 表示通过抽样的图片数/参与抽样的图片数，不是匹配百分比。只剩 HUD、整幅背景偏出画面或可抽样前景全部被盖住，均可能使试玩失败。
-- 新建或整体重做 2D 游戏时，若已生成外部背景或精灵，测试应在实际游戏中结束，每种已生成的图片类别至少有一张通过屏幕组件或 GameUI 入镜。失败沿用玩法修复和素材留存流程。菜单、暂停等遮罩不用于判断像素缺失；旋转、调色、像素过少、同名歧义和不能还原的图片不做强制像素匹配。每帧最多记录 256 个精灵、抽样 16 种 PNG。此检查不能证明每一种特效、所有关卡或玩法还原度。
+- `Generate & Test` 和 `Verify & Cover` 都会做本地画面检查，无需开启 `Visual review`。在相同后端、随机种子和 1/60 秒步长下，工程与独立包各执行一次相同输入。输入结束后截取封面，约 100 ms 后再截一帧。第二帧仅用于本地检查，不保存为封面或发送给模型。
+- 新建或整体重做 2D 游戏时，素材计划的 `sprite.role` 为 `actor`（默认角色）、`target`（交互目标）、`effect`（短时特效）或 `variant`（替代造型、后续关卡）。在两帧实际游戏中，每张新生成的角色和目标图都须独立匹配；有背景时至少匹配其中一张。本地和外部绘图使用相同规则。请把测试动作结束点选在角色可见、无遮挡的游玩状态。特效和替代图无需同时出现。该轮的 `screen_art` 随输入保存在本地历史，`Verify & Cover` 复用最近一轮的规则。无此记录的旧工程仍做可采样图片检查，不猜测哪张是主角。
+- Player 提供 `screen_sprites` 的提交状态以及 GameUI 图片实际使用的 UV 和颜色。Studio 将截图与 PNG 对应帧的不透明部分比对，考虑逻辑视口、旋转、翻转、裁剪与调色。只提交绘制命令、只露出一列像素，或球出现但必需角色被遮住，均不能作为通过依据。可见区域至少为 4×4 像素，且要有至少 16 个像素匹配。对必需图片，过度透明、同名歧义或无法采样也会要求修正。每帧最多记录 256 个 ECS 精灵，优先抽样计划内的图片，最多 16 种 PNG，每种最多尝试两个实例。`PNG pixel matches` 为封面匹配图片数/可采样图片数，不是像素百分比。
+- 两组回放逐帧比对 Lua 快照和匹配的图片身份。任一对截图的 RGB 任一通道平均绝对误差超过 12（满值 255），或超过 10% 的像素有通道相差大于 32，会以 `Package replay` 报错并停止发布。较小漂移（最差通道均差超过 2）仅提示。若有差异，检查资源是否打包、随机数与特效是否依赖系统时间。双帧抽样不能证明所有动作、关卡或玩法还原度。
 
-**Mac 复验**：在已配置的构建目录运行 `cmake --build build --target GenesisEditor GenesisPlayer genesis_tests -j 6`，再运行 `./build/bin/genesis_tests --filter video_sprite --all-backends`。重启新版 Editor，在 `Game Center → Continue editing → Game Agent → Verify & Cover` 查看试玩截图和本地诊断。检查开局后背景、角色、特效和文字同时可见，再点 `Apply & Play`。切换窗口比例、移动、暂停和恢复，最后用 `./build/bin/genesis_player --package "/完整路径/packages/studio-verified.gpkg" --backend metal` 对照。验证旧游戏不会自动重写错误脚本。
+**Mac 复验**：在仓库根目录运行 `cmake --build build --target GenesisEditor GenesisPlayer GenesisTests -j 6`，再运行 `./build/bin/genesis_tests --filter video_sprite --all-backends`。保存工作并处理未完成草稿后，重启新版 Editor，在 `Game Center → Continue editing → Game Agent → Verify & Cover` 查看试玩截图、`2 frame pairs checked` 和最大通道均差。检查开局后背景、角色、特效和文字同时可见，再点 `Apply & Play`。切换窗口比例、移动、暂停和恢复，最后用 `./build/bin/genesis_player --package "/完整路径/packages/studio-verified.gpkg" --backend metal` 对照。验证旧游戏不会自动重写错误脚本。
 
 ### 游戏文字与图集
 
@@ -78,9 +80,9 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 ### 3D 资产装配与镜头检查
 
-- **生成前**：在费用清单核对描述和 `Owns` 部件列表。一个部件只归一个模型，重复的 `parts` 标识或相同的建模请求会在报价前退回修正。例如投篮机应拆成不含篮球和篮筐的空机柜、带篮圈和篮网的篮板、可动球。复用已有道具时可以在不同位置实例化同一个 GLB。
+- **生成前**：同一批次有两个及以上 GLB 时，每个模型必须列出 `parts`（1–8 个小写标识）。每个部件只有一个归属。漏填、重复部件、重复交互枢轴、相同建模描述或重复概念图请求会在报价前退回修正。在费用清单核对 `Owns`、交互枢轴和朝向。例如投篮机可拆为空机柜、带篮圈和篮网的篮板、可动球。重复道具在不同位置实例化同一个 GLB。旧断点按原待办清单继续，不因缺少新字段而重新生成已完成的模型。
 - **装配时**：Studio 在本地测量活动场景中的三角形，计入 GLB 节点变换。实现阶段会收到 `geometry.min/max` 和 `front_hint`，不会收到模型文件本身。只有后部明显高、前部低且开阔的静态道具才有朝向提示，骨骼、动画和不确定模型返回 `unknown`。`auto_normalize_size` 按最长边缩放；`ground_align` 以旋转缩放后的包围盒底面中心对齐。对居中运动的球体，应设 `ground_align:false`。
-- **生成校验**：检查完全重叠的重复实例、静态模型是否完全在 640×360 初始镜头外。若指定 `face_camera:true`，检查低端朝向；若指定 `anchor`，检查模型是否挂在该节点下，且枢轴落在模型包围盒内。失败时进入已有的玩法修复流程，复用已完成素材。只对单活动相机和可解析变换执行视锥判断，复杂父级变换、动画与运行中移动的镜头需人工检查。
+- **生成校验**：检查同一模型的重复摆放、静态模型是否完全在 640×360 初始镜头外。`face_camera:true` 在有可靠线索时检查低端朝向，考虑镜像、倾斜和正交相机。`anchor` 必须是独立、仅平移、不挂网格的根节点；交互网格须直接挂在该节点下，且枢轴须在旋转缩放后的有向包围盒内。可见装饰副本不能代替交互实例。失败时进入玩法修复流程，复用已完成素材。只对单活动相机和可解析变换执行视锥判断，复杂父级变换、动画与运行中移动的镜头需人工检查。
 - **旧工程**：`Verify & Cover` 离线分析入口场景中前 3 个符合 Studio 路径规则的不同 GLB。`Check initial 3D layout` 是排查建议，不会写回旋转，也不会触发新建模。若相机从 +Z 看向原点，模型开口朝 +X，可试 `transform.euler: [0,-90,0]`。不要把这个角度套在所有模型上。
 
 **验收投篮类游戏**：在 `Game` 检查待发球、完整轨迹、目标和 HUD；切换到 `Scene` 从侧面看回球坡和篮板是否相交，确认没有第二只固定球或重复篮筐。用同一个目标节点定位网格、反弹、判分与特效。分别测试进球和投偏，检查 `shots`、`hits`、`score`（脚本快照提供时）及独立包回放。包围盒测试不能识别所有网格内嵌装饰、遮挡或精确接触点，技术试玩通过不代表这些项目已经合格。
@@ -155,8 +157,8 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 - 默认扫描 `~/GenesisGames` 和内置 `assets/packages`，还会显示最近打开的场景和包。工程在其他位置时，点 `Folders`，输入工程或集合目录，点 `Scan`；`Reset` 移除额外目录，不删除文件。`Refresh` 重扫。交互式编辑器将路径和最近记录保存在 `~/.config/genesis-render/game-center.json`，不会搬移工程。
 - 按标题、模板或路径搜索，按最近使用或名称排序。`All games` 中自动验证包跟源工程合并显示；切换 `Packages` 可找到独立的 `.gpkg`。`Projects` 只看源工程。无法打开的条目会标注原因。
 - `Preview` 打开工程并切到 `Game`，`Continue editing`（窄卡片为 `Edit`）继续编辑。`Preview package` 在编辑器中预览场景包；没有场景的内置运行包用 `Open in Player` 打开单独的 Player 窗口。只运行可信的游戏。
-- **试玩音频**：从 `Game` 切到其他工作区时，编辑器暂停游戏脚本和混音，返回 `Game` 后从原位置继续，保留游戏内的暂停设置。打开另一款游戏会清掉上一款游戏的声音。独立 Player 窗口不受编辑器标签控制。
-- **在 Mac 上复验**：重启新版 Editor，从 `Preview` 进入游戏，触发一次短音效后松开按键，等待几秒确认没有重播。再次触发应能再次听见。背景音乐循环时切到 `Game Center`、`AI Game Studio` 或 `3D` 确认静音，再切回 `Game` 检查音乐续播。游戏内暂停后重复切换，确认音乐仍暂停。
+- **试玩暂停**：从 `Game` 切到其他工作区，编辑器冻结该游戏的运行时间、脚本、物理、动画、粒子和混音。视口仍能刷新编辑和截图。返回 `Game` 从原位置继续，不补算离开期间的时间，不改写游戏原有的暂停、禁用或 VFX 时间轴状态。打开另一款游戏会清理上一款的声音和待切场景请求。普通场景编辑和独立 Player 不受此工作区暂停控制。
+- **在 Mac 上复验**：从 `Preview` 进入游戏，触发一次短音效后松开按键，等待几秒确认没有重播。让刚体运动并播放背景音乐，切到 `Game Center`、`AI Game Studio` 或 `3D` 停留几秒，确认静音且刚体和动画停在原处。返回 `Game` 检查运动和音乐续播。游戏内先暂停后重复切换，确认暂停设置仍保留。
 - **给旧工程补封面**：打开已保存的标准 Lua 工程，进入 `Game Agent → Verify & Cover → Apply & Play`。不需要模型，需要 Python 和 Player。若产物已是最新，点 `Done` 即可。也可在工程根目录放置 `preview.png` 或 `cover.png`，或在游戏包旁放同名 `.png`。优先使用 `.studio/preview.png`，没有封面时显示分类插画。浏览列表本身不会执行游戏脚本。
 
 ## Local templates

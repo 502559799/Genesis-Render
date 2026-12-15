@@ -43,6 +43,8 @@ namespace Genesis
             bool clicked = false;
             bool sheet_fallback = false;
             bool contrast_fallback = false;
+            // Index into this frame's command stream; only images use it.
+            size_t image_command = 0;
         };
 
         class GameUI

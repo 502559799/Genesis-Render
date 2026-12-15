@@ -412,17 +412,37 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["gen-3d", "check rig-22", "detail", "download", "local clips"])
         self.quote.assert_not_called()
 
+    def test_recovered_glb_keeps_assembly_and_only_other_model_is_requoted(self):
+        self.f.request.update(external_3d=True)
+        first = dict(kind="model", path="models/frame.glb", prompt="Empty frame without a wheel",
+                     parts=["frame"], anchor="Axle", face_camera=True)
+        second = dict(kind="model", path="models/wheel.glb", prompt="Single wheel", parts=["wheel"])
+        self.interrupt(dict(PLAN, assets=[first, second]))
+        self.status.write_text("4")
+        shutil.copyfile(MODELS / "webgpu_validation.glb", self.artifact)
+        result = self.f.worker(resume=True)
+        self.assertIn("Already verified, no new charge: models/frame.glb", result["approval"])
+        self.assertIn("Owns: wheel", result["approval"])
+        self.assertEqual(self.quote.call_args.args[0], [second])
+        saved = self.saved()
+        self.assertEqual(saved["pending_assets"], [second])
+        for key in ("parts", "anchor", "face_camera"):
+            self.assertEqual(saved["task"]["asset_specs"][-1][key], first[key])
+        self.assertEqual(self.calls(), ["gen-3d", "check task-11", "detail", "download"])
+
     def test_legacy_checkpoint_quotes_only_models_and_preserves_audio(self):
         del self.f.request["local_background"]
         self.f.request.update(external_3d=True)
         models = [dict(kind="model", path=f"models/{fruit}.glb", prompt=fruit) for fruit in ("apple", "pear", "plum")]
-        plan = dict(PLAN, assets=[*PLAN["assets"], *models])
+        plan = dict(PLAN, assets=[*PLAN["assets"], *(dict(m, parts=[m["prompt"]]) for m in models)])
         self.assertIn("approval", self.f.worker(plan))
         audio = self.project / "audio/star.wav"
         before = rev.digest(audio)
         legacy = json.loads(self.checkpoint.read_text())
         for key in ("remote_job", "failed_asset", "local_background"):
             del legacy["draft"][key]
+        for item in legacy["draft"]["pending_assets"]:
+            item.pop("parts", None)  # The original worker did not collect physical part IDs.
         legacy["draft"]["asset_approval"] = ""
         self.checkpoint.write_text(rev.dump(legacy))
         self.quote.reset_mock()

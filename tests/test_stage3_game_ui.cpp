@@ -5,6 +5,7 @@
 #include "test_gpu_utils.hpp"
 
 #include "engine/engine.hpp"
+#include "external/json.hpp"
 #include "game/game_ui.hpp"
 #include "reflection/engine_bindings.hpp"
 
@@ -95,6 +96,10 @@ TEST(stage3_game_ui, sprite_frame_is_zero_based_and_rejects_invalid_arguments)
     CHECK_NEAR(last.v1.w, 1, 1e-6f);
     CHECK_EQ(last.c0.toRGBA8(), tint.toRGBA8());
     CHECK(rec.ui.widgetsJson().find("sheet_fallback") == std::string::npos);
+    const auto items = nlohmann::json::parse(rec.ui.widgetsJson());
+    CHECK_NEAR(items.at(0).at("uv").at(2).get<float>(), 0.125f, 1e-6f);
+    CHECK_NEAR(items.at(1).at("uv").at(0).get<float>(), 0.875f, 1e-6f);
+    CHECK_NEAR(items.at(1).at("tint").at(3).get<float>(), tint.a, 1e-6f);
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
     for (const std::vector<Reflect::Value> &args : std::vector<std::vector<Reflect::Value>>{
@@ -124,6 +129,8 @@ TEST(stage3_game_ui, narrow_implicit_image_repairs_only_separated_horizontal_spr
     rec.call("image", {path, 0, 0, 38, 39, tint});
     CHECK(rec.ui.widgets().back().sheet_fallback);
     CHECK(rec.ui.widgetsJson().find("\"sheet_fallback\":true") != std::string::npos);
+    const auto fallback = nlohmann::json::parse(rec.ui.widgetsJson()).at(0);
+    CHECK_NEAR(fallback.at("uv").at(2).get<float>(), 0.125f, 1e-6f);
     CHECK_EQ(rec.commands().back().c0.toRGBA8(), tint.toRGBA8());
     CHECK_NEAR(rec.commands().back().v1.z, 0.125f, 1e-6f);
     // A second begin() must reuse the result without reopening the image.

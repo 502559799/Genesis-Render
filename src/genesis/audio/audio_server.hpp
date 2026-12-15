@@ -127,6 +127,8 @@ namespace Genesis
             void setDeterministic(bool deterministic);
             // Host-level pause: output silence without changing voice, bus or playback state.
             void setSuspended(bool suspended);
+            // Independent of any existing host pause, including for the hardware callback.
+            void setSimulationSuspended(bool suspended);
             bool hasHardwareDevice() const { return sdl_device_id_ != 0; }
             const std::string &driverName() const { return driver_name_; }
 
@@ -302,6 +304,7 @@ namespace Genesis
 
             static void sdlAudioCallback(void *userdata, uint8_t *stream, int len);
 
+            bool suspendedLocked() const { return suspended_ || simulation_suspended_; }
             int findBusIndexLocked(const std::string &name) const;
             std::string makeUniqueBusNameLocked(const std::string &desired, int ignore_idx = -1) const;
             bool wouldCreateCycleLocked(int src_idx, int dst_idx) const;
@@ -326,6 +329,7 @@ namespace Genesis
             uint32_t buffer_frames_ = kDefaultMixBlockFrames;
             bool deterministic_ = false;
             bool suspended_ = false;
+            bool simulation_suspended_ = false;
             float playback_speed_scale_ = 1.0f;
             double deterministic_frame_accum_ = 0.0;
 

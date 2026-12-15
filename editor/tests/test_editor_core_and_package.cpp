@@ -10,6 +10,8 @@
  *   6. Exact 1:1 `3d particles` replica `.gpkg` export, runtime reload & parameter parity verification
  *   7. Standalone game scripts, transitive require() modules & script-only assets
  *   8. Switch Studio projects A -> B -> A on one graphics device
+ *   9. Game preview audio and script suspension
+ *  10. Game clock, physics, animation, particles and independent editor playback
  */
 #include "editor/bridge/asset_pipeline_bridge.hpp"
 #include "editor/bridge/package_exporter.hpp"
@@ -21,10 +23,13 @@
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/editor_app.hpp"
+#include "animation/animation_system.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
+#include "particles/particle_system.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
+#include "script/js_system.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -86,6 +91,7 @@ int main()
     cfg.width = 640;
     cfg.height = 360;
     cfg.headless = true;
+    cfg.fixed_delta_time = 1.f / 60.f;
     cfg.enable_ui = false;
     cfg.quit_on_escape = false;
     if (!engine.initialize(cfg))
@@ -856,6 +862,7 @@ int main()
         ED_CHECK(Studio::create((tmp / "B").string(), "Cards", {"2d_ui_card"}, cards, error));
 
         using Event = Render::CameraEvent;
+        GamePreviewPlayback preview;
         auto play = [&](const Studio::Project &project) {
             const auto root = fs::path(project.scene).parent_path().parent_path().string();
             const bool opened = SceneIoBridge::loadSceneFromFile(
@@ -865,6 +872,9 @@ int main()
                 });
             ED_CHECK(opened);
             if (!opened) return;
+            preview.onGameReplaced(engine);
+            preview.sync(engine, true, WorkspaceTab::GamePreview);
+            ED_CHECK(!engine.hasPendingSceneLoad() && !engine.physics().paused());
             ED_CHECK(engine.gameUI().widgets().empty());
             ED_CHECK(engine.render().commandBuffers(Event::AfterPost).empty());
             ED_CHECK(engine.render().commandBuffers(Event::Overlay).empty());
@@ -884,6 +894,10 @@ int main()
         play(dodge);
         engine.input().injectKey(SDL_SCANCODE_SPACE, true);
         ED_CHECK(engine.tick() && engine.input().spaceDown()); // Leave a held key in A.
+        engine.physics().setPaused(true);
+        engine.requestLoadScene(dodge.scene);
+        preview.sync(engine, true, WorkspaceTab::GameLibrary);
+        ED_CHECK(engine.tick() && engine.hasPendingSceneLoad());
         play(cards);
         engine.input().injectKey(SDL_SCANCODE_SPACE, true); // Leave a queued event in B.
         play(dodge);
@@ -913,11 +927,14 @@ int main()
             server.mixFramesToVector(512);
             const auto position = server.playbackPosition(id);
             ED_CHECK(position > 0.0);
+            const auto lua_frame = engine.script().frameIndex();
+            const auto js_frame = engine.hasJS() ? engine.js().frameIndex() : 0;
             for (const auto tab : {WorkspaceTab::GameLibrary, WorkspaceTab::GameStudio, WorkspaceTab::Space3D,
                                    WorkspaceTab::Space2D, WorkspaceTab::Pipeline})
             {
                 preview.sync(engine, true, tab);
-                ED_CHECK(engine.tick() && !engine.script().enabled);
+                ED_CHECK(engine.tick() && engine.script().enabled && engine.script().frameIndex() == lua_frame);
+                if (engine.hasJS()) ED_CHECK(engine.js().enabled && engine.js().frameIndex() == js_frame);
                 ED_CHECK(server.activeVoiceCount() == 0);
                 ED_CHECK(music.playing && !music.paused && music.runtime_voice == id);
                 ED_CHECK(server.playbackPosition(id) == position);
@@ -927,17 +944,124 @@ int main()
             ED_CHECK(server.playbackPosition(id) == position);
             server.mixFramesToVector(512);
             ED_CHECK(server.playbackPosition(id) > position);
+            ED_CHECK(engine.tick() && engine.script().frameIndex() == lua_frame + 1);
+            if (engine.hasJS()) ED_CHECK(engine.js().frameIndex() == js_frame + 1);
+
+            server.setSuspended(true);
+            preview.sync(engine, true, WorkspaceTab::GameStudio);
+            preview.sync(engine, true, WorkspaceTab::GamePreview);
+            ED_CHECK(server.activeVoiceCount() == 0);
+            server.setSuspended(false);
+            ED_CHECK(server.activeVoiceCount() == 1);
 
             // Switching to a non-game scene must neither revive the old track
             // nor leave the next scene's mixer suspended.
             preview.sync(engine, true, WorkspaceTab::GameLibrary);
             SceneTemplates::resetSceneClean(engine, uids);
+            preview.onGameReplaced(engine);
             preview.sync(engine, false, WorkspaceTab::Space3D);
             ED_CHECK(engine.script().enabled && !server.isPlaying(id));
             const auto next = server.play(std::make_shared<Audio::AudioStreamGenerator>());
             ED_CHECK(server.activeVoiceCount() == 1);
             server.stop(next);
         }
+    }
+
+    // 10. Full engine ticks and captures must pause gameplay, not the viewport.
+    {
+        GamePreviewPlayback preview;
+        auto &world = engine.world();
+        auto &physics = engine.physics();
+        physics.settings() = Physics::PhysicsSettings{};
+        physics.resetAccumulator();
+        const auto e = world.createEntity("Moving sprite");
+        auto &transform = world.addComponent<ECS::TransformComponent>(e);
+        auto &body = world.addComponent<ECS::RigidBodyComponent>(e);
+        body.use_gravity = false;
+        body.linear_damping = 0.f;
+        body.linear_velocity = Math::Vec3(6.f, 0.f, 0.f);
+        auto &sprite = world.addComponent<ECS::SpriteAnimationComponent>(e);
+        sprite.texture = ResourceIO::joinPath(asset_root, "textures/particle_soft.png");
+        sprite.fps = 60.f;
+        auto &emitter = world.addComponent<ECS::ParticleEmitterComponent>(e);
+        emitter.emission_rate = 120.f;
+
+        preview.sync(engine, true, WorkspaceTab::GamePreview);
+        ED_CHECK(engine.tick());
+        ED_CHECK(std::fabs(transform.position.x - 0.1f) < 1e-5f && sprite.frame == 1);
+        ED_CHECK(emitter.fixed_steps == 1 && emitter.alive_count > 0);
+        const auto time = engine.uptimeSeconds();
+        const auto steps = physics.stepCount();
+        const auto frame = engine.render().stats().frame_index;
+        const float phase = sprite.time;
+        const auto x = transform.position.x;
+        transform.setPosition(Math::Vec3(x, 3.f, 0.f));
+        sprite.size = 42.f;
+        for (const auto tab : {WorkspaceTab::Space3D, WorkspaceTab::Space2D, WorkspaceTab::GameStudio})
+        {
+            preview.sync(engine, true, tab);
+            ED_CHECK(engine.tick() && engine.simulationDelta() == 0.f);
+            ED_CHECK(transform.position.x == x && transform.world_matrix.translation().y == 3.f);
+            ED_CHECK(sprite.playing && sprite.frame == 1 && sprite.time == phase);
+            const auto &items = engine.animation().screenItems();
+            ED_CHECK(items.size() == 1 && items.front().width == 42.f);
+            ED_CHECK(emitter.enabled && emitter.emitting && emitter.fixed_steps == 1);
+        }
+        ED_CHECK(engine.render().stats().frame_index > frame);
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        ED_CHECK(engine.captureFrame(pixels, width, height) && !pixels.empty());
+        ED_CHECK(engine.uptimeSeconds() == time && physics.stepCount() == steps);
+        ED_CHECK(sprite.frame == 1 && emitter.fixed_steps == 1);
+
+        // Resume with exactly one simulation frame, not the time spent away.
+        preview.sync(engine, true, WorkspaceTab::GamePreview);
+        ED_CHECK(engine.tick() && engine.uptimeSeconds() == time + cfg.fixed_delta_time);
+        ED_CHECK(std::fabs(transform.position.x - 0.2f) < 1e-5f && physics.stepCount() == steps + 2);
+        ED_CHECK(sprite.frame == 2 && emitter.fixed_steps == 2);
+
+        // Changing the timeline switch while away affects only automatic VFX.
+        preview.sync(engine, true, WorkspaceTab::GameLibrary);
+        preview.vfx_playing = false;
+        preview.sync(engine, true, WorkspaceTab::GamePreview);
+        ED_CHECK(engine.tick() && sprite.frame == 3 && emitter.fixed_steps == 2);
+        ED_CHECK(engine.particles().enabled && physics.stepCount() == steps + 4);
+
+        physics.setPaused(true);
+        sprite.playing = false;
+        engine.particles().enabled = false;
+        if (engine.hasScript()) engine.script().enabled = false;
+        preview.sync(engine, true, WorkspaceTab::Pipeline);
+        preview.vfx_playing = true;
+        preview.sync(engine, true, WorkspaceTab::GamePreview);
+        ED_CHECK(engine.tick() && physics.paused() && physics.stepCount() == steps + 4);
+        ED_CHECK(!sprite.playing && sprite.frame == 3 && !engine.particles().enabled && emitter.fixed_steps == 2);
+        if (engine.hasScript()) ED_CHECK(!engine.script().enabled);
+        engine.animation().enabled = false;
+        preview.sync(engine, true, WorkspaceTab::Space2D);
+        ED_CHECK(engine.tick());
+        preview.sync(engine, true, WorkspaceTab::GamePreview);
+        ED_CHECK(!engine.animation().enabled && !engine.particles().enabled && physics.paused());
+        engine.animation().enabled = engine.particles().enabled = true;
+        if (engine.hasScript()) engine.script().enabled = true;
+
+        // The same tabs in an ordinary editing scene have no workspace pause.
+        preview.sync(engine, true, WorkspaceTab::GameStudio);
+        SceneTemplates::resetSceneClean(engine, uids);
+        preview.onGameReplaced(engine);
+        const auto next = world.createEntity("Editor effect");
+        auto &effect = world.addComponent<ECS::SpriteAnimationComponent>(next);
+        effect.fps = 60.f;
+        auto &particles = world.addComponent<ECS::ParticleEmitterComponent>(next);
+        preview.sync(engine, false, WorkspaceTab::Space3D);
+        ED_CHECK(engine.tick() && effect.frame == 1 && particles.fixed_steps == 1);
+        preview.sync(engine, false, WorkspaceTab::GameLibrary);
+        ED_CHECK(engine.tick() && effect.frame == 2 && particles.fixed_steps == 2);
+        preview.vfx_playing = false;
+        preview.sync(engine, false, WorkspaceTab::Space2D);
+        ED_CHECK(engine.tick() && effect.frame == 3 && particles.fixed_steps == 2);
+        engine.particles().update(world, cfg.fixed_delta_time); // Manual timeline scrub.
+        ED_CHECK(particles.fixed_steps == 3);
     }
 
     vfs.unbind();

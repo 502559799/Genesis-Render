@@ -6,14 +6,11 @@
 #include "editor/core/scene_templates.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
-#include "audio/audio_server.hpp"
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
-#include "script/js_system.hpp"
-#include "script/script_system.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -104,22 +101,23 @@ namespace Genesis
             }
         } // namespace
 
-        void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace)
+        void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const
         {
-            const bool suspend = game_scene && workspace != WorkspaceTab::GamePreview;
-            if (suspend == suspended_) return;
-            suspended_ = suspend;
-            if (engine.hasAudio()) engine.audio().setSuspended(suspend);
-            if (engine.hasScript())
-            {
-                if (suspend) lua_enabled_ = engine.script().enabled;
-                engine.script().enabled = !suspend && lua_enabled_;
-            }
-            if (engine.hasJS())
-            {
-                if (suspend) js_enabled_ = engine.js().enabled;
-                engine.js().enabled = !suspend && js_enabled_;
-            }
+            engine.setSimulationSuspended(game_scene && workspace != WorkspaceTab::GamePreview);
+            // The timeline controls automatic stepping only. Scrubbing is
+            // explicit, and neither switch owns the game's particle flags.
+            if (engine.hasParticles())
+                engine.particles().update_mode = vfx_playing ? ECS::System::UpdateMode::Simulation
+                                                            : ECS::System::UpdateMode::Manual;
+        }
+
+        void GamePreviewPlayback::onGameReplaced(Engine &engine) const
+        {
+            // A deferred load or a script's physics pause belongs to the old
+            // game. Leave the new scene's authored physics settings intact.
+            engine.cancelPendingSceneLoad();
+            engine.physics().setPaused(false);
+            engine.physics().resetAccumulator();
         }
 
         bool EditorApp::initializeEngine(const EditorLaunchOptions &options)
@@ -632,10 +630,9 @@ namespace Genesis
             std::vector<double> samples;
             samples.reserve(std::min(options.benchmark_frames, 1000000u));
             uint64_t skipped = 0, draws = 0, passes = 0;
+            preview_playback_.sync(engine_, game_scene_, workspace_);
             while (true)
             {
-                // Covers startup overrides and project changes made after the last UI frame.
-                preview_playback_.sync(engine_, game_scene_, workspace_);
                 const auto before = options.benchmark_frames ? engine_.render().stats().frame_index : 0;
                 const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
                 if (!engine_.tick()) break;
@@ -643,6 +640,7 @@ namespace Genesis
                 pollAgent();
                 if (game_action_.kind != GameCenter::Action::None) handleGameCenterAction();
                 if (studio_.pending_play) applyStudioProject();
+                preview_playback_.sync(engine_, game_scene_, workspace_);
                 if (options.benchmark_frames && engine_.render().stats().frame_index == before) continue;
 
                 for (const std::string &os_path : engine_.input().droppedFiles())
@@ -660,14 +658,9 @@ namespace Genesis
                     }
                 }
 
-                const float dt = std::min(0.05f, (float)(engine_.frameTimeMs() * 0.001));
-                bottom_panels_.tick(dt > 0.0f ? dt : (1.0f / 60.0f), simulation_playing_);
+                const float dt = std::min(0.05f, engine_.simulationDelta());
+                bottom_panels_.tick(dt, preview_playback_.vfx_playing && dt > 0.0f);
                 selection_.pruneDead(engine_.world());
-
-                // Pausing the simulation must not unhide disabled scene nodes
-                // or persist the temporary pause as an authored component flag.
-                // Direct, fixed-step timeline scrubbing remains available.
-                engine_.particles().enabled = simulation_playing_;
 
                 ++frames_run;
                 if (options.benchmark_frames)
@@ -767,7 +760,7 @@ namespace Genesis
             scene_tree_.draw();
             fs_dock_.drawFileSystemDock();
             inspector_.draw();
-            bottom_panels_.draw(simulation_playing_, [this]() {
+            bottom_panels_.draw(preview_playback_.vfx_playing, [this]() {
                 engine_.world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &) {
                     engine_.particles().restart(engine_.world(), e);
                 });
@@ -783,6 +776,9 @@ namespace Genesis
 
             drawStatusBar();
             drawDialogs();
+            // Include workspace changes and scene replacements from dialogs
+            // and drag/drop before this frame's world update (also in captures).
+            preview_playback_.sync(engine_, game_scene_, workspace_);
         }
 
         void EditorApp::buildDefaultDockLayout(unsigned int dockspace_id)
@@ -1023,16 +1019,17 @@ namespace Genesis
             // Right: Simulation Play/Pause/Restart + One-click Export .gpkg
             const float right_x = std::max(center_x + (wide ? (compact ? 432.f : 537.f) : 222.f), vp->Size.x - 230.f);
             ImGui::SameLine(right_x);
-            if (Theme::iconToolbarButton("##tb_play", simulation_playing_ ? EditorIcon::Pause : EditorIcon::Play,
-                                         simulation_playing_, "Play / Pause VFX & Motion Simulation (Space)", 26.0f))
+            auto &vfx_playing = preview_playback_.vfx_playing;
+            if (Theme::iconToolbarButton("##tb_play", vfx_playing ? EditorIcon::Pause : EditorIcon::Play,
+                                         vfx_playing, "Play / Pause VFX & Motion Simulation (Space)", 26.0f))
             {
-                simulation_playing_ = !simulation_playing_;
+                vfx_playing = !vfx_playing;
             }
             ImGui::SameLine(0.0f, 3.0f);
             if (Theme::iconToolbarButton("##tb_rst", EditorIcon::Restart, false, "Restart Simulation (t = 0)", 26.0f))
             {
                 bottom_panels_.scrubTimelineTo(0.0f);
-                simulation_playing_ = true;
+                vfx_playing = true;
             }
             ImGui::SameLine(0.0f, 10.0f);
             ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccent);
@@ -1051,7 +1048,6 @@ namespace Genesis
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
-            preview_playback_.sync(engine_, game_scene_, workspace_);
             engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);
@@ -1268,7 +1264,7 @@ namespace Genesis
             }
             else if (workspace_ != WorkspaceTab::GamePreview && ImGui::IsKeyPressed(ImGuiKey_Space))
             {
-                simulation_playing_ = !simulation_playing_;
+                preview_playback_.vfx_playing = !preview_playback_.vfx_playing;
             }
         }
 
