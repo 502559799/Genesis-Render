@@ -2,6 +2,8 @@
  * Genesis Render Editor - Godot 4 Style Standalone IDE Application
  */
 #include "editor/ui/editor_app.hpp"
+#include "editor/bridge/editor_socket.hpp"
+#include "editor/core/editor_commands.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/scene_templates.hpp"
 #include "editor/ui/editor_theme.hpp"
@@ -369,7 +371,8 @@ namespace Genesis
                 bindStudioProject(game_scene_); // Save As does not replace the running scene.
             }
             undo_redo_.markSaved();
-            if (engine_.hasAssets()) engine_.assets().scan();
+            std::error_code ec;
+            scene_write_time_ = fs::last_write_time(path, ec);
             bottom_panels_.addLog(LogSeverity::Success, "Saved Schema v2 scene -> " + path);
             return true;
         }
@@ -449,6 +452,8 @@ namespace Genesis
                 return false;
             }
             current_scene_path_ = clean_path;
+            std::error_code stamp_error;
+            scene_write_time_ = fs::last_write_time(clean_path, stamp_error);
             current_scene_name_ = loaded_name.empty() ? fs::path(clean_path).stem().string() : loaded_name;
             bindStudioProject();
             if (!engine_.config().headless) game_center_.remember(clean_path);
@@ -586,7 +591,7 @@ namespace Genesis
                 const bool loaded = !options.import_package_path.empty()
                     ? importGpkgForEditing(options.import_package_path)
                     : openSceneFrom(options.initial_scene_path);
-                if (!loaded && (options.headless || !options.export_package_path.empty() || options.max_frames ||
+                if (!loaded && (options.headless || !options.editor_socket.empty() || !options.export_package_path.empty() || options.max_frames ||
                                 options.benchmark_frames))
                 {
                     std::fprintf(stderr, "[Editor] Cannot open requested scene or package.\n");
@@ -622,6 +627,21 @@ namespace Genesis
                     shutdown();
                     return ok ? 0 : 3;
                 }
+            }
+
+            EditorSocket socket;
+            std::optional<EditorCommands> commands;
+            if (!options.editor_socket.empty())
+            {
+                if (!socket.start(options.editor_socket))
+                {
+                    std::fprintf(stderr, "[Editor] Cannot bind --editor-socket. Use an unused absolute path "
+                                         "in your private 0700 directory on macOS/Linux.\n");
+                    shutdown();
+                    return 6;
+                }
+                commands.emplace(engine_, selection_, undo_redo_);
+                bottom_panels_.addLog(LogSeverity::Info, "Local MCP enabled: " + options.editor_socket);
             }
 
             // Interactive or bounded-frame loop
@@ -662,6 +682,20 @@ namespace Genesis
                 const float dt = std::min(0.05f, engine_.simulationDelta());
                 bottom_panels_.tick(dt, preview_playback_.vfx_playing && dt > 0.0f);
                 selection_.pruneDead(engine_.world());
+                if (commands)
+                {
+                    commands->observeSelection();
+                    socket.poll([&](const nlohmann::json &request) {
+                        const bool busy = remote_busy_ || studio_.running.valid() || studio_.review ||
+                            (workspace_ != WorkspaceTab::Space3D && workspace_ != WorkspaceTab::Space2D);
+                        return commands->execute(request, current_scene_path_, busy, [&]() -> std::string {
+                            std::error_code ec;
+                            if (fs::last_write_time(current_scene_path_, ec) != scene_write_time_ || ec)
+                                return "file_changed";
+                            return saveCurrentSceneTo(current_scene_path_) ? "" : "save_failed";
+                        });
+                    });
+                }
 
                 ++frames_run;
                 if (options.benchmark_frames)
@@ -777,6 +811,9 @@ namespace Genesis
 
             drawStatusBar();
             drawDialogs();
+            if (!ImGui::IsAnyItemActive()) undo_redo_.endGesture();
+            remote_busy_ = ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+                ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             // Include workspace changes and scene replacements from dialogs
             // and drag/drop before this frame's world update (also in captures).
             preview_playback_.sync(engine_, game_scene_, workspace_);

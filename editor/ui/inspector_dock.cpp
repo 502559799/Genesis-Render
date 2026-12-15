@@ -2,6 +2,7 @@
  * Genesis Render Editor - Godot 4 Style Full-Featured Inspector Dock
  */
 #include "editor/ui/inspector_dock.hpp"
+#include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
@@ -431,6 +432,12 @@ namespace Genesis
             ImGui::End();
         }
 
+        void InspectorDock::edit(ECS::Entity entity, const char *path, const nlohmann::json &value)
+        {
+            if (!editProperty(*engine_, *undo_redo_, entity, path, value, ImGui::IsAnyItemActive()) && onLog)
+                onLog(std::string("Invalid or conflicting value for ") + path);
+        }
+
         void InspectorDock::drawNodeHeader(ECS::Entity entity, EditorMetaComponent &meta)
         {
             ECS::World &world = engine_->world();
@@ -447,33 +454,14 @@ namespace Genesis
             ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 114.0f));
             if (ImGui::InputText("##node_name", nbuf, sizeof(nbuf), ImGuiInputTextFlags_EnterReturnsTrue))
             {
-                const std::string next_name = nbuf[0] ? nbuf : "Node";
-                if (next_name != cur_name)
-                {
-                    world.setEntityName(entity, next_name);
-                    const uint64_t u = meta.uid;
-                    Engine *eng = engine_;
-                    undo_redo_->push(
-                        "Rename Node",
-                        [eng, u, cur_name]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), u);
-                            if (c.valid()) eng->world().setEntityName(c, cur_name);
-                        },
-                        [eng, u, next_name]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), u);
-                            if (c.valid()) eng->world().setEntityName(c, next_name);
-                        });
-                }
+                edit(entity, "node.name", nbuf[0] ? nbuf : "Node");
             }
             ImGui::SameLine();
             bool vis = meta.visible;
-            if (ImGui::Checkbox("Vis", &vis))
-            {
-                meta.visible = vis;
-                syncVisibilityRecursive(world, entity);
-            }
+            if (ImGui::Checkbox("Vis", &vis)) edit(entity, "node.visible", vis);
             ImGui::SameLine();
-            ImGui::Checkbox("Lock", &meta.locked);
+            bool locked = meta.locked;
+            if (ImGui::Checkbox("Lock", &locked)) edit(entity, "node.locked", locked);
             ImGui::TextDisabled("%s  |  UID #%llu", nodeKindName(meta.kind), (unsigned long long)meta.uid);
         }
 
@@ -487,84 +475,53 @@ namespace Genesis
                 return;
 
             ImGui::Indent(6.0f);
-            const Math::Vec3 prev_pos = tc->position;
-            const Math::Quat prev_rot = tc->rotation;
-            const Math::Vec3 prev_scl = tc->scale;
-
-            auto trackTrsStart = [&]() {
-                if (ImGui::IsItemActivated() && !trs_editing_)
-                {
-                    trs_editing_ = true;
-                    trs_before_pos_ = prev_pos;
-                    trs_before_rot_ = prev_rot;
-                    trs_before_scl_ = prev_scl;
-                }
-            };
-
+            auto pos = tc->position;
             ImGui::TextDisabled("Position");
-            if (drawColoredVec3("pos3d", tc->position, 0.05f, 0.0f))
-                tc->local_dirty = true;
-            trackTrsStart();
+            if (drawColoredVec3("pos3d", pos, 0.05f, 0.0f))
+                edit(entity, "transform.position", {pos.x, pos.y, pos.z});
 
-            Math::Vec3 euler = tc->eulerAnglesDegrees();
+            auto euler = tc->eulerAnglesDegrees();
             ImGui::TextDisabled("Rotation (deg)");
             if (drawColoredVec3("rot3d", euler, 0.5f, 0.0f))
-                tc->setEulerDegrees(euler.x, euler.y, euler.z);
-            trackTrsStart();
-
-            ImGui::TextDisabled("Scale");
-            if (drawColoredVec3("scl3d", tc->scale, 0.02f, 1.0f))
-                tc->local_dirty = true;
-            trackTrsStart();
-
-            if (trs_editing_ && !ImGui::IsAnyItemActive())
             {
-                trs_editing_ = false;
-                const uint64_t uid = uidOf(world, entity);
-                const Math::Vec3 bp = trs_before_pos_, ap = tc->position;
-                const Math::Quat br = trs_before_rot_, ar = tc->rotation;
-                const Math::Vec3 bs = trs_before_scl_, as = tc->scale;
-                const float qdot = br.x * ar.x + br.y * ar.y + br.z * ar.z + br.w * ar.w;
-                if (Math::lengthSquared(bp - ap) > 1e-7f ||
-                    Math::lengthSquared(bs - as) > 1e-7f ||
-                    std::fabs(qdot) < 0.99999f)
-                {
-                    Engine *eng = engine_;
-                    undo_redo_->push(
-                        "Edit Transform",
-                        [eng, uid, bp, br, bs]() {
-                            if (auto *t = eng->world().getComponent<ECS::TransformComponent>(findEntityByUid(eng->world(), uid)))
-                            { t->position = bp; t->rotation = br; t->scale = bs; t->local_dirty = true; }
-                        },
-                        [eng, uid, ap, ar, as]() {
-                            if (auto *t = eng->world().getComponent<ECS::TransformComponent>(findEntityByUid(eng->world(), uid)))
-                            { t->position = ap; t->rotation = ar; t->scale = as; t->local_dirty = true; }
-                        });
-                }
+                ECS::TransformComponent tmp;
+                tmp.setEulerDegrees(euler.x, euler.y, euler.z);
+                const auto &q = tmp.rotation;
+                edit(entity, "transform.rotation", {q.x, q.y, q.z, q.w});
             }
+
+            auto scale = tc->scale;
+            ImGui::TextDisabled("Scale");
+            if (drawColoredVec3("scl3d", scale, 0.02f, 1.0f))
+                edit(entity, "transform.scale", {scale.x, scale.y, scale.z});
             ImGui::Unindent(6.0f);
             ImGui::Spacing();
         }
 
-        void InspectorDock::drawCanvasItem2DSection(ECS::Entity /*entity*/, EditorMetaComponent &meta)
+        void InspectorDock::drawCanvasItem2DSection(ECS::Entity entity, EditorMetaComponent &meta)
         {
             if (!ImGui::CollapsingHeader("CanvasItem 2D", ImGuiTreeNodeFlags_DefaultOpen))
                 return;
             ImGui::Indent(6.0f);
-            ImGui::DragFloat2("Position (px)", &meta.canvas_pos.x, 1.0f);
-            ImGui::DragFloat("Rotation (deg)", &meta.canvas_rot_deg, 0.5f, -360.0f, 360.0f);
-            ImGui::DragFloat2("Size (px)", &meta.canvas_size.x, 1.0f, 4.0f, 4096.0f);
-            ImGui::DragFloat2("Scale", &meta.canvas_scale.x, 0.02f, 0.05f, 20.0f);
-            ImGui::DragInt("Z Index", &meta.z_index, 1, -100, 100);
-            ImGui::ColorEdit4("Modulate Color", &meta.canvas_color.r);
+            auto pos = meta.canvas_pos, size = meta.canvas_size, scale = meta.canvas_scale;
+            auto rot = meta.canvas_rot_deg;
+            auto z = meta.z_index;
+            auto color = meta.canvas_color;
+            if (ImGui::DragFloat2("Position (px)", &pos.x, 1.0f)) edit(entity, "canvas.position", {pos.x, pos.y});
+            if (ImGui::DragFloat("Rotation (deg)", &rot, 0.5f, -360.0f, 360.0f)) edit(entity, "canvas.rotation", rot);
+            if (ImGui::DragFloat2("Size (px)", &size.x, 1.0f, 4.0f, 4096.0f)) edit(entity, "canvas.size", {size.x, size.y});
+            if (ImGui::DragFloat2("Scale", &scale.x, 0.02f, 0.05f, 20.0f)) edit(entity, "canvas.scale", {scale.x, scale.y});
+            if (ImGui::DragInt("Z Index", &z, 1, -100, 100)) edit(entity, "canvas.z_index", z);
+            if (ImGui::ColorEdit4("Modulate Color", &color.r))
+                edit(entity, "canvas.color", {color.r, color.g, color.b, color.a});
 
             if (meta.kind == EditorNodeKind::Label2D)
             {
                 char tbuf[256] = {};
                 std::snprintf(tbuf, sizeof(tbuf), "%s", meta.canvas_text.c_str());
-                if (ImGui::InputText("HUD Text", tbuf, sizeof(tbuf)))
-                    meta.canvas_text = tbuf;
-                ImGui::SliderFloat("Font Size", &meta.canvas_font_size, 10.0f, 96.0f);
+                if (ImGui::InputText("HUD Text", tbuf, sizeof(tbuf))) edit(entity, "canvas.text", tbuf);
+                auto font = meta.canvas_font_size;
+                if (ImGui::SliderFloat("Font Size", &font, 10.0f, 96.0f)) edit(entity, "canvas.font_size", font);
             }
             else if (meta.kind == EditorNodeKind::Sprite2D)
             {
@@ -670,13 +627,16 @@ namespace Genesis
                 const char *types[] = {"Directional", "Point", "Spot"};
                 int ti = (int)l->type;
                 if (ImGui::Combo("Light Type", &ti, types, 3)) l->type = (ECS::LightType)ti;
-                ImGui::ColorEdit3("Light Color", &l->color.r); track();
-                ImGui::DragFloat("Intensity", &l->intensity, 0.05f, 0.0f, 100.0f); track();
-                ImGui::Checkbox("Cast Shadow", &l->cast_shadow);
-                if (l->type != ECS::LightType::Directional)
-                {
-                    ImGui::DragFloat("Range", &l->range, 0.1f, 0.1f, 250.0f); track();
-                }
+                auto color = l->color;
+                auto intensity = l->intensity, range = l->range;
+                bool shadow = l->cast_shadow;
+                if (ImGui::ColorEdit3("Light Color", &color.r))
+                    edit(entity, "light.color", {color.r, color.g, color.b, color.a});
+                if (ImGui::DragFloat("Intensity", &intensity, 0.05f, 0.0f, 100.0f))
+                    edit(entity, "light.intensity", intensity);
+                if (ImGui::Checkbox("Cast Shadow", &shadow)) edit(entity, "light.cast_shadow", shadow);
+                if (l->type != ECS::LightType::Directional && ImGui::DragFloat("Range", &range, 0.1f, 0.1f, 250.0f))
+                    edit(entity, "light.range", range);
                 if (l->type == ECS::LightType::Spot)
                 {
                     ImGui::SliderFloat("Inner Cone (deg)", &l->spot_inner_degrees, 1.0f, 89.0f); track();
@@ -688,15 +648,15 @@ namespace Genesis
                 auto *c = world.getComponent<ECS::CameraComponent>(entity);
                 if (!c) return;
                 ImGui::Checkbox("Active Game Camera", &c->active);
-                ImGui::Checkbox("Orthographic", &c->orthographic);
-                if (!c->orthographic)
+                bool ortho = c->orthographic;
+                auto fov = c->fov_degrees, size = c->ortho_size;
+                if (ImGui::Checkbox("Orthographic", &ortho)) edit(entity, "camera.orthographic", ortho);
+                if (!ortho)
                 {
-                    ImGui::SliderFloat("FOV (deg)", &c->fov_degrees, 15.0f, 130.0f); track();
+                    if (ImGui::SliderFloat("FOV (deg)", &fov, 15.0f, 130.0f)) edit(entity, "camera.fov", fov);
                 }
-                else
-                {
-                    ImGui::DragFloat("Ortho Size", &c->ortho_size, 0.1f, 0.1f, 500.0f); track();
-                }
+                else if (ImGui::DragFloat("Ortho Size", &size, 0.1f, 0.1f, 500.0f))
+                    edit(entity, "camera.ortho_size", size);
                 ImGui::DragFloat("Near Plane", &c->near_plane, 0.01f, 0.005f, 50.0f); track();
                 ImGui::DragFloat("Far Plane", &c->far_plane, 1.0f, 1.0f, 10000.0f); track();
                 ImGui::DragFloat("Exposure", &c->exposure, 0.05f, 0.05f, 10.0f); track();

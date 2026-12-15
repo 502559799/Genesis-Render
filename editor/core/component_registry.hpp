@@ -43,6 +43,18 @@ namespace Genesis
         const std::vector<ComponentDescriptor> &allComponentDescriptors();
         const ComponentDescriptor *findComponentDescriptor(const std::string &id);
 
+        // Only authorable fields are exposed to commands. Component snapshots
+        // may also contain runtime handles and are never accepted as patches.
+        struct EditorProperty
+        {
+            std::string path;
+            nlohmann::json schema;
+            std::function<nlohmann::json(const ECS::World &, ECS::Entity)> read;
+            std::function<void(ECS::World &, ECS::Entity, const nlohmann::json &)> write;
+        };
+        const std::vector<EditorProperty> &editorProperties();
+        const EditorProperty *findEditorProperty(const Engine &, ECS::Entity, const std::string &path);
+
         // ---- Dedicated material & procedural/imported mesh helpers ----------
         bool usesModelMaterials(const ECS::MeshComponent &mesh);
         Render::MaterialPtr activeEntityMaterial(Engine &engine, ECS::Entity e, int32_t *out_index = nullptr);

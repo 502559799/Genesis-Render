@@ -4,6 +4,7 @@
 #include "editor/ui/scene_tree_dock.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/component_registry.hpp"
+#include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "particles/particle_system.hpp"
 #include <SDL2/SDL.h>
@@ -594,21 +595,7 @@ namespace Genesis
                 if (ImGui::InputText("##rename_inp", rename_buf_, sizeof(rename_buf_),
                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll))
                 {
-                    const std::string old_nm = name;
-                    const std::string new_nm = rename_buf_[0] ? rename_buf_ : "Node";
-                    world.setEntityName(entity, new_nm);
-                    const uint64_t u = meta->uid;
-                    Engine *eng = engine_;
-                    undo_redo_->push(
-                        "Rename Node",
-                        [eng, u, old_nm]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), u);
-                            if (c.valid()) eng->world().setEntityName(c, old_nm);
-                        },
-                        [eng, u, new_nm]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), u);
-                            if (c.valid()) eng->world().setEntityName(c, new_nm);
-                        });
+                    editProperty(*engine_, *undo_redo_, entity, "node.name", rename_buf_[0] ? rename_buf_ : "Node");
                     renaming_uid_ = 0;
                 }
                 if (!ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -624,22 +611,7 @@ namespace Genesis
             ImGui::SameLine(avail_w - 38.0f);
             if (ImGui::InvisibleButton("##vis_btn", ImVec2(18.0f, 18.0f)))
             {
-                const bool old_v = meta->visible;
-                const bool new_v = !old_v;
-                meta->visible = new_v;
-                syncVisibilityRecursive(world, entity);
-                const uint64_t u = meta->uid;
-                Engine *eng = engine_;
-                undo_redo_->push(
-                    new_v ? "Show Node" : "Hide Node",
-                    [eng, u, old_v]() {
-                        ECS::Entity c = findEntityByUid(eng->world(), u);
-                        if (auto *m = metaOf(eng->world(), c)) { m->visible = old_v; syncVisibilityRecursive(eng->world(), c); }
-                    },
-                    [eng, u, new_v]() {
-                        ECS::Entity c = findEntityByUid(eng->world(), u);
-                        if (auto *m = metaOf(eng->world(), c)) { m->visible = new_v; syncVisibilityRecursive(eng->world(), c); }
-                    });
+                editProperty(*engine_, *undo_redo_, entity, "node.visible", !meta->visible);
             }
             {
                 const ImVec2 b0 = ImGui::GetItemRectMin();
@@ -652,7 +624,7 @@ namespace Genesis
 
             ImGui::SameLine(0.0f, 2.0f);
             if (ImGui::InvisibleButton("##lock_btn", ImVec2(18.0f, 18.0f)))
-                meta->locked = !meta->locked;
+                editProperty(*engine_, *undo_redo_, entity, "node.locked", !meta->locked);
             {
                 const ImVec2 b0 = ImGui::GetItemRectMin();
                 Theme::drawIcon(dl, meta->locked ? EditorIcon::LockClosed : EditorIcon::LockOpen,

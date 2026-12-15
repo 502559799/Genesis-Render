@@ -17,6 +17,7 @@
 #include "editor/bridge/package_exporter.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/component_registry.hpp"
+#include "editor/core/editor_commands.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "editor/core/game_studio.hpp"
 #include "editor/core/scene_templates.hpp"
@@ -201,6 +202,67 @@ int main()
         undo.jumpTo(2);
         ED_CHECK(val == 2);
         ED_CHECK(!undo.isDirty());
+    }
+
+    // UI and remote edits share one timeline, including a multi-frame drag.
+    {
+        using Json = nlohmann::json;
+        SceneTemplates::resetSceneClean(engine, uids);
+        auto &w = engine.world();
+        auto a = w.createEntity("A");
+        auto b = w.createEntity("B");
+        auto id = uids.next();
+        w.addComponent<EditorMetaComponent>(a).uid = id;
+        w.addComponent<ECS::TransformComponent>(a);
+        auto &label = w.addComponent<EditorMetaComponent>(b);
+        label.uid = uids.next();
+        label.kind = EditorNodeKind::Label2D;
+        label.canvas_text = "old";
+        w.setParent(b, a);
+        w.addComponent<ECS::TextComponent>(b);
+        undo.clear();
+        selection.selectSingle(id);
+        EditorCommands commands(engine, selection, undo);
+        auto run = [&](const Json &request) { return commands.execute(request, "", false, {}); };
+        auto snapshot = [&] { return run({{"op", "snapshot"}}); };
+        auto old = snapshot()["version"];
+        ED_CHECK(editProperty(engine, undo, a, "transform.position", {1, 2, 3}, true));
+        ED_CHECK(editProperty(engine, undo, a, "transform.position", {4, 5, 6}, true));
+        undo.endGesture();
+        ED_CHECK(undo.size() == 1 && undo.isDirty());
+        ED_CHECK(run({{"op", "undo"}, {"version", old}})["error"] == "version_conflict");
+        ED_CHECK(run({{"op", "undo"}, {"version", snapshot()["version"]}})["ok"] == true);
+        ED_CHECK(w.getComponent<ECS::TransformComponent>(a)->position.x == 0 && !undo.isDirty());
+        ED_CHECK(snapshot()["version"] != old && undo.redo());
+        Json batch = {{"op", "apply"}, {"edits", Json::array({
+            {{"uid", std::to_string(id)}, {"path", "node.visible"}, {"value", false}},
+            {{"uid", std::to_string(label.uid)}, {"path", "canvas.text"}, {"value", "new"}}
+        })}};
+        ED_CHECK(editProperty(engine, undo, b, "node.locked", true));
+        batch["version"] = snapshot()["version"];
+        ED_CHECK(run(batch)["error"] == "locked");
+        ED_CHECK(metaOf(w, a)->visible && undo.size() == 2);
+        ED_CHECK(undo.undo());
+        batch["version"] = snapshot()["version"];
+        selection.clear();
+        ED_CHECK(run(batch)["error"] == "version_conflict");
+        batch["version"] = snapshot()["version"];
+        ED_CHECK(commands.execute(batch, "", true, {})["error"] == "editor_busy");
+        ED_CHECK(run(batch)["changed"] == 2 && undo.size() == 2);
+        ED_CHECK(!w.getComponent<ECS::TextComponent>(b)->visible && label.canvas_text == "new");
+        ED_CHECK(undo.undo() && label.canvas_text == "old" && w.getComponent<ECS::TextComponent>(b)->visible);
+        ED_CHECK(w.getComponent<ECS::TransformComponent>(a)->position.x == 4 && undo.isDirty());
+        old = snapshot()["version"];
+        ED_CHECK(run({{"op", "save"}, {"version", old}})["error"] == "save_as_required");
+        w.destroyEntity(b);
+        ED_CHECK(run({{"op", "redo"}, {"version", old}})["error"] == "history_target_changed");
+        ED_CHECK(metaOf(w, a)->visible && undo.cursor() == 1 && snapshot()["version"] == old);
+        undo.clear();
+        ED_CHECK(snapshot()["version"] != old);
+        UndoRedoManager bounded;
+        bounded.setLimit(8);
+        for (int i = 0; i < 9; ++i) bounded.push("Edit", [] {}, [] {});
+        ED_CHECK(bounded.jumpTo(0) && bounded.isDirty());
     }
 
     // -----------------------------------------------------------------------

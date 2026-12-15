@@ -25,11 +25,16 @@ namespace Genesis
             {
                 uint64_t revision_id = 0;
                 std::string label;
-                std::function<void()> undo;
-                std::function<void()> redo;
+                std::function<bool()> undo;
+                std::function<bool()> redo;
             };
 
             void push(const std::string &label, std::function<void()> undo_fn, std::function<void()> redo_fn);
+            void pushChecked(const std::string &label, std::function<bool()> undo_fn, std::function<bool()> redo_fn,
+                             const std::string &gesture = {});
+            void endGesture() { gesture_.clear(); }
+            // Unlike the dirty save point, a command token never rewinds on undo or reload.
+            uint64_t generation() const { return generation_; }
             bool undo();
             bool redo();
             bool jumpTo(size_t target_cursor);
@@ -49,7 +54,7 @@ namespace Genesis
             // Save-point tracking so the titlebar dirty '*' clears automatically
             // when the user saves or undoes back to the last saved revision.
             void markSaved();
-            void markExplicitDirty() { explicit_dirty_ = true; }
+            void markExplicitDirty() { endGesture(); ++generation_; explicit_dirty_ = true; }
             bool isDirty() const;
 
         private:
@@ -58,9 +63,12 @@ namespace Genesis
             size_t limit_ = 250;
             uint64_t next_revision_ = 1;
             uint64_t saved_revision_ = 0;
+            uint64_t base_revision_ = 0;
             bool explicit_dirty_ = false;
+            uint64_t generation_ = 0;
+            std::string gesture_;
 
-            uint64_t currentRevision() const { return cursor_ == 0 ? 0 : entries_[cursor_ - 1].revision_id; }
+            uint64_t currentRevision() const { return cursor_ == 0 ? base_revision_ : entries_[cursor_ - 1].revision_id; }
         };
 
     } // namespace Editor

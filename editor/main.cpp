@@ -19,6 +19,7 @@ namespace
             "  --backend <metal|gl|vulkan|webgpu>   Select RHI graphics backend\n"
             "  --assets <dir>                       Mount project res:// root directory\n"
             "  --scene <file.scene.json>            Open Schema v2 scene on startup\n"
+            "  --editor-socket <absolute-path>      Enable local MCP in an owned 0700 directory (macOS/Linux)\n"
             "  --new-game <new-directory>           Create a playable Lua project and open Game preview\n"
             "  --game-template <id>                 2d_top_down | 2d_arcade | 2d_platformer | 2d_ui_card | 3d_physics_arcade\n"
             "  --game-prompt <text>                 Apply a local description to a new game (no network)\n"
@@ -87,6 +88,10 @@ int main(int argc, char **argv)
         else if (arg == "--scene")
         {
             nextArg(opts.initial_scene_path);
+        }
+        else if (arg == "--editor-socket")
+        {
+            if (!nextArg(opts.editor_socket) || opts.editor_socket.empty()) return 2;
         }
         else if (arg == "--new-game" || arg == "--game-template" || arg == "--game-prompt")
         {

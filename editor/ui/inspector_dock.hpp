@@ -55,10 +55,7 @@ namespace Genesis
             uint64_t active_edit_uid_ = 0;
             std::string active_comp_id_;
             std::string active_before_json_;
-            Math::Vec3 trs_before_pos_{0.0f};
-            Math::Quat trs_before_rot_ = Math::Quat::identity();
-            Math::Vec3 trs_before_scl_{1.0f};
-            bool trs_editing_ = false;
+            void edit(ECS::Entity entity, const char *path, const nlohmann::json &value);
 
             std::string add_comp_search_;
             std::string tex_picker_search_;

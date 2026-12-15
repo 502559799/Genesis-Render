@@ -7,9 +7,25 @@ namespace Genesis
 {
     namespace Editor
     {
-        void UndoRedoManager::push(const std::string &label, std::function<void()> undo_fn, std::function<void()> redo_fn)
+        void UndoRedoManager::push(const std::string &label, std::function<void()> undo_fn,
+                                   std::function<void()> redo_fn)
         {
             if (!undo_fn || !redo_fn) return;
+            pushChecked(label, [fn = std::move(undo_fn)] { fn(); return true; },
+                               [fn = std::move(redo_fn)] { fn(); return true; });
+        }
+
+        void UndoRedoManager::pushChecked(const std::string &label, std::function<bool()> undo_fn,
+                                          std::function<bool()> redo_fn, const std::string &gesture)
+        {
+            if (!undo_fn || !redo_fn) return;
+            ++generation_;
+            if (!gesture.empty() && gesture == gesture_ && cursor_ && !canRedo())
+            {
+                entries_.back().redo = std::move(redo_fn);
+                return;
+            }
+            gesture_ = gesture;
             if (cursor_ < entries_.size())
             {
                 // If saved_revision_ was in the discarded redo branch, it can never be reached again.
@@ -29,8 +45,7 @@ namespace Genesis
 
             if (entries_.size() > limit_)
             {
-                if (entries_.front().revision_id == saved_revision_)
-                    saved_revision_ = UINT64_MAX;
+                base_revision_ = entries_.front().revision_id;
                 entries_.erase(entries_.begin());
             }
             cursor_ = entries_.size();
@@ -38,16 +53,18 @@ namespace Genesis
 
         bool UndoRedoManager::undo()
         {
-            if (!canUndo()) return false;
+            if (!canUndo() || !entries_[cursor_ - 1].undo()) return false;
+            endGesture();
+            ++generation_;
             --cursor_;
-            entries_[cursor_].undo();
             return true;
         }
 
         bool UndoRedoManager::redo()
         {
-            if (!canRedo()) return false;
-            entries_[cursor_].redo();
+            if (!canRedo() || !entries_[cursor_].redo()) return false;
+            endGesture();
+            ++generation_;
             ++cursor_;
             return true;
         }
@@ -58,25 +75,30 @@ namespace Genesis
             if (target_cursor == cursor_) return false;
             while (cursor_ > target_cursor)
             {
-                if (!undo()) break;
+                if (!undo()) return false;
             }
             while (cursor_ < target_cursor)
             {
-                if (!redo()) break;
+                if (!redo()) return false;
             }
             return true;
         }
 
         void UndoRedoManager::clear()
         {
+            endGesture();
+            ++generation_;
             entries_.clear();
             cursor_ = 0;
             saved_revision_ = 0;
+            base_revision_ = 0;
             explicit_dirty_ = false;
         }
 
         void UndoRedoManager::markSaved()
         {
+            endGesture();
+            ++generation_;
             saved_revision_ = currentRevision();
             explicit_dirty_ = false;
         }

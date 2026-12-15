@@ -22,6 +22,7 @@
 #include "engine/engine.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <future>
 #include <optional>
 #include <string>
@@ -65,6 +66,7 @@ namespace Genesis
 
             std::string asset_root;           // Auto-detected `assets/` if empty
             std::string initial_scene_path;   // `--scene <path.scene.json>`
+            std::string editor_socket;
             std::string new_game_dir, game_template, game_prompt;
             std::string import_package_path;  // `--import-package <path.gpkg>`
             std::string export_package_path;  // `--export-package <out.gpkg>`
@@ -129,6 +131,8 @@ namespace Genesis
             std::string asset_root_ = "assets";
             std::string current_scene_name_ = "Aurora Ember Studio";
             std::string current_scene_path_;
+            std::filesystem::file_time_type scene_write_time_{};
+            bool remote_busy_ = false;
 
             WorkspaceTab workspace_ = WorkspaceTab::Space3D;
             bool game_scene_ = false;

@@ -31,9 +31,11 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 import genesis_asset_hub as asset_hub  # noqa: E402
 import genesis_bench  # noqa: E402
 import genesis_cli  # noqa: E402
+import genesis_editor_mcp  # noqa: E402
 
 
 TOOLS: List[Dict[str, Any]] = [
+    *genesis_editor_mcp.TOOLS,
     {
         "name": "genesis_get_api_schema",
         "description": (
@@ -429,6 +431,8 @@ class GenesisMcpServer:
             timer.cancel()
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if name in genesis_editor_mcp.OPS:
+            return genesis_editor_mcp.call(name, args)
         if name == "genesis_get_api_schema":
             out_dir = args.get("out_dir")
             if out_dir:

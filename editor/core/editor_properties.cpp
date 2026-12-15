@@ -1,0 +1,113 @@
+#include "editor/core/component_registry.hpp"
+#include "editor/core/editor_meta.hpp"
+
+#include <type_traits>
+
+namespace Genesis::Editor
+{
+    namespace
+    {
+        using Json = nlohmann::json;
+        using Meta = EditorMetaComponent;
+        using Transform = ECS::TransformComponent;
+        using Light = ECS::LightComponent;
+        using Camera = ECS::CameraComponent;
+
+        Json number(double lo, double hi, const char *type = "number")
+        {
+            return {{"type", type}, {"minimum", lo}, {"maximum", hi}};
+        }
+
+        Json vectorRule(int n, double lo, double hi)
+        {
+            return {{"type", "array"}, {"minItems", n}, {"maxItems", n}, {"items", number(lo, hi)}};
+        }
+
+        template <class C, class T>
+        EditorProperty field(const char *path, T C::*member, Json schema = {{"type", "boolean"}})
+        {
+            return {path, std::move(schema),
+                [member](const ECS::World &world, ECS::Entity e) -> Json {
+                    const auto &v = world.getComponent<C>(e)->*member;
+                    if constexpr (std::is_same_v<T, Math::Vec2>) return {v.x, v.y};
+                    else if constexpr (std::is_same_v<T, Math::Vec3>) return {v.x, v.y, v.z};
+                    else if constexpr (std::is_same_v<T, Math::Quat>) return {v.x, v.y, v.z, v.w};
+                    else if constexpr (std::is_same_v<T, Math::Color>) return {v.r, v.g, v.b, v.a};
+                    else return v;
+                },
+                [member](ECS::World &world, ECS::Entity e, const Json &j) {
+                    auto *component = world.getComponent<C>(e);
+                    auto &v = component->*member;
+                    if constexpr (std::is_same_v<T, Math::Vec2>) v = Math::Vec2(j[0], j[1]);
+                    else if constexpr (std::is_same_v<T, Math::Vec3>) v = Math::Vec3(j[0], j[1], j[2]);
+                    else if constexpr (std::is_same_v<T, Math::Quat>)
+                    {
+                        v.x = j[0]; v.y = j[1]; v.z = j[2]; v.w = j[3];
+                    }
+                    else if constexpr (std::is_same_v<T, Math::Color>) v = Math::Color(j[0], j[1], j[2], j[3]);
+                    else v = j.get<T>();
+                    if constexpr (std::is_same_v<C, Transform>) component->local_dirty = true;
+                    if constexpr (std::is_same_v<C, Meta> && std::is_same_v<T, bool>)
+                        if (member == &Meta::visible) syncVisibilityRecursive(world, e);
+                }};
+        }
+    }
+
+    const std::vector<EditorProperty> &editorProperties()
+    {
+        static const std::vector<EditorProperty> props = {
+            {"node.name", {{"type", "string"}, {"minLength", 1}, {"maxBytes", 127}},
+                [](const ECS::World &w, ECS::Entity e) { return w.entityName(e); },
+                [](ECS::World &w, ECS::Entity e, const Json &j) { w.setEntityName(e, j.get<std::string>()); }},
+            field("node.visible", &Meta::visible),
+            field("node.locked", &Meta::locked, {{"type", "boolean"}, {"readOnly", true}}),
+            field("transform.position", &Transform::position, vectorRule(3, -1e7, 1e7)),
+            field("transform.scale", &Transform::scale, vectorRule(3, -1e5, 1e5)),
+            field("transform.rotation", &Transform::rotation, vectorRule(4, -1, 1)),
+            field("light.intensity", &Light::intensity, number(0, 100)),
+            field("light.range", &Light::range, number(0.1, 250)),
+            field("light.color", &Light::color, vectorRule(4, 0, 1)),
+            field("light.cast_shadow", &Light::cast_shadow),
+            field("camera.fov", &Camera::fov_degrees, number(15, 130)),
+            field("camera.orthographic", &Camera::orthographic),
+            field("camera.ortho_size", &Camera::ortho_size, number(0.1, 500)),
+            field("canvas.position", &Meta::canvas_pos, vectorRule(2, -1e7, 1e7)),
+            field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
+            field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
+            field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),
+            field("canvas.z_index", &Meta::z_index, number(-100, 100, "integer")),
+            field("canvas.color", &Meta::canvas_color, vectorRule(4, 0, 1)),
+            field("canvas.text", &Meta::canvas_text, {{"type", "string"}, {"maxBytes", 255}}),
+            field("canvas.font_size", &Meta::canvas_font_size, number(10, 96)),
+        };
+        return props;
+    }
+
+    const EditorProperty *findEditorProperty(const Engine &engine, ECS::Entity e, const std::string &path)
+    {
+        const auto &w = engine.world();
+        const auto *m = metaOf(w, e);
+        if (!m || m->hidden_internal) return nullptr;
+        for (const auto &p : editorProperties())
+        {
+            if (path != p.path) continue;
+            const auto id = path.substr(0, path.find('.'));
+            if (id == "node") return &p;
+            if (id == "transform" || id == "canvas")
+            {
+                const auto *sp = w.getComponent<ECS::SpriteAnimationComponent>(e);
+                const auto *video = w.getComponent<ECS::VideoComponent>(e);
+                if (id == "transform")
+                    return w.hasComponent<Transform>(e) && (!isNodeKind2D(m->kind) ||
+                        (sp && !sp->screen_space) || (video && !video->screen_space)) ? &p : nullptr;
+                if (!isNodeKind2D(m->kind) || sp || video) return nullptr;
+                if ((path == "canvas.text" || path == "canvas.font_size") && m->kind != EditorNodeKind::Label2D)
+                    return nullptr;
+                return &p;
+            }
+            const auto *desc = findComponentDescriptor(id);
+            return desc && desc->has(engine, e) ? &p : nullptr;
+        }
+        return nullptr;
+    }
+}

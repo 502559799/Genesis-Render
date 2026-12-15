@@ -83,6 +83,7 @@
   --backend <metal|gl|vulkan|webgpu>   指定图形后端（macOS 默认 Metal）
   --assets <dir>                       指定项目 res:// 资产根目录（默认自动定位 assets/）
   --scene <file.scene.json>            启动时直接打开指定 Schema v2 场景文件
+  --editor-socket <absolute-path>      显式开启本机对象级 MCP（macOS / Linux）
   --workspace <3d|2d|pipeline|game|studio|agent|center>  指定工作区；agent 为 Studio 的 Game Agent 模式
   --new-game <dir>                     创建新游戏工程并试玩，目录必须不存在
   --game-template <id>                 指定模板，搭配 --new-game
@@ -108,3 +109,58 @@
 | `Cmd/Ctrl + D` / `Delete` (`Backspace`) / `F2` | 深拷贝选中节点 / 删除选中节点 / 重命名节点 |
 | `Cmd/Ctrl + S` / `Cmd/Ctrl + E` | 保存 `.scene.json` / 导出 `.gpkg` 资产包 |
 | `Space` | 播放 / 暂停粒子与动态轨迹模拟 |
+
+## 四、通过 MCP 编辑正在打开的场景
+
+### 用临时副本验收
+
+在仓库根目录运行以下命令。脚本通过标准 MCP stdio 启动客户端，连接真实 Editor，原始示例文件保持不变。
+
+```bash
+ninja -C build genesis_editor genesis_editor_tests
+python3 tools/test_editor_mcp.py --review
+```
+
+1. 等待终端打印 `Review copy`。左侧应选中 `Sphere Lit` 和 `Sphere Unlit`，金球升高，青球放大。History 面板应只有一条 MCP 编辑记录。
+2. 在 Edit 菜单撤销一次，两球一起还原。重做一次，两球再次改变。Inspector 中青球的 Scale 应为三轴 1.65。
+3. 保存后通过 Scene 菜单重新打开终端打印的副本，检查金球 Y 为 2.1，青球缩放保持。关闭 Editor 后脚本清理临时目录。
+
+自动测试用 `python3 tools/test_editor_mcp.py --captures /tmp/genesis-review`，它会启动两个 Editor 进程，分别截取撤销后和从磁盘重开后的画面。默认 Metal，其他后端可传 `--backend gl` 等参数。
+
+### 连接自己的 Editor
+
+默认关闭。仅在信任本机同一系统账户下运行的应用和 Agent 时开启。每个实例使用单独的私有目录。下面的命令在同一个 shell 中启动 Editor 和 MCP 服务。使用 MCP 宿主时，将环境变量的实际值配置给宿主启动的 `genesis_mcp_server.py` 进程。
+
+```bash
+dir=$(mktemp -d /tmp/genesis-editor.XXXXXX)
+export GENESIS_EDITOR_SOCKET="$dir/live.sock"
+build/bin/genesis_editor --workspace 3d --editor-socket "$GENESIS_EDITOR_SOCKET" &
+python3 tools/genesis_mcp_server.py
+```
+
+连接在整个 Editor 进程内有效，切换场景后要重新读取。仅在 2D / 3D 编辑工作区处理命令，拖动、弹窗和 Studio 任务期间可能返回 `editor_busy`。服务不监听网络端口，MCP 参数不能指定连接地址、另存路径或执行脚本。
+
+| 工具 | 用法 |
+|---|---|
+| `genesis_editor_snapshot` | 读取当前场景路径、树、选择、版本、保存状态及下一条撤销和重做的名称。UID 使用十进制字符串，父 UID 为 `"0"` 表示根。 |
+| `genesis_editor_inspect` | 省略 `uids` 读取当前选择，或显式传入 UID 列表。返回组件清单、每个对象的可读属性和字段规则。 |
+| `genesis_editor_select` | 传 `version` 和 `uids` 替换选择。最后一项为主选，空数组清空选择。 |
+| `genesis_editor_apply` | 传 `version` 和 `edits` 数组。每项包含 `uid`、`path`、`value`。最多 256 项，整条请求不超过 64 KiB。先校验整批，变更合并成一条历史记录，不自动保存。 |
+| `genesis_editor_undo` / `genesis_editor_redo` | 传 `version`，操作与界面共用的历史。执行前检查返回的 `undo` / `redo`，栈顶可能是人工编辑。 |
+| `genesis_editor_save` | 传 `version`，保存当前场景的全部修改，包含人工未保存的内容。无路径时先在 Editor 另存。文件修改时间变化时拒绝写入。 |
+
+以 `inspect` 返回的 UID 和版本替换示例值后调用 `genesis_editor_apply`。
+
+```json
+{
+  "version": "<version>",
+  "edits": [
+    {"uid": "8", "path": "transform.position", "value": [-3, 2.1, 1.4]},
+    {"uid": "11", "path": "transform.scale", "value": [1.65, 1.65, 1.65]}
+  ]
+}
+```
+
+属性以各对象的 `properties` 为准。支持节点名、显隐、局部 TRS、灯光颜色与强度等、相机 FOV 和正交参数，以及普通 2D CanvasItem 的布局、颜色和标签。旋转使用单位四元数 `[x,y,z,w]`，2D 旋转使用度，颜色使用 RGBA。锁定只能由界面解除。媒体、材质、脚本和其他未登记字段不接受远程写入。
+
+版本跟随 Editor 会话、编辑历史和选择变化。它不追踪运行时物理与脚本逐帧写入的值。遇到 `version_conflict` 或通信超时，先重新读取对象并核对意图，避免覆盖人工改动。批量校验错误的 `index` 从 0 开始。

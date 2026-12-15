@@ -32,7 +32,8 @@ namespace Genesis::Editor
         {
             Game::ProjectManifest manifest;
             std::error_code ec;
-            if (Game::ProjectManifest::loadFromPath(asset_root_, manifest) &&
+            if (fs::is_regular_file(fs::path(asset_root_) / "genesis.project.json", ec) &&
+                Game::ProjectManifest::loadFromPath(asset_root_, manifest) &&
                 manifest.script_language == "lua" && manifest.entry_scene == "scenes/main.scene.json" &&
                 fs::equivalent(current_scene_path_, manifest.resolvedEntryScene(), ec))
             {
