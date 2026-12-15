@@ -50,6 +50,8 @@ namespace Genesis
             };
 
             void syncListeners(ECS::World &world, float dt);
+            template <typename Player, typename Configure>
+            void syncPlayer(ECS::Entity entity, Player &player, VoiceId OwnedVoices::*slot, Configure configure);
             void syncPlayers1D(ECS::World &world);
             void syncPlayers2D(ECS::World &world);
             void syncPlayers3D(ECS::World &world, float dt);

@@ -1208,6 +1208,7 @@ namespace Demo
                     if (ImGui::Button("Restart", ImVec2(72, 0)))
                     {
                         mp->seek_to_seconds = 0.0;
+                        mp->play_requested = true;
                         mp->playing = true;
                         mp->paused = false;
                     }

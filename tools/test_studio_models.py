@@ -237,17 +237,26 @@ class ModelTest(unittest.TestCase):
 
     @unittest.skipUnless(BACKEND and PLAYER.is_file(), "requires an existing Player and GENESIS_STUDIO_TEST_BACKEND")
     def test_isolated_project_and_package_playback(self):
+        # Non-centred triangle: turning +X towards +Z and flipping Y should
+        # still place its bottom centre at the authored point [2,3,4].
+        self.doc["nodes"][0].pop("skin")
+        self.doc["meshes"][0]["primitives"][0]["attributes"] = {"POSITION": 0}
+        self.doc.pop("animations")
+        (self.project / "models/Pivot.glb").write_bytes(glb(self.doc, self.blob))
+        pivot = dict(name="Pivot", mesh=dict(model="models/Pivot.glb", auto_normalize_size=2),
+                     transform=dict(position=[2, 3, 4], euler=[0, -90, 0], scale=[1, -1, 1]))
         shutil.copyfile(ROOT / "assets/models/genesis_humanoid.glb", self.path)
         info = models.inspect_glb(self.path, require_rig=True)
         self.assertEqual(info["animations"], ["Idle", "Walk", "Run", "Wave", "Death"])
-        self.scene(ENTITY, dict(name="Probe", script=rev.MAIN))
+        self.scene(ENTITY, pivot, dict(name="Probe", script=rev.MAIN))
         models.check_scene(self.project, [dict(kind="model", path=HERO, **info)])
         (self.project / rev.MAIN).write_text("""
 __GENESIS_PLAYTEST__ = {snapshot = function()
     local hero = world:find("Hero")
     local ap = hero:get("AnimationPlayer")
+    local p = world:find("Pivot"):get("Transform").position
     return {importer=hero:get("Mesh").importer, joints=hero:get("Skeleton").joint_count,
-            clip=ap.current_clip, playing=ap.playing, time=ap.time}
+            clip=ap.current_clip, playing=ap.playing, time=ap.time, x=p.x, y=p.y, z=p.z}
 end}
 function tick(dt, id)
     if input:keyPressed("space") then world:find("Hero"):get("AnimationPlayer").current_clip = "Walk" end
@@ -287,6 +296,8 @@ end
             before, after = replies[0].get("snapshot"), replies[2].get("snapshot")
             self.assertTrue(before and after, log)
             self.assertEqual(before["importer"], "glb")
+            for axis, expected in zip("xyz", (2, 5, 3)):
+                self.assertAlmostEqual(before[axis], expected, places=5)
             self.assertGreater(before["joints"], 0)
             self.assertEqual(before["clip"], info["animations"][0])
             self.assertTrue(before["playing"])

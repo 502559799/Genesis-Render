@@ -6,11 +6,13 @@
 #include "editor/core/scene_templates.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
+#include "audio/audio_server.hpp"
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
+#include "script/js_system.hpp"
 #include "script/script_system.hpp"
 
 #include <SDL2/SDL.h>
@@ -101,6 +103,24 @@ namespace Genesis
                 return false;
             }
         } // namespace
+
+        void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace)
+        {
+            const bool suspend = game_scene && workspace != WorkspaceTab::GamePreview;
+            if (suspend == suspended_) return;
+            suspended_ = suspend;
+            if (engine.hasAudio()) engine.audio().setSuspended(suspend);
+            if (engine.hasScript())
+            {
+                if (suspend) lua_enabled_ = engine.script().enabled;
+                engine.script().enabled = !suspend && lua_enabled_;
+            }
+            if (engine.hasJS())
+            {
+                if (suspend) js_enabled_ = engine.js().enabled;
+                engine.js().enabled = !suspend && js_enabled_;
+            }
+        }
 
         bool EditorApp::initializeEngine(const EditorLaunchOptions &options)
         {
@@ -348,7 +368,7 @@ namespace Genesis
             if (current_scene_path_ != path)
             {
                 current_scene_path_ = path;
-                bindStudioProject();
+                bindStudioProject(game_scene_); // Save As does not replace the running scene.
             }
             undo_redo_.markSaved();
             if (engine_.hasAssets()) engine_.assets().scan();
@@ -395,6 +415,7 @@ namespace Genesis
 
             if (has_scripts && !has_3d_visuals && !has_2d_canvas)
             {
+                game_scene_ = true;
                 workspace_ = WorkspaceTab::GamePreview;
                 if (viewport_3d_.lastWidth() > 0 && viewport_3d_.lastHeight() > 0)
                     engine_.render().setLogicalViewportSize(viewport_3d_.lastWidth(), viewport_3d_.lastHeight());
@@ -499,6 +520,7 @@ namespace Genesis
             engine_.world().each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &) { has_scripts = true; });
             if (has_scripts)
             {
+                game_scene_ = true;
                 workspace_ = WorkspaceTab::GamePreview;
                 if (viewport_3d_.lastWidth() > 0 && viewport_3d_.lastHeight() > 0)
                     engine_.render().setLogicalViewportSize(viewport_3d_.lastWidth(), viewport_3d_.lastHeight());
@@ -612,6 +634,8 @@ namespace Genesis
             uint64_t skipped = 0, draws = 0, passes = 0;
             while (true)
             {
+                // Covers startup overrides and project changes made after the last UI frame.
+                preview_playback_.sync(engine_, game_scene_, workspace_);
                 const auto before = options.benchmark_frames ? engine_.render().stats().frame_index : 0;
                 const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
                 if (!engine_.tick()) break;
@@ -1027,8 +1051,7 @@ namespace Genesis
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
-            if (engine_.hasScript() && !studio_.project.scene.empty())
-                engine_.script().enabled = workspace_ < WorkspaceTab::GameStudio;
+            preview_playback_.sync(engine_, game_scene_, workspace_);
             engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);

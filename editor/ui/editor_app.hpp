@@ -40,6 +40,19 @@ namespace Genesis
             GameLibrary = 5
         };
 
+        // Only game previews own the workspace pause. Normal scene editing,
+        // per-player pause settings and the VFX timeline remain independent.
+        class GamePreviewPlayback
+        {
+        public:
+            void sync(Engine &engine, bool game_scene, WorkspaceTab workspace);
+
+        private:
+            bool suspended_ = false;
+            bool lua_enabled_ = false;
+            bool js_enabled_ = false;
+        };
+
         struct EditorLaunchOptions
         {
             RHI::BackendType backend = RHI::BackendType::Metal;
@@ -84,7 +97,7 @@ namespace Genesis
             void pollAgent();
             void handleGameCenterAction();
             void applyStudioProject();
-            void bindStudioProject();
+            void bindStudioProject(bool keep_game_scene = false);
             void requestPackageExport();
             void drawPipelineGraphCanvas(ImVec2 avail_size);
             void drawDialogs();
@@ -122,6 +135,8 @@ namespace Genesis
             std::string current_scene_path_;
 
             WorkspaceTab workspace_ = WorkspaceTab::Space3D;
+            bool game_scene_ = false;
+            GamePreviewPlayback preview_playback_;
             GameCenter game_center_;
             GameCenter::Action game_action_;
             struct StudioState

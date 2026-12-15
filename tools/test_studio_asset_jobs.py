@@ -179,8 +179,15 @@ class AssetWorkflowTest(unittest.TestCase):
         self.assertIn("verified assets kept", result["text"])
         self.assertNotIn("asset_retry", result)
         self.quote.reset_mock()
-        fixed = fixture.edit("broken3", "17")
+        unused = fixture.edit("broken3", "16")
+        unused["edits"][0]["new"] += '\nlocal unused = "textures/robot.png"'
+        result = self.f.worker(unused, resume=True)
+        self.assertTrue(result["resumable"], result)
+        self.assertIn("No generated sprite reached", result["text"])
+        self.assertFalse((self.f.work / "review.json").exists())
+        fixed = fixture.edit("16", "17")
         fixed["edits"][0]["new"] += '\ngame_ui:spriteFrame("textures/robot.png",10,10,64,64,3,0)'
+        self.f.image_widgets = [dict(kind="image", label="textures/robot.png", x=10, y=10, w=64, h=64)]
         result = self.f.worker(fixed, resume=True)
         self.assertEqual(result["kind"], "ready", result)
         self.assertEqual(self.f.tools.count("genesis_generate_image"), 1)

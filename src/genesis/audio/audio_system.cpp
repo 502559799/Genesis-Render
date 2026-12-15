@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
+#include <utility>
 
 namespace Genesis
 {
@@ -26,6 +26,30 @@ namespace Genesis
                 e.id = static_cast<ECS::EntityId>(k & 0xFFFFFFFFull);
                 e.generation = static_cast<uint32_t>(k >> 32);
                 return e;
+            }
+
+            template <typename Player>
+            void refreshPlayers(ECS::World &world, AudioServer &server)
+            {
+                world.each<Player>([&](ECS::Entity, Player &c)
+                {
+                    if (c.runtime_voice == kInvalidVoiceId) return;
+                    if (server.isPlaying(c.runtime_voice, &c.playback_position)) return;
+                    c.runtime_voice = kInvalidVoiceId;
+                    c.playing = false;
+                    c.playback_position = 0.0;
+                });
+            }
+
+            template <typename Player>
+            void releaseOrphan(ECS::World &world, ECS::Entity entity, VoiceId &id, AudioServer &server)
+            {
+                if (id == kInvalidVoiceId) return;
+                // A component can be removed and re-added to the same entity between updates.
+                const auto *player = world.getComponent<Player>(entity);
+                if (player && player->runtime_voice == id) return;
+                server.stop(id);
+                id = kInvalidVoiceId;
             }
         } // namespace
 
@@ -106,55 +130,10 @@ namespace Genesis
                 server_->stepDeterministic(static_cast<double>(safe_dt));
             }
 
-            // Refresh playback positions after mixing
-            world.each<ECS::AudioStreamPlayerComponent>(
-                [this](ECS::Entity, ECS::AudioStreamPlayerComponent &c)
-                {
-                    if (c.runtime_voice != kInvalidVoiceId)
-                    {
-                        if (server_->isPlaying(c.runtime_voice))
-                        {
-                            c.playback_position = server_->playbackPosition(c.runtime_voice);
-                        }
-                        else if (!c.paused)
-                        {
-                            c.playing = false;
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                    }
-                });
-            world.each<ECS::AudioStreamPlayer2DComponent>(
-                [this](ECS::Entity, ECS::AudioStreamPlayer2DComponent &c)
-                {
-                    if (c.runtime_voice != kInvalidVoiceId)
-                    {
-                        if (server_->isPlaying(c.runtime_voice))
-                        {
-                            c.playback_position = server_->playbackPosition(c.runtime_voice);
-                        }
-                        else if (!c.paused)
-                        {
-                            c.playing = false;
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                    }
-                });
-            world.each<ECS::AudioStreamPlayer3DComponent>(
-                [this](ECS::Entity, ECS::AudioStreamPlayer3DComponent &c)
-                {
-                    if (c.runtime_voice != kInvalidVoiceId)
-                    {
-                        if (server_->isPlaying(c.runtime_voice))
-                        {
-                            c.playback_position = server_->playbackPosition(c.runtime_voice);
-                        }
-                        else if (!c.paused)
-                        {
-                            c.playing = false;
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                    }
-                });
+            // Also catch voices that finished during this frame's mix.
+            refreshPlayers<ECS::AudioStreamPlayerComponent>(world, *server_);
+            refreshPlayers<ECS::AudioStreamPlayer2DComponent>(world, *server_);
+            refreshPlayers<ECS::AudioStreamPlayer3DComponent>(world, *server_);
 
             updateAudioReactive(world, safe_dt);
         }
@@ -164,33 +143,10 @@ namespace Genesis
             for (auto it = entity_voices_.begin(); it != entity_voices_.end();)
             {
                 const ECS::Entity e = entityFromKey(it->first);
-                const bool alive = world.isAlive(e);
                 OwnedVoices &ov = it->second;
-
-                if (!alive || !world.hasComponent<ECS::AudioStreamPlayerComponent>(e))
-                {
-                    if (ov.global_voice != kInvalidVoiceId)
-                    {
-                        server_->stop(ov.global_voice);
-                        ov.global_voice = kInvalidVoiceId;
-                    }
-                }
-                if (!alive || !world.hasComponent<ECS::AudioStreamPlayer2DComponent>(e))
-                {
-                    if (ov.voice_2d != kInvalidVoiceId)
-                    {
-                        server_->stop(ov.voice_2d);
-                        ov.voice_2d = kInvalidVoiceId;
-                    }
-                }
-                if (!alive || !world.hasComponent<ECS::AudioStreamPlayer3DComponent>(e))
-                {
-                    if (ov.voice_3d != kInvalidVoiceId)
-                    {
-                        server_->stop(ov.voice_3d);
-                        ov.voice_3d = kInvalidVoiceId;
-                    }
-                }
+                releaseOrphan<ECS::AudioStreamPlayerComponent>(world, e, ov.global_voice, *server_);
+                releaseOrphan<ECS::AudioStreamPlayer2DComponent>(world, e, ov.voice_2d, *server_);
+                releaseOrphan<ECS::AudioStreamPlayer3DComponent>(world, e, ov.voice_3d, *server_);
 
                 if (ov.global_voice == kInvalidVoiceId &&
                     ov.voice_2d == kInvalidVoiceId &&
@@ -269,74 +225,71 @@ namespace Genesis
             }
         }
 
+        template <typename Player, typename Configure>
+        void AudioSystem::syncPlayer(ECS::Entity entity, Player &c, VoiceId OwnedVoices::*slot, Configure configure)
+        {
+            if (!c.stream_path.empty() && c.stream_path != c.loaded_stream_path)
+            {
+                server_->stop(c.runtime_voice);
+                c.runtime_voice = kInvalidVoiceId;
+                c.stream = server_->loadStream(c.stream_path);
+                c.loaded_stream_path = c.stream_path;
+            }
+
+            bool requested = std::exchange(c.play_requested, false);
+            if (c.autoplay && !c.autoplay_consumed)
+            {
+                requested = c.playing = true;
+                c.autoplay_consumed = true;
+            }
+            if (!c.playing)
+            {
+                server_->stop(c.runtime_voice);
+                c.runtime_voice = kInvalidVoiceId;
+                c.playback_position = 0.0;
+                return;
+            }
+
+            VoiceParams vp;
+            vp.bus = c.bus;
+            vp.volume_db = c.volume_db;
+            vp.pitch_scale = c.pitch_scale;
+            vp.loop = c.loop;
+            vp.paused = c.paused;
+            configure(vp);
+
+            const double seek = std::exchange(c.seek_to_seconds, -1.0);
+            if (c.runtime_voice != kInvalidVoiceId)
+            {
+                if (server_->updateVoiceParams(c.runtime_voice, vp, seek)) return;
+
+                // SDL can retire a one-shot between ECS ticks. The old playing
+                // flag is not a new request, but play() during that gap is.
+                c.runtime_voice = kInvalidVoiceId;
+                c.playback_position = 0.0;
+                if (!requested)
+                {
+                    c.playing = false;
+                    return;
+                }
+            }
+
+            vp.start_offset_sec = std::max(0.0, seek);
+            c.runtime_voice = server_->play(c.stream, vp);
+            c.playing = c.runtime_voice != kInvalidVoiceId;
+            if (c.playing) entity_voices_[entityKey(entity)].*slot = c.runtime_voice;
+        }
+
         void AudioSystem::syncPlayers1D(ECS::World &world)
         {
             world.each<ECS::AudioStreamPlayerComponent>(
                 [this](ECS::Entity e, ECS::AudioStreamPlayerComponent &c)
                 {
-                    if (!c.stream_path.empty() && c.stream_path != c.loaded_stream_path)
+                    syncPlayer(e, c, &OwnedVoices::global_voice, [&](VoiceParams &vp)
                     {
-                        if (c.runtime_voice != kInvalidVoiceId)
-                        {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                        c.stream = server_->loadStream(c.stream_path);
-                        c.loaded_stream_path = c.stream_path;
-                    }
-
-                    if (c.autoplay && !c.autoplay_consumed)
-                    {
-                        c.playing = true;
-                        c.autoplay_consumed = true;
-                    }
-
-                    OwnedVoices &ov = entity_voices_[entityKey(e)];
-                    if (!c.playing)
-                    {
-                        if (c.runtime_voice != kInvalidVoiceId)
-                        {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                        ov.global_voice = kInvalidVoiceId;
-                        return;
-                    }
-
-                    VoiceParams vp;
-                    vp.bus = c.bus;
-                    vp.volume_db = c.volume_db;
-                    vp.pitch_scale = c.pitch_scale;
-                    vp.loop = c.loop;
-                    vp.paused = c.paused;
-                    vp.spatial_mode = VoiceSpatialMode::Global;
-                    vp.pan = c.pan;
-
-                    if (c.runtime_voice == kInvalidVoiceId || !server_->isPlaying(c.runtime_voice))
-                    {
-                        if (!c.stream)
-                        {
-                            c.playing = false;
-                            return;
-                        }
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            vp.start_offset_sec = c.seek_to_seconds;
-                            c.seek_to_seconds = -1.0;
-                        }
-                        c.runtime_voice = server_->play(c.stream, vp);
-                        ov.global_voice = c.runtime_voice;
-                    }
-                    else
-                    {
-                        server_->updateVoiceParams(c.runtime_voice, vp);
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            server_->seek(c.runtime_voice, c.seek_to_seconds);
-                            c.seek_to_seconds = -1.0;
-                        }
-                        ov.global_voice = c.runtime_voice;
-                    }
+                        vp.spatial_mode = VoiceSpatialMode::Global;
+                        vp.pan = c.pan;
+                    });
                 });
         }
 
@@ -345,82 +298,22 @@ namespace Genesis
             world.each<ECS::AudioStreamPlayer2DComponent>(
                 [this, &world](ECS::Entity e, ECS::AudioStreamPlayer2DComponent &c)
                 {
-                    if (!c.stream_path.empty() && c.stream_path != c.loaded_stream_path)
+                    syncPlayer(e, c, &OwnedVoices::voice_2d, [&](VoiceParams &vp)
                     {
-                        if (c.runtime_voice != kInvalidVoiceId)
+                        vp.spatial_mode = VoiceSpatialMode::Spatial2D;
+                        vp.position_2d = c.custom_position_2d;
+                        if (c.use_transform_xy)
                         {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
+                            if (const auto *tr = world.getComponent<ECS::TransformComponent>(e))
+                            {
+                                const Math::Vec3 wp = tr->worldPosition();
+                                vp.position_2d = Math::Vec2(wp.x, wp.y);
+                            }
                         }
-                        c.stream = server_->loadStream(c.stream_path);
-                        c.loaded_stream_path = c.stream_path;
-                    }
-
-                    if (c.autoplay && !c.autoplay_consumed)
-                    {
-                        c.playing = true;
-                        c.autoplay_consumed = true;
-                    }
-
-                    OwnedVoices &ov = entity_voices_[entityKey(e)];
-                    if (!c.playing)
-                    {
-                        if (c.runtime_voice != kInvalidVoiceId)
-                        {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                        ov.voice_2d = kInvalidVoiceId;
-                        return;
-                    }
-
-                    Math::Vec2 pos2d = c.custom_position_2d;
-                    if (c.use_transform_xy)
-                    {
-                        if (const auto *tr = world.getComponent<ECS::TransformComponent>(e))
-                        {
-                            const Math::Vec3 wp = tr->worldPosition();
-                            pos2d = Math::Vec2(wp.x, wp.y);
-                        }
-                    }
-
-                    VoiceParams vp;
-                    vp.bus = c.bus;
-                    vp.volume_db = c.volume_db;
-                    vp.pitch_scale = c.pitch_scale;
-                    vp.loop = c.loop;
-                    vp.paused = c.paused;
-                    vp.spatial_mode = VoiceSpatialMode::Spatial2D;
-                    vp.position_2d = pos2d;
-                    vp.max_distance_2d = c.max_distance;
-                    vp.attenuation_2d = c.attenuation;
-                    vp.panning_strength_2d = c.panning_strength;
-
-                    if (c.runtime_voice == kInvalidVoiceId || !server_->isPlaying(c.runtime_voice))
-                    {
-                        if (!c.stream)
-                        {
-                            c.playing = false;
-                            return;
-                        }
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            vp.start_offset_sec = c.seek_to_seconds;
-                            c.seek_to_seconds = -1.0;
-                        }
-                        c.runtime_voice = server_->play(c.stream, vp);
-                        ov.voice_2d = c.runtime_voice;
-                    }
-                    else
-                    {
-                        server_->updateVoiceParams(c.runtime_voice, vp);
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            server_->seek(c.runtime_voice, c.seek_to_seconds);
-                            c.seek_to_seconds = -1.0;
-                        }
-                        ov.voice_2d = c.runtime_voice;
-                    }
+                        vp.max_distance_2d = c.max_distance;
+                        vp.attenuation_2d = c.attenuation;
+                        vp.panning_strength_2d = c.panning_strength;
+                    });
                 });
         }
 
@@ -429,23 +322,6 @@ namespace Genesis
             world.each<ECS::AudioStreamPlayer3DComponent>(
                 [this, &world, dt](ECS::Entity e, ECS::AudioStreamPlayer3DComponent &c)
                 {
-                    if (!c.stream_path.empty() && c.stream_path != c.loaded_stream_path)
-                    {
-                        if (c.runtime_voice != kInvalidVoiceId)
-                        {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                        c.stream = server_->loadStream(c.stream_path);
-                        c.loaded_stream_path = c.stream_path;
-                    }
-
-                    if (c.autoplay && !c.autoplay_consumed)
-                    {
-                        c.playing = true;
-                        c.autoplay_consumed = true;
-                    }
-
                     Math::Vec3 pos(0.0f);
                     Math::Vec3 fwd(0.0f, 0.0f, -1.0f);
                     if (const auto *tr = world.getComponent<ECS::TransformComponent>(e))
@@ -471,67 +347,26 @@ namespace Genesis
                     c.prev_world_pos = pos;
                     c.has_prev_pos = true;
 
-                    OwnedVoices &ov = entity_voices_[entityKey(e)];
-                    if (!c.playing)
+                    syncPlayer(e, c, &OwnedVoices::voice_3d, [&](VoiceParams &vp)
                     {
-                        if (c.runtime_voice != kInvalidVoiceId)
-                        {
-                            server_->stop(c.runtime_voice);
-                            c.runtime_voice = kInvalidVoiceId;
-                        }
-                        ov.voice_3d = kInvalidVoiceId;
-                        return;
-                    }
-
-                    VoiceParams vp;
-                    vp.bus = c.bus;
-                    vp.volume_db = c.volume_db;
-                    vp.pitch_scale = c.pitch_scale;
-                    vp.loop = c.loop;
-                    vp.paused = c.paused;
-                    vp.spatial_mode = VoiceSpatialMode::Spatial3D;
-                    vp.position_3d = pos;
-                    vp.velocity_3d = c.estimated_velocity;
-                    vp.forward_3d = fwd;
-                    vp.attenuation_model = c.attenuation_model;
-                    vp.unit_size = c.unit_size;
-                    vp.max_db = c.max_db;
-                    vp.max_distance_3d = c.max_distance;
-                    vp.panning_strength_3d = c.panning_strength;
-                    vp.attenuation_exponent = c.attenuation_exponent;
-                    vp.emission_angle_enabled = c.emission_angle_enabled;
-                    vp.emission_angle_degrees = c.emission_angle_degrees;
-                    vp.emission_angle_filter_attenuation_db = c.emission_angle_filter_attenuation_db;
-                    vp.attenuation_filter_cutoff_hz = c.attenuation_filter_cutoff_hz;
-                    vp.attenuation_filter_db = c.attenuation_filter_db;
-                    vp.doppler_tracking = c.doppler_tracking;
-                    vp.doppler_scale = c.doppler_scale;
-
-                    if (c.runtime_voice == kInvalidVoiceId || !server_->isPlaying(c.runtime_voice))
-                    {
-                        if (!c.stream)
-                        {
-                            c.playing = false;
-                            return;
-                        }
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            vp.start_offset_sec = c.seek_to_seconds;
-                            c.seek_to_seconds = -1.0;
-                        }
-                        c.runtime_voice = server_->play(c.stream, vp);
-                        ov.voice_3d = c.runtime_voice;
-                    }
-                    else
-                    {
-                        server_->updateVoiceParams(c.runtime_voice, vp);
-                        if (c.seek_to_seconds >= 0.0)
-                        {
-                            server_->seek(c.runtime_voice, c.seek_to_seconds);
-                            c.seek_to_seconds = -1.0;
-                        }
-                        ov.voice_3d = c.runtime_voice;
-                    }
+                        vp.spatial_mode = VoiceSpatialMode::Spatial3D;
+                        vp.position_3d = pos;
+                        vp.velocity_3d = c.estimated_velocity;
+                        vp.forward_3d = fwd;
+                        vp.attenuation_model = c.attenuation_model;
+                        vp.unit_size = c.unit_size;
+                        vp.max_db = c.max_db;
+                        vp.max_distance_3d = c.max_distance;
+                        vp.panning_strength_3d = c.panning_strength;
+                        vp.attenuation_exponent = c.attenuation_exponent;
+                        vp.emission_angle_enabled = c.emission_angle_enabled;
+                        vp.emission_angle_degrees = c.emission_angle_degrees;
+                        vp.emission_angle_filter_attenuation_db = c.emission_angle_filter_attenuation_db;
+                        vp.attenuation_filter_cutoff_hz = c.attenuation_filter_cutoff_hz;
+                        vp.attenuation_filter_db = c.attenuation_filter_db;
+                        vp.doppler_tracking = c.doppler_tracking;
+                        vp.doppler_scale = c.doppler_scale;
+                    });
                 });
         }
 

@@ -12,8 +12,10 @@ from PIL import Image, ImageChops, ImageStat
 
 if __package__:
     from .genesis_cli import collect_scene_asset_refs
+    from .studio_screen import check_screen, screen_textures
 else:
     from genesis_cli import collect_scene_asset_refs
+    from studio_screen import check_screen, screen_textures
 
 
 _WIDTH, _HEIGHT = 640, 360
@@ -58,9 +60,14 @@ def asset_rules(provider, *, external_3d=False, auto_rig=False):
     rules += f"""
 For 3D games use up to {_MAX_MODELS} original GLB assets, one per distinct actor or prop. Reuse an existing
 project model if suitable. For a new 3D game include the main subject. Example:
-{{"kind":"model","path":"models/courier.glb","prompt":"Original humanoid courier, clean silhouette, relaxed A pose"}}.
+{{"kind":"model","path":"models/courier.glb","parts":["courier"],"prompt":"Original humanoid courier, clean silhouette, relaxed A pose"}}.
 All models need a short visual prompt (max 240 printable characters). No commands, links or local file references.
-Plan an actual visible, named scene entity for each model. Do not invent a service name, price or flags."""
+Plan one visible named entity per model. List its unique physical parts in "parts" (1..8 short snake_case IDs).
+Each part has ONE owner. Explicitly exclude moving actors and separately modeled parts in both shell and concept
+prompts. Prefer primitives for precise collision surfaces. For a basketball arcade use an EMPTY shell without
+balls, rim or board; one board/rim/net; one movable ball. Never request both a complete machine and its parts.
+Set "face_camera":true on static props whose low/open side must face the player. For an interaction point
+inside a model specify "anchor":"HoopCenter" (the name of its scene pivot). Do not invent prices or flags."""
     if auto_rig:
         rules += '\nSet "rig":true on humanoid actors only; use a full body A pose, separated limbs, no props.'
     else:
@@ -189,7 +196,8 @@ def _summary(state):
     # Never return arbitrary strings, file contents or nested objects from a script.
     fields = ("score", "best", "points", "wins", "turn", "player_hp", "enemy_hp", "player_shield",
               "px", "py", "x", "y", "height", "jumps", "on_ground", "waves", "hazards", "seed",
-              "hp", "lives", "level", "coins", "count", "frame", "time", "started", "game_over")
+              "hp", "lives", "level", "coins", "count", "frame", "time", "started", "game_over",
+              "shots", "hits", "angle", "yaw", "power")
     result = {k: state[k] for k in fields if type(state.get(k)) in (int, bool, float) and math.isfinite(state[k])}
     if state.get("phase") in ("title", "menu", "play", "playing", "paused", "over", "victory", "defeat", "win", "lose"):
         result["phase"] = state["phase"]
@@ -214,7 +222,7 @@ def _visual_checks(*samples):
     return totals
 
 
-def _play(server, backend, actions, capture, **target):
+def _play(server, backend, actions, capture, *, textures=None, required=None, **target):
     opened = _call(server, "genesis_playtest_open", **target, backend=backend, headless=True,
                    width=_WIDTH, height=_HEIGHT, fixed_dt=1 / 60, seed=42)
     sid = opened.get("session_id")
@@ -235,10 +243,12 @@ def _play(server, backend, actions, capture, **target):
         _check_runtime(final)
         if frame.get("is_blank") is not False or not capture.is_file():
             raise ValueError("Player capture is missing or blank")
+        visual = _visual_checks(opened, acted, inspected, final)
         with Image.open(capture) as image:
             if image.format != "PNG" or not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
                 raise ValueError("Player capture is not a nonblank PNG")
-        return before, after, _visual_checks(opened, acted, inspected, final)
+            visual.update(check_screen(image, final, textures or {}, required))
+        return before, after, visual
     finally:
         _call(server, "genesis_playtest_close", session_id=sid)
 
@@ -271,7 +281,8 @@ def _stage(project, dest):
     return manifest.get("archetype")
 
 
-def verify(server, project: Path, work: Path, backend: str, actions: list, report, *, benchmark=False) -> dict:
+def verify(server, project: Path, work: Path, backend: str, actions: list, report, *, benchmark=False,
+           required=None) -> dict:
     """Check an isolated project, then replay its package and publish verified outputs."""
     if backend not in ("gl", "vulkan", "metal", "webgpu"):
         raise ValueError("Invalid playtest backend")
@@ -290,9 +301,10 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
                     raise ValueError(_detail(warning))
 
             report(f"Playtesting project on {backend}")
+            art = dict(textures=screen_textures(clean, required), required=required)
             shutil.copytree(clean, run)
             preview = root / "preview.png"
-            before, after, visual = _play(server, backend, inputs, preview, project=str(run))
+            before, after, visual = _play(server, backend, inputs, preview, project=str(run), **art)
             report("Packing game.gpkg")
             standalone.mkdir()
             package = standalone / "game.gpkg"
@@ -302,11 +314,15 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             report("Replaying standalone package")
             try:
                 replay_path = root / "replay.png"
-                replay = _play(server, backend, inputs, replay_path, package=str(package), asset_root=str(standalone))
+                replay = _play(server, backend, inputs, replay_path, package=str(package), asset_root=str(standalone),
+                               **art)
                 # Same backend, fixed seed and timestep. Compare full snapshots locally,
                 # including custom fields that are never sent back to the editor.
                 if replay[:2] != (before, after):
                     raise ValueError("Gameplay state differs from the source project for identical inputs.")
+                for key in ("sprites_submitted", "sprites_probed", "sprites_matched"):
+                    if replay[2].get(key, 0) < visual.get(key, 0):
+                        raise ValueError("Fewer screen sprites reached the package frame. Check packaged textures.")
                 visual["font_checked"] &= replay[2]["font_checked"]
                 for key in ("sheet_fallback", "contrast_fallback"):
                     visual[key] |= replay[2][key]
@@ -389,7 +405,7 @@ def _asset_request(item, provider, *, external_3d=False, auto_rig=False):
     folder, ext = _asset_location(kind)
     allowed = {"kind", "path", "prompt"}
     if kind == "model":
-        allowed.update(("image", "rig"))
+        allowed.update(("image", "rig", "parts", "face_camera", "anchor"))
     elif kind == "sprite":
         allowed.add("frames")
     elif kind == "sfx":
@@ -414,6 +430,16 @@ def _asset_request(item, provider, *, external_3d=False, auto_rig=False):
         rig = item.get("rig", False)
         if type(rig) is not bool or (rig and not auto_rig):
             raise ValueError("Rigging requires the Auto-rig option and a boolean rig flag")
+        if type(item.get("face_camera", False)) is not bool:
+            raise ValueError("face_camera must be boolean")
+        if "anchor" in item and (not isinstance(item["anchor"], str)
+                                 or not re.fullmatch(r"[A-Za-z_]\w{0,47}", item["anchor"])):
+            raise ValueError("Use a short scene entity name for anchor")
+        if "parts" in item:
+            parts = item["parts"]
+            if not isinstance(parts, list) or not 1 <= len(parts) <= 8 or not all(
+                    isinstance(p, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", p) for p in parts):
+                raise ValueError("Use 1..8 short snake_case physical part IDs")
         return path, "genesis_generate_3d_asset", dict(prompt=prompt, provider="external", auto_rig=rig)
     if kind == "concept":
         if provider != "external" or "prompt" not in item:
@@ -481,6 +507,8 @@ def _external_image(server, args):
     if (not isinstance(result, dict) or result.get("ok") is not True
             or result.get("provider") != "external" or result.get("fallback")):
         from studio_providers import failure_message
+        if isinstance(result, dict) and result.get("error_code") == "sheet_layout":
+            raise ValueError("External image downloaded. " + failure_message(result))
         raise ValueError("External image generation failed. " + failure_message(result))
 
 
@@ -512,6 +540,19 @@ def validate_assets(project, requests, *, provider="procedural", external_3d=Fal
         raise AssetPlanError("With External artwork, each rigged model needs a front-view concept in this draft.")
     if any(not isinstance(ref, str) or ref not in concepts for ref in refs):
         raise AssetPlanError("Model image must reference a concept requested in this draft, never an existing file.")
+    if any("parts" in model for model in models) and not all("parts" in model for model in models):
+        raise AssetPlanError("List the physical parts of every model, not just one side of an assembly.")
+    parts = set()
+    descriptions = set()
+    for model in models:
+        for part in model.get("parts", []):
+            if part in parts:
+                raise AssetPlanError(f"Duplicate part '{part}'. Give it one owner and omit it from other prompts.")
+            parts.add(part)
+        description = (" ".join(model["prompt"].casefold().split()), model.get("image"), model.get("rig", False))
+        if description in descriptions:
+            raise AssetPlanError("Duplicate model description. Generate once and instance the same GLB in the scene.")
+        descriptions.add(description)
     if concepts != set(refs) and not (approved_concept and len(requests) == len(concepts) == 1):
         raise AssetPlanError("Only request a concept if it is used as a model reference.")
     paths = [path for path, _, _ in checked]
@@ -533,7 +574,8 @@ def recover_image(project, item, output, byte_limit):
     if tool != "genesis_generate_image" or output.is_symlink() or output.stat().st_nlink != 1:
         raise ValueError("Expected a single downloaded image.")
     try:
-        image = hub.normalize_external_png(output, args["width"], args["height"], args["kind"], args["frames"])
+        image = hub.normalize_external_png(output, args["width"], args["height"], args["kind"], args["frames"],
+                                           remove_bg=args["remove_bg"])
         image.save(output, format="PNG")
         hub.finish_image(output, args["kind"], args["remove_bg"])
     except hub._ProviderError as exc:

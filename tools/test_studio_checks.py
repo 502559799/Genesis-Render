@@ -528,6 +528,49 @@ class StudioChecksTest(unittest.TestCase):
         self.assertFalse(self.server.sessions)
 
     @unittest.skipUnless(os.environ.get("GENESIS_STUDIO_GPU"), "opt-in real GPU test")
+    def test_screen_art_requires_real_pixels_in_project_and_package(self):
+        project = self.work / "screen"
+        (project / "scenes").mkdir(parents=True)
+        (project / "textures").mkdir()
+        (project / "scripts").mkdir()
+        (project / "genesis.project.json").write_text(json.dumps(dict(
+            schema_version=1, name="screen", archetype="2d_arcade", asset_root=".",
+            entry_scene="scenes/main.scene.json", script_language="lua")))
+        Image.new("RGB", (160, 90), (70, 126, 166)).save(project / "textures/bg.png")
+        Image.new("RGB", (32, 32), (233, 114, 66)).save(project / "textures/box.png")
+        def sprite(name, size, x, y, z):
+            return dict(name=name, components=dict(sprite=dict(texture=f"textures/{name}.png",
+                        columns=1, rows=1, frame_count=1, size=size, screen_position=[x, y, 0],
+                        z_index=z, screen_space=True, playing=False)))
+        scene = dict(entities=[sprite("bg", 640, 0, 0, 0), sprite("box", 52, 180, 120, 1),
+                               dict(name="game", components=dict(script=dict(path="scripts/main.lua")))])
+        (project / "scenes/main.scene.json").write_text(json.dumps(scene))
+        script = project / "scripts/main.lua"
+        gameplay = """local n=0
+__GENESIS_PLAYTEST__={snapshot=function() return {frame=n,phase='play'} end,
+                      setSeed=function() end,reset=function() n=0 end}
+function tick()
+ n=n+1
+ game_ui:begin()
+ game_ui:panel(0,0,120,26,color(1,1,1,1),nil,0)
+ %s
+end
+"""
+        def play():
+            return verify(self.server, project, self.work, os.environ["GENESIS_STUDIO_GPU"],
+                          [dict(type="wait", frames=4)], self.progress.append)
+        # A changing Lua state and visible top strip must not pass.
+        script.write_text(gameplay % "game_ui:panel(0,42,640,318,color(0,0,0,1),nil,0)")
+        with self.assertRaisesRegex(ValueError, "full-screen"):
+            play()
+        self.assertFalse((self.work / "game.gpkg").exists())
+        script.write_text(gameplay % "")
+        checks = play()["visual_checks"]
+        self.assertEqual((checks["sprites_submitted"], checks["sprites_matched"]), (2, 2))
+        self.assertEqual(checks["package_frame_delta"], 0)
+        self.assertFalse(self.server.sessions)
+
+    @unittest.skipUnless(os.environ.get("GENESIS_STUDIO_GPU"), "opt-in real GPU test")
     @patch.dict(os.environ, GENESIS_IMAGE_PROVIDER="", GENESIS_IMAGE_API_URL="")
     def test_player_and_packages(self):
         for name in ("2d_top_down", "2d_arcade", "2d_ui_card", "2d_platformer", "3d_physics_arcade"):

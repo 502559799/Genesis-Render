@@ -204,6 +204,7 @@ namespace Genesis
             setEditorViewCommands({});
             clearCommandBuffers();
             for (auto &cb : immediate_) cb.clear();
+            screen_media_.clear();
             world_sprites_.clear();
             clearDebugLines();
 

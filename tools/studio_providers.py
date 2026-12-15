@@ -32,7 +32,7 @@ _ADVICE = {
     "quota": "Insufficient provider credits. Reduce the plan or replenish the available balance.",
     "budget": "Check the model price and per-task credit limit, or select a cheaper model.",
     "invalid_png": "External image is not a valid PNG. Check the output format and resolution.",
-    "sheet_layout": "External image needs one horizontal strip of equal cells. Try fewer poses.",
+    "sheet_layout": "Cannot reliably separate the requested poses. Check the pose count and clear gaps.",
     "provider": "Check the local provider CLI, job status and charges before submitting another request.",
 }
 

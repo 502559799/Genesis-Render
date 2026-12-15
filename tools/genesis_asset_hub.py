@@ -38,9 +38,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 if __package__:
-    from . import studio_provider_run
+    from . import studio_provider_run, studio_sheets
 else:
     import studio_provider_run
+    import studio_sheets
 
 DEFAULT_PROVIDERS_CONFIG = Path.home() / ".config" / "genesis-render" / "providers.local.json"
 PROVIDER_CREDIT_LIMITS = {"image": 30, "3d": 100}
@@ -52,7 +53,7 @@ _PROVIDER_ERRORS = {
     "quota": "Insufficient provider credits.",
     "budget": "Invalid or exceeded credit limit.",
     "invalid_png": "External image generation returned an invalid PNG.",
-    "sheet_layout": "External image is not the requested horizontal sprite sheet.",
+    "sheet_layout": "Cannot safely separate the requested sprite frames.",
     "provider": "Asset generation failed.",
 }
 
@@ -599,13 +600,15 @@ def remove_background(
     }
 
 
-def _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits):
+def _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits, remove_bg=True):
     """One CLI job per image (including a whole strip), never one job per frame."""
     limit = _provider_credit_limit("image", cfg, max_credits)
     if kind == "sprite":
+        matte = ("Flat solid white background, no checkerboard" if frames > 1 and remove_bg
+                 else "Transparent background or solid white")
         layout = (f"Exactly {frames} evenly spaced poses in one horizontal row, each centered in its own "
                   f"{width // frames}x{height} cell. Keep the same scale and baseline. Leave clear margins "
-                  "around every pose. Transparent background or solid white, no cast shadows or grid.")
+                  f"around every pose. {matte}, no cast shadows or grid.")
     elif kind == "background":
         layout = "Full bleed opaque landscape, layered depth, quiet center for gameplay, no characters or HUD."
     else:
@@ -623,21 +626,17 @@ def _external_png(cfg, prompt, width, height, kind, frames, capability, max_cred
             args.extend(["--capability", cap])
         result = _run_external_provider(cfg["cmd"], args, timeout=studio_provider_run.IMAGE_SECONDS)
         _require_external_result(result)
-        studio_provider_run.finished()
-        return normalize_external_png(path, width, height, kind, frames)
+        return normalize_external_png(path, width, height, kind, frames, remove_bg=remove_bg)
 
 
-def normalize_external_png(path, width, height, kind, frames):
+def normalize_external_png(path, width, height, kind, frames, *, remove_bg=True):
     """Apply the same checks and resizing to first downloads and recovered jobs."""
-    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+    if (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1
+            or not 0 < path.stat().st_size <= 8 * 1024 * 1024):
         raise _ProviderError("invalid_png")
     try:
         with Image.open(path, formats=["PNG"]) as src:
             if src.n_frames != 1 or src.width * src.height > 4096 ** 2:
-                raise _ProviderError("invalid_png")
-            if frames > 1 and (src.width % frames or src.width * height != src.height * width):
-                raise _ProviderError("sheet_layout")
-            if src.width < width or src.height < height:
                 raise _ProviderError("invalid_png")
             src.verify()
         with Image.open(path, formats=["PNG"]) as src:
@@ -647,7 +646,17 @@ def normalize_external_png(path, width, height, kind, frames):
     except Exception:
         raise _ProviderError("invalid_png") from None
     image.info.clear()  # Drop provider metadata, including embedded text and profiles.
+    studio_provider_run.remember_image(path)
     size = (width, height)
+    if frames > 1 and (image.width % frames or image.width * height != image.height * width):
+        if kind == "sprite" and remove_bg:
+            try:
+                return studio_sheets.repack(image, size, frames)
+            except ValueError:
+                pass
+        raise _ProviderError("sheet_layout")
+    if image.width < width or image.height < height:
+        raise _ProviderError("invalid_png")
     if image.size == size:
         return image
     if kind == "background":
@@ -686,7 +695,7 @@ def generate_image(
         cfg = _load_external_provider_cfg("image")
         if cfg is None:
             raise _ProviderError("not_configured")
-        img = _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits)
+        img = _external_png(cfg, prompt, width, height, kind, frames, capability, max_credits, remove_bg=remove_bg)
         img.save(out_path, format="PNG")
         used_provider = "external"
     elif api_url and api_key:

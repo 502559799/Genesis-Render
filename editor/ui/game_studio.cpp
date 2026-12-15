@@ -1,7 +1,6 @@
 #include "editor/ui/editor_app.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "game/project_manifest.hpp"
-#include "script/script_system.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,10 +12,9 @@ namespace Genesis::Editor
 {
     namespace fs = std::filesystem;
 
-    void EditorApp::bindStudioProject()
+    void EditorApp::bindStudioProject(bool keep_game_scene)
     {
         auto &s = studio_;
-        if (engine_.hasScript() && !s.project.scene.empty()) engine_.script().enabled = true;
         if (s.task && s.running.valid() &&
             (s.op == Studio::AgentTask::Op::Generate || s.op == Studio::AgentTask::Op::Verify))
             s.task->cancel();
@@ -43,6 +41,7 @@ namespace Genesis::Editor
             }
         }
         s.editing = !s.project.scene.empty();
+        game_scene_ = s.editing || keep_game_scene;
         if (s.editing) s.chat = Studio::conversation(asset_root_);
         s.draft = s.project.design;
         s.prompt[0] = '\0';
@@ -77,7 +76,11 @@ namespace Genesis::Editor
             }
             return;
         }
-        if (action.kind == GameCenter::Action::Play) workspace_ = WorkspaceTab::GamePreview;
+        if (action.kind == GameCenter::Action::Play)
+        {
+            game_scene_ = true;
+            workspace_ = WorkspaceTab::GamePreview;
+        }
         else if (studio_.editing) workspace_ = WorkspaceTab::GameStudio;
     }
 

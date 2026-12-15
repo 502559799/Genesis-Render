@@ -1518,10 +1518,37 @@ namespace Genesis
             void runEvent(CameraEvent e, const TargetRef &default_target, bool explicit_node = false)
             {
                 if (graph_events_[(size_t)e] && !explicit_node) return;
+                // Media follows the AfterPost destination, including an explicit
+                // graph node. Within each event, injected still precedes immediate.
+                if (e == CameraEvent::AfterPost && !rs_.screen_media_.empty())
+                    execute(rs_.screen_media_, default_target);
                 for (const CommandBufferPtr &cb : rs_.injected_[(size_t)e])
                     if (cb && !cb->empty()) execute(*cb, default_target);
                 const CommandBuffer &imm = rs_.immediate_[(size_t)e];
                 if (!imm.empty()) execute(imm, default_target);
+            }
+
+            // An explicit graph layer takes the lower, otherwise implicit layers
+            // with it. Never paint those again over the resolved graph output.
+            void drawThroughScreenText(const TargetRef &target)
+            {
+                if (!rs_.suppressPresentOverlays()) runEvent(CameraEvent::AfterPost, target);
+                setTarget(target);
+                setMainView();
+                if (rs_.settings_.pipeline_mode != PipelineMode::Custom) drawTextComponents(true);
+            }
+
+            void drawThroughOverlay(const TargetRef &target)
+            {
+                if (!graph_screen_text_ && !rs_.suppressPresentOverlays()) drawThroughScreenText(target);
+                runEvent(CameraEvent::Overlay, target, true);
+                flushBatch();
+            }
+
+            void presentOverlays()
+            {
+                if (!rs_.suppressPresentOverlays() && !graph_events_[(size_t)CameraEvent::Overlay])
+                    drawThroughOverlay(present_);
             }
 
             void frameGraph();
@@ -1609,22 +1636,14 @@ namespace Genesis
                 clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
                 setMainView();
                 blit(camera, present_, s.post_effect, s.post_params, s.post_tint, true, s.vignette, s.saturation);
-                if (!rs_.suppressPresentOverlays())
-                {
-                    runEvent(CameraEvent::AfterPost, present_);
-                    setTarget(present_);
-                    setMainView();
-                    if (!graph_screen_text_) drawTextComponents(true);
-                    runEvent(CameraEvent::Overlay, present_);
-                    flushBatch();
-                }
+                presentOverlays();
                 rs_.stats_.present_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
             }
 
             void custom()
             {
-                // Only the events that do not depend on the built-in scene pass
-                // exist here: BeforeScene (offscreen preparation) and Overlay.
+                // Custom commands replace the scene and post passes, but share
+                // the same screen media, AfterPost and HUD composition.
                 auto start = std::chrono::steady_clock::now();
                 runEvent(CameraEvent::BeforeScene, rs_.hdr_target_->target());
                 setTarget(present_);
@@ -1632,10 +1651,7 @@ namespace Genesis
                     if (cb) execute(*cb, present_);
                 for (const CommandBufferPtr &cb : rs_.once_)
                     if (cb) execute(*cb, present_);
-                setTarget(present_);
-                setMainView();
-                runEvent(CameraEvent::Overlay, present_);
-                flushBatch();
+                presentOverlays();
                 rs_.stats_.scene_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             }
 
@@ -1687,7 +1703,7 @@ namespace Genesis
                 if (!rs_.editor_allow_skip_main_ || !run_ui || !rs_.post_present_callback_ || inspecting_ || rs_.game_view_target_ ||
                     !rs_.suppressPresentOverlays() || rs_.hasLogicalViewportOverride() ||
                     s.pipeline_mode != PipelineMode::Forward || s.framegraph || s.use_pipeline_graph ||
-                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.debug_vertices_.empty() ||
+                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.screen_media_.empty() || !rs_.debug_vertices_.empty() ||
                     rs_.hdr_target_.use_count() != 1) return false;
 
                 // Check after world.update(): scripts can submit offscreen work after
@@ -2181,16 +2197,7 @@ namespace Genesis
             rs_.stats_.scene_ms =
                 std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
 
-            // ---- overlay / 2D text / injected events on present --------
-            if (!rs_.suppressPresentOverlays())
-            {
-                runEvent(CameraEvent::AfterPost, present_);
-                setTarget(present_);
-                setMainView();
-                if (!graph_screen_text_) drawTextComponents(true);
-                runEvent(CameraEvent::Overlay, present_);
-                flushBatch();
-            }
+            presentOverlays();
             rs_.stats_.present_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
         }
@@ -2806,7 +2813,11 @@ namespace Genesis
                         {
                             graph_backbuffer_ = &dst_rt->target();
                             if (node->kind == GraphNodeKind::CameraCommands)
-                                runEvent(CameraEvent(std::clamp(node->mode, 0, int(CameraEvent::Count)-1)), *graph_backbuffer_, true);
+                            {
+                                const auto event = CameraEvent(std::clamp(node->mode, 0, int(CameraEvent::Count)-1));
+                                if (event == CameraEvent::Overlay) drawThroughOverlay(*graph_backbuffer_);
+                                else runEvent(event, *graph_backbuffer_, true);
+                            }
                             else if (node->kind == GraphNodeKind::GaussianSplats)
                             {
                                 auto &src = rs_.graph_splats_[node->id];
@@ -2831,8 +2842,7 @@ namespace Genesis
                             }
                             else if (node->kind == GraphNodeKind::ScreenText)
                             {
-                                setMainView();
-                                drawTextComponents(true);
+                                drawThroughScreenText(*graph_backbuffer_);
                                 flushBatch();
                             }
                             else
@@ -2984,6 +2994,7 @@ namespace Genesis
             if (!graph.compile())
             {
                 std::fill(std::begin(graph_events_), std::end(graph_events_), false);
+                graph_screen_text_ = false;
                 forward();
                 return;
             }
@@ -2993,15 +3004,7 @@ namespace Genesis
             rs_.stats_.scene_ms =
                 std::chrono::duration<double, std::milli>(scene_end - scene_start).count();
 
-            if (!rs_.suppressPresentOverlays())
-            {
-                runEvent(CameraEvent::AfterPost, present_);
-                setTarget(present_);
-                setMainView();
-                if (!graph_screen_text_) drawTextComponents(true);
-                runEvent(CameraEvent::Overlay, present_);
-                flushBatch();
-            }
+            presentOverlays();
             rs_.stats_.present_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scene_end).count();
         }
@@ -3084,6 +3087,7 @@ namespace Genesis
         {
             setEditorViewportOutput({}, false);
             for (auto &cb : immediate_) cb.clear();
+            screen_media_.clear();
             world_sprites_.clear();
             once_.clear();
             debug_vertices_.clear();

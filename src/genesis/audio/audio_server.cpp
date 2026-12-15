@@ -34,6 +34,7 @@ namespace Genesis
                 sample_rate_ = std::max<uint32_t>(8000, config.sample_rate);
                 buffer_frames_ = std::clamp<uint32_t>(config.buffer_frames, 64, 4096);
                 deterministic_ = config.deterministic;
+                suspended_ = false;
                 playback_speed_scale_ = 1.0f;
                 deterministic_frame_accum_ = 0.0;
                 total_mixed_frames_ = 0;
@@ -144,6 +145,12 @@ namespace Genesis
             std::lock_guard<std::mutex> lock(mutex_);
             deterministic_ = deterministic;
             deterministic_frame_accum_ = 0.0;
+        }
+
+        void AudioServer::setSuspended(bool suspended)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            suspended_ = suspended;
         }
 
         float AudioServer::playbackSpeedScale() const
@@ -1031,13 +1038,16 @@ namespace Genesis
             voices_.clear();
         }
 
-        bool AudioServer::isPlaying(VoiceId voice_id) const
+        bool AudioServer::isPlaying(VoiceId voice_id, double *position_sec) const
         {
             if (voice_id == kInvalidVoiceId) return false;
             std::lock_guard<std::mutex> lock(mutex_);
             for (const auto &v : voices_)
             {
-                if (v.id == voice_id) return v.playback && v.playback->isPlaying();
+                if (v.id != voice_id) continue;
+                if (!v.playback || !v.playback->isPlaying()) return false;
+                if (position_sec) *position_sec = v.playback->playbackPosition();
+                return true;
             }
             return false;
         }
@@ -1094,19 +1104,22 @@ namespace Genesis
             return 0;
         }
 
-        void AudioServer::updateVoiceParams(VoiceId voice_id, const VoiceParams &params)
+        bool AudioServer::updateVoiceParams(VoiceId voice_id, const VoiceParams &params, double seek_sec)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto &v : voices_)
             {
                 if (v.id == voice_id)
                 {
+                    if (!v.playback || !v.playback->isPlaying()) return false;
                     v.params = params;
                     if (findBusIndexLocked(v.params.bus) < 0) v.params.bus = "Master";
-                    if (v.playback) v.playback->setLoop(params.loop);
-                    return;
+                    v.playback->setLoop(params.loop);
+                    if (seek_sec >= 0.0) v.playback->seek(seek_sec);
+                    return true;
                 }
             }
+            return false;
         }
 
         bool AudioServer::getVoiceParams(VoiceId voice_id, VoiceParams &out_params) const
@@ -1196,6 +1209,7 @@ namespace Genesis
         uint32_t AudioServer::activeVoiceCount() const
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (suspended_) return 0;
             uint32_t n = 0;
             for (const auto &v : voices_)
             {
@@ -1400,7 +1414,7 @@ namespace Genesis
         {
             if (!out_frames || frame_count == 0) return;
 
-            if (buses_.empty())
+            if (suspended_ || buses_.empty())
             {
                 std::memset(out_frames, 0, sizeof(StereoFrame) * frame_count);
                 return;
@@ -1663,6 +1677,7 @@ namespace Genesis
             std::lock_guard<std::mutex> lock(mutex_);
             if (!deterministic_) return;
 
+            if (suspended_ && !captured_out) return;
             deterministic_frame_accum_ += dt_seconds * static_cast<double>(sample_rate_);
             const uint32_t total_frames = static_cast<uint32_t>(std::floor(deterministic_frame_accum_));
             deterministic_frame_accum_ -= static_cast<double>(total_frames);

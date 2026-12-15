@@ -284,6 +284,36 @@ namespace Genesis
             }
             float floatArg(const Value &v, float fallback) { return v.isNil() ? fallback : (float)v.asFloat(); }
 
+            template <typename T>
+            ClassBuilder<T> registerAudioPlayer(const char *name, const char *description)
+            {
+                return registerClass<T>(name, description)
+                    .property("stream_path", &T::stream_path)
+                    .property("bus", &T::bus)
+                    .property("volume_db", &T::volume_db).range(-80.0f, 24.0f)
+                    .property("pitch_scale", &T::pitch_scale).range(0.1f, 4.0f)
+                    .property("autoplay", &T::autoplay)
+                    .property("loop", &T::loop)
+                    .property("playing", &T::playing)
+                    .property("paused", &T::paused)
+                    .readonly("position", [](T &p) { return p.playback_position; })
+                    .method("play", [](T &p, Value from_sec)
+                            {
+                                p.seek_to_seconds = std::max(0.0, from_sec.asFloat());
+                                p.play_requested = true;
+                                p.playing = true;
+                                p.paused = false;
+                            })
+                    .method("stop", [](T &p)
+                            {
+                                p.play_requested = false;
+                                p.playing = false;
+                                p.seek_to_seconds = -1.0;
+                                if (p.autoplay) p.autoplay_consumed = true;
+                            })
+                    .method("seek", [](T &p, double sec) { p.seek_to_seconds = std::max(0.0, sec); });
+            }
+
             std::string resolveScriptAssetPath(const std::string &path)
             {
                 if (path.empty()) return {};
@@ -617,6 +647,9 @@ namespace Genesis
                 const auto mediaIndex = [](int64_t n) {
                     return static_cast<uint32_t>(std::clamp<int64_t>(n, 0, UINT32_MAX));
                 };
+                constexpr auto mediaSize = "Set size to a single width in screen pixels or world units; "
+                                           "height follows the aspect ratio.";
+                constexpr auto mediaPosition = "Top-left corner in screen pixels (x, y); z is ignored. Use z_index for ordering.";
                 using SA = ECS::SpriteAnimationComponent;
                 const auto setSpritePath = [](std::string SA::*member) {
                     return [member](SA &s, const std::string &path) {
@@ -654,8 +687,8 @@ namespace Genesis
                     .property("loop", &SA::loop)
                     .property("playing", &SA::playing)
                     .property("screen_space", &SA::screen_space)
-                    .property("size", &SA::size).range(0.01f, 4096.0f)
-                    .property("screen_position", &SA::screen_position)
+                    .property("size", &SA::size, mediaSize).range(0.01f, 4096.0f)
+                    .property("screen_position", &SA::screen_position, mediaPosition)
                     .property("rotation_degrees", &SA::rotation_degrees)
                     .property("z_index", &SA::z_index)
                     .property("tint", &SA::tint)
@@ -726,9 +759,9 @@ namespace Genesis
                               [mediaIndex](VD &v, int64_t n) { v.max_dimension = mediaIndex(n); },
                               "Longest output edge in pixels (0 = native)")
                     .property("screen_space", &VD::screen_space)
-                    .property("size", &VD::size).range(0.01f, 4096.0f)
-                    .property("keep_aspect", &VD::keep_aspect)
-                    .property("screen_position", &VD::screen_position)
+                    .property("size", &VD::size, mediaSize).range(0.01f, 4096.0f)
+                    .property("keep_aspect", &VD::keep_aspect, "Use the video aspect ratio; false draws a square.")
+                    .property("screen_position", &VD::screen_position, mediaPosition)
                     .property("rotation_degrees", &VD::rotation_degrees)
                     .property("z_index", &VD::z_index)
                     .property("tint", &VD::tint)
@@ -904,49 +937,19 @@ namespace Genesis
                 bindComponent<AL3>();
 
                 using ASP = ECS::AudioStreamPlayerComponent;
-                registerClass<ASP>("AudioStreamPlayer", "Global non-positional audio stream player")
-                    .property("stream_path", &ASP::stream_path)
-                    .property("bus", &ASP::bus)
-                    .property("volume_db", &ASP::volume_db).range(-80.0f, 24.0f)
-                    .property("pitch_scale", &ASP::pitch_scale).range(0.1f, 4.0f)
-                    .property("pan", &ASP::pan).range(-1.0f, 1.0f)
-                    .property("autoplay", &ASP::autoplay)
-                    .property("loop", &ASP::loop)
-                    .property("playing", &ASP::playing)
-                    .property("paused", &ASP::paused)
-                    .readonly("position", [](ASP &p) { return p.playback_position; })
-                    .method("play", [](ASP &p, Value from_sec)
-                            {
-                                p.seek_to_seconds = (double)floatArg(from_sec, 0.0f);
-                                p.playing = true;
-                                p.paused = false;
-                            })
-                    .method("stop", [](ASP &p) { p.playing = false; })
-                    .method("seek", [](ASP &p, double sec) { p.seek_to_seconds = std::max(0.0, sec); });
+                registerAudioPlayer<ASP>("AudioStreamPlayer", "Global non-positional audio stream player")
+                    .property("pan", &ASP::pan).range(-1.0f, 1.0f);
                 bindComponent<ASP>();
 
                 using ASP2 = ECS::AudioStreamPlayer2DComponent;
-                registerClass<ASP2>("AudioStreamPlayer2D", "2D positional audio stream player")
-                    .property("stream_path", &ASP2::stream_path)
-                    .property("bus", &ASP2::bus)
-                    .property("volume_db", &ASP2::volume_db).range(-80.0f, 24.0f)
-                    .property("pitch_scale", &ASP2::pitch_scale).range(0.1f, 4.0f)
+                registerAudioPlayer<ASP2>("AudioStreamPlayer2D", "2D positional audio stream player")
                     .property("max_distance", &ASP2::max_distance).range(10.0f, 5000.0f)
                     .property("attenuation", &ASP2::attenuation).range(0.1f, 8.0f)
-                    .property("panning_strength", &ASP2::panning_strength).range(0.0f, 3.0f)
-                    .property("autoplay", &ASP2::autoplay)
-                    .property("loop", &ASP2::loop)
-                    .property("playing", &ASP2::playing)
-                    .property("paused", &ASP2::paused)
-                    .readonly("position", [](ASP2 &p) { return p.playback_position; });
+                    .property("panning_strength", &ASP2::panning_strength).range(0.0f, 3.0f);
                 bindComponent<ASP2>();
 
                 using ASP3 = ECS::AudioStreamPlayer3DComponent;
-                registerClass<ASP3>("AudioStreamPlayer3D", "3D spatial + Doppler audio stream player")
-                    .property("stream_path", &ASP3::stream_path)
-                    .property("bus", &ASP3::bus)
-                    .property("volume_db", &ASP3::volume_db).range(-80.0f, 24.0f)
-                    .property("pitch_scale", &ASP3::pitch_scale).range(0.1f, 4.0f)
+                registerAudioPlayer<ASP3>("AudioStreamPlayer3D", "3D spatial + Doppler audio stream player")
                     .enumProperty("attenuation_model", names({"inverse", "inverse_square", "logarithmic", "disabled"}),
                                   [](ASP3 &p) { return (int)p.attenuation_model; },
                                   [](ASP3 &p, int v) { p.attenuation_model = (Audio::AttenuationModel)v; })
@@ -959,12 +962,7 @@ namespace Genesis
                     .enumProperty("doppler_tracking", names({"disabled", "idle", "physics"}),
                                   [](ASP3 &p) { return (int)p.doppler_tracking; },
                                   [](ASP3 &p, int v) { p.doppler_tracking = (Audio::DopplerTracking)v; })
-                    .property("doppler_scale", &ASP3::doppler_scale).range(0.0f, 4.0f)
-                    .property("autoplay", &ASP3::autoplay)
-                    .property("loop", &ASP3::loop)
-                    .property("playing", &ASP3::playing)
-                    .property("paused", &ASP3::paused)
-                    .readonly("position", [](ASP3 &p) { return p.playback_position; });
+                    .property("doppler_scale", &ASP3::doppler_scale).range(0.0f, 4.0f);
                 bindComponent<ASP3>();
 
                 using AR = ECS::AudioReactiveComponent;

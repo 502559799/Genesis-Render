@@ -155,7 +155,7 @@ namespace Genesis
             std::unordered_map<std::string, v8::Global<v8::Value>> module_cache;
 
             void report(const std::string &message) { self->reportError(message); }
-            std::string errorMessage(v8::TryCatch &try_catch);
+            std::string errorMessage(v8::TryCatch &try_catch, const std::string &source = {});
             v8::Local<v8::Context> createContext();
             void installGlobals(v8::Local<v8::Context> context, ECS::Entity script_entity,
                                 const std::string &asset_root);
@@ -344,14 +344,14 @@ namespace Genesis
                 if (!object || !object->ref.type) return;
                 const std::string key = propName(isolate, property);
 
-                if (const Reflect::PropertyInfo *p = object->ref.type->findProperty(key))
+                if (object->ref.type->findProperty(key))
                 {
-                    if (p->readOnly())
+                    std::string error;
+                    if (!Reflect::setProperty(object->ref, key, impl->toReflect(value), &error))
                     {
-                        throwTypeError(isolate, object->ref.type->name + "." + key + " is read only");
+                        throwTypeError(isolate, error);
                         return;
                     }
-                    Reflect::setProperty(object->ref, key, impl->toReflect(value), nullptr);
                     info.GetReturnValue().Set(value);
                     return;
                 }
@@ -568,7 +568,7 @@ namespace Genesis
         } // namespace
 
         //==================================================================
-        std::string JSSystem::Impl::errorMessage(v8::TryCatch &try_catch)
+        std::string JSSystem::Impl::errorMessage(v8::TryCatch &try_catch, const std::string &source)
         {
             std::string message;
             v8::Local<v8::Value> exception = try_catch.Exception();
@@ -577,16 +577,17 @@ namespace Genesis
                 v8::String::Utf8Value text(isolate, exception);
                 if (*text) message = std::string(*text, text.length());
             }
-            if (message.empty())
+            const auto m = try_catch.Message();
+            if (!m.IsEmpty())
             {
-                v8::Local<v8::Message> m = try_catch.Message();
-                if (!m.IsEmpty())
-                {
-                    v8::String::Utf8Value text(isolate, m->Get());
-                    if (*text) message = std::string(*text, text.length());
-                }
+                if (message.empty()) message = utf8(isolate, m->Get());
+                // Hook errors also need the script location, not just "tick()".
+                const auto file = utf8(isolate, m->GetScriptResourceName());
+                const int line = m->GetLineNumber(isolate->GetCurrentContext()).FromMaybe(0);
+                if (line > 0 && !file.empty()) return file + ":" + std::to_string(line) + ": " + message;
             }
-            return message.empty() ? "unknown JavaScript error" : message;
+            if (message.empty()) message = "unknown JavaScript error";
+            return source.empty() ? message : source + ": " + message;
         }
 
         v8::Local<v8::Context> JSSystem::Impl::createContext()
@@ -1054,7 +1055,20 @@ namespace Genesis
                           JSSystem::Impl *impl = implOf(iso);
                           JsObject *o = info.Length() >= 2 && info[0]->IsObject() ? jsObjectOf(info[0].As<v8::Object>()) : nullptr;
                           if (!impl || !o || info.Length() < 3) { info.GetReturnValue().Set(v8::Boolean::New(iso, false)); return; }
-                          const bool ok = Reflect::setProperty(o->ref, utf8(iso, info[1]), impl->toReflect(info[2]), nullptr);
+                          const std::string key = utf8(iso, info[1]);
+                          std::string error;
+                          const bool ok = Reflect::setProperty(o->ref, key, impl->toReflect(info[2]), &error);
+                          // Keep false for missing/read-only properties, but surface
+                          // rejected values just like a direct property assignment.
+                          if (!ok && o->ref.valid())
+                          {
+                              const auto *p = o->ref.type->findProperty(key);
+                              if (p && !p->readOnly())
+                              {
+                                  throwTypeError(iso, error);
+                                  return;
+                              }
+                          }
                           info.GetReturnValue().Set(v8::Boolean::New(iso, ok));
                       },
                       v8::Local<v8::Value>());
@@ -1127,13 +1141,13 @@ namespace Genesis
             v8::ScriptOrigin origin(isolate, makeString(isolate, name));
             if (!v8::Script::Compile(context, source_string, &origin).ToLocal(&script))
             {
-                report("[JS] " + name + ": compile error: " + errorMessage(try_catch));
+                report("[JS] compile error: " + errorMessage(try_catch, name));
                 return false;
             }
             v8::Local<v8::Value> result;
             if (!script->Run(context).ToLocal(&result))
             {
-                report("[JS] " + name + ": " + errorMessage(try_catch));
+                report("[JS] " + errorMessage(try_catch, name));
                 return false;
             }
             self->last_result_.clear();

@@ -1,6 +1,22 @@
 # Genesis Render
 
-> **最新更新 — [Game Agent：脚本接口修复与鼠标拖动回放](docs/GAME_STUDIO.md#脚本接口与本地修复)**
+> **最新更新 — [2D 游戏：屏幕精灵、特效和界面同帧验收](docs/GAME_STUDIO.md#屏幕精灵与离线画面检查)**
+>
+> 修复屏幕背景遮挡特效和 HUD、部分 PNG 颜色偏暗，以及脚本把向量写入宽度后精灵消失的问题。`Game Agent` 使用带属性类型的引擎接口，并在工程与独立 `.gpkg` 中检查精灵提交、入镜和可比对的图像像素。重编并重启 Editor 与 Player 后，用 `Verify & Cover` 离线检查旧游戏；旧场景和脚本若报 `size` 错误，需按指引修正，不会自动改写。
+>
+> **[Game Agent：自动整理外部精灵图集](docs/GAME_STUDIO.md#外部精灵图集与本地重试)**
+>
+> 外部服务返回的画布不必严格符合帧数比例。Studio 可把边界清晰的横排、竖排或规则网格整理为 2–8 帧透明横图。若本地校验失败，草稿会保留已解码的原图和可用回执。点 `Check original task` 优先本地处理；看到 `New submission` 表示批准后仍会重新付费提交。
+>
+> **[Game Agent：找回已生成的 AI Studio 图片](docs/GAME_STUDIO.md#素材超时与原任务查询)**
+>
+> 修复了图片已生成、却按模型资源查询而取图失败的问题。已有草稿请保留 Editor 窗口，点 `Check original task`。看到 `Already verified, no new charge` 后，只需核对剩余任务的报价，无需重新生成该图。
+>
+> **[Game Agent：3D 资产装配与镜头检查](docs/GAME_STUDIO.md#3d-资产装配与镜头检查)**
+>
+> 新建 3D 游戏时，Studio 检查重复部件，读取 GLB 几何范围，校验静态模型的入镜、朝向和交互锚点。`ground_align` 现在按旋转缩放后的包围盒对齐。旧工程可用 `Verify & Cover` 离线查看初始布局建议；不会自动修改模型或场景。
+>
+> **[脚本接口修复与鼠标拖动回放](docs/GAME_STUDIO.md#脚本接口与本地修复)**
 >
 > Studio 向模型提供真实方法名、签名和只读属性。若草稿因 `input:mouseButtonDown` 校验失败而中断，保留当前窗口，点 `Resume draft`。匹配已知错误时先在本地修复鼠标与音频绑定，复用现有素材，在工程与独立包中试玩。确认结果后再 `Apply & Play`。
 >
@@ -17,6 +33,8 @@
 > **查看进度与续作**：生成时显示模型名、首段文本耗时、已生成字符数和最近一次输出时间。收到流式完成事件后立即进入下一步；若中断，点 `Resume draft` 重试当前阶段。仅当前编辑器会话保留临时草稿，详见[模型请求与续作](docs/GAME_STUDIO.md#模型请求与续作)。
 >
 > **浏览旧作**：顶部独立 `Game Center` 默认发现 `~/GenesisGames` 和内置包；其他位置用 `Folders → Scan`。可搜索、预览或继续编辑。已有标准 Lua 工程在 `Game Agent → Verify & Cover` 可离线补封面和游戏包。
+>
+> **[试玩音频](docs/GAME_STUDIO.md#game-center)**：全局、2D、3D 的非循环音效每次触发只播放一次。切出 `Game` 时暂停游戏脚本和音频，切回后背景音乐从原进度继续；游戏内已暂停的声音不会被强制恢复。已有工程重启新版 Editor 即可生效。
 >
 > **不用模型**：在 `AI Game Studio → Local templates` 选择躲避、收集、平台跳跃、卡牌或 3D 街机模板，点 `Create & Play`。`Apply prompt` 只预览参数，`Update & Play` 应用，`Cmd+E` 导出 `.gpkg`。
 >

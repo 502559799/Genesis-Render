@@ -5,7 +5,8 @@
  *
  *   1. SpriteAnimation  - 2D sprite-sheet sequence frames.  The system
  *                         advances time / frame and records a textured quad
- *                         with a per-frame UV rect into the overlay batch.
+ *                         with a per-frame UV rect for the screen media
+ *                         layer or the transparent world pass.
  *   2. VertexAnimation  - 3D vertex animation driven by a compute shader.
  *                         A compute-written vertex buffer is bound instead of
  *                         the rest-pose buffer by the mesh pass.
@@ -74,24 +75,8 @@ namespace Genesis
             };
             bool mediaPreview(const ECS::World &world, ECS::Entity entity, MediaPreview &out, bool video) const;
 
-        private:
-            struct VertexRuntime
-            {
-                ECS::Entity entity = ECS::nullEntity();
-                Render::GpuMesh *mesh = nullptr;
-                API::ComputeAPI::Buffer output;
-                API::ComputeAPI::Buffer params;
-                std::unique_ptr<API::ComputeAPI::Kernel> kernel;
-                bool initialized = false;
-            };
-
-            void updatePlayers(ECS::World &world, float dt);
-            void updateSprite(ECS::Entity entity, ECS::SpriteAnimationComponent &sprite, float dt);
-            void updateVideo(ECS::Entity entity, ECS::VideoComponent &video, float dt);
-            void updateVertex(ECS::World &world, ECS::Entity entity, ECS::VertexAnimationComponent &animation, float dt);
-            bool ensureRuntime(ECS::World &world, ECS::Entity entity, VertexRuntime &runtime);
-            void releaseRuntime(VertexRuntime &runtime, bool destroy_output);
-            Render::GpuTexture *spriteTexture(const std::string &path);
+            // Sorted snapshot for the canvas and visibility queries, including
+            // offscreen items. Texture handles are borrowed for this frame only.
             struct ScreenItem
             {
                 int32_t z;
@@ -109,6 +94,26 @@ namespace Genesis
                     return video < b.video;
                 }
             };
+            const std::vector<ScreenItem> &screenItems() const { return screen_items_; }
+
+        private:
+            struct VertexRuntime
+            {
+                ECS::Entity entity = ECS::nullEntity();
+                Render::GpuMesh *mesh = nullptr;
+                API::ComputeAPI::Buffer output;
+                API::ComputeAPI::Buffer params;
+                std::unique_ptr<API::ComputeAPI::Kernel> kernel;
+                bool initialized = false;
+            };
+
+            void updatePlayers(ECS::World &world, float dt);
+            void updateSprite(ECS::Entity entity, ECS::SpriteAnimationComponent &sprite, float dt);
+            void updateVideo(ECS::Entity entity, ECS::VideoComponent &video, float dt);
+            void updateVertex(ECS::World &world, ECS::Entity entity, ECS::VertexAnimationComponent &animation, float dt);
+            bool ensureRuntime(ECS::World &world, ECS::Entity entity, VertexRuntime &runtime);
+            void releaseRuntime(VertexRuntime &runtime, bool destroy_output);
+            Render::GpuTexture *spriteTexture(const std::string &path, bool screen_space);
             std::vector<ScreenItem> screen_items_;
             template <typename Component>
             bool drawMedia(ECS::Entity entity, const Component &media, RHI::RHITexture *texture,
@@ -160,7 +165,8 @@ namespace Genesis
             RHI::RHIDevice *device_ = nullptr;
             Render::RenderSystem *render_ = nullptr;
             API::ComputeAPI *compute_ = nullptr;
-            std::unordered_map<std::string, Render::GpuTexture> sprite_textures_;
+            // The same image may be a display-space quad and a world-space material.
+            std::array<std::unordered_map<std::string, Render::GpuTexture>, 2> sprite_textures_;
             std::unordered_map<std::string, SpriteSequenceInfo> sequence_cache_;
             std::unordered_set<std::string> sequence_failed_;
             std::unordered_map<uint32_t, std::unique_ptr<VideoRuntime>> video_runtimes_;

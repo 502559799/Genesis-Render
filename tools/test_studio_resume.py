@@ -49,6 +49,7 @@ class StudioResumeTest(unittest.TestCase):
                             template="2d_arcade", prompt="收集星星", backend="metal", benchmark=True, player="fake")
         self.tools = []
         self.played = []
+        self.image_widgets = []
         self.server = Mock()
         self.server.call_tool.side_effect = self.tool
 
@@ -76,7 +77,8 @@ class StudioResumeTest(unittest.TestCase):
         elif name == "genesis_playtest_act":
             self.played.append(args["actions"])
         elif name == "genesis_playtest_inspect":
-            return dict(ok=True, snapshot={"score": 1})
+            return dict(ok=True, snapshot={"score": 1}, screen_sprites=[], logical_size=[640, 360],
+                        ui_widgets=self.image_widgets)
         elif name == "genesis_playtest_capture":
             image = Image.new("RGB", (2, 2))
             image.putpixel((0, 0), (255, 255, 255))
@@ -193,6 +195,8 @@ class StudioResumeTest(unittest.TestCase):
         hud_edit = edit("11", "12", actions=ACTIONS)
         hud_edit["edits"][0]["new"] += ('\ngame_ui:image("textures/sky.png",0,0,640,360)'
                                         '\ngame_ui:spriteFrame("textures/hero_run.png",120,120,64,64,8,0)')
+        self.image_widgets = [dict(kind="image", label="textures/sky.png", x=0, y=0, w=640, h=360),
+                              dict(kind="image", label="textures/hero_run.png", x=120, y=120, w=64, h=64)]
         result = self.worker(hud_edit, resume=True)
         self.assertEqual(result["kind"], "ready", result)
         self.assertEqual(self.models, [hud])

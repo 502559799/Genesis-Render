@@ -49,7 +49,7 @@ namespace Genesis
                 // Share this decode with DrawTexture's normal path cache. Recording
                 // command buffers without a GPU (e.g. playtest inspection) also works.
                 if (render.hdrTarget())
-                    render.scene().textures().acquire(TextureRef{path, image, true, true}, true);
+                    render.scene().textures().acquire(TextureRef{path, image, false, true}, false);
 
                 bool varied = false;
                 for (int cell = 0; cell < frames; ++cell)
@@ -291,7 +291,8 @@ namespace Genesis
                     fallback = true;
                 }
             }
-            cb_->drawTexture(path, x, y, w, h, uv0, uv1, tint, Render::Blend2D::Alpha, 0.0f, true);
+            // The HUD, like screen-space sprites, is drawn after the linear-to-display conversion.
+            cb_->drawTexture(path, x, y, w, h, uv0, uv1, tint, Render::Blend2D::Alpha, 0.0f, false);
             widgets_.push_back(UiWidgetInfo{"", "image", asset_path, x, y, w, h, false, false, fallback});
         }
 

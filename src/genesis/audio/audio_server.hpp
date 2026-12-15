@@ -125,6 +125,8 @@ namespace Genesis
             uint32_t bufferFrames() const { return buffer_frames_; }
             bool isDeterministic() const { return deterministic_; }
             void setDeterministic(bool deterministic);
+            // Host-level pause: output silence without changing voice, bus or playback state.
+            void setSuspended(bool suspended);
             bool hasHardwareDevice() const { return sdl_device_id_ != 0; }
             const std::string &driverName() const { return driver_name_; }
 
@@ -221,7 +223,7 @@ namespace Genesis
             void stop(VoiceId voice_id);
             void stopAll();
 
-            bool isPlaying(VoiceId voice_id) const;
+            bool isPlaying(VoiceId voice_id, double *position_sec = nullptr) const;
             void setPaused(VoiceId voice_id, bool paused);
             bool isPaused(VoiceId voice_id) const;
 
@@ -229,7 +231,8 @@ namespace Genesis
             double playbackPosition(VoiceId voice_id) const;
             uint64_t voiceLoopCount(VoiceId voice_id) const;
 
-            void updateVoiceParams(VoiceId voice_id, const VoiceParams &params);
+            // Apply an optional seek in the same mixer transaction. False if the voice has ended.
+            bool updateVoiceParams(VoiceId voice_id, const VoiceParams &params, double seek_sec = -1.0);
             bool getVoiceParams(VoiceId voice_id, VoiceParams &out_params) const;
             void setVoiceBus(VoiceId voice_id, const std::string &bus_name);
             void setVoiceVolumeDb(VoiceId voice_id, float volume_db);
@@ -322,6 +325,7 @@ namespace Genesis
             uint32_t sample_rate_ = kDefaultSampleRate;
             uint32_t buffer_frames_ = kDefaultMixBlockFrames;
             bool deterministic_ = false;
+            bool suspended_ = false;
             float playback_speed_scale_ = 1.0f;
             double deterministic_frame_accum_ = 0.0;
 

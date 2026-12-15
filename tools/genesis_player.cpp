@@ -14,6 +14,7 @@
  *      genesis_player --playtest-ipc [--backend metal|gl|vulkan|webgpu]
  *      Operations: open, act, inspect, capture, captureFrame, reset, close
  */
+#include "animation/animation_system.hpp"
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -771,6 +772,46 @@ namespace
             return true;
         }
 
+        // Playtest only. Check the animation system's submitted image, not
+        // just the presence of a texture path in the scene. No GPU readback.
+        Json screenSprites()
+        {
+            Json sprites = Json::array();
+            if (!engine->hasAnimation()) return sprites;
+            auto &world = engine->world();
+            const float w = float(engine->render().logicalWidth());
+            const float h = float(engine->render().logicalHeight());
+            world.each<ECS::SpriteAnimationComponent>([&](ECS::Entity entity, ECS::SpriteAnimationComponent &sp)
+            {
+                if (!sp.screen_space || !sp.visible || !sp.tree_visible || sprites.size() >= 256) return;
+                const auto &source = sp.sequence.empty() ? sp.texture : sp.sequence;
+                if (source.empty()) return;
+                Json item = {{"id", entity.id}, {"asset", std::filesystem::path(source).filename().string()},
+                             {"frame", sp.frame}, {"status", "not_submitted"}};
+                Animation::AnimationSystem::MediaPreview image;
+                if (!std::isfinite(sp.size) || sp.size <= 0)
+                    item["status"] = "invalid_size";
+                else if (engine->animation().mediaPreview(world, entity, image, false) && image.aspect > 0)
+                {
+                    const float x = sp.screen_position.x, y = sp.screen_position.y;
+                    const float width = sp.size, height = width / image.aspect;
+                    const float angle = sp.rotation_degrees * (3.14159265f / 180.f);
+                    const float c = std::abs(std::cos(angle)), s = std::abs(std::sin(angle));
+                    const float half_w = (width * c + height * s) * .5f;
+                    const float half_h = (width * s + height * c) * .5f;
+                    const float cx = x + width * .5f, cy = y + height * .5f;
+                    const bool intersects = cx + half_w > 0 && cy + half_h > 0 && cx - half_w < w && cy - half_h < h;
+                    item["status"] = sp.tint.a <= 0 ? "transparent" : intersects ? "submitted" : "offscreen";
+                    item["rect"] = {x, y, width, height};
+                    item["rotation"] = sp.rotation_degrees;
+                    item["uv"] = {image.uv0.x, image.uv0.y, image.uv1.x, image.uv1.y};
+                    item["tint"] = {sp.tint.r, sp.tint.g, sp.tint.b, sp.tint.a};
+                }
+                sprites.push_back(std::move(item));
+            });
+            return sprites;
+        }
+
         Json buildInspectJson()
         {
             Json out;
@@ -780,6 +821,7 @@ namespace
             out["backend"] = RHI::backendTypeName(engine->device()->backend());
             out["width"] = engine->render().width();
             out["height"] = engine->render().height();
+            out["logical_size"] = {engine->render().logicalWidth(), engine->render().logicalHeight()};
             out["entity_count"] = engine->world().entityCount();
             out["physics_bodies"] = engine->hasPhysics() ? engine->physics().bodyCount() : 0;
             out["physics_contacts"] = engine->hasPhysics() ? engine->physics().contactCount() : 0;
@@ -789,6 +831,7 @@ namespace
             const auto *font = engine->render().font();
             out["font_ready"] = font != nullptr;
             out["missing_glyphs"] = font ? font->missingGlyphCount() : 0;
+            out["screen_sprites"] = screenSprites();
             if (engine->hasGameUI())
             {
                 try

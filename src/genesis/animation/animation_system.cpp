@@ -77,7 +77,7 @@ namespace Genesis
             screen_items_.clear();
             audio_ = nullptr;
             sequence_failed_.clear();
-            sprite_textures_.clear();
+            for (auto &cache : sprite_textures_) cache.clear();
             sequence_cache_.clear();
         }
 

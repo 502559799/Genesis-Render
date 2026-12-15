@@ -17,6 +17,10 @@ LOOKUP_SECONDS = 240
 _current = contextvars.ContextVar("studio_asset_attempt", default=None)
 _BRIDGE = Path(__file__).with_name("studio_aistudio.py").resolve()
 _STAGES = {"image": "Image", "model": "Model", "rig": "Rigging"}
+_RESULT_ERRORS = {
+    "resolving": "Generation completed, but the provider did not return a usable download link.",
+    "downloading": "Generation completed, but the result could not be downloaded or staged.",
+}
 
 
 def time_limit(item):
@@ -53,6 +57,8 @@ class Attempt:
         self.name = name
         self.report = report
         self.receipt = {}
+        self.result_error = ""
+        self.source_png = None
 
     def __enter__(self):
         self.token = _current.set(self)
@@ -73,8 +79,10 @@ class Attempt:
             value = event.get("progress")
             if type(value) is int and 0 <= value <= 100:
                 note += f" / {value}%"
-            if event.get("downloading") is True:
-                note += " / downloading"
+            phase = event.get("phase")
+            self.result_error = _RESULT_ERRORS.get(phase, "") if isinstance(phase, str) else ""
+            if self.result_error:
+                note += " / " + ("resolving output" if phase == "resolving" else "downloading")
         self.report(f"{self.name} / {note} / elapsed {int(elapsed)}s")
 
     def run(self, cmd, args, timeout, *, original=None):
@@ -112,6 +120,8 @@ class Attempt:
                         proc.kill()
                         proc.communicate()
                     self._progress(state, route, time.monotonic() - started, note)
+            if not proc.returncode:
+                self.result_error = ""
             return subprocess.CompletedProcess("asset CLI", proc.returncode,
                                                out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
 
@@ -122,13 +132,23 @@ def track(name, report):
 
 def run_cli(cmd, args, timeout):
     attempt = _current.get()
+    if attempt is None and args[:1] == ["gen-image"] and _supported(cmd):
+        # Standalone Asset Hub images need the same output resolver as Studio.
+        attempt = Attempt("image", lambda _: None)
     if attempt is not None:
         return attempt.run(cmd, args, timeout)
     return subprocess.run(cmd + args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
 
+def remember_image(path):
+    """Keep the verified, size-limited PNG until Studio accepts the processed asset."""
+    attempt = _current.get()
+    if attempt is not None:
+        attempt.source_png = path.read_bytes()
+
+
 def finished():
-    """Only provider interruption is recoverable. Bad output needs a new review."""
+    """Model jobs do not have a local image repacking step."""
     attempt = _current.get()
     if attempt is not None:
         attempt.receipt = {}
@@ -148,8 +168,9 @@ def lookup(original, item, output, report):
             or (ticket["stage"] == "rig" and not item.get("rig"))):
         raise ValueError("Restore the original provider and task settings to check this job.")
     label = f"Task {ticket['task_id']}"
+    attempt = Attempt(item["path"], report)
     try:
-        proc = Attempt(item["path"], report).run(cmd, ["recover", str(output)], LOOKUP_SECONDS, original=ticket)
+        proc = attempt.run(cmd, ["recover", str(output)], LOOKUP_SECONDS, original=ticket)
         result = json.loads(proc.stdout) if not proc.returncode else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         result = {}
@@ -161,6 +182,8 @@ def lookup(original, item, output, report):
     if status == "pending":
         raise ValueError(f"{label} is still running. Check again later.")
     if status != "complete":
+        if attempt.result_error:
+            raise ValueError(f"{label}: {attempt.result_error} Check the original task again.")
         raise ValueError(f"Could not confirm {label} or download its result. Check provider status and retry lookup.")
     if item.get("rig") and ticket["stage"] != "rig":
         report(f"{label} completed without a recorded rig. A new model and rig require approval.")

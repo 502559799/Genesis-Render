@@ -64,6 +64,9 @@ namespace Genesis
             std::string loaded_stream_path;
             bool autoplay_consumed = false;
             double playback_position = 0.0;
+            // A fresh play command, distinct from a stale playing flag after
+            // the audio callback has already retired the voice.
+            bool play_requested = false;
         };
 
         struct AudioStreamPlayer2DComponent
@@ -92,6 +95,7 @@ namespace Genesis
             std::string loaded_stream_path;
             bool autoplay_consumed = false;
             double playback_position = 0.0;
+            bool play_requested = false;
         };
 
         struct AudioStreamPlayer3DComponent
@@ -135,6 +139,7 @@ namespace Genesis
             Math::Vec3 prev_world_pos = Math::Vec3(0.0f);
             Math::Vec3 estimated_velocity = Math::Vec3(0.0f);
             bool has_prev_pos = false;
+            bool play_requested = false;
         };
 
         //======================================================================

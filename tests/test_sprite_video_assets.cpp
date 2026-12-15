@@ -6,6 +6,7 @@
 #include "animation/animation_system.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "audio/audio_server.hpp"
+#include "game/game_ui.hpp"
 #include "imgui.h"
 #include "reflection/engine_bindings.hpp"
 #include "resource/resource_types.hpp"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -395,6 +397,195 @@ TEST_GPU(video_sprite, shared_overlay_order_rotation_and_visibility)
     v.z_index = 2;
     CHECK(red());
     CHECK(!te.engine.animation().mediaPreview(w, entity, a, true));
+}
+
+TEST_GPU(video_sprite, screen_images_preserve_display_rgb)
+{
+    TempAssetDir dir;
+    const std::string path = dir.path("midtones.png");
+    CHECK(writeSolidPng(path, 110, 193, 69)); // pure primaries cannot detect a second gamma conversion
+    gpu_test::TestEngine te;
+    if (!te.init(192, 64, false, true)) return;
+    auto &world = te.engine.world();
+    auto &animation = te.engine.animation();
+    auto &render = te.engine.render();
+    const auto entity = world.createEntity("image");
+    auto &sprite = world.addComponent<ECS::SpriteAnimationComponent>(entity);
+    auto &video = world.addComponent<ECS::VideoComponent>(entity);
+    sprite.texture = video.poster = path;
+    sprite.columns = sprite.rows = sprite.frame_count = 1;
+    sprite.size = video.size = 64;
+    sprite.screen_position = {0, 0, 0};
+    video.screen_position = {64, 0, 0};
+    // Warm the world path first: an animation-local cache keyed only by
+    // filename would reuse the sRGB sampler for subsequent screen draws.
+    sprite.screen_space = false;
+    video.visible = false;
+    gpu_test::Image frame;
+    CHECK(te.capture(frame));
+    auto worldTexture = render.scene().textures().acquirePath(path, true);
+    CHECK(worldTexture.valid() && worldTexture.srgb);
+    sprite.screen_space = true;
+    video.visible = true;
+    te.engine.gameUI().begin();
+    te.engine.gameUI().image(path, 128, 0, 64, 64);
+    CHECK(te.capture(frame));
+    if (!frame.valid()) return;
+    Animation::AnimationSystem::MediaPreview image;
+    CHECK(animation.mediaPreview(world, entity, image, false));
+    CHECK(image.texture != worldTexture.texture);
+    for (unsigned x : {32u, 96u, 160u})
+    {
+        uint8_t r, g, b, a;
+        frame.at(x, 32, r, g, b, a);
+        CHECK(std::abs(r - 110) <= 2 && std::abs(g - 193) <= 2 && std::abs(b - 69) <= 2);
+    }
+}
+
+TEST_GPU(video_sprite, screen_media_below_lua_after_post_and_game_ui)
+{
+    TempAssetDir dir;
+    CHECK(writeSolidPng(dir.path("white.png"), 255, 255, 255));
+    gpu_test::TestEngine te;
+    if (!te.init(144, 80, false, true)) return;
+    auto &world = te.engine.world();
+    auto &render = te.engine.render();
+    auto &settings = render.settings();
+    settings.show_skybox = false;
+    settings.post_effect = Render::PostEffect::Invert;
+    const auto entity = world.createEntity("media");
+    auto &sprite = world.addComponent<ECS::SpriteAnimationComponent>(entity);
+    auto &video = world.addComponent<ECS::VideoComponent>(entity);
+    sprite.texture = video.poster = dir.path("white.png");
+    sprite.columns = sprite.rows = sprite.frame_count = 1;
+    sprite.size = video.size = 144;
+    video.screen_position = {0, 0, 0};
+    video.tint = Math::Color::blue();
+    sprite.screen_position = {24, 0, 0};
+    sprite.tint = Math::Color::red();
+    sprite.z_index = video.z_index + 1; // collected before the video, drawn after it
+    world.addComponent<ECS::ScriptComponent>(world.createEntity("ui")).inline_code = R"(
+        local fx = CommandBuffer.new("effect")
+        function start() renderer:addCommandBuffer("after_post", fx) end
+        function tick()
+            fx:clear()
+            fx:drawRect(48, 0, 96, 80, color(0, 1, 0, 1))
+            game_ui:begin()
+            game_ui:panel(96, 0, 48, 80, color(1, 0, 1, 1), color(0, 0, 0, 0), 0)
+        end
+    )";
+
+    using Event = Render::CameraEvent;
+    auto checkLayers = [&] {
+        // Six overlapping bands: each layer must win over all earlier layers.
+        render.immediate(Event::AfterPost).drawRect(72, 0, 72, 80, {0, 1, 1, 1});
+        render.immediate(Event::Overlay).drawRect(120, 0, 24, 80, {1, 1, 0, 1});
+        gpu_test::Image frame;
+        CHECK(te.capture(frame));
+        CHECK(te.engine.collectScriptErrors().empty());
+        CHECK(render.immediate(Event::AfterPost).empty() && render.immediate(Event::Overlay).empty());
+        CHECK_EQ(render.stats().batched_quads, 6u); // no duplicate media or event replay
+        if (!frame.valid()) return;
+        auto pixel = [&](uint32_t x, int red, int green, int blue) {
+            uint8_t r, g, b, a;
+            frame.at(x, 40, r, g, b, a);
+            return std::abs(r - red) < 10 && std::abs(g - green) < 10 && std::abs(b - blue) < 10;
+        };
+        CHECK(pixel(12, 0, 0, 255));    // video poster
+        CHECK(pixel(36, 255, 0, 0));    // sprite
+        CHECK(pixel(60, 0, 255, 0));    // injected AfterPost
+        CHECK(pixel(84, 0, 255, 255));  // immediate AfterPost
+        CHECK(pixel(108, 255, 0, 255)); // GameUI
+        CHECK(pixel(132, 255, 255, 0)); // immediate Overlay
+    };
+    checkLayers();
+    auto preview = render.createRenderTexture("game view", 144, 80, false, false);
+    CHECK(preview && preview->valid());
+    render.setGameViewTarget(preview);
+    render.setLogicalViewportSize(144, 80);
+    checkLayers();
+    render.setGameViewTarget({});
+    render.setLogicalViewportSize(0, 0);
+    settings.framegraph = true;
+    checkLayers();
+    settings.framegraph = false;
+    settings.use_pipeline_graph = true;
+    auto checkGraph = [&](std::initializer_list<Event> events, bool screen_text = false) {
+        auto &graph = render.pipelineGraph();
+        graph.clear();
+        auto source = graph.addNode(Render::GraphNodeKind::ScenePass, {});
+        if (screen_text)
+        {
+            const auto labels = graph.addNode(Render::GraphNodeKind::ScreenText, {});
+            CHECK(graph.addLink(source, 0, labels, 0));
+            source = labels;
+        }
+        for (auto event : events)
+        {
+            const auto layer = graph.addNode(Render::GraphNodeKind::CameraCommands, {});
+            graph.findNode(layer)->mode = int(event);
+            CHECK(graph.addLink(source, 0, layer, 0));
+            source = layer;
+        }
+        const auto output = graph.addNode(Render::GraphNodeKind::ViewportOutput, {});
+        CHECK(graph.addLink(source, 0, output, 0));
+        CHECK(graph.compile());
+        checkLayers();
+    };
+    checkGraph({});
+    checkGraph({}, true);
+    checkGraph({Event::AfterPost});
+    checkGraph({Event::Overlay});
+    checkGraph({Event::AfterPost, Event::Overlay});
+    settings.use_pipeline_graph = false;
+    settings.pipeline_mode = Render::PipelineMode::Custom;
+    auto custom = std::make_shared<Render::CommandBuffer>();
+    custom->clearRenderTarget(true, Math::Color::black(), false);
+    render.addCustomCommandBuffer(custom);
+    checkLayers();
+    render.setSuppressPresentOverlays(true);
+    gpu_test::Image hidden;
+    CHECK(te.capture(hidden) && hidden.averageLuminance() < 0.01f);
+    CHECK_EQ(render.stats().batched_quads, 0u);
+    const auto &items = te.engine.animation().screenItems();
+    CHECK(items.size() == 2 && items.front().video && !items.back().video);
+}
+
+TEST_GPU(video_sprite, screen_media_clear_lifetime_and_editor_canvas)
+{
+    TempAssetDir dir;
+    CHECK(writeSolidPng(dir.path("white.png"), 255, 255, 255));
+    gpu_test::TestEngine te;
+    if (!te.init(96, 96)) return;
+    auto &world = te.engine.world();
+    auto &render = te.engine.render();
+    auto &animation = te.engine.animation();
+    render.settings().show_skybox = false;
+    const auto entity = world.createEntity("poster");
+    auto &video = world.addComponent<ECS::VideoComponent>(entity);
+    video.poster = dir.path("white.png");
+    video.screen_position = {0, 0, 0};
+    video.size = 96;
+    animation.update(world, 0);
+    animation.update(world, 0); // the latest update replaces the unrendered snapshot
+    render.immediate(Render::CameraEvent::AfterPost).clear();
+    render.immediate(Render::CameraEvent::Overlay).clear();
+    render.clearCommandBuffers();
+    gpu_test::Image image;
+    auto capture = [&] { return render.renderAndCapture(world, 0, image.rgba, image.width, image.height); };
+    CHECK(capture() && image.averageLuminance() > 0.95f);
+    CHECK_EQ(render.stats().batched_quads, 1u);
+    CHECK(capture() && image.averageLuminance() < 0.01f); // no new animation update
+    CHECK_EQ(animation.screenItems().size(), 1u);
+
+    render.setSuppressPresentOverlays(true);
+    render.setPostPresentCallback([](RHI::RHICommandBuffer *, const Render::TargetRef &, void *) {}, nullptr);
+    render.setEditorCanvasOnly();
+    CHECK(te.engine.tick() && render.stats().editor_skipped_main);
+    CHECK_EQ(render.stats().batched_quads, 0u);
+    Animation::AnimationSystem::MediaPreview preview;
+    CHECK(animation.mediaPreview(world, entity, preview, true) && preview.texture);
+    CHECK_EQ(animation.screenItems().size(), 1u);
 }
 
 TEST_GPU(video_sprite, world_media_tracks_current_view_transform_and_depth)

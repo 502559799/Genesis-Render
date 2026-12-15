@@ -38,6 +38,12 @@ def _submit_and_poll(project_id, capability_kind):
     rig = capability_kind.endswith(".rigging")
     _unwrap({"Task": {"TaskID": "rig-22" if rig else "task-11"}, "ResourceID": "23"})
     _unwrap({"Task": {"Progress": "47"}})
+    if capability_kind == "art" and (here / "status").exists():
+        # The installed CLI always tries to read a numeric model detail after polling.
+        poll = {"project_id": project_id, "request_json": json.dumps({"TaskID": "task-11"})}
+        task = _unwrap(_http_json("/api/v1/cli/tasks/get", poll))["Task"]
+        assert task["Status"] == 4
+        return _http_json("/api/v1/cli/assets/detail", {"asset_id": 23}, token=get_access_token(), timeout=45)
     if capability_kind != "model.before.rig":
         raise RuntimeError("provider timed out private-diagnostic")
 
@@ -46,29 +52,61 @@ def main(args):
     if "--rig" in args:
         _submit_and_poll(9, "model.before.rig")
         _submit_and_poll(9, "tripo3d.rigging")
-    _submit_and_poll(9, "art" if args[0] == "gen-image" else "model")
+    detail = _submit_and_poll(9, "art" if args[0] == "gen-image" else "model")
+    url = detail["asset"]["artifacts"][0]["url"]
+    with urllib.request.urlopen(url, timeout=90) as response:
+        Path(args[args.index("--out") + 1]).write_bytes(response.read())
+    print(json.dumps({"ok": True}))
+    return 0
 
 def get_access_token():
     return "fake"
 
 def _http_json(path, body, **kwargs):
+    status = (here / "status").read_text()
     if path == "/api/v1/cli/tasks/get":
         task_id = json.loads(body["request_json"])["TaskID"]
         assert body["project_id"] == 9
         trace("check " + task_id)
-        status = (here / "status").read_text()
         if status == "unknown":
             raise RuntimeError("private-diagnostic")
         if status == "mismatch":
             return {"Task": {"TaskID": "unrelated", "Status": 4}}
+        if status.startswith("image"):
+            output = {"AssetID": "image:23:2", "Format": "png"}
+            task = dict(TaskID=task_id, Status=4, Progress=100, BillingResourceID=23,
+                        BillingResourceType="image", Outputs=[output])
+            if status == "image-other-task":
+                task["TaskID"] = "unrelated"
+            if status == "image-other-billing":
+                task["BillingResourceID"] = 24
+            if status == "image-other-output":
+                output["AssetID"] = "image:24:2"
+            if status == "image-absent":
+                task["Outputs"] = []
+            if status == "image-wrong-format":
+                output["Format"] = "jpeg"
+            return {"Task": task}
         return {"Task": {"TaskID": task_id, "Status": int(status), "Progress": 78}}
+    if path == "/api/v1/cli/assets/download":
+        assert body == {"asset_id": "image:23:2", "format": "png"} and kwargs["token"] == "fake"
+        trace("sign")
+        if status == "image-no-link":
+            raise RuntimeError("private-diagnostic")
+        if status == "image-insecure":
+            return {"url": "http://fixture.invalid/private-diagnostic"}
+        return {"url": "https://fixture.invalid/artifact"}
     assert path == "/api/v1/cli/assets/detail" and body == {"asset_id": 23}
     trace("detail")
+    if status.startswith("image"):
+        raise RuntimeError("code 10004 asset not found")
     return {"asset": {"artifacts": [{"status": "success", "url": "https://fixture.invalid/artifact"}]}}
 
 def download(url, timeout):
     assert url == "https://fixture.invalid/artifact"
     trace("download")
+    if (here / "status").read_text() == "image-disconnect":
+        raise OSError("private-diagnostic")
     return io.BytesIO((here / "output").read_bytes())
 
 urllib.request.urlopen = download
@@ -133,6 +171,129 @@ class RecoveryTest(unittest.TestCase):
         self.quote.reset_mock()
         return result
 
+    def background(self):
+        image = Image.new("RGB", (1280, 720), "navy")
+        image.paste("cyan", (30, 50, 120, 700))
+        image.save(self.artifact, format="PNG")
+
+    def test_typed_image_first_submission_and_standalone_hub(self):
+        self.background()
+        self.status.write_text("image")
+        self.assertIn("approval", self.f.worker(PLAN))
+        self.assertTrue(self.approve(fixture.DISCONNECT)["resumable"])
+        self.assertEqual(self.saved()["completed_assets"], [BACKGROUND["path"]])
+        self.assertFalse(self.saved()["remote_job"])
+        expected = ["gen-image", "check task-11", "sign", "download"]
+        self.assertEqual(self.calls(), expected)
+        result = self.server.call_tool("genesis_generate_image", dict(
+            prompt="Landscape", out_path=str(self.folder / "hub.png"), provider="external",
+            kind="background", width=640, height=360))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.calls(), expected * 2)
+
+    def test_typed_image_recovery_only_requotes_remaining_jobs(self):
+        actor = dict(kind="sprite", path="textures/actor.png", prompt="Running player", frames=6)
+        self.interrupt(dict(PLAN, assets=[*PLAN["assets"], actor]))
+        self.background()
+        self.status.write_text("image")
+        result = self.f.worker(resume=True)
+        self.assertIn("Already verified, no new charge: textures/stage.png", result["approval"])
+        self.assertEqual(self.quote.call_args.args[0], [actor])
+        self.assertEqual(self.calls(), ["gen-image", "check task-11", "sign", "download"])
+        self.assertFalse(self.saved()["remote_job"] or self.f.models)
+        with Image.open(self.project / BACKGROUND["path"]) as image:
+            self.assertEqual(image.size, (640, 360))
+
+    def test_completed_sheet_kept_until_final_validation_and_reprocessed_offline(self):
+        from test_studio_sheets import grid
+        actor = dict(kind="sprite", path="textures/poses.png", prompt="Spinning gems", frames=4)
+        self.status.write_text("image")
+        grid(2, 2, "white").save(self.artifact, "PNG")
+        self.assertIn("approval", self.f.worker(dict(PLAN, assets=[actor, BACKGROUND])))
+        with patch("studio_checks._check_asset_image", side_effect=ValueError("Rejected during local validation")):
+            result = self.approve()
+        self.assertTrue(result["check_original"], result)
+        self.assertIn("Rejected during local validation", result["text"])
+        self.assertNotIn("could not be downloaded", result["text"])
+        record = self.saved()["source_image"]
+        self.assertEqual(record["receipt"]["task_id"], "task-11")
+        self.assertEqual(rev.digest(self.f.work / "original-image.png"), rev.digest(self.artifact))
+        self.assertFalse((self.project / actor["path"]).exists())
+        self.assertNotIn("original-image.png", rev.snapshot(self.project))
+        previous = self.calls()
+        self.quote.reset_mock()
+        result = self.f.worker(resume=True)
+        self.assertIn("Already verified, no new charge: textures/poses.png", result["approval"])
+        self.assertEqual(self.calls(), previous)
+        self.assertEqual(self.quote.call_args.args[0], [BACKGROUND])
+        self.assertFalse(self.saved()["source_image"])
+        self.assertEqual(self.saved()["task"]["asset_specs"][-1]["frame_width"], 64)
+        with Image.open(self.project / actor["path"]) as image:
+            self.assertEqual(image.size, (256, 64))
+
+    def test_ambiguous_download_retries_locally_then_needs_an_explicit_new_approval(self):
+        from test_studio_sheets import grid
+        actor = dict(kind="sprite", path="textures/actor.png", prompt="Bird", frames=3)
+        self.interrupt(dict(PLAN, assets=[actor]))
+        self.status.write_text("image")
+        grid(2, 1).save(self.artifact, "PNG")
+        failure = self.f.worker(resume=True)
+        self.assertTrue(failure["check_original"], failure)
+        self.assertEqual(self.saved()["source_image"]["receipt"]["task_id"], "task-11")
+        self.assertIn("no pending asset quote", self.approve()["text"])
+        review = self.f.worker(resume=True)
+        self.assertIn("New submission for textures/actor.png", review["approval"])
+        self.assertIn("original PNG", review["approval"])
+        self.assertEqual(self.calls(), ["gen-image", "check task-11", "sign", "download"])
+        self.assertFalse((self.project / actor["path"]).exists())
+        self.assertTrue(self.saved()["source_image"])
+
+    def test_changed_cached_image_is_not_accepted_or_replaced_automatically(self):
+        from test_studio_sheets import grid
+        actor = dict(kind="sprite", path="textures/actor.png", prompt="Bird", frames=3)
+        self.status.write_text("image")
+        grid(2, 1).save(self.artifact, "PNG")
+        self.assertIn("approval", self.f.worker(dict(PLAN, assets=[actor])))
+        self.assertTrue(self.approve()["check_original"])
+        self.quote.reset_mock()
+        grid(3, 1).save(self.f.work / "original-image.png")
+        result = self.f.worker(resume=True)
+        self.assertIn("Original image content changed", result["text"])
+        self.quote.assert_not_called()
+        self.assertFalse((self.project / actor["path"]).exists())
+        self.assertEqual(self.calls(), ["gen-image", "check task-11", "sign", "download"])
+
+    def test_output_resolution_and_download_failures_keep_original_job(self):
+        self.status.write_text("image-no-link")
+        self.assertIn("approval", self.f.worker(PLAN))
+        result = self.approve()
+        self.assertIn("Generation completed", result["text"])
+        self.assertTrue(result["check_original"])
+        self.assertEqual(self.calls(), ["gen-image", "check task-11", "sign"])
+        self.quote.reset_mock()
+        for status in ("image-other-task", "image-other-billing", "image-other-output",
+                       "image-absent", "image-wrong-format", "image-insecure", "image-disconnect"):
+            with self.subTest(status=status):
+                self.status.write_text(status)
+                start = len(self.calls())
+                result = self.f.worker(resume=True)
+                self.assertTrue(result["check_original"], result)
+                self.assertEqual(self.saved()["remote_job"]["task_id"], "task-11")
+                self.assertFalse((self.project / BACKGROUND["path"]).exists())
+                self.assertNotIn("private-diagnostic", str((result, self.saved(), self.progress.call_args_list)))
+                calls = ["check task-11"]
+                if status in ("image-insecure", "image-disconnect"):
+                    calls.append("sign")
+                if status == "image-disconnect":
+                    calls.append("download")
+                    self.assertIn("could not be downloaded", result["text"])
+                self.assertEqual(self.calls()[start:], calls)
+        self.quote.assert_not_called()
+        self.status.write_text("image")
+        self.background()
+        self.assertIn("0 credits", self.f.worker(resume=True)["approval"])
+        self.assertEqual(self.calls().count("gen-image"), 1)
+
     def test_pending_unknown_and_complete_never_resubmit(self):
         self.assertTrue(self.interrupt()["can_local_background"])
         for status in ("2", "unknown", "mismatch"):
@@ -145,9 +306,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertIn("no pending asset quote", self.approve()["text"])
         self.assertEqual(self.calls(), ["gen-image"] + ["check task-11"] * 3)
         self.status.write_text("4")
-        image = Image.new("RGB", (1280, 720), "navy")
-        image.paste("cyan", (30, 50, 120, 700))
-        image.save(self.artifact, format="PNG")
+        self.background()
         result = self.f.worker(resume=True)
         self.assertIn("0 credits", result["approval"])
         self.assertFalse(self.f.models)

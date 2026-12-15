@@ -240,6 +240,44 @@ def resolve_asset(asset_root: Path, rel: str) -> Path:
     return (asset_root / p).resolve()
 
 
+_SPRITES = ("sprite", "frame_animation", "sequence_frame", "sprite_animation",
+            "sequence_frame_animation", "sequence", "sequence_animation")
+_VIDEOS = ("video", "video_player")
+
+
+def scene_media(components):
+    """Match selectMedia in scene_loader, including first-alias precedence."""
+    for aliases in (_SPRITES, _VIDEOS):
+        for name in aliases:
+            item = components.get(name)
+            if isinstance(item, dict):
+                yield name, item
+                break
+            if isinstance(item, str) and name in (*_VIDEOS, "sequence", "sequence_animation"):
+                yield name, {"path": item}
+                break
+
+
+def validate_media_fields(scene_doc, scene_name, errors):
+    def number(x):
+        return type(x) in (float, int) and abs(x) <= 3.4028234663852886e38
+
+    for index, entity in enumerate(scene_doc["entities"]):
+        if not isinstance(entity, dict) or not isinstance(entity.get("components"), dict):
+            continue
+        for name, item in scene_media(entity["components"]):
+            prefix = (f"[SCENE_SCHEMA] {scene_name} entities[{index}] "
+                      f"({entity.get('name', 'Entity')}) components.{name}.")
+            field = "size" if "size" in item else "width"
+            if field in item and not number(item[field]):
+                errors.append(prefix + field + ": expected a single numeric width, not [width, height]; "
+                              "height follows the frame aspect ratio.")
+            if "screen_position" in item:
+                pos = item["screen_position"]
+                if not (isinstance(pos, list) and len(pos) in (2, 3) and all(map(number, pos))):
+                    errors.append(prefix + "screen_position: expected top-left [x,y] or [x,y,z].")
+
+
 def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
     """Returns list of (category, relative_path) referenced by a Schema v2 .scene.json."""
     refs: List[Tuple[str, str]] = []
@@ -277,10 +315,18 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
         sc = comps.get("script")
         if isinstance(sc, dict) and isinstance(sc.get("path"), str) and sc["path"]:
             refs.append(("components.script.path", sc["path"]))
-        sp = comps.get("sprite")
-        if isinstance(sp, dict) and isinstance(sp.get("texture"), str) and sp["texture"]:
-            if not sp["texture"].startswith("builtin:"):
-                refs.append(("components.sprite.texture", sp["texture"]))
+        for name, item in scene_media(comps):
+            if name in _VIDEOS:
+                keys = (("path", "video", "video_path", "source", "file"), ("poster",))
+            else:
+                sequence = ("sequence", "sequence_animation", "frames")
+                if name in ("sequence", "sequence_animation"):
+                    sequence += ("path",)
+                keys = (("texture", "atlas"), sequence)
+            for group in keys:
+                key = next((k for k in group if isinstance(item.get(k), str)), None)
+                if key and item[key] and not item[key].startswith(("builtin:", "rt:", "ext://")):
+                    refs.append((f"components.{name}.{key}", item[key]))
         for ap_key in ("audio_player", "audio_player_2d", "audio_player_3d"):
             ap = comps.get(ap_key)
             if isinstance(ap, dict) and isinstance(ap.get("stream"), str) and ap["stream"]:
@@ -485,6 +531,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         if not isinstance(sdoc, dict) or not isinstance(sdoc.get("entities"), list):
             errors.append(f"[SCENE_SCHEMA] {sf}: missing 'entities' array")
             continue
+        validate_media_fields(sdoc, sf.name, errors)
         for cat, rel in collect_scene_asset_refs(sdoc):
             resolved = resolve_asset(asset_root, rel)
             if not resolved.is_file():

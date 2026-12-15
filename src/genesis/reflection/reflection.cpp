@@ -296,6 +296,21 @@ namespace Genesis
                 if (error) *error = obj.type->name + "." + name + " is read only";
                 return false;
             }
+            // Reject shape mismatches before the tolerant scalar conversions
+            // turn a vector into 0 or true. Keep scalar coercions and vector
+            // promotions (e.g. vec2 -> vec3) as well as method arguments intact.
+            const bool scalar = p->type == ValueType::Float || p->type == ValueType::Int || p->type == ValueType::Bool;
+            if (scalar && ((value.type() >= ValueType::Vec2 && value.type() <= ValueType::Mat4) ||
+                           value.type() == ValueType::List))
+            {
+                if (error)
+                {
+                    *error = obj.type->name + "." + name + ": expected " + valueTypeName(p->type) +
+                             ", got " + valueTypeName(value.type());
+                    if (!p->description.empty()) *error += ". " + p->description;
+                }
+                return false;
+            }
             p->set(self, value);
             return true;
         }

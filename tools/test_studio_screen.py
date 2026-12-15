@@ -1,0 +1,119 @@
+"""Offline media contract and final-frame checks; no model or GPU required."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from PIL import Image
+
+from genesis_cli import collect_scene_asset_refs, validate_media_fields
+from studio_agent import api_reference
+from studio_screen import check_screen, screen_textures
+
+
+class ScreenTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "genesis.project.json").write_text(json.dumps({"entry_scene": "entry.scene.json"}))
+        entities = [{"components": {"sprite": {"texture": n}}} for n in ("bg.png", "runner.png")]
+        (root / "entry.scene.json").write_text(json.dumps(dict(entities=entities)))
+        self.frame = Image.new("RGB", (96, 48), "#153d52")
+        self.frame.save(root / "bg.png")
+        strip = Image.new("RGBA", (32, 16), "red")
+        strip.paste("yellow", (16, 0, 24, 16))
+        strip.paste("cyan", (24, 0, 32, 16))
+        strip.save(root / "runner.png")
+        self.textures = screen_textures(root)
+        self.bg = dict(asset="bg.png", status="submitted", rect=[0, 0, 96, 48], uv=[0, 0, 1, 1],
+                       rotation=0, tint=[1, 1, 1, 1], id=1)
+        self.actor = dict(self.bg, asset="runner.png", rect=[16, 12, 16, 16], uv=[1, 0, .5, 1], id=2)
+
+    def check(self, *sprites):
+        return check_screen(self.frame, dict(screen_sprites=list(sprites)), self.textures)
+
+    def test_generation_gets_real_property_types(self):
+        server = Mock()
+        props = [dict(name="size", type="number"), dict(name="screen_position", type="vec3")]
+        schema = dict(globals={}, types={"SpriteAnimation": dict(properties=props)})
+        server.call_tool.return_value = dict(ok=True, schema=schema)
+        self.assertEqual(api_reference(server)["types"]["SpriteAnimation"]["property_types"],
+                         {"size": "number", "screen_position": "vec3"})
+
+    def test_only_effective_media_aliases_are_checked(self):
+        errors = []
+        comps = dict(sprite=dict(size=24, width=[1, 2], screen_position=[0, 0]),
+                     sprite_animation=dict(size=[0, 0]), mesh=dict(size=[3, 4]),
+                     video_player=dict(path="film.mp4", width=128))
+        scene = dict(entities=[dict(name="Example", components=comps)])
+        validate_media_fields(scene, "main", errors)
+        self.assertEqual(errors, [])
+        self.assertIn(("components.video_player.path", "film.mp4"), collect_scene_asset_refs(scene))
+        comps["sprite"]["size"] = [32, 16]
+        comps["video_player"]["width"] = True
+        validate_media_fields(scene, "main", errors)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("(Example) components.sprite.size", errors[0])
+        self.assertIn("video_player.width", errors[1])
+
+    def test_hud_only_or_background_over_actor_cannot_pass(self):
+        self.frame.paste("white", (0, 0, 60, 6))
+        with self.assertRaisesRegex(ValueError, "foreground"):
+            self.check(self.bg, self.actor)
+        self.frame.paste("black", (0, 6, 96, 48))
+        with self.assertRaisesRegex(ValueError, "full-screen"):
+            self.check(self.bg, self.actor)
+
+    def test_sliver_behind_hud_and_dark_outline_are_not_a_scene(self):
+        self.frame.paste("black", (0, 7, 96, 48))
+        with self.assertRaisesRegex(ValueError, "full-screen"):
+            self.check(self.bg)
+        sprite = Image.new("RGB", (16, 16), "black")
+        sprite.paste("orange", (1, 1, 15, 15))
+        sprite.save(self.textures["runner.png"])
+        with self.assertRaisesRegex(ValueError, "foreground"):
+            self.check(dict(self.actor, uv=[0, 0, 1, 1]))
+
+    def test_planned_role_must_reach_gameplay(self):
+        required = {"background": {"textures/bg.png"}, "sprite": {"textures/runner.png", "textures/sparks.png"}}
+        sample = dict(screen_sprites=[self.bg], ui_widgets=[dict(kind="image", label="textures/runner.png",
+                                                               x=-32, y=0, w=16, h=16)])
+        with self.assertRaisesRegex(ValueError, "No generated sprite"):
+            check_screen(self.frame, sample, self.textures, required)
+        sample["ui_widgets"][0]["x"] = 0
+        self.assertEqual(check_screen(self.frame, sample, self.textures, required)["sprites_matched"], 1)
+
+    def test_top_left_and_visibility(self):
+        with self.assertRaisesRegex(ValueError, "top-left"):
+            self.check(dict(self.bg, rect=[48, 24, 96, 48]))
+        for status in ("invalid_size", "not_submitted", "offscreen", "transparent"):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                self.check(dict(self.actor, status=status))
+        self.assertEqual(self.check(self.bg, dict(self.actor, status="offscreen"))["sprites_submitted"], 1)
+        self.assertEqual(self.check(), {})  # no active screen-space entities
+        self.assertEqual(check_screen(self.frame, {}, {}), {})  # pure UI or 3D
+        with self.assertRaisesRegex(ValueError, "Rebuild"):
+            check_screen(self.frame, {}, self.textures)
+
+    def test_probes_selected_frame_flipped_and_clipped(self):
+        self.frame.paste("cyan", (16, 12, 24, 28))
+        self.frame.paste("yellow", (24, 12, 32, 28))
+        self.frame.paste("white", (2, 0, 60, 6))
+        self.assertEqual(self.check(self.bg, self.actor)["sprites_matched"], 2)
+        with self.assertRaisesRegex(ValueError, "foreground"):
+            self.check(self.bg, dict(self.actor, uv=[0, 0, .5, 1]))
+        self.frame.paste("yellow", (0, 12, 8, 28))
+        self.assertEqual(self.check(dict(self.actor, rect=[-8, 12, 16, 16]))["sprites_matched"], 1)
+        self.assertEqual(self.check(dict(self.actor, rotation=30))["sprites_probed"], 0)
+
+    def test_intentional_dark_scene_and_pause_overlay(self):
+        self.frame.paste("#030402", (0, 0, 96, 48))
+        self.frame.save(self.textures["bg.png"])
+        self.frame.putpixel((3, 2), (254, 0, 0))
+        self.assertEqual(self.check(self.bg)["sprites_matched"], 1)
+        result = check_screen(self.frame, dict(snapshot={"phase": "paused"}, screen_sprites=[self.actor]),
+                              self.textures)
+        self.assertEqual(result["sprites_matched"], 0)

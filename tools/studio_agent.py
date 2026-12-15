@@ -103,6 +103,8 @@ def api_reference(server):
     for name, info in schema["types"].items():
         props = info.get("properties", [])
         types[name] = dict(properties=[p["name"] for p in props],
+                           property_types={p["name"]: p.get("object_type") or p["type"]
+                                           for p in props if p.get("type")},
                            readonly=[p["name"] for p in props if p.get("readonly")],
                            methods=[m["name"] + (m.get("signature") or "") for m in info.get("methods", [])])
     return {"globals": schema["globals"], "types": types}
@@ -217,7 +219,7 @@ Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.j
 Keep the entry scene and main script linked. Keep storage namespace, the supplied lib.studio tuning and user changes.
 Implement target_archetype gameplay. On replan the host already staged fresh entry files; use new module names,
 do not restore old behavior or claim the manifest changed. Use the actual APIs below, Lua 5.4 and literal require("lib.name").
-Use only named api.types methods with Lua colon syntax. Never assign readonly properties.
+Use only named api.types methods with Lua colon syntax. Check property_types before writing; never assign readonly properties.
 For mouse drags sample input.mouse (x,y) each frame while input:button(0) is held. input:mousePressed(0)
 and input:mouseReleased(0) are single-frame edges. Buttons: 0 left, 1 middle, 2 right.
 Scene JSON uses "components":{"audio_player":{"stream":"audio/example.wav","autoplay":false}}.
@@ -226,7 +228,12 @@ By the final step, use game_ui buttons with IDs and implement __GENESIS_PLAYTEST
 under your test actions. Supply short actions that enter play and exercise the requested feature.
 Use exact paths from resources and asset_specs. Prefer named ECS entities with Sprite/SpriteAnimation for actors,
 not a game built entirely from UI images. For a horizontal N-frame sheet use components.sprite with texture,
-columns=N, rows=1, frame_count=N and fps. Never display a whole strip as one image. In GameUI use
+columns=N, rows=1, frame_count=N and fps (N=1 for a static image). Never display a whole strip as one image.
+For screen_space sprites, size is ONE number (width), never [w,h] or vec2. Height = width * frameHeight/frameWidth.
+screen_position is the TOP LEFT in logical pixels. Center on (cx,cy) with sp.size=w and
+sp.screen_position=vec3(cx-w/2,cy-h/2,0). Put the background at [0,0,0], lower z_index than actors.
+Scale both position and width for the viewport. Keep actors visible under effects and HUD in the final playtest frame.
+In GameUI use
 game_ui:spriteFrame(path,x,y,w,h,frames,frame,[tint]) with integer frame 0..frames-1 for sheets.
 For HUD and menus call game_ui:begin(), game_ui:label(text,x,y,[size],[color],[align],[outline]) and
 game_ui:button(id,text,x,y,w,h,[bg],[hover_bg],[text_color],[font_size]) -> clicked.
@@ -422,6 +429,7 @@ class Draft:
     failed_asset: str = ""
     local_background: str = ""
     remote_job: dict = field(default_factory=dict)
+    source_image: dict = field(default_factory=dict)
 
 
 def start_draft(request, root, project, server, skill, *, image_provider="procedural"):
@@ -458,9 +466,12 @@ def start_draft(request, root, project, server, skill, *, image_provider="proced
         task = dict(request=prompt, recent=recent, allowed=list(TEMPLATES), current=current,
                     target_archetype=active, new_project=new)
         if not new:
+            from studio_models import existing_specs
+
             task["files"] = read_context(project, focused=True)
             task["asset_specs"] = existing_sheet_specs(project, task["files"])
             task["existing_models"] = [p for p in base if rev.MODEL.fullmatch(p)][:48]
+            task["asset_specs"].extend(existing_specs(project, task["existing_models"]))
         report("Designing gameplay and assets")
         rules = asset_rules(image_provider, external_3d=external_3d, auto_rig=auto_rig)
         plan = ask(skill + "\n" + PLAN + "\n" + rules, task, stage="Game design")
@@ -560,7 +571,12 @@ def implement(draft, project, skill):
         system += ("\nUse each generated sprite and background via its literal path in the reachable scene or Lua. "
                    "A concept is only a 3D reference; do not render it as a sprite.")
     if any(s["kind"] == "model" for s in task["asset_specs"]) or task.get("existing_models"):
-        from studio_models import MODEL_RULES
+        from studio_models import MODEL_RULES, inspect_glb
+        # Older interrupted jobs predate spatial metadata. Enrich their verified
+        # files locally, never re-entering the asset submission/approval queue.
+        for spec in task["asset_specs"]:
+            if spec["kind"] == "model" and "geometry" not in spec and spec["path"] in draft.completed_assets:
+                spec.update(inspect_glb(rev.local(project, spec["path"]), include_geometry=True))
         system += "\n" + MODEL_RULES
     focused = task["replan"] or task["target_archetype"] != task["current"]
     files = read_context(project, draft.extra, focused=focused)
@@ -634,9 +650,10 @@ def resume_bindings(server, draft, project):
     # An open Editor keeps its original worker checkpoint. A pre-fix API
     # contains anonymous signatures even if the Player is already up to date.
     types = draft.task["api"]["types"]
-    if any(method.startswith("(") for t in types.values() for method in t.get("methods", [])):
+    if (any(method.startswith("(") for t in types.values() for method in t.get("methods", []))
+            or ("SpriteAnimation" in types and not types["SpriteAnimation"].get("property_types"))):
         draft.task["api"] = api_reference(server)
-        report("Refreshed named methods and read-only fields from the local Player")
+        report("Refreshed named methods, property types and read-only fields from the local Player")
     edits = studio_bindings.interrupted_edits(draft, project)
     if not edits:
         return False
@@ -660,6 +677,19 @@ def validate_asset_use(draft, project):
         if images:
             raise ValueError("Use these generated images in the entry scene or reachable Lua with literal paths: "
                              + ", ".join(sorted(images)))
+
+
+def required_art(draft):
+    # For a new 2D scene, require evidence of each planned role, not every
+    # individual effect, level or costume. Iterations can target later scenes.
+    task = draft.task
+    if not ((task.get("new_project") or task.get("replan")) and task.get("target_archetype", "").startswith("2d_")):
+        return {}
+    roles = {}
+    for spec in task["asset_specs"]:
+        if spec["kind"] in ("sprite", "background") and spec["path"] in draft.completed_assets:
+            roles.setdefault(spec["kind"], set()).add(spec["path"])
+    return roles
 
 
 def refine_visuals(draft, project, checks, results, job, server, skill):
@@ -687,7 +717,8 @@ def refine_visuals(draft, project, checks, results, job, server, skill):
         if not summary or retry.actions != draft.actions:
             raise ValueError("Revision changed the test inputs")
         validate_asset_use(retry, candidate)
-        revised = verify(server, candidate, rerun, job["backend"], draft.actions, report, benchmark=job["benchmark"])
+        revised = verify(server, candidate, rerun, job["backend"], draft.actions, report,
+                         benchmark=job["benchmark"], required=required_art(retry))
         # Never spend another review on an identical frame or accept a technical regression
         # just because a second model score happens to be higher.
         if (rev.digest(checks / "preview.png") == rev.digest(rerun / "preview.png")
@@ -712,6 +743,7 @@ def refine_visuals(draft, project, checks, results, job, server, skill):
 
 def prepare(request, root, work, server):
     from studio_checks import verify
+    from studio_models import existing_specs, layout_notes
     from studio_visual import describe
 
     new = request["new"]
@@ -770,7 +802,7 @@ def prepare(request, root, work, server):
             exc.can_local_background = bool(draft.pending_assets and not draft.local_background
                                             and draft.pending_assets[0]["kind"] == "background"
                                             and draft.failed_asset == draft.pending_assets[0]["path"])
-            exc.check_original = bool(draft.remote_job and not draft.local_background)
+            exc.check_original = bool((draft.remote_job or draft.source_image) and not draft.local_background)
             save_draft(checkpoint, job, draft, project)
             raise
         if approval:
@@ -803,8 +835,8 @@ def prepare(request, root, work, server):
             checks = rev.local(work, f"checks{draft.repairs}")
             checks.mkdir(exist_ok=True)  # An explicit repair can revisit a failed playtest.
             results = verify(server, project, checks, request["backend"], draft.actions, report,
-                             benchmark=request.get("benchmark", False))
-            if (generate and results["visual_checks"]["sheet_fallback"] and draft.repairs < 2
+                             benchmark=request.get("benchmark", False), required=required_art(draft) if generate else {})
+            if (generate and results["visual_checks"]["sheet_fallback"]
                     and any(s.get("frames", 1) > 1 for s in draft.task["asset_specs"])):
                 raise ValueError("A sprite strip is displayed as a static fallback. Use game_ui:spriteFrame "
                                  "with asset_specs.frames and a zero-based animation frame, not image().")
@@ -833,6 +865,13 @@ def prepare(request, root, work, server):
     if requested and not local_repair:
         checks, results, extra, revision = refine_visuals(draft, project, checks, results, job, server, skill)
         title += extra
+    if generate:
+        specs = draft.task["asset_specs"]
+    else:
+        specs = existing_specs(project, {p for p in draft.base if rev.MODEL.fullmatch(p)})
+    notes = layout_notes(project, specs)
+    if notes:
+        results["visual_checks"]["layout_notes"] = notes
     for src, rel in (("preview.png", rev.COVER), ("game.gpkg", rev.PACKAGE)):
         path = rev.local(project, rel)
         path.parent.mkdir(parents=True, exist_ok=True)

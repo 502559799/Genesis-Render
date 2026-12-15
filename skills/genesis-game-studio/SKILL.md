@@ -31,6 +31,7 @@ Follow this 4-layer architecture so every game stays Editor-inspectable, lightwe
 1. **Persistent Named World Objects -> Real ECS Nodes + Components (`.scene.json`)**:
    - All 3D stages, props, lights, cameras, rigged `.glb` characters (`Skeleton` + `AnimationPlayer`), procedural PBR meshes, `RigidBody`/`Collider`, and named interactive actors (e.g., board, stones, pipes, player, bowls) MUST be real ECS entities in `scenes/*.scene.json` (or spawned via `world:create` + `setMesh/setMaterial` and cleaned up on `reset()`), so Genesis Editor can directly inspect, select, and edit them in the scene hierarchy.
    - For 2D archetypes (`2d_platformer`, `2d_top_down`, `2d_arcade`), keeping `MainCamera` + `GameController` is permitted for ultra-lightweight 2D tilemaps/sprites; when Editor-editable 2D staging is desired, mount `SpriteAnimation` / `Text` components on named scene nodes.
+   - `components.sprite` with `screen_space:true`: `size` is a scalar width in logical pixels. Height follows the aspect of **one frame**. `screen_position` is the top-left (`[x,y,0]` / `vec3(x,y,0)`), not a center or a feet anchor. Use `columns=rows=frame_count=1` for a static image. `playing=false` freezes the frame; `visible=false` hides it. Check the source facing before applying `flip_h`. Layer the background below actors with `z_index`, then `after_post` effects, then GameUI.
 2. **High-Frequency Transient FX -> Lua Object Pools + `CommandBuffer`**:
    - Ephemeral/high-count objects (bullet curtains, hit sparks, dash ghosts, floating damage/score popups, 3D aiming guide lines, particle trails) stay in Lua pools rendered via a single pre-created `CommandBuffer` (`after_post` or `after_transparent`), never polluting the Editor scene tree.
 3. **All UI / Title / HUD / End Screens -> `game_ui`**:
@@ -59,6 +60,6 @@ Follow this 4-layer architecture so every game stays Editor-inspectable, lightwe
 1. Call `genesis_playtest_open(project=project_dir, backend="metal", headless=true)`.
 2. Verify `script_errors == []` and inspect `ui_widgets` + `snapshot`.
 3. Drive real gameplay with `genesis_playtest_act`: click the Start button (`{"type":"click_button","id":"start"}`), send keyboard/mouse inputs, verify `snapshot` state changes (movement, score, damage, win/loss/retry).
-4. Call `genesis_playtest_capture` on Title and active gameplay frames; confirm `is_blank == false` and inspect the PNG visually.
+4. Inspect `screen_sprites` for actual frame submissions and viewport bounds. Call `genesis_playtest_capture` on Title and active gameplay frames; confirm the intended actors, environment and HUD appear together in the PNG. State changes, asset paths and a nonblank HUD alone do not prove the gameplay is visible.
 5. Close the session (`genesis_playtest_close`) and run `genesis_bench_evaluate(target=project_dir, all_backends=true)` to confirm Playability Score >= 85 and 4-backend (OpenGL/Vulkan/Metal/WebGPU) parity.
 6. Package with `genesis_pack_gpkg` for desktop/Editor, and publish zero-recompile browser builds via `genesis_export_web(target=project_dir, out_dir=...)`.

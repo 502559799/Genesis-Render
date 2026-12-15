@@ -66,6 +66,8 @@ def _review_text(estimate, draft, changed):
                      "procedural replacement. No new image request for this file. This does not cancel or "
                      "refund the original job.")
     elif draft.failed_asset:
+        if draft.source_image:
+            lines.append("Local processing could not verify the original PNG. It is still in this draft.")
         lines.append(f"New submission for {draft.failed_asset}. Check previous charges before approving.")
     lines.append(estimate["text"])
     if estimate["calls"]:
@@ -77,6 +79,8 @@ def _review_text(estimate, draft, changed):
         if kind == "sprite":
             kind += f", {item.get('frames', 1)} frame(s)"
         lines.append(f"{item['path']} ({kind}): {item.get('prompt', Path(item['path']).stem)}")
+        if item.get("parts"):
+            lines.append("Owns: " + ", ".join(item["parts"]))
         if item.get("image"):
             lines.append("Upload this draft's concept to the 3D service: " + item["image"])
         if item.get("rig"):
@@ -90,10 +94,10 @@ def _publish_model(output, dest, rig):
 
     if output.is_symlink() or not output.is_file() or output.stat().st_nlink != 1:
         raise ValueError("The 3D provider did not produce an independent GLB file.")
-    metadata = inspect_glb(output, require_rig=rig)
+    metadata = inspect_glb(output, require_rig=rig, include_geometry=True)
     dest.parent.mkdir(exist_ok=True)
     os.link(output, dest, follow_symlinks=False)
-    return dict(kind="model", path="models/" + dest.name, rigged=metadata["rigged"], animations=metadata["animations"])
+    return dict(kind="model", path="models/" + dest.name, **metadata)
 
 
 def _model(server, project, item, options, specs):
@@ -124,30 +128,72 @@ def _model(server, project, item, options, specs):
         return _publish_model(output, dest, rig)
 
 
+def _image_key(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _keep_image(draft, project, data, receipt):
+    """Keep only the current failed image in the private work directory, outside the project."""
+    if not data or len(data) > 8 * 1024 * 1024:
+        return False
+    try:
+        target = rev.local(project.parent, "original-image.png")
+        with tempfile.TemporaryDirectory(dir=project.parent, prefix=".studio-source-") as temp:
+            tmp = Path(temp) / "source.png"
+            tmp.write_bytes(data)
+            tmp.replace(target)
+    except (OSError, ValueError):
+        return False
+    draft.source_image = dict(sha256=hashlib.sha256(data).hexdigest(),
+                              item=_image_key(draft.pending_assets[0]), receipt=receipt)
+    return True
+
+
+def _stage_image(project, item, record, output):
+    # Never accept a file path from a receipt. Reprocess an independent copy:
+    # normalization overwrites the input and must not destroy the original.
+    source = rev.local(project.parent, "original-image.png")
+    if (record.get("item") != _image_key(item) or not source.is_file() or source.stat().st_nlink != 1
+            or not 0 < source.stat().st_size <= 8 * 1024 * 1024):
+        raise ValueError("Original image missing or changed.")
+    rev.replace_file(source, output)
+    if rev.digest(output) != record.get("sha256"):
+        raise ValueError("Original image content changed.")
+
+
 def _complete(draft, spec, project, report):
     name = spec["path"]
     if spec["kind"] != "model":
         draft.remaining_media_bytes -= rev.local(project, name).stat().st_size
+    else:
+        # Keep assembly instructions local to the draft, including recovered jobs.
+        item = draft.pending_assets[0]
+        spec.update({k: item[k] for k in ("parts", "face_camera", "anchor") if k in item})
     draft.task["asset_specs"].append(spec)
     draft.completed_assets.append(name)
     draft.pending_assets.pop(0)
     draft.local_background = draft.failed_asset = ""
     draft.remote_job = {}
+    draft.source_image = {}
     report(f"Verified {name}. {len(draft.pending_assets)} job(s) remaining.")
 
 
 def _recover(draft, project, report):
-    """Only query/download the recorded job. This path never calls a generation tool."""
+    """Reprocess the original PNG locally or fetch the recorded job. Never generate."""
     from studio_checks import recover_image
-    from studio_provider_run import lookup
+    from studio_provider_run import lookup, track
 
     item = draft.pending_assets[0]
     name = item["path"]
+    cached = draft.source_image
     try:
         dest = rev.local(project, name)
         with tempfile.TemporaryDirectory(dir=project, prefix=".studio-recover-") as tmp:
             output = Path(tmp) / dest.name
-            if not lookup(draft.remote_job, item, output, report):
+            if cached:
+                report(f"Reprocessing original PNG locally: {name}")
+                _stage_image(project, item, cached, output)
+            elif not lookup(draft.remote_job, item, output, report):
                 # Terminal remote failure. A fresh quote still needs explicit consent.
                 draft.remote_job = {}
                 if item["kind"] == "background":
@@ -155,15 +201,20 @@ def _recover(draft, project, report):
                     raise AssetRetry(f"{name}: Original task has no usable result. Choose a local background "
                                      "or review a new image request. No new job was submitted.")
                 return
+            attempt = track(name, report)
             try:
                 if item["kind"] == "model":
                     spec = _publish_model(output, dest, item.get("rig", False))
                 else:
-                    recover_image(project, item, output, draft.remaining_media_bytes)
+                    with attempt:
+                        recover_image(project, item, output, draft.remaining_media_bytes)
                     spec = asset_spec(project, item)
             except ValueError:
-                # A completed but unusable artifact cannot improve by fetching
-                # it again. Network and staging failures keep the original ID.
+                if cached:
+                    # Avoid a retry loop. Only show a new quote; never submit it.
+                    report("Original PNG still failed validation. A replacement requires approval.")
+                    return
+                _keep_image(draft, project, attempt.source_png, draft.remote_job)
                 draft.remote_job = {}
                 raise
     except (OSError, ValueError) as exc:
@@ -186,6 +237,10 @@ def process_pending(draft, project, server, approved, report, *, budget_seconds=
         if approved or not items:
             raise AssetRetry("Check the original task before requesting a new quote.")
         _recover(draft, project, report)
+    elif draft.source_image and not approved and not draft.local_background:
+        if not items or items[0]["path"] != draft.failed_asset:
+            raise AssetRetry("The original image no longer matches the pending asset.")
+        _recover(draft, project, report)
     report("Checking capabilities, prices and available credits")
     try:
         estimate, digest = _estimate(items, draft.local_background)
@@ -206,6 +261,8 @@ def process_pending(draft, project, server, approved, report, *, budget_seconds=
         local = name == draft.local_background
         if not local and time.monotonic() + time_limit(item) + 90 > deadline:
             raise AssetRetry(f"Paused before {name} to preserve the draft. Review the remaining cost to continue.")
+        # Only an approved replacement can supersede a retained source.
+        draft.source_image = {}
         attempt = track(name, report)
         try:
             with attempt:
@@ -221,7 +278,12 @@ def process_pending(draft, project, server, approved, report, *, budget_seconds=
         except (ValueError, OSError) as exc:
             draft.failed_asset = name
             reason = str(exc) if isinstance(exc, ValueError) else "Unable to stage the generated file locally."
+            if _keep_image(draft, project, attempt.source_png, attempt.receipt):
+                task = f" Task {attempt.receipt['task_id']} saved." if attempt.receipt else ""
+                raise AssetRetry(f"{name}: {reason}{task} Original PNG kept. Check the original task "
+                                 "to retry locally before reviewing any new submission.") from None
             if attempt.receipt:
+                reason = attempt.result_error or reason
                 draft.remote_job = attempt.receipt
                 raise AssetRetry(f"{name}: {reason} Task {attempt.receipt['task_id']} saved. "
                                  "Check the original job before any new submission.") from None

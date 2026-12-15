@@ -13,9 +13,8 @@
  *                       - injected at a CameraEvent of the built-in forward
  *                         pipeline (persistent, every frame),
  *                       - once, on the next frame (executeCommandBuffer), or
- *                       - as the whole frame in PipelineMode::Custom, where
- *                         the fixed forward pipeline is skipped and the user
- *                         command buffers build the frame themselves.
+ *                       - as the scene and post passes in PipelineMode::Custom,
+ *                         before the shared screen layers.
  *
  * Commands are not tied to the ECS Renderer + Camera structure: they can draw
  * any mesh with any material and matrix, switch render targets, set any view,
@@ -51,8 +50,8 @@ namespace Genesis
             AfterOpaque = 1,      // inside the scene pass, after opaque geometry
             AfterTransparent = 2, // inside the scene pass, after transparent geometry
             BeforePost = 3,       // after the scene pass, before tone mapping (target: camera HDR)
-            AfterPost = 4,        // after tone mapping (target: backbuffer)
-            Overlay = 5,          // after the built-in 2D overlay, before the UI (target: backbuffer)
+            AfterPost = 4,        // after tone mapping and screen media (target: backbuffer)
+            Overlay = 5,          // HUD, after AfterPost and screen labels, before host UI
             Count
         };
         const char *cameraEventName(CameraEvent e);
@@ -61,7 +60,7 @@ namespace Genesis
         enum class PipelineMode : uint32_t
         {
             Forward = 0, // built-in forward pipeline + injected command buffers
-            Custom = 1,  // the frame is built only by the custom command buffers
+            Custom = 1,  // custom scene/post commands, shared screen media, AfterPost and Overlay
         };
 
         enum class Blend2D : uint32_t

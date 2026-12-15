@@ -20,6 +20,8 @@
 #include "editor/core/scene_templates.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
+#include "editor/ui/editor_app.hpp"
+#include "audio/audio.hpp"
 #include "game/game_ui.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
@@ -890,6 +892,52 @@ int main()
         engine.assets().mountRoot(asset_root);
         std::error_code ec;
         fs::remove_all(tmp, ec);
+    }
+
+    // 9. Backgrounding a game freezes playback without changing authored flags.
+    {
+        GamePreviewPlayback preview;
+        ED_CHECK(engine.hasAudio() && engine.hasScript());
+        if (engine.hasAudio() && engine.hasScript())
+        {
+            auto &server = engine.audio();
+            auto &world = engine.world();
+            auto &music = world.addComponent<ECS::AudioStreamPlayerComponent>(world.createEntity("Music"));
+            music.stream = std::make_shared<Audio::AudioStreamGenerator>(Audio::AudioWaveform::SynthChord,
+                                                                         220.f, 0.4f, 0.0, 48000);
+            music.autoplay = music.loop = true;
+            preview.sync(engine, true, WorkspaceTab::GamePreview);
+            ED_CHECK(engine.tick());
+            const auto id = music.runtime_voice;
+            ED_CHECK(id != Audio::kInvalidVoiceId && server.isPlaying(id));
+            server.mixFramesToVector(512);
+            const auto position = server.playbackPosition(id);
+            ED_CHECK(position > 0.0);
+            for (const auto tab : {WorkspaceTab::GameLibrary, WorkspaceTab::GameStudio, WorkspaceTab::Space3D,
+                                   WorkspaceTab::Space2D, WorkspaceTab::Pipeline})
+            {
+                preview.sync(engine, true, tab);
+                ED_CHECK(engine.tick() && !engine.script().enabled);
+                ED_CHECK(server.activeVoiceCount() == 0);
+                ED_CHECK(music.playing && !music.paused && music.runtime_voice == id);
+                ED_CHECK(server.playbackPosition(id) == position);
+            }
+            preview.sync(engine, true, WorkspaceTab::GamePreview);
+            ED_CHECK(engine.script().enabled && server.activeVoiceCount() == 1);
+            ED_CHECK(server.playbackPosition(id) == position);
+            server.mixFramesToVector(512);
+            ED_CHECK(server.playbackPosition(id) > position);
+
+            // Switching to a non-game scene must neither revive the old track
+            // nor leave the next scene's mixer suspended.
+            preview.sync(engine, true, WorkspaceTab::GameLibrary);
+            SceneTemplates::resetSceneClean(engine, uids);
+            preview.sync(engine, false, WorkspaceTab::Space3D);
+            ED_CHECK(engine.script().enabled && !server.isPlaying(id));
+            const auto next = server.play(std::make_shared<Audio::AudioStreamGenerator>());
+            ED_CHECK(server.activeVoiceCount() == 1);
+            server.stop(next);
+        }
     }
 
     vfs.unbind();

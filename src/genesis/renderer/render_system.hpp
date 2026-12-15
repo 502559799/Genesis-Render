@@ -9,9 +9,8 @@
  *   3. Bake image based lighting (equirect -> cubemap -> irradiance ->
  *      prefiltered specular -> BRDF LUT) with raster passes, identically on
  *      OpenGL, Vulkan and Metal.
- *   4. Execute the frame, either with the built-in forward pipeline (with
- *      CommandBuffers injected at CameraEvents) or entirely from user
- *      CommandBuffers (PipelineMode::Custom).
+ *   4. Execute the built-in or custom scene pipeline, then composite screen
+ *      media, AfterPost effects and the Overlay HUD on the game output.
  *
  * Frame orientation
  *   Offscreen targets always receive NDC y = -1 in row 0 (the bottom of the
@@ -202,7 +201,7 @@ namespace Genesis
             bool hasLogicalViewportOverride() const { return logical_w_ > 0 && logical_h_ > 0; }
             uint32_t logicalWidth() const { return logical_w_ ? logical_w_ : (hdr_target_ ? hdr_target_->width() : settings_.hdr_width); }
             uint32_t logicalHeight() const { return logical_h_ ? logical_h_ : (hdr_target_ ? hdr_target_->height() : settings_.hdr_height); }
-            // When true, suppresses built-in AfterPost/Overlay execution on the main present target
+            // When true, suppresses screen media and built-in AfterPost/Overlay on the main present target
             // (used by Editor when overlays are routed into an offscreen Game Preview viewport).
             void setSuppressPresentOverlays(bool suppress) { suppress_present_overlays_ = suppress; }
             bool suppressPresentOverlays() const { return suppress_present_overlays_; }
@@ -337,6 +336,15 @@ namespace Genesis
             const std::vector<CommandBufferPtr> &customCommandBuffers() const { return custom_.buffers; }
             // Per-frame immediate buffers (cleared after each frame).
             CommandBuffer &immediate(CameraEvent event) { return immediate_[(size_t)event]; }
+
+            // Replace this frame's z-sorted ECS sprite/video layer. It is drawn
+            // after scene post-processing, before AfterPost and the Overlay HUD,
+            // independently of script registrations and immediate().clear().
+            CommandBuffer &beginScreenMedia()
+            {
+                screen_media_.clear();
+                return screen_media_;
+            }
 
             // Submit once per frame. Each scene pass resolves the entity after
             // transform propagation and sorts the quad with its own camera.
@@ -542,6 +550,7 @@ namespace Genesis
             CommandList once_;
             CommandList custom_;
             CommandBuffer immediate_[(size_t)CameraEvent::Count];
+            CommandBuffer screen_media_{"Screen media"};
             std::vector<WorldSprite> world_sprites_;
 
             PostPresentCallback post_present_callback_ = nullptr;

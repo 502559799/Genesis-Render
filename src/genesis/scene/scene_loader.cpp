@@ -79,15 +79,66 @@ namespace Genesis
                 return mediaInteger(j, "initial_frame", mediaInteger(j, "frame_id", frame));
             }
 
-            const Json *mediaComponent(const Json &components, std::initializer_list<const char *> keys,
-                                       bool allow_path = false)
+            Json::const_iterator mediaComponent(const Json &components, std::initializer_list<const char *> keys,
+                                                bool allow_path = false)
             {
                 for (const auto *key : keys)
                 {
                     const auto it = components.find(key);
-                    if (it != components.end() && (it->is_object() || (allow_path && it->is_string()))) return &*it;
+                    if (it != components.end() && (it->is_object() || (allow_path && it->is_string()))) return it;
                 }
-                return nullptr;
+                return components.end();
+            }
+
+            struct MediaComponents
+            {
+                Json::const_iterator sprite, video;
+                bool sequence_alias;
+            };
+
+            // Validation and loading must agree on which alias wins.
+            MediaComponents selectMedia(const Json &c)
+            {
+                auto sprite = mediaComponent(c, {"sprite", "frame_animation", "sequence_frame",
+                                                 "sprite_animation", "sequence_frame_animation"});
+                const bool sequence_alias = sprite == c.end();
+                if (sequence_alias) sprite = mediaComponent(c, {"sequence", "sequence_animation"}, true);
+                return {sprite, mediaComponent(c, {"video", "video_player"}, true), sequence_alias};
+            }
+
+            // Both media types take one width, not [width, height]. An omitted
+            // size may use the legacy width alias or the component default.
+            Json::const_iterator mediaWidth(const Json &j)
+            {
+                const auto size = j.find("size");
+                return size != j.end() ? size : j.find("width");
+            }
+
+            bool validateMediaWidths(const Json &document, const std::string &scene, std::string &error)
+            {
+                const auto entities = document.find("entities");
+                if (entities == document.end() || !entities->is_array()) return true;
+                for (size_t i = 0; i < entities->size(); ++i)
+                {
+                    const auto &node = (*entities)[i];
+                    const auto c = node.find("components");
+                    if (c == node.end() || !c->is_object()) continue;
+                    const auto selected = selectMedia(*c);
+                    for (const auto &media : {selected.sprite, selected.video})
+                    {
+                        if (media == c->end()) continue;
+                        const auto width = mediaWidth(*media);
+                        if (width == media->end()) continue;
+                        if (width->is_number() && std::abs(width->get<double>()) <= std::numeric_limits<float>::max())
+                            continue;
+                        error = scene + ": entities[" + std::to_string(i) + "].components." + media.key() + "." +
+                                width.key() + " ('" + s(node, "name", "Entity") +
+                                "'): expected a single numeric width (float), not [width, height]; got " +
+                                (width->is_number() ? "a number outside float range" : width->type_name());
+                        return false;
+                    }
+                }
+                return true;
             }
 
             bool numericArray(const Json &a, size_t count)
@@ -292,10 +343,12 @@ namespace Genesis
                                                        : b(node, "ground_align", target_size > 0.0f);
                             if (align_gnd)
                             {
-                                const Math::Vec3 center = mesh->model->bounds.center();
-                                transform.position.x -= center.x * transform.scale.x;
-                                transform.position.z -= center.z * transform.scale.z;
-                                transform.position.y -= mesh->model->bounds.minPoint.y * transform.scale.y;
+                                // Align the placed bounds in parent space. A raw local offset moves
+                                // an off-centre model sideways when it is turned to face the player.
+                                const auto placed = mesh->model->bounds.transformed(
+                                    Math::Mat4::compose(Math::Vec3(0.0f), transform.rotation, transform.scale));
+                                const auto center = placed.center();
+                                transform.position -= Math::Vec3(center.x, placed.minPoint.y, center.z);
                             }
                         }
                     }
@@ -541,20 +594,17 @@ namespace Genesis
                         ap2.loop = b(j, "loop", false);
                         world.addComponent<ECS::AudioStreamPlayer2DComponent>(entity, ap2);
                     }
-                    const Json *sprite_json = mediaComponent(c, {"sprite", "frame_animation", "sequence_frame",
-                                                                  "sprite_animation", "sequence_frame_animation"});
-                    const bool sequence_alias = !sprite_json;
-                    if (!sprite_json) sprite_json = mediaComponent(c, {"sequence", "sequence_animation"}, true);
-                    if (sprite_json)
+                    const auto media = selectMedia(c);
+                    if (media.sprite != c.end())
                     {
-                        const Json &j = *sprite_json;
+                        const Json &j = *media.sprite;
                         ECS::SpriteAnimationComponent sp;
                         const std::string tex = s(j, "texture", s(j, "atlas", ""));
                         if (!tex.empty())
                             sp.texture = (tex.rfind("builtin:", 0) == 0 || tex.rfind("rt:", 0) == 0)
                                              ? tex : resolve(root, tex);
                         const std::string seq = j.is_string() ? j.get<std::string>() :
-                            s(j, "sequence", s(j, "sequence_animation", s(j, "frames", sequence_alias ? s(j, "path") : "")));
+                            s(j, "sequence", s(j, "sequence_animation", s(j, "frames", media.sequence_alias ? s(j, "path") : "")));
                         if (!seq.empty()) sp.sequence = resolve(root, seq);
                         sp.columns = std::max(1u, mediaInteger(j, "columns", sp.columns));
                         sp.rows = std::max(1u, mediaInteger(j, "rows", sp.rows));
@@ -578,7 +628,7 @@ namespace Genesis
                             sp.loop = sp.play_mode == ECS::SpritePlayMode::Loop;
                         sp.playing = b(j, "playing", b(j, "autoplay", sp.playing));
                         sp.screen_space = b(j, "screen_space", sp.screen_space);
-                        sp.size = f(j, "size", f(j, "width", sp.size));
+                        if (const auto width = mediaWidth(j); width != j.end()) sp.size = width->get<float>();
                         sp.rotation_degrees = f(j, "rotation_degrees", f(j, "rotation", sp.rotation_degrees));
                         sp.z_index = mediaInteger(j, "z_index", sp.z_index);
                         sp.screen_position = vec3(j, "screen_position", sp.screen_position);
@@ -594,9 +644,9 @@ namespace Genesis
                         sp.frame = sp.frame_id = sp.last_frame = sp.last_frame_id = sp.initial_frame;
                         world.addComponent<ECS::SpriteAnimationComponent>(entity, sp);
                     }
-                    if (const Json *video_json = mediaComponent(c, {"video", "video_player"}, true))
+                    if (media.video != c.end())
                     {
-                        const Json &j = *video_json;
+                        const Json &j = *media.video;
                         ECS::VideoComponent v;
                         const std::string path = j.is_string() ? j.get<std::string>() :
                             s(j, "path", s(j, "video", s(j, "video_path", s(j, "source", s(j, "file")))));
@@ -620,7 +670,7 @@ namespace Genesis
                         v.initial_frame = mediaInitialFrame(j);
                         v.frame_id = v.last_frame_id = v.initial_frame;
                         v.screen_space = b(j, "screen_space", v.screen_space);
-                        v.size = f(j, "size", f(j, "width", v.size));
+                        if (const auto width = mediaWidth(j); width != j.end()) v.size = width->get<float>();
                         v.rotation_degrees = f(j, "rotation_degrees", f(j, "rotation", v.rotation_degrees));
                         v.z_index = mediaInteger(j, "z_index", v.z_index);
                         v.keep_aspect = b(j, "keep_aspect", v.keep_aspect);
@@ -771,6 +821,13 @@ namespace Genesis
             catch (const std::exception &ex)
             {
                 result.error = std::string("JSON parse error in ") + debug_name + ": " + ex.what();
+                GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
+                return result;
+            }
+
+            // Fail before changing render settings, creating materials or spawning entities.
+            if (!validateMediaWidths(document, debug_name, result.error))
+            {
                 GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
                 return result;
             }

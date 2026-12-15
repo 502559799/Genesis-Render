@@ -25,6 +25,9 @@
 - **交互窗口模式**：通过 `SDL_OpenAudioDevice`（`AUDIO_F32SYS` 双声道交错浮点，`48000 Hz`）实时驱动声卡输出；主界面无阻塞读取原子峰值电平表（VU Peak / Hold / Clip）与最新 FFT 频谱快照。与引擎已有的 `MediaPlayer` 独立持有各自的 `SDL_AudioDeviceID`，严禁调用全局 `SDL_CloseAudio()`，多场景往返互不干扰。
 - **确定性录制与无头测试模式**：当检测到 `--headless`、`--fixed-dt`、`--screenshot`、`--record` 或 `--selftest` 时，自动切换为确定性锁步模式（`stepDeterministic(dt)`），按精确帧率推进混音采样帧，确保无声卡服务器、自动化单元测试与离线逐帧视频录制均具备 100% 可复现的频谱响应与节拍序列。
 
+- **播放器生命周期**：全局、2D 和 3D 播放器共用 `play([秒])`、`stop()`、`seek(秒)`。`autoplay` 只触发一次，持续循环由 `loop` 控制。SDL 回调可能在两次 ECS 更新之间回收已结束的声音；此时只有新的 `play()` 请求才会重播，旧的 `playing` 状态或一次 `seek()` 都不会启动新声音。播放中再次 `play()` 在原声部上定位，不叠加第二条声音。
+- **宿主暂停**：`AudioServer::setSuspended(true)` 令回调和离线混音输出静音，保留播放位置、各声部的 `paused` 标记和总线设置。编辑器将它用于离开游戏试玩工作区；切换场景时仍由 `stopAll()` 释放旧场景声音。
+
 ### 2.2 多级总线 DAG 拓扑级联与严格 DAW Solo 隔离
 - **任意多级拓扑路由**：每次混音按各总线到 `Master (0)` 的有向路径深度**从叶到根降序求值**（例如 `Pad -> SubMix -> Ambient -> Music -> Master` 任意级联均在同一音频块内无延迟逐级汇入），`setBusSend` 内置 `wouldCreateCycleLocked` 环路拦截。
 - **严格 DAW Solo 语义**：当任意子总线开启 `Solo` 时，不仅未 Solo 的旁支总线静音，仅作为祖先通路存在的父总线（如 `Master`）也标记为仅转发 Solo 子信号——**直接挂载在非 Solo `Master` 上的播放器被严格门控静音**，只有当 `Master` 自身也开启 `Solo` 时才放行直连音源。

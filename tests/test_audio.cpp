@@ -873,3 +873,137 @@ TEST(Audio, ReflectionBindingsForAudioServerAndComponents)
     CHECK_NEAR(p3d->max_distance, 42.5f, 1e-4f);
 }
 
+namespace
+{
+    template <typename Player>
+    void checkPlayerTransport()
+    {
+        AudioServer server;
+        initOfflineServer(server);
+        server.setDeterministic(false);
+        ECS::World world;
+        AudioSystem audio;
+        CHECK(audio.initialize(&server, nullptr, &world));
+        const auto entity = world.createEntity("ShortSFX");
+        auto &player = world.addComponent<Player>(entity);
+        player.stream = makeSineStream(440.f, 48000, 384, 0.5f, false);
+        const auto ref = Reflect::refRaw(&player);
+        Reflect::Value result;
+        const auto tick = [&] { audio.update(world, 1.f / 60.f); };
+
+        // SDL mixes independently. Retire the voice *between* two ECS ticks,
+        // rather than letting the post-mix refresh see it end in the same tick.
+        CHECK(Reflect::callMethod(ref, "play", {0.0}, result));
+        tick();
+        const auto first = player.runtime_voice;
+        CHECK(first != kInvalidVoiceId);
+        CHECK(computeStereoEnergy(server.mixFramesToVector(800)) > 0.0);
+        CHECK(!server.isPlaying(first) && player.playing);
+        tick();
+        CHECK(!player.playing && player.runtime_voice == kInvalidVoiceId);
+        CHECK_EQ(server.activeVoiceCount(), 0u);
+        CHECK_EQ(computeStereoEnergy(server.mixFramesToVector(800)), 0.0);
+        tick();
+        CHECK(!player.playing);
+
+        // Another play() in precisely that window must not be dropped.
+        CHECK(Reflect::callMethod(ref, "play", {}, result));
+        tick();
+        const auto second = player.runtime_voice;
+        server.mixFramesToVector(800);
+        CHECK(!server.isPlaying(second));
+        CHECK(Reflect::callMethod(ref, "play", {0.002}, result));
+        tick();
+        const auto replay = player.runtime_voice;
+        CHECK(replay != second && server.isPlaying(replay));
+        CHECK_NEAR(player.playback_position, 0.002, 1e-6);
+        CHECK(Reflect::callMethod(ref, "play", {}, result));
+        tick();
+        CHECK_EQ(player.runtime_voice, replay);
+        CHECK_EQ(server.activeVoiceCount(), 1u);
+        CHECK_NEAR(player.playback_position, 0.0, 1e-6);
+
+        player.paused = true;
+        CHECK(Reflect::callMethod(ref, "seek", {0.004}, result));
+        tick();
+        CHECK_EQ(computeStereoEnergy(server.mixFramesToVector(800)), 0.0);
+        tick();
+        CHECK(player.playing && server.isPaused(replay));
+        CHECK_NEAR(player.playback_position, 0.004, 1e-6);
+        player.paused = false;
+        tick();
+        server.mixFramesToVector(800);
+        CHECK(Reflect::callMethod(ref, "seek", {0.0}, result));
+        tick();
+        CHECK(!player.playing && player.runtime_voice == kInvalidVoiceId);
+
+        // Autoplay is a single start; looping belongs to the mixer.
+        player.autoplay = player.loop = true;
+        tick();
+        const auto music = player.runtime_voice;
+        server.mixFramesToVector(1800);
+        tick();
+        CHECK(player.runtime_voice == music && server.voiceLoopCount(music) >= 4);
+        server.stopAll();
+        tick();
+        CHECK(!player.playing && server.activeVoiceCount() == 0);
+        CHECK(Reflect::callMethod(ref, "play", {}, result));
+        CHECK(Reflect::callMethod(ref, "stop", {}, result));
+        tick();
+        CHECK(!player.playing && !player.play_requested && player.seek_to_seconds < 0.0);
+
+        // Replacing a component must not leave its old loop audible.
+        player.playing = true;
+        tick();
+        const auto old = player.runtime_voice;
+        CHECK(server.isPlaying(old));
+        world.removeComponent<Player>(entity);
+        auto &replacement = world.addComponent<Player>(entity);
+        replacement.stream = makeSineStream(660.f, 48000, 384, 0.5f, false);
+        replacement.autoplay = true;
+        server.setDeterministic(true);
+        tick();
+        CHECK(!server.isPlaying(old));
+        CHECK(replacement.autoplay_consumed && !replacement.playing);
+        CHECK_EQ(replacement.runtime_voice, kInvalidVoiceId);
+        tick();
+        CHECK_EQ(server.activeVoiceCount(), 0u);
+    }
+}
+
+TEST(Audio, ECSOneShotBetweenTicksAndExplicitReplay)
+{
+    Reflect::registerEngineTypes();
+    checkPlayerTransport<ECS::AudioStreamPlayerComponent>();
+    checkPlayerTransport<ECS::AudioStreamPlayer2DComponent>();
+    checkPlayerTransport<ECS::AudioStreamPlayer3DComponent>();
+}
+
+TEST(Audio, HostSuspensionPreservesVoicesAndSilencesBothMixPaths)
+{
+    AudioServer server;
+    initOfflineServer(server);
+    VoiceParams params;
+    params.loop = true;
+    auto stream = makeSineStream(440.f, 48000, 384);
+    const auto music = server.play(stream, params);
+    params.paused = true;
+    const auto paused = server.play(stream, params);
+    CHECK(computeStereoEnergy(server.mixFramesToVector(100)) > 0.0);
+    const double position = server.playbackPosition(music);
+    server.setSuspended(true);
+    CHECK_EQ(server.activeVoiceCount(), 0u);
+    CHECK_EQ(computeStereoEnergy(server.mixFramesToVector(800)), 0.0);
+    std::vector<StereoFrame> capture;
+    server.stepDeterministic(0.5, &capture);
+    CHECK_EQ(capture.size(), 24000u);
+    CHECK_EQ(computeStereoEnergy(capture), 0.0);
+    CHECK_EQ(server.playbackPosition(music), position);
+    CHECK(!server.isBusMute(0) && !server.isPaused(music));
+    server.setSuspended(false);
+    CHECK_EQ(server.activeVoiceCount(), 1u);
+    CHECK(server.isPaused(paused));
+    CHECK(computeStereoEnergy(server.mixFramesToVector(100)) > 0.0);
+    CHECK(server.playbackPosition(music) > position);
+}
+
