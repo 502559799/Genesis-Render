@@ -4,6 +4,7 @@
 #include "test_framework.hpp"
 #include "test_gpu_utils.hpp"
 
+#include "assets/asset_pipeline.hpp"
 #include "engine/engine.hpp"
 #include "game/game_storage.hpp"
 #include "game/project_manifest.hpp"
@@ -88,11 +89,26 @@ TEST(stage2_project, game_storage_persistence_and_namespaces)
         CHECK(!st.dirty());
     }
 
+    // A scan between two saves must not expose the first save as an
+    // importable text asset or serve a cached copy at the next launch.
+    Assets::AssetPipeline pipeline;
+    CHECK(pipeline.initialize(tmp.string()));
+    pipeline.scan();
+    CHECK(!pipeline.hasAsset("res://.genesis_save/hero_game.json"));
+    {
+        Game::GameStorage st;
+        st.configure(tmp.string(), "Hero Game!");
+        CHECK_EQ(st.get("score").asInt(), (int64_t)420);
+        CHECK(st.set("score", Reflect::Value((int64_t)421)));
+        CHECK(st.flush());
+        pipeline.pollChanges();
+        CHECK(!pipeline.hasAsset(st.storageFilePath()));
+    }
     // Reload in a fresh GameStorage instance
     {
         Game::GameStorage st2;
         st2.configure(tmp.string(), "Hero Game!");
-        CHECK_EQ(st2.get("score").asInt(), (int64_t)420);
+        CHECK_EQ(st2.get("score").asInt(), (int64_t)421);
         CHECK_NEAR((float)st2.get("ratio").asFloat(), 0.75f, 1e-5f);
         CHECK(st2.get("cleared").asBool());
         CHECK_EQ(st2.get("player").asString(), std::string("Ada"));
@@ -104,6 +120,7 @@ TEST(stage2_project, game_storage_persistence_and_namespaces)
         CHECK_EQ(st2.count(), (size_t)0);
     }
 
+    pipeline.shutdown();
     fs::remove_all(tmp, ec);
 }
 

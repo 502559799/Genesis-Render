@@ -120,7 +120,9 @@ namespace Genesis
             const std::string path = storageFilePath();
             if (!ResourceIO::fileExists(path)) return false;
             std::string text;
-            if (!ResourceIO::readFileText(path, text)) return false;
+            // flush() atomically replaces a live save. Never read a previously
+            // imported text artifact in place of that file.
+            if (!ResourceIO::readFileTextDirect(path, text)) return false;
             try
             {
                 Json doc = Json::parse(text);

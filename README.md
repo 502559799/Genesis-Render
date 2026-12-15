@@ -1,6 +1,10 @@
 # Genesis Render
 
-> **最新更新 — [游戏试玩暂停](docs/GAME_STUDIO.md#game-center)、[关键素材双帧验收](docs/GAME_STUDIO.md#屏幕精灵与离线画面检查)与 [3D 装配约束](docs/GAME_STUDIO.md#3d-资产装配与镜头检查)**
+> **最新更新 — [Ion Overpass：原生 3D 高架竞速示例](docs/ION_OVERPASS.md)**
+>
+> 重新构建并启动 Editor，打开 `Game Center → Ion Overpass → Preview`，或运行 `./build/bin/genesis_player --project games/ion_overpass --backend metal`。空格起跑，A/D 转向，按住 W 增压，近距离超车回能。车辆、桥段、材质、灯光与碰撞体均可在工程中查看。Editor 现在保留导入模型的原始多材质，导出游戏入口场景时也保留按键与存档配置。
+>
+> **[游戏试玩暂停](docs/GAME_STUDIO.md#game-center)、[关键素材双帧验收](docs/GAME_STUDIO.md#屏幕精灵与离线画面检查)与 [3D 装配约束](docs/GAME_STUDIO.md#3d-资产装配与镜头检查)**
 >
 > 离开 `Game` 会同时冻结游戏时钟、脚本、物理、动画、粒子和混音，返回后从原位置继续。新建或重做 2D 游戏时，Studio 在两帧实际画面中逐一检查角色和目标，覆盖 ECS 和 GameUI；工程与独立 `.gpkg` 画面差异过大会中止验收。新计划生成多个 GLB 时，每个模型都须声明独占部件，报价前检查。
 >
@@ -36,7 +40,7 @@
 >
 > **查看进度与续作**：生成时显示模型名、首段文本耗时、已生成字符数和最近一次输出时间。收到流式完成事件后立即进入下一步；若中断，点 `Resume draft` 重试当前阶段。仅当前编辑器会话保留临时草稿，详见[模型请求与续作](docs/GAME_STUDIO.md#模型请求与续作)。
 >
-> **浏览旧作**：顶部独立 `Game Center` 默认发现 `~/GenesisGames` 和内置包；其他位置用 `Folders → Scan`。可搜索、预览或继续编辑。已有标准 Lua 工程在 `Game Agent → Verify & Cover` 可离线补封面和游戏包。
+> **浏览旧作**：顶部独立 `Game Center` 默认发现 `~/GenesisGames`、仓库 `games/` 下的示例和内置包；其他位置用 `Folders → Scan`。可搜索、预览或继续编辑。已有标准 Lua 工程在 `Game Agent → Verify & Cover` 可离线补封面和游戏包。
 >
 > **[试玩音频](docs/GAME_STUDIO.md#game-center)**：全局、2D、3D 的非循环音效每次触发只播放一次。切出 `Game` 时暂停游戏脚本和音频，切回后背景音乐从原进度继续；游戏内已暂停的声音不会被强制恢复。已有工程重启新版 Editor 即可生效。
 >

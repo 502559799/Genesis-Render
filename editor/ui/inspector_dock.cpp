@@ -958,6 +958,23 @@ namespace Genesis
             auto *mc = world.getComponent<ECS::MeshComponent>(entity);
             if (!mc) return;
             const auto *mesh_desc = findComponentDescriptor("mesh");
+            auto recordMeshChange = [&](const char *label, const nlohmann::json &before) {
+                if (!undo_redo_) return;
+                const auto after = mesh_desc->capture_json(*engine_, entity);
+                if (before == after) return;
+                const auto restore = [eng = engine_, uid = uidOf(world, entity), mesh_desc](const nlohmann::json &snapshot) {
+                    const auto target = findEntityByUid(eng->world(), uid);
+                    if (target.valid()) mesh_desc->restore_json(*eng, target, snapshot);
+                };
+                undo_redo_->push(label, [restore, before]() { restore(before); },
+                                        [restore, after]() { restore(after); });
+            };
+            auto assignModel = [&](const std::string &path) {
+                const auto before = mesh_desc->capture_json(*engine_, entity);
+                // A primitive's auto-created material is not a model override.
+                if (setEntityModelMesh(*engine_, entity, path, mc->source_kind == "model"))
+                    recordMeshChange("Assign Model Mesh", before);
+            };
 
             // ---- 6 Primitives + External Model Drop -------------------------
             const char *prims[] = {"box", "sphere", "cylinder", "capsule", "plane", "torus"};
@@ -967,15 +984,10 @@ namespace Genesis
 
             if (ImGui::Combo("Primitive Shape", &prim_idx, prims, 6))
             {
-                const std::string before = mesh_desc->capture_json(*engine_, entity).dump();
+                const auto before = mesh_desc->capture_json(*engine_, entity);
                 const float sz = (std::string(prims[prim_idx]) == "plane") ? 10.0f : 1.0f;
                 setEntityPrimitiveMesh(*engine_, entity, prims[prim_idx], sz, 32);
-                const std::string after = mesh_desc->capture_json(*engine_, entity).dump();
-                const uint64_t uid = uidOf(world, entity);
-                Engine *eng = engine_;
-                undo_redo_->push("Change Primitive Shape",
-                    [eng, uid, before]() { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
-                    [eng, uid, after]()  { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+                recordMeshChange("Change Primitive Shape", before);
             }
 
             char mbuf[256] = {};
@@ -983,23 +995,13 @@ namespace Genesis
             if (ImGui::InputTextWithHint("Model Asset", "Drop .glb / .gltf / .obj from FileSystem...", mbuf, sizeof(mbuf),
                                          ImGuiInputTextFlags_EnterReturnsTrue))
             {
-                if (mbuf[0]) setEntityModelMesh(*engine_, entity, mbuf, true);
+                if (mbuf[0]) assignModel(mbuf);
             }
             if (ImGui::BeginDragDropTarget())
             {
                 if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
                 {
-                    const std::string vp((const char *)pl->Data);
-                    const std::string before = mesh_desc->capture_json(*engine_, entity).dump();
-                    if (setEntityModelMesh(*engine_, entity, vp, true))
-                    {
-                        const std::string after = mesh_desc->capture_json(*engine_, entity).dump();
-                        const uint64_t uid = uidOf(world, entity);
-                        Engine *eng = engine_;
-                        undo_redo_->push("Assign Model Mesh",
-                            [eng, uid, before]() { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
-                            [eng, uid, after]()  { findComponentDescriptor("mesh")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
-                    }
+                    assignModel(static_cast<const char *>(pl->Data));
                 }
                 ImGui::EndDragDropTarget();
             }
@@ -1012,6 +1014,19 @@ namespace Genesis
 
             // ---- Dedicated PBR Material Instance Editor ---------------------
             ImGui::Separator();
+            if (usesModelMaterials(*mc))
+            {
+                ImGui::TextDisabled("Using original model materials");
+                if (ImGui::SmallButton("Override all slots"))
+                {
+                    const auto before = mesh_desc->capture_json(*engine_, entity);
+                    makeEntityMaterialUnique(*engine_, entity);
+                    recordMeshChange("Override Model Materials", before);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Apply one editable copy of the first submesh material to every submesh.");
+                return;
+            }
             Render::MaterialPtr mat = activeEntityMaterial(*engine_, entity);
             if (!mat) mat = makeEntityMaterialUnique(*engine_, entity);
             if (!mat) return;

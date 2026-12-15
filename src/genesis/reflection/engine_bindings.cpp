@@ -396,7 +396,10 @@ namespace Genesis
                 if (name == "ctrl") return SDL_SCANCODE_LCTRL;
                 if (name == "shift") return SDL_SCANCODE_LSHIFT;
                 if (name == "alt") return SDL_SCANCODE_LALT;
-                if (name == "esc") return SDL_SCANCODE_ESCAPE;
+                if (SDL_strcasecmp(name.c_str(), "esc") == 0) return SDL_SCANCODE_ESCAPE;
+                // SDL calls the main Enter key "Return"; manifests, Lua and
+                // the Player's playtest input accept both spellings.
+                if (SDL_strcasecmp(name.c_str(), "enter") == 0) return SDL_SCANCODE_RETURN;
                 return SDL_GetScancodeFromName(name.c_str());
             }
 

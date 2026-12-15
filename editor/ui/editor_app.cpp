@@ -467,6 +467,7 @@ namespace Genesis
             PackageExportOptions opts;
             opts.package_path = gpkg_path;
             opts.package_name = current_scene_name_;
+            opts.source_scene = current_scene_path_;
             opts.asset_root = asset_root_;
             opts.staging_dir = staging_dir;
             opts.keep_staging_dir = !staging_dir.empty();

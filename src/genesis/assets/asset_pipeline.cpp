@@ -99,7 +99,8 @@ namespace Genesis
 
             bool isInternalPipelineDirName(const std::string &dir_name)
             {
-                return dir_name == ".genesis" || dir_name == ".git" || dir_name == ".package_cache";
+                return dir_name == ".genesis" || dir_name == ".git" || dir_name == ".package_cache" ||
+                       dir_name == ".genesis_save";
             }
 
             // Source paths include expanded patterns, numbered siblings or one prepacked sheet.

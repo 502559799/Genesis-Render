@@ -121,6 +121,7 @@ namespace Genesis
 
         void requestQuit() { quit_requested_ = true; }
         bool quitRequested() const { return quit_requested_; }
+        void setQuitOnEscape(bool enabled) { config_.quit_on_escape = enabled; }
 
         // Subsystem access
         ECS::World &world() { return *world_; }

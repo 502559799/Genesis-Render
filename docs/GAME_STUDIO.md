@@ -154,7 +154,8 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 
 用 `./build/bin/genesis_editor --backend metal --workspace center` 启动，或点顶部 `Game Center`。
 
-- 默认扫描 `~/GenesisGames` 和内置 `assets/packages`，还会显示最近打开的场景和包。工程在其他位置时，点 `Folders`，输入工程或集合目录，点 `Scan`；`Reset` 移除额外目录，不删除文件。`Refresh` 重扫。交互式编辑器将路径和最近记录保存在 `~/.config/genesis-render/game-center.json`，不会搬移工程。
+- 默认扫描 `~/GenesisGames`、仓库 `games/` 下的示例和内置 `assets/packages`，还会显示最近打开的场景和包。工程在其他位置时，点 `Folders`，输入工程或集合目录，点 `Scan`；`Reset` 移除额外目录，不删除文件。`Refresh` 重扫。交互式编辑器将路径和最近记录保存在 `~/.config/genesis-render/game-center.json`，不会搬移工程。
+- **试玩原生 3D 示例**：搜索 [Ion Overpass](ION_OVERPASS.md)，点 `Preview`，点击 `START RUN` 起跑。它是 `games/ion_overpass` 下的标准工程，不是 `Local templates` 生成器。`Continue editing` 直接编辑源工程，想保留原版请先复制。工程中 `input_actions` 显式声明 `escape` 或 `esc` 时，独立 Player 把按键交给游戏；未声明时仍按 Esc 退出。通过 Editor 导出标准工程入口场景时，会一并写入单场景清单、按键与存档命名空间。
 - 按标题、模板或路径搜索，按最近使用或名称排序。`All games` 中自动验证包跟源工程合并显示；切换 `Packages` 可找到独立的 `.gpkg`。`Projects` 只看源工程。无法打开的条目会标注原因。
 - `Preview` 打开工程并切到 `Game`，`Continue editing`（窄卡片为 `Edit`）继续编辑。`Preview package` 在编辑器中预览场景包；没有场景的内置运行包用 `Open in Player` 打开单独的 Player 窗口。只运行可信的游戏。
 - **试玩暂停**：从 `Game` 切到其他工作区，编辑器冻结该游戏的运行时间、脚本、物理、动画、粒子和混音。视口仍能刷新编辑和截图。返回 `Game` 从原位置继续，不补算离开期间的时间，不改写游戏原有的暂停、禁用或 VFX 时间轴状态。打开另一款游戏会清理上一款的声音和待切场景请求。普通场景编辑和独立 Player 不受此工作区暂停控制。

@@ -27,6 +27,7 @@ namespace Genesis
             std::string staging_dir;            // Optional persistent editable source folder
             bool keep_staging_dir = false;
             EditorCameraPersistState view_state;
+            std::string source_scene;           // Only the project entry scene inherits game settings
         };
 
         struct PackageExportResult

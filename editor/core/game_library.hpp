@@ -33,7 +33,8 @@ namespace Genesis::Editor
             bool package = false, player_only = false, verified_copy = false;
         };
 
-        GameLibrary(std::filesystem::path home, std::filesystem::path packages);
+        GameLibrary(std::filesystem::path home, std::filesystem::path packages,
+                    std::filesystem::path examples = {});
         void remember(const std::string &scene_or_package);
         // Only call from an interactive editor. Merge any opens queued before the first draw.
         bool syncSettings();
@@ -48,7 +49,7 @@ namespace Genesis::Editor
         static std::vector<uint8_t> readCover(const Cover &cover);
 
     private:
-        std::filesystem::path home_, packages_;
+        std::filesystem::path home_, packages_, examples_;
         std::vector<std::string> recent_;
         std::string folder_, current_, warning_;
         std::vector<Game> games_;

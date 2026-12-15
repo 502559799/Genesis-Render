@@ -81,6 +81,17 @@ namespace
         return false;
     }
 
+    // Let projects that explicitly bind Escape receive it (e.g. a pause menu).
+    // Unbound projects, loose scenes and legacy packages retain Esc-to-quit.
+    bool bindsEscape(const Game::ProjectManifest &manifest)
+    {
+        for (const auto &action : manifest.input_actions)
+            for (const auto &key : action.second)
+                if (SDL_strcasecmp(key.c_str(), "escape") == 0 || SDL_strcasecmp(key.c_str(), "esc") == 0)
+                    return true;
+        return false;
+    }
+
     SDL_Scancode parseScancode(const std::string &name)
     {
         if (name.empty()) return SDL_SCANCODE_UNKNOWN;
@@ -567,6 +578,7 @@ namespace
             }
 
             std::string app_name = "Genesis Player";
+            bool quit_on_escape = true;
             if (!project_path.empty())
             {
                 Game::ProjectManifest manifest;
@@ -579,6 +591,7 @@ namespace
                     return false;
                 }
                 app_name = manifest.window_title.empty() ? manifest.name : manifest.window_title;
+                quit_on_escape = !bindsEscape(manifest);
                 if (!params.contains("width")) width = manifest.window_width;
                 if (!params.contains("height")) height = manifest.window_height;
                 if (!params.contains("fixed_dt")) fixed_dt = manifest.playtest_fixed_dt;
@@ -593,6 +606,7 @@ namespace
 
             EngineConfig cfg;
             cfg.app_name = app_name;
+            cfg.quit_on_escape = quit_on_escape;
             cfg.asset_dir = asset_root;
             cfg.width = width;
             cfg.height = height;
@@ -715,14 +729,18 @@ namespace
                 }
                 const std::string root = engine->packageRoot();
                 const std::string mf_path = ResourceIO::joinPath(root, "genesis.project.json");
-                if (ResourceIO::fileExists(mf_path) && engine->hasStorage())
+                if (ResourceIO::fileExists(mf_path))
                 {
                     Game::ProjectManifest pm;
                     if (Game::ProjectManifest::loadFromFile(mf_path, pm))
                     {
-                        const std::string ns = pm.storage_namespace.empty() ? pm.name : pm.storage_namespace;
-                        engine->storage().configure(root, ns);
-                        engine->storage().load();
+                        engine->setQuitOnEscape(!bindsEscape(pm));
+                        if (engine->hasStorage())
+                        {
+                            const std::string ns = pm.storage_namespace.empty() ? pm.name : pm.storage_namespace;
+                            engine->storage().configure(root, ns);
+                            engine->storage().load();
+                        }
                     }
                 }
                 Scene::LoadResult lr = Scene::loadFromFile(*engine, ResourceIO::joinPath(root, entry), root);

@@ -137,28 +137,38 @@ namespace Genesis
             }
         } // namespace
 
+        bool usesModelMaterials(const ECS::MeshComponent &mesh)
+        {
+            return mesh.source_kind == "model" &&
+                   std::none_of(mesh.material_overrides.begin(), mesh.material_overrides.end(),
+                                [](int32_t index) { return index >= 0; });
+        }
+
+        static Render::MaterialPtr materialOverride(Engine &engine, ECS::Entity e)
+        {
+            const auto *mc = engine.world().getComponent<ECS::MeshComponent>(e);
+            if (!mc || mc->material_overrides.empty()) return nullptr;
+            return engine.render().scene().materialPtr(mc->material_overrides.front());
+        }
+
         Render::MaterialPtr activeEntityMaterial(Engine &engine, ECS::Entity e, int32_t *out_index)
         {
             if (out_index) *out_index = -1;
-            const auto *mc = engine.world().getComponent<ECS::MeshComponent>(e);
-            if (!mc) return nullptr;
-            auto &rscene = engine.render().scene();
-            if (!mc->material_overrides.empty() && mc->material_overrides[0] >= 0)
+            if (auto mat = materialOverride(engine, e))
             {
-                const int32_t idx = mc->material_overrides[0];
-                if (auto ptr = rscene.materialPtr(idx))
-                {
-                    if (out_index) *out_index = idx;
-                    return ptr;
-                }
+                if (out_index) *out_index = mat->index;
+                return mat;
             }
-            if (mc->model && !mc->model->materials.empty())
+            auto &rscene = engine.render().scene();
+            // Follow the renderer's binding, not a document-wide name lookup:
+            // different models can contain unrelated materials called "paint".
+            const auto *binding = engine.render().binding(e);
+            if (binding && !binding->mesh_indices.empty())
             {
-                const std::string &mname = mc->model->materials[0].name;
-                if (auto ptr = rscene.findMaterial(mname))
+                if (const auto *gpu = rscene.mesh(binding->mesh_indices.front()))
                 {
-                    if (out_index) *out_index = ptr->index;
-                    return ptr;
+                    if (out_index) *out_index = gpu->material_index;
+                    return rscene.materialPtr(gpu->material_index);
                 }
             }
             return nullptr;
@@ -210,8 +220,7 @@ namespace Genesis
         bool setEntityPrimitiveMesh(Engine &engine, ECS::Entity e, const std::string &kind, float size, int detail)
         {
             if (!e.valid() || !engine.world().isAlive(e)) return false;
-            int32_t prev_mat_idx = -1;
-            Render::MaterialPtr mat = activeEntityMaterial(engine, e, &prev_mat_idx);
+            Render::MaterialPtr mat = materialOverride(engine, e);
             if (!mat || mat->name == "default" || mat->name == "DefaultMaterial")
             {
                 auto &rscene = engine.render().scene();
@@ -251,45 +260,11 @@ namespace Genesis
             if (engine.hasAssets())
                 resolved = engine.assets().resolvePhysicalPath(model_path);
 
-            Render::MaterialPtr prev_mat = preserve_override ? activeEntityMaterial(engine, e) : nullptr;
+            Render::MaterialPtr prev_mat = preserve_override ? materialOverride(engine, e) : nullptr;
             Reflect::MeshAssetPtr asset = Reflect::loadMeshAsset(resolved);
             if (!asset) return false;
-
-            // If model has no material or uses unnamed default, create a dedicated material
-            // so Inspector edits always persist into .scene.json / .gpkg!
-            // Preserve embedded glTF/GLB PBR textures (baseColor/ORM/normal) untouched.
-            bool has_embedded_tex = false;
-            if (asset->model && !asset->model->materials.empty())
-            {
-                const auto &m0 = asset->model->materials[0];
-                has_embedded_tex = (m0.base_color.embedded != nullptr ||
-                                    m0.metallic_roughness.embedded != nullptr ||
-                                    m0.normal.embedded != nullptr ||
-                                    m0.occlusion.embedded != nullptr ||
-                                    m0.emissive.embedded != nullptr);
-            }
-            if (!prev_mat && !has_embedded_tex && asset->model && asset->model->materials.size() <= 1)
-            {
-                auto &rscene = engine.render().scene();
-                const std::string uname = uniqueMaterialName(rscene, engine.world().entityName(e) + "_Mat");
-                prev_mat = rscene.createMaterial(uname);
-                if (!asset->model->materials.empty())
-                {
-                    const auto &src = asset->model->materials[0];
-                    prev_mat->base_color = src.base_color_factor;
-                    prev_mat->metallic = src.metallic_factor;
-                    prev_mat->roughness = src.roughness_factor;
-                    prev_mat->emissive = src.emissive_factor;
-                    prev_mat->double_sided = src.double_sided;
-                    if (!src.base_color.path.empty()) prev_mat->setTexture(Render::TextureSlot::BaseColor, src.base_color.path);
-                    if (!src.metallic_roughness.path.empty()) prev_mat->setTexture(Render::TextureSlot::MetallicRoughness, src.metallic_roughness.path);
-                    if (!src.normal.path.empty()) prev_mat->setTexture(Render::TextureSlot::Normal, src.normal.path);
-                    if (!src.occlusion.path.empty()) prev_mat->setTexture(Render::TextureSlot::Occlusion, src.occlusion.path);
-                    if (!src.emissive.path.empty()) prev_mat->setTexture(Render::TextureSlot::Emissive, src.emissive.path);
-                }
-                prev_mat->touch();
-            }
-
+            // A null override preserves the complete imported PBR material,
+            // including embedded maps and alpha mode, on every submesh.
             if (!Reflect::attachMesh(e, asset, prev_mat)) return false;
             if (asset->model && (!asset->model->skins.empty() || !asset->model->animations.empty()))
             {

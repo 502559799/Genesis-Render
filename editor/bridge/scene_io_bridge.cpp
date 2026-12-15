@@ -664,17 +664,15 @@ namespace Genesis
                 });
             }
 
-            // Ensure every loaded mesh has its own editable material override & prevent
-            // CameraControllerSystem from fighting the Editor's own viewport navigation.
+            // Only primitives need a default editable material. An unoverridden
+            // imported mesh already has a material binding per submesh.
             ensureWorldEditorMeta(world, uids);
             for (ECS::Entity e : world.entities())
             {
-                if (world.hasComponent<ECS::MeshComponent>(e))
-                {
-                    auto *mc = world.getComponent<ECS::MeshComponent>(e);
-                    if (mc->material_overrides.empty() || mc->material_overrides[0] < 0)
-                        makeEntityMaterialUnique(engine, e);
-                }
+                const auto *mc = world.getComponent<ECS::MeshComponent>(e);
+                if (mc && mc->source_kind != "model" &&
+                    (mc->material_overrides.empty() || mc->material_overrides[0] < 0))
+                    makeEntityMaterialUnique(engine, e);
             }
             syncAllVisibility(world);
             return true;

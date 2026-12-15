@@ -4,6 +4,7 @@
 #include "editor/bridge/package_exporter.hpp"
 
 #include "assets/asset_pipeline.hpp"
+#include "game/project_manifest.hpp"
 #include "json.hpp"
 #include "scene/scene_loader.hpp"
 #include "resource/asset_package.hpp"
@@ -847,6 +848,25 @@ namespace Genesis
 
             const std::string scene_rel = "scenes/" + slug + ".scene.json";
             if (!writeStaged(scene_rel, scene_doc.dump(2) + "\n")) return res;
+
+            // Player reads actions (including Esc) and the save namespace from
+            // the project manifest. This exporter stages just one scene: never
+            // forward paths to other scenes or files outside the package.
+            const fs::path project_file = fs::path(asset_root) / "genesis.project.json";
+            std::error_code project_ec;
+            if (!opts.source_scene.empty() && fs::is_regular_file(fs::symlink_status(project_file, project_ec)))
+            {
+                Game::ProjectManifest game;
+                if (Game::ProjectManifest::loadFromFile(project_file.string(), game) &&
+                    fs::equivalent(opts.source_scene, game.resolvedEntryScene(), project_ec))
+                {
+                    game.asset_root = ".";
+                    game.entry_scene = scene_rel;
+                    game.scenes = {{"main", scene_rel}};
+                    game.audio_bus_layout.clear();
+                    if (!game.saveToFile((stage_dir / "genesis.project.json").string(), &res.error)) return res;
+                }
+            }
 
             Json manifest = {
                 {"name", slug},

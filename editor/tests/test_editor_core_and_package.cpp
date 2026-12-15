@@ -26,6 +26,7 @@
 #include "animation/animation_system.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
+#include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
@@ -503,6 +504,52 @@ int main()
         }
     }
 
+    // Loading, duplicating or saving a model must not flatten its submeshes
+    // into the first material. An explicit entity override still takes priority.
+    {
+        const auto root = (fs::path(asset_root).parent_path() / "games/ion_overpass").string();
+        // Like EditorApp, switch the asset pipeline too: undo snapshots use
+        // project-relative model paths.
+        engine.assets().mountRoot(root);
+        std::string text = R"({"materials":[{"name":"Paint"}],"entities":[
+            {"name":"Stock","mesh":{"model":"models/apex.glb"}},
+            {"name":"Custom","mesh":{"model":"models/apex.glb"},"material":"Paint"}]})";
+        auto &world = engine.world();
+        const auto checkStock = [&](ECS::Entity entity) {
+            const auto *mc = world.getComponent<ECS::MeshComponent>(entity);
+            const auto *binding = engine.render().binding(entity);
+            ED_CHECK(mc && usesModelMaterials(*mc) && mc->material_overrides.empty());
+            ED_CHECK(binding && binding->mesh_indices.size() > 1 && binding->material_overrides.empty());
+        };
+        for (int round = 0; round < 2; ++round)
+        {
+            ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, root, uids));
+            const auto stock = world.findEntity("Stock");
+            const auto custom = world.findEntity("Custom");
+            checkStock(stock);
+            const auto mat = activeEntityMaterial(engine, custom);
+            ED_CHECK(mat && mat->name == "Paint");
+            text = SceneIoBridge::serializeSceneToText(engine, "materials", root);
+            const auto doc = nlohmann::json::parse(text);
+            for (const auto &item : doc.at("entities"))
+                if (item["name"] == "Stock") ED_CHECK(!item.contains("material"));
+            const std::string snap = SceneIoBridge::serializeEntitySubtree(engine, stock, root);
+            const auto copy = SceneIoBridge::instantiateEntitySubtree(engine, snap, root, uids, false);
+            checkStock(copy);
+            const auto *desc = findComponentDescriptor("mesh");
+            const auto original = desc->capture_json(engine, copy);
+            ED_CHECK(makeEntityMaterialUnique(engine, copy) != nullptr);
+            ED_CHECK(desc->capture_json(engine, copy).contains("material"));
+            desc->restore_json(engine, copy, original);
+            checkStock(copy);
+            ED_CHECK(setEntityModelMesh(engine, copy, "res://models/comet.glb", true));
+            checkStock(copy);
+            ED_CHECK(setEntityModelMesh(engine, custom, "res://models/comet.glb", true));
+            ED_CHECK(mat == activeEntityMaterial(engine, custom));
+        }
+        engine.assets().mountRoot(asset_root);
+    }
+
     // 3. 6 Primitives (incl. Cylinder & Capsule) + Unique Material + 5 Tex Slots
     // -----------------------------------------------------------------------
     {
@@ -759,6 +806,9 @@ int main()
             fs::create_directories(path.parent_path());
             ED_CHECK(ResourceIO::writeFile(path.string(), text.data(), text.size()));
         };
+        write("genesis.project.json", R"json({"name":"Driver","entry_scene":"scenes/main.scene.json",
+            "scenes":{"main":"scenes/main.scene.json","other":"scenes/not-exported.scene.json"},
+            "input_actions":{"pause":["p","escape"]},"storage_namespace":"driver"})json");
         write("scenes/main.scene.json", R"json({"entities":[
             {"name":"GameController","components":{"script":{"path":"res://scripts/main.lua"}}},
             {"name":"Inline","components":{"script":{"code":"require('lib/juice.lua')"}}},
@@ -789,6 +839,7 @@ int main()
                                                   project.string(), uids));
         PackageExportOptions opts;
         opts.asset_root = project.string();
+        opts.source_scene = (project / "scenes/main.scene.json").string();
         opts.package_name = "EditorGameModules";
         opts.package_path = (tmp / "game.gpkg").string();
         opts.staging_dir = (tmp / "stage").string();
@@ -832,6 +883,12 @@ int main()
             const auto manifest = nlohmann::json::parse(pkg->manifestJson());
             const auto &root = engine.packageRoot();
             const auto scene = ResourceIO::joinPath(root, manifest.at("scene").get<std::string>());
+            Game::ProjectManifest game;
+            ED_CHECK(pkg->find("genesis.project.json") != nullptr);
+            ED_CHECK(Game::ProjectManifest::loadFromPath(root, game));
+            ED_CHECK(game.resolvedEntryScene() == scene && game.scenes.size() == 1);
+            ED_CHECK(game.input_actions["pause"] == std::vector<std::string>({"p", "escape"}));
+            ED_CHECK(game.storage_namespace == "driver");
             const auto loaded = Scene::loadFromFile(engine, scene, root);
             ED_CHECK(loaded.ok && loaded.scripts == 3);
             auto &world = engine.world();

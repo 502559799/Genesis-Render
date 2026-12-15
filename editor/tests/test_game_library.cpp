@@ -57,6 +57,15 @@ static void test(const fs::path &root)
     CHECK(GameLibrary::readCover(first.cover).size() == 32);
     const auto &builtin = library.games()[library.games().front().package ? 0 : 1];
     CHECK(builtin.package && builtin.player_only && GameLibrary::available(builtin));
+    const auto examples = root / "examples";
+    write(examples / "Sample/genesis.project.json", R"({"name":"Sample","entry_scene":"scenes/main.scene.json"})");
+    write(examples / "Sample/scenes/main.scene.json", "{}");
+    GameLibrary with_examples(home, packages, examples);
+    with_examples.refresh("");
+    CHECK(with_examples.games().size() == 3);
+    CHECK(std::count_if(with_examples.games().begin(), with_examples.games().end(), [](const auto &g) {
+        return g.title == "Sample" && !g.package && GameLibrary::available(g);
+    }) == 1);
     const auto verified = project / "packages/studio-verified.gpkg";
     fs::create_directories(verified.parent_path());
     fs::copy_file(archive, verified);

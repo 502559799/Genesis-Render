@@ -234,7 +234,8 @@ namespace Genesis::Editor
 
     struct GameCenter::State
     {
-        GameLibrary library{homeDirectory(), std::filesystem::path(GENESIS_ASSET_DIR) / "packages"};
+        GameLibrary library{homeDirectory(), std::filesystem::path(GENESIS_ASSET_DIR) / "packages",
+                            std::filesystem::path(GENESIS_ASSET_DIR).parent_path() / "games"};
         struct Thumbnail
         {
             Cover source;

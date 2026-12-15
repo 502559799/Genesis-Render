@@ -262,8 +262,9 @@ namespace Genesis::Editor
         }
     }
 
-    GameLibrary::GameLibrary(fs::path home, fs::path packages)
-        : home_(home.is_absolute() ? absolutePath(home) : fs::path{}), packages_(absolutePath(packages)) {}
+    GameLibrary::GameLibrary(fs::path home, fs::path packages, fs::path examples)
+        : home_(home.is_absolute() ? absolutePath(home) : fs::path{}), packages_(absolutePath(packages)),
+          examples_(examples.empty() ? fs::path{} : absolutePath(examples)) {}
 
     void GameLibrary::remember(const std::string &path)
     {
@@ -399,6 +400,7 @@ namespace Genesis::Editor
             if (!fs::is_directory(statusOf(folder_))) warning_ = "Custom folder unavailable. Change it under Folders.";
             else scan(folder_, false);
         }
+        if (!examples_.empty()) scan(examples_, false);
         scan(packages_, true);
 
         // The automatically verified export represents the same game in the gallery.

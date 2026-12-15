@@ -11,6 +11,10 @@ build-web/
 assets/.package_cache/
 assets/.genesis/
 assets/.genesis_save/
+games/*/.genesis_save/
+games/*/.package_cache/
+games/*/.genesis/
+games/*/packages/
 assets/models/ai_generated/
 local_providers/
 *.local.json

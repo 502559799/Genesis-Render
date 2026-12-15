@@ -272,7 +272,9 @@ namespace Genesis
                 tc->position += Math::Vec3(0.6f, 0.0f, 0.6f);
                 tc->local_dirty = true;
             }
-            makeEntityMaterialUnique(*engine_, dup);
+            const auto *mesh = world.getComponent<ECS::MeshComponent>(dup);
+            if (mesh && !usesModelMaterials(*mesh))
+                makeEntityMaterialUnique(*engine_, dup);
 
             const uint64_t dup_uid = uidOf(world, dup);
             const uint64_t parent_uid = parent.valid() ? uidOf(world, parent) : 0;

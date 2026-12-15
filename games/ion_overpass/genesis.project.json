@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "Ion Overpass",
+  "version": "1.0.0",
+  "archetype": "3d_physics_arcade",
+  "entry_scene": "scenes/main.scene.json",
+  "scenes": {"main": "scenes/main.scene.json"},
+  "asset_root": ".",
+  "script_language": "lua",
+  "storage_namespace": "ion_overpass",
+  "window": {"width": 1280, "height": 720, "title": "Ion Overpass"},
+  "input_actions": {
+    "start": ["space", "enter"],
+    "left": ["a", "left"],
+    "right": ["d", "right"],
+    "boost": ["w", "up", "space"],
+    "pause": ["p", "escape"],
+    "sound": ["m"],
+    "restart": ["r"]
+  },
+  "playtest": {"fixed_dt": 0.016666666666666666, "seed": 42}
+}

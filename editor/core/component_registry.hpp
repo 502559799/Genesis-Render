@@ -7,8 +7,8 @@
  *      components via Inspector's "+ Add Component" popup;
  *   2. EVERY non-Transform component header has a direct "[X]" remove button
  *      backed by lossless component-level Undo/Redo;
- *   3. Every MeshComponent automatically receives its own dedicated Material
- *      instance in `material_overrides`, eliminating shared-default bugs.
+ *   3. Primitives have editable material instances. Imported meshes keep
+ *      their model's per-submesh bindings until explicitly overridden.
  */
 #ifndef __GENESIS_EDITOR_CORE_COMPONENT_REGISTRY_HPP__
 #define __GENESIS_EDITOR_CORE_COMPONENT_REGISTRY_HPP__
@@ -44,6 +44,7 @@ namespace Genesis
         const ComponentDescriptor *findComponentDescriptor(const std::string &id);
 
         // ---- Dedicated material & procedural/imported mesh helpers ----------
+        bool usesModelMaterials(const ECS::MeshComponent &mesh);
         Render::MaterialPtr activeEntityMaterial(Engine &engine, ECS::Entity e, int32_t *out_index = nullptr);
         Render::MaterialPtr assignEntityMaterial(Engine &engine, ECS::Entity e, int32_t material_index);
         Render::MaterialPtr makeEntityMaterialUnique(Engine &engine, ECS::Entity e, const std::string &preferred_name = "");
@@ -55,7 +56,7 @@ namespace Genesis
                                     float size = 1.0f, int detail = 32);
 
         // Loads an imported 3D model via `engine.assets()` / `Reflect::loadMeshAsset`
-        // onto `e`, optionally preserving or creating unique materials.
+        // onto `e`, optionally retaining an explicit material override.
         bool setEntityModelMesh(Engine &engine, ECS::Entity e, const std::string &model_path,
                                 bool preserve_override = false);
 
