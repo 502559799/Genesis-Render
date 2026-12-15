@@ -1,0 +1,36 @@
+{
+  "name": "RHI Diagnostics",
+  "render": {
+    "pipeline": "graph",
+    "pipeline_graph": {
+      "name": "Ray path comparison",
+      "nodes": [
+        {"id": 1, "type": "hybrid_trace", "pos": [30, 60]},
+        {"id": 2, "type": "ray_trace", "pos": [30, 300]},
+        {"id": 3, "type": "two_way_blend", "pos": [320, 160]},
+        {"id": 4, "type": "viewport_output", "pos": [600, 160]}
+      ],
+      "links": [
+        {"from_node": 1, "to_node": 3, "to_slot": 0},
+        {"from_node": 2, "to_node": 3, "to_slot": 1},
+        {"from_node": 3, "to_node": 4}
+      ]
+    }
+  },
+  "materials": [
+    {"name": "Copper", "base_color": [0.88, 0.34, 0.15, 1], "metallic": 0.68, "roughness": 0.23}
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {"position": [0, 0, 4]},
+      "components": {"camera": {"fov": 50, "near": 0.05, "far": 100, "active": true}}
+    },
+    {
+      "name": "Sphere",
+      "transform": {"position": [-0.55, 0, 0]},
+      "mesh": {"kind": "sphere", "size": 1, "detail": 24},
+      "material": "Copper"
+    }
+  ]
+}

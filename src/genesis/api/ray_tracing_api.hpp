@@ -66,6 +66,7 @@ namespace Genesis
             uint32_t samples = 0;
             uint32_t spheres = 0;
             bool gpu = false;
+            std::string fallback_reason;
             bool hardware_ray_tracing = false;
             // GPU tracing copies directly from its storage buffer to the output
             // texture. CPU readback is only performed by capturePixels().

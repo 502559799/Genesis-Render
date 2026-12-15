@@ -1794,6 +1794,10 @@ namespace Genesis
                 for (const auto &preview : rs_.pass_previews_) displayed.push_back(preview.thumbnail);
                 inspecting_ = rs_.inspect_passes_;
                 rs_.source_error_.clear();
+                rs_.pass_routes_.clear();
+                rs_.stats_.requested_pipeline = rs_.settings_.pipeline_mode == PipelineMode::Custom ? "custom" :
+                    rs_.settings_.use_pipeline_graph ? "visual_graph" : rs_.settings_.framegraph ? "framegraph" : "forward";
+                rs_.stats_.effective_pipeline = rs_.stats_.requested_pipeline;
                 for (auto it = rs_.graph_splats_.begin(); it != rs_.graph_splats_.end();)
                 {
                     const auto *node = rs_.pipeline_graph_.findNode(it->first);
@@ -1828,6 +1832,7 @@ namespace Genesis
                 rs_.camera_.right = main_view_.right;
                 rs_.camera_.aspect = main_view_.aspect;
                 renderPipelines(run_ui);
+                if (rs_.stats_.editor_skipped_main) rs_.stats_.effective_pipeline = "editor_only";
                 {
                     GS_ZONE_N("Frame/finish + UI composite");
                     if (inspecting_ || present_ != host_target)
@@ -1854,6 +1859,26 @@ namespace Genesis
             }
 
         private:
+            void recordRoute(const GraphNode &node, RHI::Feature route, const std::string &reason,
+                             const std::string &error)
+            {
+                if (!error.empty()) rs_.source_error_ = error;
+                if (!inspecting_ && !rs_.inspect_routes_) return;
+                if (!error.empty())
+                {
+                    route.support = RHI::Support::Unavailable;
+                    route.path = "none";
+                }
+                rs_.pass_routes_.push_back({node.id, route, error.empty() ? reason : error});
+            }
+
+            void fallbackToForward(std::string reason)
+            {
+                rs_.stats_.effective_pipeline = "forward";
+                rs_.stats_.pipeline_fallback = std::move(reason);
+                forward();
+            }
+
             RenderSystem &rs_;
             RHI::RHICommandBuffer *cmd_;
             ECS::World *world_;
@@ -2180,7 +2205,7 @@ namespace Genesis
             if (!graph.compile())
             {
                 GEN_LOG_ERROR("[FrameGraph] compile failed - falling back to forward pipeline");
-                forward();
+                fallbackToForward("FrameGraph compilation failed");
                 return;
             }
             if (std::getenv("GENESIS_FG_DEBUG"))
@@ -2209,14 +2234,10 @@ namespace Genesis
         {
             namespace fg = FrameGraph;
             PipelineGraph &pg = rs_.pipeline_graph_;
-            if (pg.isDirty() && !pg.compile())
+            std::string error;
+            if ((pg.isDirty() || pg.compiledOrder().empty()) && !pg.compile(&error))
             {
-                forward();
-                return;
-            }
-            if (pg.compiledOrder().empty() && !pg.compile())
-            {
-                forward();
+                fallbackToForward(std::move(error));
                 return;
             }
 
@@ -2721,16 +2742,33 @@ namespace Genesis
                 case GraphNodeKind::HybridTrace:
                 {
                     const auto &source = node->kind == GraphNodeKind::RayTrace ? rs_.ray_source_ : rs_.hybrid_source_;
-                    if (!source) break;
+                    const RHI::Feature requested = node->kind == GraphNodeKind::RayTrace ?
+                        RHI::Feature{"ray_trace", "Sphere ray tracer"} : RHI::Feature{"hybrid_trace", "Hybrid ray query"};
+                    if (!source)
+                    {
+                        recordRoute(*node, requested, {}, "No ray source registered");
+                        break;
+                    }
                     int32_t slot = -1;
                     auto dst = acquirePooledTarget(fw, fh, slot);
-                    if (!dst) break;
+                    if (!dst)
+                    {
+                        recordRoute(*node, requested, {}, "Ray output target allocation failed");
+                        break;
+                    }
                     auto rid = graph.importTexture(node->title, dst->color());
-                    graph.addPass(node->title).write(rid).execute([this, dst, node, source](const fg::ExecuteContext &)
+                    graph.addPass(node->title).write(rid).execute([this, dst, node, source, requested](const fg::ExecuteContext &)
                     {
                         endPass();
                         auto image = source(*node, main_view_, cmd_, inspecting_);
-                        if (!image.error.empty()) rs_.source_error_ = image.error;
+                        if (!image.color && image.error.empty()) image.error = "Ray source produced no image";
+                        if (!*image.route.id)
+                        {
+                            image.route = requested;
+                            image.route.support = RHI::Support::Full;
+                            image.route.path = "external";
+                        }
+                        recordRoute(*node, image.route, image.fallback_reason, image.error);
                         for (const auto &pass : image.passes)
                         {
                             pass_name_ = pass.texture->name();
@@ -2838,7 +2876,9 @@ namespace Genesis
                                     rs_.graph_splat_renderer_.record(rs_, cb, src.cloud, settings);
                                     execute(cb, dst_rt->target());
                                 }
-                                else rs_.source_error_ = src.error.empty() ? "Choose a PLY point cloud" : src.error;
+                                recordRoute(*node, {"gaussian_splats", "Gaussian splats", RHI::Support::Full, "raster"},
+                                            {}, !src.cloud.loaded() ?
+                                                (src.error.empty() ? "Choose a PLY point cloud" : src.error) : "");
                             }
                             else if (node->kind == GraphNodeKind::ScreenText)
                             {
@@ -2995,7 +3035,7 @@ namespace Genesis
             {
                 std::fill(std::begin(graph_events_), std::end(graph_events_), false);
                 graph_screen_text_ = false;
-                forward();
+                fallbackToForward("Visual graph frame compilation failed");
                 return;
             }
             graph.execute(cmd_);

@@ -3,6 +3,7 @@
  */
 #include "editor/ui/editor_app.hpp"
 #include "editor/bridge/editor_socket.hpp"
+#include "editor/bridge/rhi_report.hpp"
 #include "editor/core/editor_commands.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/scene_templates.hpp"
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <numeric>
 #include <vector>
 
@@ -610,6 +612,10 @@ namespace Genesis
             if (options.initial_workspace >= 0 && options.initial_workspace <= int(WorkspaceTab::GameLibrary))
                 workspace_ = (WorkspaceTab)options.initial_workspace;
             if (options.game_agent) studio_.use_agent = true;
+            pg_show_rhi_ = options.show_rhi;
+            export_rhi_ = !options.rhi_report.empty();
+            rhi_features_ = RHI::capabilityMatrix(*engine_.device());
+            engine_.render().inspectRoutes(export_rhi_);
 
             if (options.select_first_emitter)
             {
@@ -734,6 +740,27 @@ namespace Genesis
                 }
             }
 
+            if (export_rhi_)
+            {
+                std::error_code ec;
+                const bool same_scene = !current_scene_path_.empty() &&
+                    fs::equivalent(current_scene_path_, options.rhi_report, ec);
+                if (frames_run < options.max_frames || !engine_.render().stats().frame_index || same_scene)
+                {
+                    std::fprintf(stderr, "[Editor] Incomplete run or RHI output conflicts with the scene: %s\n",
+                                 options.rhi_report.c_str());
+                    shutdown();
+                    return 7;
+                }
+                const auto report = rhiReport(engine_, rhi_features_).dump(2);
+                std::ofstream output(options.rhi_report);
+                if (!(output << report << std::endl))
+                {
+                    std::fprintf(stderr, "[Editor] Cannot write RHI report: %s\n", options.rhi_report.c_str());
+                    shutdown();
+                    return 7;
+                }
+            }
             if (samples.size() != options.benchmark_frames)
             {
                 std::fprintf(stderr, "[Benchmark] Incomplete run: %zu/%u measured frames.\n",
@@ -1086,7 +1113,9 @@ namespace Genesis
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
-            engine_.render().inspectPasses(inspect && (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
+            engine_.render().inspectRoutes(export_rhi_ || (inspect && pg_show_rhi_));
+            engine_.render().inspectPasses(inspect && !pg_show_rhi_ &&
+                (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);
             engine_.render().setSuppressPresentOverlays(!open || (workspace_ != WorkspaceTab::GamePreview && !inspect));

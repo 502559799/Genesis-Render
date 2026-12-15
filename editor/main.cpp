@@ -27,7 +27,8 @@ namespace
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
             "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
             "  --headless                           Run without presenting an OS window\n"
-            "  --workspace <3d|2d|pipeline|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --workspace <3d|2d|pipeline|rhi|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --rhi-report <file.json>             Write desktop capabilities and final frame routes (requires --frames)\n"
             "  --frames <N>                         Auto-exit after N rendered frames\n"
             "  --benchmark <N>                      Time N frames after warmup (fixed 60 Hz simulation)\n"
             "  --benchmark-legacy-main              Retain the main scene behind the 3D viewport for A/B\n"
@@ -151,7 +152,11 @@ int main(int argc, char **argv)
             {
                 if (ws == "3d" || ws == "3D") opts.initial_workspace = 0;
                 else if (ws == "2d" || ws == "2D") opts.initial_workspace = 1;
-                else if (ws == "pipeline") opts.initial_workspace = 2;
+                else if (ws == "pipeline" || ws == "rhi")
+                {
+                    opts.initial_workspace = 2;
+                    opts.show_rhi = ws == "rhi";
+                }
                 else if (ws == "game") opts.initial_workspace = 3;
                 else if (ws == "studio" || ws == "agent")
                 {
@@ -160,6 +165,10 @@ int main(int argc, char **argv)
                 }
                 else if (ws == "center") opts.initial_workspace = 5;
             }
+        }
+        else if (arg == "--rhi-report")
+        {
+            if (!nextArg(opts.rhi_report) || opts.rhi_report.empty()) return 2;
         }
         else if (arg == "--select-emitter")
         {
@@ -194,6 +203,11 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    if (!opts.rhi_report.empty() && (!opts.max_frames || opts.run_selftest || !opts.make_particles_gpkg.empty()))
+    {
+        std::fprintf(stderr, "--rhi-report requires a normal --frames run.\n");
+        return 2;
+    }
     Genesis::Editor::EditorApp app;
     return app.run(opts);
 }

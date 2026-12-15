@@ -84,7 +84,8 @@
   --assets <dir>                       指定项目 res:// 资产根目录（默认自动定位 assets/）
   --scene <file.scene.json>            启动时直接打开指定 Schema v2 场景文件
   --editor-socket <absolute-path>      显式开启本机对象级 MCP（macOS / Linux）
-  --workspace <3d|2d|pipeline|game|studio|agent|center>  指定工作区；agent 为 Studio 的 Game Agent 模式
+  --workspace <3d|2d|pipeline|rhi|game|studio|agent|center>  指定工作区，rhi 打开 Pipeline 的设备诊断面板
+  --rhi-report <file.json>             配合 --frames 导出设备能力和最后一帧的实际渲染路径
   --new-game <dir>                     创建新游戏工程并试玩，目录必须不存在
   --game-template <id>                 指定模板，搭配 --new-game
   --game-prompt <text>                 离线解析中英文描述，搭配 --new-game
@@ -164,3 +165,33 @@ python3 tools/genesis_mcp_server.py
 属性以各对象的 `properties` 为准。支持节点名、显隐、局部 TRS、灯光颜色与强度等、相机 FOV 和正交参数，以及普通 2D CanvasItem 的布局、颜色和标签。旋转使用单位四元数 `[x,y,z,w]`，2D 旋转使用度，颜色使用 RGBA。锁定只能由界面解除。媒体、材质、脚本和其他未登记字段不接受远程写入。
 
 版本跟随 Editor 会话、编辑历史和选择变化。它不追踪运行时物理与脚本逐帧写入的值。遇到 `version_conflict` 或通信超时，先重新读取对象并核对意图，避免覆盖人工改动。批量校验错误的 `index` 从 0 开始。
+
+## 五、Pipeline 中的 RHI 能力和降级诊断
+
+在 Pipeline 工作区勾选 **RHI**，或从仓库根目录直接打开双光追示例。
+
+```bash
+build/bin/genesis_editor --backend metal --workspace rhi --scene assets/scenes/rhi_diagnostics.scene.json
+```
+
+面板上半部分显示上一个已渲染帧的请求管线、实际管线和执行过的光追、Gaussian Splats 源节点。编号与可视化图一致。下半部分显示当前设备和引擎实现提供的能力。**Issues only** 筛选降级与不可用项，**Copy JSON** 复制完整记录。展开 **Device limits and flags** 可以查看设备上报的限制和坐标约定。驱动报告某个标志并不保证每种着色器或纹理格式都能使用。
+
+| 状态 | 判断依据 |
+|---|---|
+| `full` | 该功能可走首选路径。球体光追的首选路径是 Compute，混合光追的首选路径是硬件内联查询。 |
+| `degraded` | 有可用的替代实现。原因列说明计算着色器、片元着色器、CPU 上传或串行队列等路径的限制。 |
+| `unavailable` | 设备或 RHI 没有提供该功能，或当帧节点因场景输入、资源、着色器等条件无法产出图像。 |
+
+在示例里隐藏 Sphere，混合光追节点应显示缺少可见索引网格，设备能力保持不变。恢复可见性后错误应消失。取消勾选 **RHI**，打开 **Pass inspector**，选中光追节点输出即可对照路径与附件画面。RHI 面板独立记录路径，关闭附件预览，不发起诊断用像素回读。图编译失败回退到 Forward 时，面板显示失败原因。编辑视口跳过主管线会显示 `editor_only`。
+
+### 生成可复核的桌面矩阵
+
+```bash
+python3 tools/test_rhi_matrix.py --out /tmp/genesis-rhi-review
+build/bin/genesis_tests --all-backends --filter pipeline_inspector
+build/bin/genesis_tests --all-backends --filter hybrid_rhi
+```
+
+脚本为每个后端启动独立 Editor，输出 `matrix.md`、各后端的 JSON、日志和截图。可以用 `--backends gl vulkan` 指定子集。初始化失败会使测试返回非零。报告只适用于当前机器、驱动和构建。桌面 WebGPU 通过 wgpu-native 运行，浏览器需要另外验证。
+
+单独导出可使用 `--headless --workspace rhi --frames 12 --rhi-report /tmp/device.json`。JSON 的 `features` 是设备预判，`frame.routes` 是实际执行的源节点，`frame.fallback` 是整条渲染管线回退的原因。空的节点列表表示当帧没有记录到受监测的节点。报告不包含逐 Pass GPU 耗时。

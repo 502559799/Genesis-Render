@@ -46,6 +46,30 @@ namespace
     }
 }
 
+TEST(hybrid_rhi, capability_decisions_use_provider_flags)
+{
+    RHI::DeviceInfo info;
+    info.backend = RHI::BackendType::Metal;
+    info.supports_compute = true;
+    RHI::RayTracingCapabilities primary, portable;
+    auto choice = [&] { return RHI::selectHybrid(info, &primary, &portable); };
+    CHECK(choice().path == RHI::HybridPath::Unavailable);
+    primary.hardware_ray_tracing = primary.acceleration_structures = primary.trace_rays = true;
+    // Having a TraceRays pipeline alone does not imply inline triangle queries.
+    portable.software_fallback = portable.acceleration_structures = portable.portable_compute_dispatch = true;
+    CHECK(choice().path == RHI::HybridPath::ComputeBVH);
+    CHECK(choice().feature.support == RHI::Support::Degraded && *choice().feature.reason);
+    primary.inline_ray_query = true;
+    CHECK(choice().path == RHI::HybridPath::NativeInline);
+    CHECK(choice().feature.support == RHI::Support::Full);
+    info.supports_compute = false;
+    CHECK(choice().path == RHI::HybridPath::Unavailable);
+    info.backend = RHI::BackendType::OpenGL;
+    CHECK(choice().path == RHI::HybridPath::FragmentBVH);
+    CHECK(RHI::selectHybrid(info, nullptr, nullptr).path == RHI::HybridPath::Unavailable);
+    CHECK(RHI::sphereTrace(false).support == RHI::Support::Degraded);
+}
+
 TEST(hybrid_rhi, cpu_bvh_reference_and_binary_roundtrip)
 {
     RT::BLAS blas = makeReferenceBLAS();
@@ -358,6 +382,7 @@ TEST_GPU(hybrid_rhi, gbuffer_zero_copy_effects_and_resize)
     const Math::Vec3 target(0.0f, 0.65f, -0.2f);
     Render::HybridRenderSettings full;
     CHECK(pipeline.render(eye, target, 48.0f, full));
+    CHECK((pipeline.selectedRoute().support == RHI::Support::Full) == pipeline.stats().hardware_ray_tracing);
     CHECK(pipeline.stats().ray_dispatches == 1);
     CHECK(pipeline.stats().denoise_dispatches == 1);
     CHECK(pipeline.stats().scheduler_passes == (compute ? 5u : 4u));

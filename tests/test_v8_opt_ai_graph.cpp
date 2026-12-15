@@ -858,6 +858,19 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
         CHECK(te.capture(img));
         checkEditorView();
         CHECK_MSG(rs.pipelineSourceError().empty(), rs.pipelineSourceError().c_str());
+        if (kind == Render::GraphNodeKind::HybridTrace || kind == Render::GraphNodeKind::RayTrace ||
+            kind == Render::GraphNodeKind::GaussianSplats)
+        {
+            CHECK(rs.passRoutes().size() == 1);
+            if (!rs.passRoutes().empty())
+            {
+                const auto &r = rs.passRoutes().front();
+                CHECK(r.node == source);
+                CHECK(r.feature.support != RHI::Support::Unavailable);
+                CHECK(r.feature.support == RHI::Support::Full || *r.reason());
+            }
+        }
+        else CHECK(rs.passRoutes().empty());
         CHECK(img.averageLuminance() > 0.01f);
         CHECK(std::abs(img.averageChannel(0) - img.averageChannel(2)) < 0.01f);
         bool source_preview = false;
@@ -901,4 +914,41 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
     Image final_image;
     CHECK(te.capture(final_image));
     CHECK(rs.passPreviews().empty());
+}
+
+TEST_GPU(pipeline_inspector, routes_without_previews_and_forward_recovery)
+{
+    if (!g_available) return;
+    TestEngine te;
+    if (!te.init(128, 96)) { CHECK(false); return; }
+    te.addCamera({0, 1, 4}, {0, 0, 0});
+    auto &rs = te.engine.render();
+    rs.settings().use_pipeline_graph = true;
+    auto &pg = rs.pipelineGraph();
+    rs.inspectRoutes(true);
+    rs.inspectPasses(false);
+    pg.clear();
+    const auto source = pg.addNode(Render::GraphNodeKind::HybridTrace, {});
+    const auto output = pg.addNode(Render::GraphNodeKind::ViewportOutput, {});
+    CHECK(pg.addLink(source, 0, output, 0));
+    Image img;
+    CHECK(te.capture(img));
+    CHECK(rs.passPreviews().empty());
+    CHECK(rs.passRoutes().size() == 1);
+    if (!rs.passRoutes().empty())
+    {
+        const auto &route = rs.passRoutes().front();
+        CHECK(route.feature.support == RHI::Support::Unavailable && route.node == source);
+        CHECK(std::string(route.reason()).find("visible indexed mesh") != std::string::npos);
+    }
+    pg.clear();
+    CHECK(te.capture(img));
+    CHECK(std::string(rs.stats().requested_pipeline) == "visual_graph");
+    CHECK(std::string(rs.stats().effective_pipeline) == "forward");
+    CHECK(!rs.stats().pipeline_fallback.empty() && rs.passRoutes().empty());
+    CHECK(rs.pipelineSourceError().empty());
+    pg.loadPreset(Render::PipelinePreset::CinematicPbr);
+    CHECK(te.capture(img));
+    CHECK(std::string(rs.stats().effective_pipeline) == "visual_graph");
+    CHECK(rs.stats().pipeline_fallback.empty() && rs.passPreviews().empty());
 }

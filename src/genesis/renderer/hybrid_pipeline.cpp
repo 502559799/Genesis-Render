@@ -233,6 +233,7 @@ namespace Genesis
             bool pipelines_ready = false;
             bool fragment_query = false;
             bool native_query = false;
+            RHI::Feature route;
             RHI::RHIPipeline *native_pipeline = nullptr;
             RHI::RHIResourceLayout *native_layout = nullptr;
             bool ready = false;
@@ -999,18 +1000,19 @@ namespace Genesis
         {
             shutdown();
             impl_ = std::make_unique<Impl>();
-            if (!device || !device->rayTracing() || width < 16 || height < 16 ||
+            if (!device || width < 16 || height < 16 ||
                 width > device->info().max_texture_size || height > device->info().max_texture_size)
-                return false;
+                return impl_->fail("Hybrid pipeline needs a device and a valid target size");
             impl_->device = device;
-            impl_->native_query = device->rayTracing()->capabilities().inline_ray_query;
+            const auto decision = RHI::selectHybrid(*device);
+            impl_->route = decision.feature;
+            if (decision.path == RHI::HybridPath::Unavailable) return impl_->fail(decision.feature.reason);
+            impl_->native_query = decision.path == RHI::HybridPath::NativeInline;
+            impl_->fragment_query = decision.path == RHI::HybridPath::FragmentBVH;
             impl_->rt = impl_->native_query ? device->rayTracing() : device->portableRayTracing();
             if (!impl_->rt) return impl_->fail("ray query provider unavailable");
             impl_->width = width;
             impl_->height = height;
-            impl_->fragment_query = !device->info().supports_compute && device->backend() == RHI::BackendType::OpenGL;
-            if (!impl_->fragment_query && !impl_->native_query && !impl_->rt->capabilities().portable_compute_dispatch)
-                return impl_->fail("this device has no portable hybrid ray-query implementation");
             if (!scene) impl_->local_scene = std::make_unique<RenderScene>(device, nullptr, nullptr);
             impl_->scene = scene ? scene : impl_->local_scene.get();
             if (geometry && !scene) return impl_->fail("a shared mesh requires its owning scene");
@@ -1179,6 +1181,7 @@ namespace Genesis
         RHI::RHIAccelerationStructure *HybridPipeline::blas() const { return impl_ ? impl_->bottom_level : nullptr; }
         RHI::RHIAccelerationStructure *HybridPipeline::tlas() const { return impl_ ? impl_->top_level : nullptr; }
         const HybridRenderStats &HybridPipeline::stats() const { return impl_->stats; }
+        RHI::Feature HybridPipeline::selectedRoute() const { return impl_ ? impl_->route : RHI::Feature{}; }
         std::string HybridPipeline::backendName() const
         {
             if (!impl_ || !impl_->device) return "unavailable";

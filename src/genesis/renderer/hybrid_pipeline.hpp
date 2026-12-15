@@ -10,6 +10,7 @@
 
 #include "foundation_layer/math/math.hpp"
 #include "rhi/rhi_raytracing.hpp"
+#include "rhi/capabilities.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -121,6 +122,7 @@ namespace Genesis
             RHI::RHIAccelerationStructure *blas() const;
             RHI::RHIAccelerationStructure *tlas() const;
             const HybridRenderStats &stats() const;
+            RHI::Feature selectedRoute() const;
             std::string backendName() const;
 
         private:

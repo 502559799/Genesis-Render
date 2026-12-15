@@ -32,6 +32,7 @@
 #include "renderer/render_texture.hpp"
 #include "renderer/render_ubo.hpp"
 #include "rhi/rhi.hpp"
+#include "rhi/capabilities.hpp"
 #include "text/font.hpp"
 
 #include <memory>
@@ -146,6 +147,16 @@ namespace Genesis
             bool row0_top = false;
             std::vector<GraphSourcePass> passes;
             std::string error;
+            RHI::Feature route;
+            std::string fallback_reason;
+        };
+
+        struct PassRoute
+        {
+            uint32_t node;
+            RHI::Feature feature;
+            std::string detail;
+            const char *reason() const { return detail.empty() ? feature.reason : detail.c_str(); }
         };
 
         struct PassPreview
@@ -180,6 +191,9 @@ namespace Genesis
             uint64_t uniform_bytes = 0;
             uint64_t frame_index = 0;
             bool editor_skipped_main = false; // actual execution, not the host's request
+            const char *requested_pipeline = "none";
+            const char *effective_pipeline = "none";
+            std::string pipeline_fallback;
         };
 
         //==================================================================
@@ -265,6 +279,8 @@ namespace Genesis
             // Editor-only display target for the actual game frame before host UI.
             void setGameViewTarget(RenderTexturePtr target) { game_view_target_ = std::move(target); }
             const std::string &pipelineSourceError() const { return source_error_; }
+            void inspectRoutes(bool enable) { inspect_routes_ = enable; }
+            const std::vector<PassRoute> &passRoutes() const { return pass_routes_; }
             void inspectPasses(bool enable, int expanded = -1) { inspect_passes_ = enable; expanded_preview_ = expanded; }
             const std::vector<PassPreview> &passPreviews() const { return pass_previews_; }
 
@@ -465,6 +481,8 @@ namespace Genesis
             struct SplatSource { Gaussian::GaussianSplatCloud cloud; std::string path, error; };
             std::unordered_map<uint32_t, SplatSource> graph_splats_;
             std::string source_error_;
+            bool inspect_routes_ = false;
+            std::vector<PassRoute> pass_routes_;
             GraphImageSource ray_source_, hybrid_source_;
             bool inspect_passes_ = false;
             int expanded_preview_ = -1;

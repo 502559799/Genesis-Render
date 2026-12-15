@@ -218,6 +218,8 @@ namespace Genesis
             game_view_target_.reset();
             graph_scene_targets_.clear();
             pass_previews_.clear();
+            pass_routes_.clear();
+            inspect_routes_ = false;
 
             releaseIBL();
             for (auto &fb : face_framebuffers_)

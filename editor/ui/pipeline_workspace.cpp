@@ -1,4 +1,5 @@
 #include "editor/ui/editor_app.hpp"
+#include "editor/bridge/rhi_report.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
 
@@ -10,6 +11,40 @@ namespace Genesis::Editor
 {
     namespace
     {
+        void supportLabel(RHI::Support level)
+        {
+            const auto color = level == RHI::Support::Full ? Theme::kSuccess :
+                               level == RHI::Support::Degraded ? Theme::kWarning : IM_COL32(251, 120, 120, 255);
+            ImGui::TextColored(Theme::vec4(color), "%s", RHI::supportName(level));
+        }
+
+        void routeRow(const RHI::Feature &feature, const char *reason, uint32_t node = 0)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (node) ImGui::TextWrapped("#%u  %s", node, feature.label);
+            else ImGui::TextWrapped("%s", feature.label);
+            ImGui::TableNextColumn();
+            supportLabel(feature.support);
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", feature.path);
+            ImGui::TableNextColumn();
+            if (*reason) ImGui::TextWrapped("%s", reason);
+            else ImGui::TextDisabled("-");
+        }
+
+        bool beginRoutes(const char *name)
+        {
+            if (!ImGui::BeginTable(name, 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+                                   ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) return false;
+            ImGui::TableSetupColumn("Feature", ImGuiTableColumnFlags_WidthStretch, 23);
+            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 14);
+            ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch, 17);
+            ImGui::TableSetupColumn("Reason", ImGuiTableColumnFlags_WidthStretch, 46);
+            ImGui::TableHeadersRow();
+            return true;
+        }
+
         const char *const *parameterLabels(Render::GraphNodeKind kind)
         {
             using K = Render::GraphNodeKind;
@@ -40,6 +75,63 @@ namespace Genesis::Editor
             }
         }
     }
+    void EditorApp::drawRhiDiagnostics()
+    {
+        const auto &d = engine_.device()->info();
+        const auto &rs = engine_.render();
+        const auto &frame = rs.stats();
+        ImGui::SameLine();
+        ImGui::Checkbox("Issues only", &rhi_issues_only_);
+        ImGui::SameLine();
+        if (ImGui::Button("Copy JSON")) ImGui::SetClipboardText(rhiReport(engine_, rhi_features_).dump(2).c_str());
+        ImGui::BeginChild("##rhi_details");
+        ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s   /   %s", RHI::backendTypeName(d.backend), d.device_name.c_str());
+        ImGui::TextWrapped("%s   |   %s   |   Frames in flight %u   |   Max texture %u",
+                           d.api_version.c_str(), RHI::pixelFormatName(d.depth_format), d.frames_in_flight, d.max_texture_size);
+        if (ImGui::TreeNode("Device limits and flags"))
+        {
+            ImGui::TextWrapped("Texture units %u   |   Uniform bindings %u   |   UBO range %llu B   |   Alignment %llu B   |   Push %u B",
+                d.max_texture_image_units, d.max_uniform_buffer_bindings, (unsigned long long)d.max_uniform_buffer_range,
+                (unsigned long long)d.min_uniform_buffer_offset_alignment, d.max_push_constant_size);
+            ImGui::TextWrapped("Clip depth %s   |   Present row 0 at %s   |   Multisample %s   |   sRGB %s   |   Geometry %s   |   Tessellation %s",
+                d.clip_depth_zero_to_one ? "[0,1]" : "[-1,1]", d.present_row0_top ? "top" : "bottom",
+                d.supports_multisample ? "yes" : "no", d.supports_srgb_framebuffer ? "yes" : "no",
+                d.supports_geometry_shader ? "yes" : "no", d.supports_tessellation ? "yes" : "no");
+            ImGui::TreePop();
+        }
+        ImGui::Separator();
+        ImGui::Text("Frame %llu   |   Requested %s   |   Executed %s", (unsigned long long)frame.frame_index,
+                    frame.requested_pipeline, frame.effective_pipeline);
+        if (!frame.pipeline_fallback.empty())
+            ImGui::TextColored(Theme::vec4(Theme::kWarning), "%s", frame.pipeline_fallback.c_str());
+        const bool hasIssues = std::any_of(rs.passRoutes().begin(), rs.passRoutes().end(), [](const auto &r) {
+            return r.feature.support != RHI::Support::Full;
+        });
+        if (rs.passRoutes().empty())
+            ImGui::TextDisabled("No ray or splat source ran in this frame.");
+        else if (rhi_issues_only_ && !hasIssues)
+            ImGui::TextDisabled("No issues in the recorded sources.");
+        else if (beginRoutes("##executed"))
+        {
+            for (const auto &r : rs.passRoutes())
+                if (!rhi_issues_only_ || r.feature.support != RHI::Support::Full)
+                    routeRow(r.feature, r.reason(), r.node);
+            ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Device capabilities");
+        ImGui::SameLine();
+        ImGui::TextDisabled("Available paths before scene and shader validation");
+        if (beginRoutes("##capabilities"))
+        {
+            for (const auto &feature : rhi_features_)
+                if (!rhi_issues_only_ || feature.support != RHI::Support::Full)
+                    routeRow(feature, feature.reason);
+            ImGui::EndTable();
+        }
+        ImGui::EndChild();
+    }
+
     void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)
     {
         auto &pg = engine_.render().pipelineGraph();
@@ -58,6 +150,13 @@ namespace Genesis::Editor
             pg_output_node_ = 0;
             undo_redo_.markExplicitDirty();
         }
+        ImGui::SameLine();
+        ImGui::Checkbox("RHI", &pg_show_rhi_);
+        if (pg_show_rhi_)
+        {
+            drawRhiDiagnostics();
+            return;
+        }
         if (path == 2)
         {
             ImGui::SameLine();
@@ -69,6 +168,8 @@ namespace Genesis::Editor
             }
         }
         const auto &previews = engine_.render().passPreviews();
+        if (!engine_.render().stats().pipeline_fallback.empty())
+            ImGui::TextWrapped("Forward fallback: %s", engine_.render().stats().pipeline_fallback.c_str());
         if (!engine_.render().pipelineSourceError().empty())
             ImGui::TextWrapped("%s", engine_.render().pipelineSourceError().c_str());
         auto displayPreview = [](const PassPreview &item, float width)
@@ -136,6 +237,14 @@ namespace Genesis::Editor
             {
                 const auto &item = previews[size_t(pg_selected_preview_)];
                 ImGui::TextWrapped("%s", item.pass.c_str());
+                for (const auto &route : engine_.render().passRoutes())
+                {
+                    if (route.node != item.node) continue;
+                    supportLabel(route.feature.support);
+                    ImGui::SameLine();
+                    ImGui::Text("%s", route.feature.path);
+                    if (*route.reason()) ImGui::TextWrapped("%s", route.reason());
+                }
                 ImGui::TextDisabled("%s  %u x %u", item.attachment.c_str(), item.width, item.height);
                 displayPreview(item, ImGui::GetContentRegionAvail().x);
             }

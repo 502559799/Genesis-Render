@@ -169,8 +169,13 @@ namespace Genesis
                 auto &rt = engine_.rayTracing();
                 Render::GraphSourceImage image;
                 image.row0_top = true;
-                if (rt.trace(camera, settings)) image.color = rt.outputTexture();
-                else image.error = "RayTracingAPI trace failed";
+                if (rt.trace(camera, settings))
+                {
+                    image.color = rt.outputTexture();
+                    image.route = RHI::sphereTrace(rt.stats().gpu);
+                    image.fallback_reason = rt.stats().fallback_reason;
+                }
+                else image.error = rt.stats().fallback_reason.empty() ? "RayTracingAPI trace failed" : rt.stats().fallback_reason;
                 return image;
             },
             [this](const Render::GraphNode &node, const Render::CameraState &cam, RHI::RHICommandBuffer *cmd, bool inspect) {
@@ -204,6 +209,7 @@ namespace Genesis
                     cam.fov_degrees, settings, inspect))
                 {
                     image.color = p.outputTexture();
+                    image.route = p.selectedRoute();
                     if (inspect)
                     {
                         for (auto *tex : p.previewTextures())

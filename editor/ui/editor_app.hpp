@@ -26,6 +26,7 @@
 #include <future>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace Genesis
 {
@@ -67,6 +68,8 @@ namespace Genesis
             std::string asset_root;           // Auto-detected `assets/` if empty
             std::string initial_scene_path;   // `--scene <path.scene.json>`
             std::string editor_socket;
+            std::string rhi_report;
+            bool show_rhi = false;
             std::string new_game_dir, game_template, game_prompt;
             std::string import_package_path;  // `--import-package <path.gpkg>`
             std::string export_package_path;  // `--export-package <out.gpkg>`
@@ -98,6 +101,7 @@ namespace Genesis
             void bindStudioProject(bool keep_game_scene = false);
             void requestPackageExport();
             void drawPipelineGraphCanvas(ImVec2 avail_size);
+            void drawRhiDiagnostics();
             void drawDialogs();
             void drawStatusBar();
             void handleGlobalShortcuts();
@@ -193,6 +197,10 @@ namespace Genesis
             uint32_t pg_output_node_ = 0;
             bool pg_output_depth_ = false;
             bool pg_show_passes_ = false;
+            bool pg_show_rhi_ = false;
+            bool export_rhi_ = false;
+            bool rhi_issues_only_ = false;
+            std::vector<RHI::Feature> rhi_features_;
             bool pg_thumbnails_ = true;
             std::string pg_error_;
             char pg_asset_path_[512] = "pipeline.graph.json";

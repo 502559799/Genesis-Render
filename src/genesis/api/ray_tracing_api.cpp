@@ -137,6 +137,7 @@ namespace Genesis
         bool RayTracingAPI::initialize(ComputeAPI *compute, RHI::RHIDevice *device, Render::RenderSystem *render)
         {
             compute_ = compute;
+            stats_ = {};
             device_ = device;
             render_ = render;
             sampler_ = nullptr;
@@ -176,7 +177,7 @@ namespace Genesis
         {
             if (!device_) return "unavailable";
             if (hardware_rt_) return std::string(RHI::backendTypeName(device_->backend())) + " hardware ray tracing";
-            if (compute_ && compute_->supportsHardwareCompute())
+            if (stats_.width ? stats_.gpu : compute_ && compute_->supportsHardwareCompute())
                 return std::string(RHI::backendTypeName(device_->backend())) + " compute ray tracer";
             return "CPU ray tracer";
         }
@@ -237,7 +238,11 @@ namespace Genesis
             if (!params_buffer_.valid())
                 params_buffer_ = compute_->createBuffer(sizeof(RTParams), (uint32_t)RHI::BufferUsageFlagBits::Uniform,
                                                         RHI::MemoryUsage::CpuToGpu);
-            if (!scene_buffer_.valid() || !params_buffer_.valid() || !output_buffer_.valid()) return false;
+            if (!scene_buffer_.valid() || !params_buffer_.valid() || !output_buffer_.valid())
+            {
+                stats_.fallback_reason = "GPU trace buffer allocation failed";
+                return false;
+            }
 
             std::string error;
             if (!kernel_)
@@ -250,6 +255,7 @@ namespace Genesis
                 kernel_ = compute_->createKernel(desc, &error);
                 if (!kernel_)
                 {
+                    stats_.fallback_reason = error;
                     GEN_LOG_WARN("[RT] GPU compute path unavailable: %s", error.c_str());
                     return false;
                 }
@@ -260,6 +266,7 @@ namespace Genesis
                 std::vector<ComputeAPI::Buffer *> buffers = {&scene_buffer_, &params_buffer_, &output_buffer_};
                 if (!compute_->bind(*kernel_, buffers, &error))
                 {
+                    stats_.fallback_reason = error;
                     GEN_LOG_WARN("[RT] cannot bind GPU buffers: %s", error.c_str());
                     kernel_.reset();
                     return false;
@@ -279,17 +286,25 @@ namespace Genesis
             stats_.hardware_ray_tracing = hardware_rt_;
             stats_.cpu_readback_bytes = 0;
             stats_.zero_copy_output = false;
+            stats_.gpu = false;
+            stats_.fallback_reason.clear();
 
             // The CPU fallback still needs a presentation texture and sampler.
             // Allocate/resize these even on OpenGL 4.1 without compute support.
             const bool resources_ready = ensureResources(settings);
-            if (!output_texture_ || !sampler_) return false;
+            if (!output_texture_ || !sampler_)
+            {
+                stats_.fallback_reason = "Ray tracer output texture or sampler unavailable";
+                return false;
+            }
             const bool gpu_ok = resources_ready && compute_ && compute_->supportsHardwareCompute() &&
                                 traceGPU(camera, settings);
             if (!gpu_ok)
             {
+                // The standard no-compute route already carries its static reason.
+                if (stats_.fallback_reason.empty() && compute_ && compute_->supportsHardwareCompute())
+                    stats_.fallback_reason = "Compute trace submission failed";
                 traceCPU(camera, settings);
-                stats_.gpu = false;
                 if (output_texture_ && !pixels_.empty())
                     device_->writeTexture(output_texture_, pixels_.data(), pixels_.size(), stats_.width, stats_.height);
             }
@@ -329,7 +344,7 @@ namespace Genesis
                 p[0] = s.center.x; p[1] = s.center.y; p[2] = s.center.z; p[3] = std::max(0.001f, s.radius);
                 p[4] = s.color.r; p[5] = s.color.g; p[6] = s.color.b; p[7] = s.metallic;
             }
-            compute_->write(scene_buffer_, scene.data(), scene.size() * sizeof(float));
+            if (!compute_->write(scene_buffer_, scene.data(), scene.size() * sizeof(float))) return false;
 
             RTParams params;
             params.p0[0] = (float)width;
@@ -343,7 +358,7 @@ namespace Genesis
             params.p3[0] = camera.up.x; params.p3[1] = camera.up.y; params.p3[2] = camera.up.z; params.p3[3] = 0.0f;
             params.p4[0] = camera.forward.x; params.p4[1] = camera.forward.y; params.p4[2] = camera.forward.z;
             params.p4[3] = (float)spheres_.size();
-            compute_->write(params_buffer_, &params, sizeof(params));
+            if (!compute_->write(params_buffer_, &params, sizeof(params))) return false;
 
             const uint32_t gx = (width + 7u) / 8u;
             const uint32_t gy = (height + 7u) / 8u;
