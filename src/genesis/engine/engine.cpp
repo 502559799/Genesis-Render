@@ -11,6 +11,7 @@
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
@@ -167,6 +168,8 @@ namespace Genesis
         physics_ = world_->scheduler().addSystem<Physics::PhysicsSystem>();
         physics_->initialize(world_.get());
         world_->scheduler().addSystem<Game::World2DSystem>(render_);
+        world_->scheduler().addSystem<Game::UIInputSystem>(this, render_, &input_);
+        world_->scheduler().addSystem<Game::UIRenderSystem>(this, render_);
 
         animation_ = world_->scheduler().addSystem<Animation::AnimationSystem>();
         animation_->initialize(device_, render_, compute_.get());

@@ -3,6 +3,8 @@
  */
 #include "script/script_system.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
+#include "scene/prefab.hpp"
 #include "script/lua_reflection.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -385,6 +387,181 @@ namespace Genesis
                 const auto p = view.unproject({value2D(L, 1), value2D(L, 2)});
                 lua_pushnumber(L, p.x); lua_pushnumber(L, p.y);
                 return 2;
+            }
+
+            ECS::Entity resolveUIArg(lua_State *L, LuaContext *ctx, int arg = 1)
+            {
+                if (!ctx || !ctx->world) return ECS::nullEntity();
+                if (lua_type(L, arg) == LUA_TSTRING)
+                    return Game::findUIEntity(*ctx->world, lua_tostring(L, arg));
+                if (lua_isinteger(L, arg) || lua_isnumber(L, arg))
+                    return toEntity(ctx, lua_tointeger(L, arg));
+                return ECS::nullEntity();
+            }
+
+            nlohmann::json luaValueToJson(lua_State *L, int idx, int depth = 0)
+            {
+                if (depth > 12) return nullptr;
+                const int abs_idx = lua_absindex(L, idx);
+                switch (lua_type(L, abs_idx))
+                {
+                case LUA_TBOOLEAN: return lua_toboolean(L, abs_idx) != 0;
+                case LUA_TNUMBER:
+                    if (lua_isinteger(L, abs_idx)) return (int64_t)lua_tointeger(L, abs_idx);
+                    return lua_tonumber(L, abs_idx);
+                case LUA_TSTRING: return std::string(lua_tostring(L, abs_idx));
+                case LUA_TTABLE:
+                {
+                    bool is_arr = true;
+                    size_t count = 0;
+                    lua_pushnil(L);
+                    while (lua_next(L, abs_idx) != 0)
+                    {
+                        if (!lua_isinteger(L, -2) || lua_tointeger(L, -2) <= 0) is_arr = false;
+                        ++count;
+                        lua_pop(L, 1);
+                    }
+                    if (is_arr && count > 0)
+                    {
+                        nlohmann::json arr = nlohmann::json::array();
+                        for (size_t i = 1; i <= count; ++i)
+                        {
+                            lua_rawgeti(L, abs_idx, (lua_Integer)i);
+                            arr.push_back(luaValueToJson(L, -1, depth + 1));
+                            lua_pop(L, 1);
+                        }
+                        return arr;
+                    }
+                    nlohmann::json obj = nlohmann::json::object();
+                    lua_pushnil(L);
+                    while (lua_next(L, abs_idx) != 0)
+                    {
+                        if (lua_type(L, -2) == LUA_TSTRING)
+                            obj[lua_tostring(L, -2)] = luaValueToJson(L, -1, depth + 1);
+                        lua_pop(L, 1);
+                    }
+                    return obj;
+                }
+                default: return nullptr;
+                }
+            }
+
+            int uiFlag(lua_State *L, bool ECS::UIWidgetComponent::*field)
+            {
+                auto *ctx = context(L);
+                const auto e = resolveUIArg(L, ctx, 1);
+                const auto *w = ctx && ctx->world ? ctx->world->getComponent<ECS::UIWidgetComponent>(e) : nullptr;
+                lua_pushboolean(L, w && (w->*field) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_ui_clicked(lua_State *L) { return uiFlag(L, &ECS::UIWidgetComponent::clicked); }
+            int lua_ui_hovered(lua_State *L) { return uiFlag(L, &ECS::UIWidgetComponent::hovered); }
+            int lua_ui_changed(lua_State *L) { return uiFlag(L, &ECS::UIWidgetComponent::changed); }
+            int lua_ui_submitted(lua_State *L) { return uiFlag(L, &ECS::UIWidgetComponent::submitted); }
+
+            int lua_ui_checked(lua_State *L)
+            {
+                auto *ctx = context(L);
+                auto *w = ctx && ctx->world ? ctx->world->getComponent<ECS::UIWidgetComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!w) { lua_pushboolean(L, 0); return 1; }
+                if (!lua_isnoneornil(L, 2)) w->checked = lua_toboolean(L, 2) != 0;
+                lua_pushboolean(L, w->checked ? 1 : 0);
+                return 1;
+            }
+
+            int lua_ui_value(lua_State *L)
+            {
+                auto *ctx = context(L);
+                auto *w = ctx && ctx->world ? ctx->world->getComponent<ECS::UIWidgetComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!w) { lua_pushnumber(L, 0.0); return 1; }
+                if (!lua_isnoneornil(L, 2))
+                {
+                    const float v = (float)luaL_checknumber(L, 2);
+                    if (std::isfinite(v)) w->value = std::clamp(v, w->min_value, w->max_value);
+                }
+                lua_pushnumber(L, w->value);
+                return 1;
+            }
+
+            int lua_ui_text(lua_State *L)
+            {
+                auto *ctx = context(L);
+                auto *w = ctx && ctx->world ? ctx->world->getComponent<ECS::UIWidgetComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!w) { lua_pushstring(L, ""); return 1; }
+                if (!lua_isnoneornil(L, 2)) w->text = luaL_checkstring(L, 2);
+                lua_pushlstring(L, w->text.data(), w->text.size());
+                return 1;
+            }
+
+            int lua_ui_visible(lua_State *L)
+            {
+                auto *ctx = context(L);
+                auto *l = ctx && ctx->world ? ctx->world->getComponent<ECS::UILayoutComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!l) { lua_pushboolean(L, 0); return 1; }
+                if (!lua_isnoneornil(L, 2)) l->visible = lua_toboolean(L, 2) != 0;
+                lua_pushboolean(L, l->visible ? 1 : 0);
+                return 1;
+            }
+
+            int lua_ui_scroll(lua_State *L)
+            {
+                auto *ctx = context(L);
+                auto *l = ctx && ctx->world ? ctx->world->getComponent<ECS::UILayoutComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!l) { lua_pushnumber(L, 0.0); lua_pushnumber(L, 0.0); return 2; }
+                if (!lua_isnoneornil(L, 2))
+                {
+                    const float s = (float)luaL_checknumber(L, 2);
+                    if (std::isfinite(s)) l->scroll_y = std::max(0.0f, s);
+                }
+                lua_pushnumber(L, l->scroll_y);
+                lua_pushnumber(L, l->content_height);
+                return 2;
+            }
+
+            int lua_ui_rect(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const auto *l = ctx && ctx->world ? ctx->world->getComponent<ECS::UILayoutComponent>(resolveUIArg(L, ctx, 1)) : nullptr;
+                if (!l) { lua_pushnumber(L, 0); lua_pushnumber(L, 0); lua_pushnumber(L, 0); lua_pushnumber(L, 0); return 4; }
+                lua_pushnumber(L, l->rect.x); lua_pushnumber(L, l->rect.y);
+                lua_pushnumber(L, l->rect.z); lua_pushnumber(L, l->rect.w);
+                return 4;
+            }
+
+            int lua_spawn_prefab(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                if (!ctx || !ctx->world || !eng) return pushError(L, "spawn_prefab requires an active engine");
+                const std::string path = luaL_checkstring(L, 1);
+                ECS::Entity parent = ECS::nullEntity();
+                if (!lua_isnoneornil(L, 2)) parent = resolveUIArg(L, ctx, 2);
+                const std::string name = lua_isstring(L, 3) ? lua_tostring(L, 3) : std::string();
+                nlohmann::json overrides = nlohmann::json::object();
+                if (lua_istable(L, 4)) overrides = luaValueToJson(L, 4);
+                const std::string root = !eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir;
+                const auto pr = Scene::instantiatePrefabFromFile(*eng, path, root, parent, name, overrides);
+                if (!pr.ok || !pr.root.valid())
+                {
+                    lua_pushnil(L);
+                    lua_pushstring(L, pr.error.c_str());
+                    return 2;
+                }
+                lua_pushinteger(L, (lua_Integer)pr.root.id);
+                return 1;
+            }
+
+            int lua_prefab_child(lua_State *L)
+            {
+                auto *ctx = context(L);
+                if (!ctx || !ctx->world) { lua_pushnil(L); return 1; }
+                const auto root = resolveUIArg(L, ctx, 1);
+                const std::string path = luaL_checkstring(L, 2);
+                const auto child = Scene::findPrefabMember(*ctx->world, root, path);
+                if (!child.valid()) { lua_pushnil(L); return 1; }
+                lua_pushinteger(L, (lua_Integer)child.id);
+                return 1;
             }
 
             int lua_input_key(lua_State *L)
@@ -962,6 +1139,18 @@ namespace Genesis
                 {"body2d_overlap", bodyOverlap},
                 {"tile2d", tileAccess},
                 {"screen_to_world2d", cameraUnproject},
+                {"ui_clicked", lua_ui_clicked},
+                {"ui_hovered", lua_ui_hovered},
+                {"ui_changed", lua_ui_changed},
+                {"ui_submitted", lua_ui_submitted},
+                {"ui_checked", lua_ui_checked},
+                {"ui_value", lua_ui_value},
+                {"ui_text", lua_ui_text},
+                {"ui_visible", lua_ui_visible},
+                {"ui_scroll", lua_ui_scroll},
+                {"ui_rect", lua_ui_rect},
+                {"spawn_prefab", lua_spawn_prefab},
+                {"prefab_child", lua_prefab_child},
                 {"input_key_pressed", lua_input_key_pressed},
                 {"input_mouse", lua_input_mouse},
                 {"input_mouse_pos", lua_input_mouse_pos},

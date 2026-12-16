@@ -343,8 +343,17 @@ namespace Genesis
                                 // tables as well as drawTexture/playFile calls.
                                 const bool texture = token.text.substr(0, 9) == "textures/";
                                 const bool audio = token.text.substr(0, 6) == "audio/";
-                                if (!texture && !audio) continue;
+                                const bool is_prefab = token.text.size() > 12 &&
+                                                       token.text.substr(0, 8) == "prefabs/" &&
+                                                       token.text.substr(token.text.size() - 12) == ".prefab.json";
+                                if (!texture && !audio && !is_prefab) continue;
                                 const std::string asset(token.text);
+                                if (is_prefab)
+                                {
+                                    Json pref_ref = asset;
+                                    if (!prefab(pref_ref)) return false;
+                                    continue;
+                                }
                                 const auto ext = ResourceIO::pathExtension(asset);
                                 const bool supported = texture ? (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "hdr")
                                                                : (ext == "wav" || ext == "mp3" || ext == "ogg");
@@ -537,6 +546,110 @@ namespace Genesis
                     v["path"] = copy(file);
                     v["poster"] = copy(poster);
                     return error.empty();
+                }
+
+                bool stageEntityAssets(Json &ej)
+                {
+                    if (ej.contains("prefab") && ej["prefab"].is_object() && ej["prefab"].contains("source") &&
+                        ej["prefab"]["source"].is_string())
+                    {
+                        if (!prefab(ej["prefab"]["source"])) return false;
+                        if (ej["prefab"].contains("overrides") && ej["prefab"]["overrides"].is_object())
+                        {
+                            for (auto it = ej["prefab"]["overrides"].begin(); it != ej["prefab"]["overrides"].end(); ++it)
+                                if (it.value().is_object() && !stageEntityAssets(it.value())) return false;
+                        }
+                    }
+                    if (ej.contains("mesh") && ej["mesh"].is_object() && ej["mesh"].contains("model"))
+                    {
+                        const auto ref = ej["mesh"]["model"].get<std::string>();
+                        auto model = stageAssetFile(engine, ref, root, stage, "models", copies);
+                        if (!copies.count(model) && ej["mesh"].contains("fallback_model"))
+                            model = stageAssetFile(engine, ej["mesh"]["fallback_model"].get<std::string>(), root, stage, "models", copies);
+                        ej["mesh"].erase("fallback_model");
+                        std::error_code ec;
+                        if (!copies.count(model) || !fs::is_regular_file(stage / model, ec))
+                        {
+                            error = "Cannot stage model: " + ref;
+                            return false;
+                        }
+                        ej["mesh"]["model"] = model;
+                    }
+                    if (!ej.contains("components") || !ej["components"].is_object()) return true;
+                    Json &comps = ej["components"];
+                    if (comps.contains("prefab") && comps["prefab"].is_object() && comps["prefab"].contains("source") &&
+                        comps["prefab"]["source"].is_string())
+                    {
+                        if (!prefab(comps["prefab"]["source"])) return false;
+                    }
+                    if (comps.contains("environment") && comps["environment"].contains("hdr") &&
+                        !resource(comps["environment"]["hdr"])) return false;
+                    if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture") &&
+                        !resource(comps["particle_emitter"]["texture"])) return false;
+                    for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
+                        if (comps.contains(key) && comps[key].contains("texture") && !resource(comps[key]["texture"])) return false;
+                    if (comps.contains("sprite") && !sprite(comps["sprite"])) return false;
+                    if (comps.contains("video") && !video(comps["video"])) return false;
+                    if (comps.contains("script") && !script(comps["script"])) return false;
+                    for (const char *akey : {"audio_player", "audio_player_2d", "audio_player_3d"})
+                    {
+                        if (comps.contains(akey) && comps[akey].contains("stream") &&
+                            !resource(comps[akey]["stream"], "audio")) return false;
+                    }
+                    return true;
+                }
+
+                bool prefab(Json &source_val)
+                {
+                    if (!source_val.is_string()) return true;
+                    std::string ref = source_val.get<std::string>();
+                    if (ref.empty()) return true;
+                    const std::string file = resolve(ref, root);
+                    std::error_code ec;
+                    if (!fs::is_regular_file(file, ec))
+                    {
+                        error = "Missing prefab asset: " + ref;
+                        return false;
+                    }
+                    const auto key = ResourceIO::canonicalPathIdentity(file);
+                    if (auto it = paths.find(key); it != paths.end())
+                    {
+                        source_val = it->second;
+                        return true;
+                    }
+                    std::string rel = ref;
+                    if (rel.rfind("res://", 0) == 0) rel = rel.substr(6);
+                    if (fs::path(rel).is_absolute() || rel.find("..") != std::string::npos)
+                        rel = "prefabs/" + fs::path(file).filename().string();
+                    // Reserve path before recursing to guard against cyclic prefabs.
+                    paths[key] = rel;
+                    Json doc = descriptor(file);
+                    if (!doc.is_object()) return false;
+                    if (doc.contains("materials") && doc["materials"].is_array())
+                    {
+                        for (Json &mj : doc["materials"])
+                        {
+                            if (!mj.contains("textures") || !mj["textures"].is_object()) continue;
+                            for (auto it = mj["textures"].begin(); it != mj["textures"].end(); ++it)
+                                if (it.value().is_string() && !resource(it.value())) return false;
+                        }
+                    }
+                    if (doc.contains("entities") && doc["entities"].is_array())
+                    {
+                        for (Json &ej : doc["entities"])
+                            if (ej.is_object() && !stageEntityAssets(ej)) return false;
+                    }
+                    const fs::path dst = stage / rel;
+                    fs::create_directories(dst.parent_path(), ec);
+                    const std::string out_text = doc.dump(2) + "\n";
+                    if (!ResourceIO::writeFile(dst.string(), out_text.data(), out_text.size()))
+                    {
+                        error = "Cannot stage prefab: " + rel;
+                        return false;
+                    }
+                    copies.insert(rel);
+                    source_val = rel;
+                    return true;
                 }
             };
         } // namespace
@@ -797,6 +910,15 @@ namespace Genesis
                 res.entity_count = scene_doc["entities"].size();
                 for (Json &ej : scene_doc["entities"])
                 {
+                    if (ej.contains("prefab") && ej["prefab"].is_object() && ej["prefab"].contains("source") &&
+                        ej["prefab"]["source"].is_string() && !media.prefab(ej["prefab"]["source"]))
+                        return res;
+                    if (ej.contains("prefab") && ej["prefab"].is_object() && ej["prefab"].contains("overrides") &&
+                        ej["prefab"]["overrides"].is_object())
+                    {
+                        for (auto it = ej["prefab"]["overrides"].begin(); it != ej["prefab"]["overrides"].end(); ++it)
+                            if (it.value().is_object() && !media.stageEntityAssets(it.value())) return res;
+                    }
                     if (ej.contains("mesh") && ej["mesh"].is_object() && ej["mesh"].contains("model"))
                     {
                         auto stageModel = [&](const std::string &path) {
@@ -820,8 +942,11 @@ namespace Genesis
                         !media.resource(comps["environment"]["hdr"])) return res;
                     if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture") &&
                         !media.resource(comps["particle_emitter"]["texture"])) return res;
-                    for (const auto *key : {"tilemap", "physics2d"})
+                    for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
                         if (comps.contains(key) && comps[key].contains("texture") && !media.resource(comps[key]["texture"])) return res;
+                    if (comps.contains("prefab") && comps["prefab"].is_object() && comps["prefab"].contains("source") &&
+                        comps["prefab"]["source"].is_string() && !media.prefab(comps["prefab"]["source"]))
+                        return res;
                     if (comps.contains("sprite") && !media.sprite(comps["sprite"])) return res;
                     if (comps.contains("video") && !media.video(comps["video"])) return res;
                     if (comps.contains("script"))

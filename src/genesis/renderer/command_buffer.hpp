@@ -101,6 +101,8 @@ namespace Genesis
                 ClearRenderTarget,
                 SetViewport,
                 ResetViewport,
+                SetScissor,
+                ResetScissor,
                 SetViewProjection,
                 SetCamera,
                 SetCameraEntity,
@@ -162,6 +164,8 @@ namespace Genesis
             // Pixels of the current target, origin top-left.
             void setViewport(float x, float y, float width, float height);
             void resetViewport();
+            void setScissor(float x, float y, float width, float height);
+            void resetScissor();
             void setViewProjection(const Math::Mat4 &view, const Math::Mat4 &projection);
             void setCamera(const Math::Vec3 &eye, const Math::Vec3 &target, float fov_degrees = 60.0f,
                            float near_plane = 0.05f, float far_plane = 500.0f);

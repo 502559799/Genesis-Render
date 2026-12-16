@@ -1,6 +1,7 @@
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
 
 #include <type_traits>
 
@@ -87,6 +88,21 @@ namespace Genesis::Editor
             field("physics2d.gravity", &ECS::Body2DComponent::gravity, number(-1e6, 1e6)),
             field("physics2d.dynamic", &ECS::Body2DComponent::dynamic),
             field("physics2d.sensor", &ECS::Body2DComponent::sensor),
+            field("ui_layout.offset", &ECS::UILayoutComponent::offset, vectorRule(2, -1e6, 1e6)),
+            field("ui_layout.size", &ECS::UILayoutComponent::size, vectorRule(2, 0, 32768)),
+            field("ui_layout.padding", &ECS::UILayoutComponent::padding, vectorRule(2, 0, 4096)),
+            field("ui_layout.spacing", &ECS::UILayoutComponent::spacing, number(0, 4096)),
+            field("ui_layout.flex_grow", &ECS::UILayoutComponent::flex_grow, number(0, 1000)),
+            field("ui_layout.clip_children", &ECS::UILayoutComponent::clip_children),
+            field("ui_layout.scrollable", &ECS::UILayoutComponent::scrollable),
+            field("ui_layout.visible", &ECS::UILayoutComponent::visible),
+            field("ui_widget.id", &ECS::UIWidgetComponent::id, {{"type", "string"}, {"maxBytes", 255}}),
+            field("ui_widget.text", &ECS::UIWidgetComponent::text, {{"type", "string"}, {"maxBytes", 4096}}),
+            field("ui_widget.placeholder", &ECS::UIWidgetComponent::placeholder, {{"type", "string"}, {"maxBytes", 512}}),
+            field("ui_widget.checked", &ECS::UIWidgetComponent::checked),
+            field("ui_widget.value", &ECS::UIWidgetComponent::value, number(-1e6, 1e6)),
+            field("ui_widget.font_size", &ECS::UIWidgetComponent::font_size, number(6, 256)),
+            field("ui_widget.interactable", &ECS::UIWidgetComponent::interactable),
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),
@@ -116,7 +132,8 @@ namespace Genesis::Editor
                     return w.hasComponent<Transform>(e) && (!isNodeKind2D(m->kind) ||
                         (sp && !sp->screen_space) || (video && !video->screen_space)) ? &p : nullptr;
                 if (!isNodeKind2D(m->kind) || sp || video || w.hasComponent<ECS::TileMapComponent>(e) ||
-                    w.hasComponent<ECS::Body2DComponent>(e) || w.hasComponent<ECS::Camera2DComponent>(e)) return nullptr;
+                    w.hasComponent<ECS::Body2DComponent>(e) || w.hasComponent<ECS::Camera2DComponent>(e) ||
+                    w.hasComponent<ECS::UILayoutComponent>(e) || w.hasComponent<ECS::UIWidgetComponent>(e)) return nullptr;
                 if ((path == "canvas.text" || path == "canvas.font_size") && m->kind != EditorNodeKind::Label2D)
                     return nullptr;
                 return &p;

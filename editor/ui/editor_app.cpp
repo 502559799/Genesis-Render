@@ -11,6 +11,8 @@
 #include "assets/asset_pipeline.hpp"
 #include "game/game_storage.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
+#include "scene/prefab.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
@@ -109,7 +111,7 @@ namespace Genesis
         void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const
         {
             engine.setSimulationSuspended(workspace != WorkspaceTab::GamePreview &&
-                                          (game_scene || Game::hasWorld2D(engine.world())));
+                                          (game_scene || Game::hasWorld2D(engine.world()) || Game::hasUICanvas(engine.world())));
             // The timeline controls automatic stepping only. Scrubbing is
             // explicit, and neither switch owns the game's particle flags.
             if (engine.hasParticles())
@@ -201,6 +203,7 @@ namespace Genesis
             scene_tree_.initialize(&engine_, &uids_, &selection_, &undo_redo_);
             scene_tree_.setAssetRoot(asset_root_);
             inspector_.initialize(&engine_, &asset_bridge_, &selection_, &undo_redo_);
+            inspector_.setAssetRoot(asset_root_);
             fs_dock_.initialize(&engine_, &asset_bridge_);
             bottom_panels_.initialize(&engine_, &selection_, &undo_redo_);
             bottom_panels_.setAssetRoot(asset_root_);
@@ -210,6 +213,13 @@ namespace Genesis
             scene_tree_.onLog = logInfo;
             inspector_.onLog = logInfo;
             fs_dock_.onLog = logInfo;
+            scene_tree_.onSaveAsPrefab = [this](ECS::Entity e) { saveEntityAsPrefab(e); };
+            scene_tree_.onApplyPrefab = [this](ECS::Entity e) { applyPrefabInstance(e); };
+            scene_tree_.onRevertPrefab = [this](ECS::Entity e) { revertPrefabInstance(e); };
+            scene_tree_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
+            inspector_.onApplyPrefab = [this](ECS::Entity e) { applyPrefabInstance(e); };
+            inspector_.onRevertPrefab = [this](ECS::Entity e) { revertPrefabInstance(e); };
+            inspector_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
             scene_tree_.onFocusRequested = [this]() {
                 if (workspace_ == WorkspaceTab::Space2D) viewport_2d_.focusSelection();
                 else viewport_3d_.focusSelection();
@@ -217,6 +227,9 @@ namespace Genesis
 
             fs_dock_.onOpenSceneRequested = [this](const std::string &p) { openSceneFrom(p); };
             fs_dock_.onImportGpkgRequested = [this](const std::string &p) { importGpkgForEditing(p); };
+            fs_dock_.onInstantiatePrefabRequested = [this](const std::string &p) {
+                instantiatePrefabFromPath(p, selection_.primaryEntity(engine_.world()));
+            };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
                 if (e.valid()) setEntityModelMesh(engine_, e, vpath, false);
@@ -226,6 +239,11 @@ namespace Genesis
                 if (vpath.size() >= 11 && vpath.substr(vpath.size() - 11) == ".scene.json")
                 {
                     openSceneFrom(asset_bridge_.toPhysical(vpath));
+                    return;
+                }
+                if (vpath.size() >= 12 && vpath.substr(vpath.size() - 12) == ".prefab.json")
+                {
+                    instantiatePrefabFromPath(asset_bridge_.toPhysical(vpath));
                     return;
                 }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");
@@ -395,6 +413,7 @@ namespace Genesis
                 if (engine_.hasAssets())
                     engine_.assets().mountRoot(asset_root_);
                 scene_tree_.setAssetRoot(asset_root_);
+                inspector_.setAssetRoot(asset_root_);
                 bottom_panels_.setAssetRoot(asset_root_);
                 bottom_panels_.addLog(LogSeverity::Info, "Switched project root -> " + asset_root_);
             }
@@ -419,8 +438,9 @@ namespace Genesis
             });
 
             // The first frame may use the full window before docking resolves.
-            viewport_2d_.cameraFitFrames = Game::hasWorld2D(world) && !has_3d_visuals ? 2 : 0;
-            if (viewport_2d_.cameraFitFrames)
+            const bool pure_2d = (Game::hasWorld2D(world) || Game::hasUICanvas(world)) && !has_3d_visuals;
+            viewport_2d_.cameraFitFrames = pure_2d ? 2 : 0;
+            if (pure_2d)
                 workspace_ = WorkspaceTab::Space2D;
             else if (has_scripts && !has_3d_visuals && !has_2d_canvas)
             {
@@ -1452,6 +1472,115 @@ namespace Genesis
 
             std::printf("[SelfTest] PASS on backend '%s'!\n", RHI::backendTypeName(engine_.device()->backend()));
             return 0;
+        }
+
+        void EditorApp::saveEntityAsPrefab(ECS::Entity root)
+        {
+            ECS::World &world = engine_.world();
+            if (!root.valid() || !world.isAlive(root)) return;
+            std::string slug = world.entityName(root);
+            for (char &c : slug)
+                c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+            if (slug.empty()) slug = "prefab";
+            const fs::path dst = fs::path(asset_root_) / "prefabs" / (slug + ".prefab.json");
+            std::string err;
+            if (!Scene::savePrefabToFile(engine_, root, dst.string(), asset_root_, world.entityName(root), &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Save Prefab failed: " + err);
+                return;
+            }
+            const std::string rel = "prefabs/" + slug + ".prefab.json";
+            auto &pi = world.addComponent<ECS::PrefabInstanceComponent>(root);
+            pi.source = rel;
+            pi.overrides = nlohmann::json::object();
+            // Reload in place to establish deterministic PrefabMemberComponent paths.
+            if (Scene::revertInstanceFromPrefab(engine_, root, asset_root_, &err))
+            {
+                ensureWorldEditorMeta(world, uids_);
+                selection_.selectSingle(uidOf(world, root));
+            }
+            undo_redo_.markExplicitDirty();
+            if (engine_.hasAssets()) engine_.assets().scan();
+            bottom_panels_.addLog(LogSeverity::Success, "Saved Prefab -> " + rel);
+        }
+
+        void EditorApp::instantiatePrefabFromPath(const std::string &path, ECS::Entity parent)
+        {
+            ECS::World &world = engine_.world();
+            const auto pr = Scene::instantiatePrefabFromFile(engine_, path, asset_root_, parent);
+            if (!pr.ok || !pr.root.valid())
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Instantiate Prefab failed: " + pr.error);
+                return;
+            }
+            ensureWorldEditorMeta(world, uids_);
+            const uint64_t spawned_uid = uidOf(world, pr.root);
+            const uint64_t parent_uid = parent.valid() ? uidOf(world, parent) : 0;
+            const std::string spawned_name = world.entityName(pr.root);
+            const std::string src_path = path;
+            selection_.selectSingle(spawned_uid);
+            Engine *eng = &engine_;
+            UidGenerator *uids = &uids_;
+            SelectionManager *sel = &selection_;
+            const std::string aroot = asset_root_;
+            undo_redo_.push(
+                "Instantiate Prefab " + spawned_name,
+                [eng, sel, spawned_uid]() {
+                    ECS::Entity cur = findEntityByUid(eng->world(), spawned_uid);
+                    if (cur.valid())
+                    {
+                        eng->world().destroyEntity(cur);
+                        sel->clear();
+                    }
+                },
+                [eng, uids, sel, src_path, spawned_name, spawned_uid, parent_uid, aroot]() {
+                    ECS::Entity p = parent_uid ? findEntityByUid(eng->world(), parent_uid) : ECS::nullEntity();
+                    const auto r = Scene::instantiatePrefabFromFile(*eng, src_path, aroot, p, spawned_name);
+                    if (r.ok && r.root.valid())
+                    {
+                        ensureWorldEditorMeta(eng->world(), *uids);
+                        if (auto *m = metaOf(eng->world(), r.root)) m->uid = spawned_uid;
+                        sel->selectSingle(spawned_uid);
+                    }
+                });
+            bottom_panels_.addLog(LogSeverity::Success, "Instantiated Prefab: " + world.entityName(pr.root));
+        }
+
+        void EditorApp::applyPrefabInstance(ECS::Entity root)
+        {
+            std::string err;
+            if (!Scene::applyInstanceToPrefab(engine_, root, asset_root_, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Apply Prefab failed: " + err);
+                return;
+            }
+            ensureWorldEditorMeta(engine_.world(), uids_);
+            if (engine_.hasAssets()) engine_.assets().scan();
+            undo_redo_.markExplicitDirty();
+            bottom_panels_.addLog(LogSeverity::Success, "Applied overrides to Prefab and synced instances");
+        }
+
+        void EditorApp::revertPrefabInstance(ECS::Entity root)
+        {
+            std::string err;
+            if (!Scene::revertInstanceFromPrefab(engine_, root, asset_root_, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Revert Prefab failed: " + err);
+                return;
+            }
+            ensureWorldEditorMeta(engine_.world(), uids_);
+            selection_.selectSingle(uidOf(engine_.world(), root));
+            undo_redo_.markExplicitDirty();
+            bottom_panels_.addLog(LogSeverity::Info, "Reverted Prefab instance to source defaults");
+        }
+
+        void EditorApp::unpackPrefabInstance(ECS::Entity root)
+        {
+            if (Scene::unpackPrefab(engine_.world(), root))
+            {
+                undo_redo_.markExplicitDirty();
+                bottom_panels_.addLog(LogSeverity::Info, "Unpacked Prefab into ordinary scene nodes");
+            }
         }
 
     } // namespace Editor

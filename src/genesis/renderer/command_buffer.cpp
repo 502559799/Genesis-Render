@@ -90,6 +90,14 @@ namespace Genesis
 
         void CommandBuffer::resetViewport() { push(DrawCommand::Type::ResetViewport); }
 
+        void CommandBuffer::setScissor(float x, float y, float width, float height)
+        {
+            DrawCommand &c = push(DrawCommand::Type::SetScissor);
+            c.v0 = Math::Vec4(x, y, width, height);
+        }
+
+        void CommandBuffer::resetScissor() { push(DrawCommand::Type::ResetScissor); }
+
         void CommandBuffer::setViewProjection(const Math::Mat4 &view, const Math::Mat4 &projection)
         {
             DrawCommand &c = push(DrawCommand::Type::SetViewProjection);

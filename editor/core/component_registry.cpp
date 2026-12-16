@@ -9,6 +9,8 @@
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/ui_layout_json.hpp"
+#include "scene/prefab.hpp"
 #include "reflection/engine_bindings.hpp"
 
 #include <algorithm>
@@ -384,6 +386,40 @@ namespace Genesis
         {
             static const std::vector<ComponentDescriptor> kRegistry = []() {
                 std::vector<ComponentDescriptor> list;
+                list.push_back(worldComponent<ECS::UILayoutComponent>("ui_layout", "Responsive 2D anchor, flex, grid or scroll container."));
+                list.push_back({
+                    "ui_widget", ECS::UIWidgetComponent::kComponentName, "2D & UI",
+                    "Interactive 2D UI widget (panel, label, button, image, progress, toggle, slider, input).",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::UIWidgetComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { eng.world().addComponent<ECS::UIWidgetComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::UIWidgetComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        if (const auto *c = eng.world().getComponent<ECS::UIWidgetComponent>(e)) return *c;
+                        return nullptr;
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        eng.world().addComponent<ECS::UIWidgetComponent>(e, j.get<ECS::UIWidgetComponent>());
+                    }});
+                list.push_back({
+                    "prefab", ECS::PrefabInstanceComponent::kComponentName, "Metadata",
+                    "Links this node to a reusable .prefab.json asset with per-instance overrides.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::PrefabInstanceComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { eng.world().addComponent<ECS::PrefabInstanceComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { Scene::unpackPrefab(eng.world(), e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        if (const auto *p = eng.world().getComponent<ECS::PrefabInstanceComponent>(e))
+                            return Json{{"source", p->source}, {"overrides", p->overrides}};
+                        return nullptr;
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        ECS::PrefabInstanceComponent p;
+                        if (j.is_object())
+                        {
+                            p.source = j.value("source", std::string());
+                            if (j.contains("overrides") && j["overrides"].is_object()) p.overrides = j["overrides"];
+                        }
+                        eng.world().addComponent<ECS::PrefabInstanceComponent>(e, p);
+                    }});
                 list.push_back(worldComponent<ECS::TileMapComponent>("tilemap", "Paintable tile atlas with optional solid cells."));
                 list.push_back(worldComponent<ECS::Camera2DComponent>("camera2d", "World camera with target tracking and bounds."));
                 list.push_back(worldComponent<ECS::Body2DComponent>("physics2d", "Static or dynamic box with sprite and sensor support."));

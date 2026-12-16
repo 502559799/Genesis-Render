@@ -357,6 +357,7 @@ namespace Genesis
             // after scene post-processing, before AfterPost and the Overlay HUD,
             // independently of script registrations and immediate().clear().
             CommandBuffer &beginWorld2D() { world_2d_.clear(); return world_2d_; }
+            CommandBuffer &beginUICanvas() { ui_canvas_.clear(); return ui_canvas_; }
             CommandBuffer &beginScreenMedia()
             {
                 screen_media_.clear();
@@ -570,6 +571,7 @@ namespace Genesis
             CommandList custom_;
             CommandBuffer immediate_[(size_t)CameraEvent::Count];
             CommandBuffer world_2d_{"World 2D"};
+            CommandBuffer ui_canvas_{"UI Canvas"};
             CommandBuffer screen_media_{"Screen media"};
             std::vector<WorldSprite> world_sprites_;
 

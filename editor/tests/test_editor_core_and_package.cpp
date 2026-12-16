@@ -33,6 +33,8 @@
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
+#include "scene/prefab.hpp"
 #include "script/js_system.hpp"
 
 #include <chrono>
@@ -339,7 +341,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 22);
+        ED_CHECK(descs.size() == 25);
         ED_CHECK(findComponentDescriptor("frame_animation") == findComponentDescriptor("sprite"));
         ED_CHECK(findComponentDescriptor("video_player") == findComponentDescriptor("video"));
 
@@ -376,6 +378,52 @@ int main()
         ED_CHECK(engine.simulationSuspended());
         preview.sync(engine, false, WorkspaceTab::GamePreview);
         ED_CHECK(!engine.simulationSuspended());
+    }
+
+    // UI Layout, Widget & Prefab .gpkg export + runtime reload roundtrip
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        std::string loaded_name, err;
+        const std::string ui_scene = ResourceIO::joinPath(asset_root, "scenes/ui_prefab_studio.scene.json");
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, ui_scene, asset_root, uids, &loaded_name, nullptr, &err));
+        ED_CHECK(Game::hasUICanvas(engine.world()));
+        Game::computeUILayout(engine.world(), Math::Vec2(1280.0f, 720.0f));
+        const ECS::Entity card = engine.world().findEntity("CardReactor");
+        ED_CHECK(card.valid() && engine.world().hasComponent<ECS::PrefabInstanceComponent>(card));
+        CanvasItem2D item;
+        ED_CHECK(readCanvasItem2D(engine.world(), card, item));
+        ED_CHECK(item.source == CanvasSource::UILayout && item.transform.size.x > 100.0f);
+
+        const auto gpkg_path = (fs::temp_directory_path() / "genesis_editor_p12_ui_prefab.gpkg").string();
+        PackageExportOptions opts;
+        opts.package_name = "UIPrefabStudio";
+        opts.package_path = gpkg_path;
+        opts.asset_root = asset_root;
+        opts.source_scene = ui_scene;
+        const auto exp = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(exp.ok);
+        if (exp.ok)
+        {
+            SceneTemplates::resetSceneClean(engine, uids);
+            auto pkg = engine.loadAssetPackage(gpkg_path);
+            ED_CHECK(pkg != nullptr);
+            if (pkg)
+            {
+                std::string prefab_txt, scene_txt;
+                ED_CHECK(pkg->readText("prefabs/stat_card.prefab.json", prefab_txt));
+                ED_CHECK(pkg->readText("prefabs/mission_row.prefab.json", prefab_txt));
+                const auto mf = nlohmann::json::parse(pkg->manifestJson());
+                const std::string scene_rel = mf.value("scene", std::string());
+                ED_CHECK(pkg->readText(scene_rel, scene_txt));
+                ED_CHECK(Scene::loadFromText(engine, scene_txt, engine.packageRoot(), "ui_prefab_runtime").ok);
+                const ECS::Entity card_rt = engine.world().findEntity("CardReactor");
+                ED_CHECK(card_rt.valid() && engine.world().hasComponent<ECS::PrefabInstanceComponent>(card_rt));
+                const ECS::Entity title_rt = Scene::findPrefabMember(engine.world(), card_rt, "Title");
+                ED_CHECK(title_rt.valid() && engine.world().getComponent<ECS::UIWidgetComponent>(title_rt)->text == "REACTOR CORE");
+            }
+        }
+        std::error_code ec;
+        fs::remove(gpkg_path, ec);
     }
 
     // 2b. Video + Sequence Frame component scene roundtrip

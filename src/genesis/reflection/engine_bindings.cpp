@@ -11,6 +11,8 @@
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
+#include "scene/prefab.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
 #include "renderer/render_system.hpp"
@@ -677,6 +679,65 @@ namespace Genesis
                     .readonly("position", [](Body2D &b) { return b.location(); })
                     .readonly("grounded", [](Body2D &b) { return b.grounded; });
                 bindComponent<Body2D>();
+
+                using UIL = ECS::UILayoutComponent;
+                registerClass<UIL>("UILayout", "Responsive 2D UI anchor/container layout")
+                    .property("anchor_min", &UIL::anchor_min)
+                    .property("anchor_max", &UIL::anchor_max)
+                    .property("pivot", &UIL::pivot)
+                    .property("offset", &UIL::offset)
+                    .property("max_offset", &UIL::max_offset)
+                    .property("size", &UIL::size)
+                    .enumProperty("layout", names({"free", "vertical", "horizontal", "grid"}),
+                                  [](UIL &l) { return (int)l.layout; },
+                                  [](UIL &l, int v) { l.layout = (ECS::UILayoutMode)std::clamp(v, 0, 3); })
+                    .enumProperty("align", names({"start", "center", "end", "stretch"}),
+                                  [](UIL &l) { return (int)l.align; },
+                                  [](UIL &l, int v) { l.align = (ECS::UIAlign)std::clamp(v, 0, 3); })
+                    .property("padding", &UIL::padding)
+                    .property("spacing", &UIL::spacing)
+                    .property("columns", &UIL::columns)
+                    .property("flex_grow", &UIL::flex_grow)
+                    .property("clip_children", &UIL::clip_children)
+                    .property("scrollable", &UIL::scrollable)
+                    .property("z_index", &UIL::z_index)
+                    .property("visible", &UIL::visible)
+                    .readonly("rect", [](UIL &l) { return l.rect; })
+                    .readonly("scroll_y", [](UIL &l) { return l.scroll_y; })
+                    .readonly("content_height", [](UIL &l) { return l.content_height; });
+                bindComponent<UIL>();
+
+                using UIW = ECS::UIWidgetComponent;
+                registerClass<UIW>("UIWidget", "Interactive 2D UI control (panel/label/button/image/progress/toggle/slider/input)")
+                    .enumProperty("kind",
+                                  names({"panel", "label", "button", "image", "progress_bar", "toggle", "slider", "text_input"}),
+                                  [](UIW &w) { return (int)w.kind; },
+                                  [](UIW &w, int v) { w.kind = (ECS::UIWidgetKind)std::clamp(v, 0, 7); })
+                    .property("id", &UIW::id)
+                    .property("interactable", &UIW::interactable)
+                    .property("text", &UIW::text)
+                    .property("placeholder", &UIW::placeholder)
+                    .property("texture", &UIW::texture)
+                    .property("checked", &UIW::checked)
+                    .property("value", &UIW::value)
+                    .property("min_value", &UIW::min_value)
+                    .property("max_value", &UIW::max_value)
+                    .property("step", &UIW::step)
+                    .property("font_size", &UIW::font_size)
+                    .property("bg_color", &UIW::bg_color)
+                    .property("accent_color", &UIW::accent_color)
+                    .property("text_color", &UIW::text_color)
+                    .readonly("hovered", [](UIW &w) { return w.hovered; })
+                    .readonly("clicked", [](UIW &w) { return w.clicked; })
+                    .readonly("changed", [](UIW &w) { return w.changed; })
+                    .readonly("submitted", [](UIW &w) { return w.submitted; })
+                    .readonly("focused", [](UIW &w) { return w.focused; });
+                bindComponent<UIW>();
+
+                using PF = ECS::PrefabInstanceComponent;
+                registerClass<PF>("PrefabInstance", "Linked .prefab.json instance root")
+                    .readonly("source", [](PF &p) { return p.source; });
+                bindComponent<PF>();
 
                 const auto mediaIndex = [](int64_t n) {
                     return static_cast<uint32_t>(std::clamp<int64_t>(n, 0, UINT32_MAX));

@@ -110,6 +110,7 @@ namespace Genesis
                 target_ = t;
                 has_target_ = t.valid();
                 custom_viewport_ = false;
+                custom_scissor_ = false;
                 // swapchain contents are undefined until the first pass of the frame
                 pending_clear_ = (t == present_ && !present_rendered_);
                 if (following_main_) setMainView(); // keep the aspect right
@@ -305,15 +306,28 @@ namespace Genesis
                 // Row space: y counts rows of the attachment.
                 const float row_y = target_.row0_top ? y : (float)target_.height - y - h;
                 cmd_->setViewport(RHI::Viewport{x, row_y, w, h, 0.0f, 1.0f});
-                const int32_t sx = std::max(0, (int32_t)std::floor(x));
-                const int32_t sy = std::max(0, (int32_t)std::floor(row_y));
-                cmd_->setScissor(RHI::Rect2D{sx, sy, (uint32_t)std::max(1.0f, w), (uint32_t)std::max(1.0f, h)});
+                float cx0 = x, cy0 = y, cw = w, ch = h;
+                if (custom_scissor_)
+                {
+                    cx0 = std::clamp(scissor_[0], 0.0f, (float)target_.width);
+                    cy0 = std::clamp(scissor_[1], 0.0f, (float)target_.height);
+                    const float cx1 = std::clamp(scissor_[0] + scissor_[2], cx0, (float)target_.width);
+                    const float cy1 = std::clamp(scissor_[1] + scissor_[3], cy0, (float)target_.height);
+                    cw = std::max(1.0f, cx1 - cx0);
+                    ch = std::max(1.0f, cy1 - cy0);
+                }
+                const float sc_row_y = target_.row0_top ? cy0 : (float)target_.height - cy0 - ch;
+                const int32_t sx = std::max(0, (int32_t)std::floor(cx0));
+                const int32_t sy = std::max(0, (int32_t)std::floor(sc_row_y));
+                cmd_->setScissor(RHI::Rect2D{sx, sy, (uint32_t)std::max(1.0f, std::ceil(cw)),
+                                             (uint32_t)std::max(1.0f, std::ceil(ch))});
             }
 
             void setViewport(float x, float y, float w, float h)
             {
                 flushBatch();
                 custom_viewport_ = true;
+                custom_scissor_ = false;
                 vp_[0] = x; vp_[1] = y; vp_[2] = std::max(1.0f, w); vp_[3] = std::max(1.0f, h);
                 applyViewport();
                 if (following_main_) setMainView();
@@ -323,8 +337,27 @@ namespace Genesis
             {
                 flushBatch();
                 custom_viewport_ = false;
+                custom_scissor_ = false;
                 applyViewport();
                 if (following_main_) setMainView();
+            }
+
+            void setScissor(float x, float y, float w, float h)
+            {
+                flushBatch();
+                custom_scissor_ = true;
+                scissor_[0] = x;
+                scissor_[1] = y;
+                scissor_[2] = std::max(0.0f, w);
+                scissor_[3] = std::max(0.0f, h);
+                applyViewport();
+            }
+
+            void resetScissor()
+            {
+                flushBatch();
+                custom_scissor_ = false;
+                applyViewport();
             }
 
             //--------------------------------------------------------------
@@ -1397,6 +1430,7 @@ namespace Genesis
                     setMainView();
                 }
                 custom_viewport_ = false;
+                custom_scissor_ = false;
                 depth3d_ = true;
                 ++rs_.stats_.command_buffers;
                 for (const DrawCommand &c : cb.commands())
@@ -1435,6 +1469,8 @@ namespace Genesis
                 case T::ClearRenderTarget: clearTarget(c.b0, c.c0, c.b1, c.f0); break;
                 case T::SetViewport: setViewport(c.v0.x, c.v0.y, c.v0.z, c.v0.w); break;
                 case T::ResetViewport: resetViewport(); break;
+                case T::SetScissor: setScissor(c.v0.x, c.v0.y, c.v0.z, c.v0.w); break;
+                case T::ResetScissor: resetScissor(); break;
                 case T::SetViewProjection: setView(viewFromMatrices(c.m0, c.m1), false); break;
                 case T::SetCamera:
                     setLookAt(Math::Vec3(c.v0.x, c.v0.y, c.v0.z), Math::Vec3(c.v1.x, c.v1.y, c.v1.z), c.f0, c.f1, c.f2);
@@ -1532,6 +1568,8 @@ namespace Genesis
                     execute(rs_.world_2d_, default_target);
                 if (e == CameraEvent::AfterPost && !rs_.screen_media_.empty())
                     execute(rs_.screen_media_, default_target);
+                if (e == CameraEvent::Overlay && !rs_.ui_canvas_.empty())
+                    execute(rs_.ui_canvas_, default_target);
                 for (const CommandBufferPtr &cb : rs_.injected_[(size_t)e])
                     if (cb && !cb->empty()) execute(*cb, default_target);
                 const CommandBuffer &imm = rs_.immediate_[(size_t)e];
@@ -1713,7 +1751,7 @@ namespace Genesis
                 if (!rs_.editor_allow_skip_main_ || !run_ui || !rs_.post_present_callback_ || inspecting_ || rs_.game_view_target_ ||
                     !rs_.suppressPresentOverlays() || rs_.hasLogicalViewportOverride() ||
                     s.pipeline_mode != PipelineMode::Forward || s.framegraph || s.use_pipeline_graph ||
-                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.world_2d_.empty() || !rs_.screen_media_.empty() || !rs_.debug_vertices_.empty() ||
+                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.world_2d_.empty() || !rs_.ui_canvas_.empty() || !rs_.screen_media_.empty() || !rs_.debug_vertices_.empty() ||
                     rs_.hdr_target_.use_count() != 1) return false;
 
                 // Check after world.update(): scripts can submit offscreen work after
@@ -1917,6 +1955,8 @@ namespace Genesis
             float clear_depth_ = 1.0f;
             bool custom_viewport_ = false;
             float vp_[4] = {0, 0, 1, 1};
+            bool custom_scissor_ = false;
+            float scissor_[4] = {0, 0, 1, 1};
             RHI::RHIPipeline *bound_pipeline_ = nullptr;
             RHI::RHIBuffer *bound_vb_ = nullptr;
             uint64_t bound_vb_offset_ = ~0ull;
@@ -3146,6 +3186,7 @@ namespace Genesis
             setEditorViewportOutput({}, false);
             for (auto &cb : immediate_) cb.clear();
             world_2d_.clear();
+            ui_canvas_.clear();
             screen_media_.clear();
             world_sprites_.clear();
             once_.clear();

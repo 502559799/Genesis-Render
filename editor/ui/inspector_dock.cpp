@@ -8,6 +8,8 @@
 #include "particles/particle_system.hpp"
 #include "script/js_system.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/ui_layout_json.hpp"
+#include "scene/prefab.hpp"
 
 #include "imgui.h"
 
@@ -324,7 +326,8 @@ namespace Genesis
         {
             // Media groups also commit single-shot controls (combo, button and asset drop).
             const bool media = desc.id == "sprite" || desc.id == "video" || desc.id == "tilemap" ||
-                               desc.id == "camera2d" || desc.id == "physics2d";
+                               desc.id == "camera2d" || desc.id == "physics2d" ||
+                               desc.id == "ui_layout" || desc.id == "ui_widget";
             if ((media ? !ImGui::IsItemActive() : ImGui::IsItemDeactivatedAfterEdit()) && engine_ && undo_redo_)
             {
                 const uint64_t uid = uidOf(engine_->world(), entity);
@@ -392,7 +395,8 @@ namespace Genesis
             const auto *sprite = world.getComponent<ECS::SpriteAnimationComponent>(entity);
             const auto *video = world.getComponent<ECS::VideoComponent>(entity);
             const bool world2d = world.hasComponent<ECS::TileMapComponent>(entity) ||
-                world.hasComponent<ECS::Camera2DComponent>(entity) || world.hasComponent<ECS::Body2DComponent>(entity);
+                world.hasComponent<ECS::Camera2DComponent>(entity) || world.hasComponent<ECS::Body2DComponent>(entity) ||
+                world.hasComponent<ECS::UILayoutComponent>(entity) || world.hasComponent<ECS::UIWidgetComponent>(entity);
             if (isNodeKind2D(meta->kind) && !sprite && !video && !world2d)
                 drawCanvasItem2DSection(entity, *meta);
             else if (!isNodeKind2D(meta->kind) || (sprite && !sprite->screen_space) || (video && !video->screen_space))
@@ -752,6 +756,160 @@ namespace Genesis
                 }
                 ImGui::EndGroup();
                 if (pending) commitCompEditIfDeactivated(desc, entity, nullptr);
+            }
+            else if (desc.id == "ui_layout")
+            {
+                auto &l = *world.getComponent<ECS::UILayoutComponent>(entity);
+                const auto uid = uidOf(world, entity);
+                bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();
+                auto begin = [&] {
+                    if (pending) return;
+                    active_edit_uid_ = uid;
+                    active_comp_id_ = desc.id;
+                    active_before_json_ = desc.capture_json(*engine_, entity).dump();
+                    pending = true;
+                };
+                auto editF = [&](auto &field, auto widget) {
+                    auto value = field;
+                    if (widget(value)) { begin(); field = std::move(value); }
+                };
+                constexpr auto flags = ImGuiSliderFlags_AlwaysClamp;
+                ImGui::BeginGroup();
+                editF(l.visible, [](bool &b) { return ImGui::Checkbox("Visible", &b); });
+                static const char *kPresets[] = {
+                    "Apply Anchor Preset...", "Top-Left", "Top-Center", "Top-Right",
+                    "Center", "Bottom-Center", "Stretch Top", "Stretch Bottom", "Stretch Left", "Stretch Full"
+                };
+                int preset = 0;
+                if (ImGui::Combo("Anchor Preset", &preset, kPresets, 10) && preset > 0)
+                {
+                    begin();
+                    switch (preset)
+                    {
+                    case 1: l.anchor_min = {0, 0}; l.anchor_max = {0, 0}; l.pivot = {0, 0}; break;
+                    case 2: l.anchor_min = {0.5f, 0}; l.anchor_max = {0.5f, 0}; l.pivot = {0.5f, 0}; break;
+                    case 3: l.anchor_min = {1, 0}; l.anchor_max = {1, 0}; l.pivot = {1, 0}; break;
+                    case 4: l.anchor_min = {0.5f, 0.5f}; l.anchor_max = {0.5f, 0.5f}; l.pivot = {0.5f, 0.5f}; break;
+                    case 5: l.anchor_min = {0.5f, 1}; l.anchor_max = {0.5f, 1}; l.pivot = {0.5f, 1}; break;
+                    case 6: l.anchor_min = {0, 0}; l.anchor_max = {1, 0}; l.pivot = {0, 0}; break;
+                    case 7: l.anchor_min = {0, 1}; l.anchor_max = {1, 1}; l.pivot = {0, 1}; break;
+                    case 8: l.anchor_min = {0, 0}; l.anchor_max = {0, 1}; l.pivot = {0, 0}; break;
+                    case 9: l.anchor_min = {0, 0}; l.anchor_max = {1, 1}; l.pivot = {0, 0}; break;
+                    }
+                }
+                editF(l.anchor_min, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Anchor Min", &v.x, 0.01f, 0.f, 1.f, "%.2f", flags); });
+                editF(l.anchor_max, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Anchor Max", &v.x, 0.01f, 0.f, 1.f, "%.2f", flags); });
+                l.anchor_max.x = std::max(l.anchor_min.x, l.anchor_max.x);
+                l.anchor_max.y = std::max(l.anchor_min.y, l.anchor_max.y);
+                editF(l.pivot, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Pivot", &v.x, 0.01f, 0.f, 1.f, "%.2f", flags); });
+                editF(l.offset, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Offset", &v.x, 1.f, -1e6f, 1e6f, "%.1f", flags); });
+                if (l.anchor_min.x < l.anchor_max.x || l.anchor_min.y < l.anchor_max.y)
+                    editF(l.max_offset, [&](Math::Vec2 &v) { return ImGui::DragFloat2("End Inset", &v.x, 1.f, -1e6f, 1e6f, "%.1f", flags); });
+                editF(l.size, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Size", &v.x, 1.f, 0.f, 32768.f, "%.1f", flags); });
+                static const char *kModes[] = {"Free", "Vertical", "Horizontal", "Grid"};
+                int mode = (int)l.layout;
+                if (ImGui::Combo("Layout", &mode, kModes, 4)) { begin(); l.layout = (ECS::UILayoutMode)mode; }
+                if (l.layout == ECS::UILayoutMode::Vertical || l.layout == ECS::UILayoutMode::Horizontal)
+                {
+                    static const char *kAligns[] = {"Start", "Center", "End", "Stretch"};
+                    int al = (int)l.align;
+                    if (ImGui::Combo("Cross Align", &al, kAligns, 4)) { begin(); l.align = (ECS::UIAlign)al; }
+                }
+                if (l.layout == ECS::UILayoutMode::Grid)
+                    editF(l.columns, [&](int &c) { return ImGui::DragInt("Columns", &c, 1, 1, 64, "%d", flags); });
+                editF(l.padding, [&](Math::Vec2 &v) { return ImGui::DragFloat2("Padding", &v.x, 1.f, 0.f, 4096.f, "%.1f", flags); });
+                editF(l.spacing, [&](float &s) { return ImGui::DragFloat("Spacing", &s, 0.5f, 0.f, 4096.f, "%.1f", flags); });
+                editF(l.flex_grow, [&](float &g) { return ImGui::DragFloat("Flex Grow", &g, 0.1f, 0.f, 100.f, "%.2f", flags); });
+                editF(l.clip_children, [](bool &b) { return ImGui::Checkbox("Clip Children", &b); });
+                editF(l.scrollable, [](bool &b) { return ImGui::Checkbox("Scrollable", &b); });
+                editF(l.z_index, [&](int &z) { return ImGui::DragInt("Z Index", &z, 1, -100000, 100000, "%d", flags); });
+                if (l.layout_visible)
+                    ImGui::TextDisabled("Rect  %.0f, %.0f  (%.0f x %.0f)", l.rect.x, l.rect.y, l.rect.z, l.rect.w);
+                ImGui::EndGroup();
+                if (pending) commitCompEditIfDeactivated(desc, entity, nullptr);
+            }
+            else if (desc.id == "ui_widget")
+            {
+                auto &w = *world.getComponent<ECS::UIWidgetComponent>(entity);
+                const auto uid = uidOf(world, entity);
+                bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();
+                auto begin = [&] {
+                    if (pending) return;
+                    active_edit_uid_ = uid;
+                    active_comp_id_ = desc.id;
+                    active_before_json_ = desc.capture_json(*engine_, entity).dump();
+                    pending = true;
+                };
+                auto editF = [&](auto &field, auto widget) {
+                    auto value = field;
+                    if (widget(value)) { begin(); field = std::move(value); }
+                };
+                constexpr auto flags = ImGuiSliderFlags_AlwaysClamp;
+                ImGui::BeginGroup();
+                if (!world.hasComponent<ECS::UILayoutComponent>(entity))
+                {
+                    ImGui::TextColored(Theme::vec4(Theme::kWarning), "Requires UILayout to position and render.");
+                    if (ImGui::SmallButton("+ Add UILayout"))
+                        world.addComponent<ECS::UILayoutComponent>(entity).tree_visible = isVisibleInTree(world, entity);
+                }
+                static const char *kKinds[] = {"Panel", "Label", "Button", "Image", "ProgressBar", "Toggle", "Slider", "TextInput"};
+                int ki = (int)w.kind;
+                if (ImGui::Combo("Widget Kind", &ki, kKinds, 8)) { begin(); w.kind = (ECS::UIWidgetKind)ki; }
+                editF(w.id, [](std::string &s) { return mediaText("Widget ID", s); });
+                editF(w.interactable, [](bool &b) { return ImGui::Checkbox("Interactable", &b); });
+                if (w.kind != ECS::UIWidgetKind::Panel && w.kind != ECS::UIWidgetKind::Image)
+                    editF(w.text, [](std::string &s) { return mediaText("Text", s); });
+                if (w.kind == ECS::UIWidgetKind::TextInput)
+                {
+                    editF(w.placeholder, [](std::string &s) { return mediaText("Placeholder", s); });
+                    editF(w.max_length, [&](int &m) { return ImGui::DragInt("Max Length", &m, 1, 1, 2048, "%d", flags); });
+                }
+                if (w.kind == ECS::UIWidgetKind::Image)
+                {
+                    editF(w.texture, [](std::string &s) { return mediaText("Texture", s, true); });
+                    editF(w.preserve_aspect, [](bool &b) { return ImGui::Checkbox("Preserve Aspect", &b); });
+                }
+                if (w.kind == ECS::UIWidgetKind::Toggle)
+                    editF(w.checked, [](bool &b) { return ImGui::Checkbox("Checked", &b); });
+                if (w.kind == ECS::UIWidgetKind::ProgressBar || w.kind == ECS::UIWidgetKind::Slider)
+                {
+                    editF(w.min_value, [&](float &v) { return ImGui::DragFloat("Min", &v, 0.1f, -1e6f, 1e6f, "%.2f", flags); });
+                    editF(w.max_value, [&](float &v) { return ImGui::DragFloat("Max", &v, 0.1f, -1e6f, 1e6f, "%.2f", flags); });
+                    if (w.max_value < w.min_value) w.max_value = w.min_value;
+                    editF(w.value, [&](float &v) { return ImGui::SliderFloat("Value", &v, w.min_value, w.max_value, "%.2f"); });
+                    if (w.kind == ECS::UIWidgetKind::Slider)
+                        editF(w.step, [&](float &s) { return ImGui::DragFloat("Step", &s, 0.05f, 0.f, 1e6f, "%.2f", flags); });
+                }
+                if (w.kind == ECS::UIWidgetKind::Label)
+                {
+                    static const char *kTAlign[] = {"Left", "Center", "Right"};
+                    int ta = (int)w.align;
+                    if (ImGui::Combo("Text Align", &ta, kTAlign, 3)) { begin(); w.align = (Text::TextAlign)ta; }
+                }
+                if (w.kind != ECS::UIWidgetKind::Panel && w.kind != ECS::UIWidgetKind::Image)
+                    editF(w.font_size, [&](float &f) { return ImGui::DragFloat("Font Size", &f, 0.5f, 6.f, 256.f, "%.1f", flags); });
+                editF(w.border_width, [&](float &b) { return ImGui::DragFloat("Border Width", &b, 0.25f, 0.f, 32.f, "%.1f", flags); });
+                editF(w.bg_color, [](Math::Color &c) { return ImGui::ColorEdit4("Background", &c.r); });
+                editF(w.hover_color, [](Math::Color &c) { return ImGui::ColorEdit4("Hover Color", &c.r); });
+                editF(w.accent_color, [](Math::Color &c) { return ImGui::ColorEdit4("Accent Color", &c.r); });
+                editF(w.border_color, [](Math::Color &c) { return ImGui::ColorEdit4("Border Color", &c.r); });
+                editF(w.text_color, [](Math::Color &c) { return ImGui::ColorEdit4("Text / Tint", &c.r); });
+                ImGui::EndGroup();
+                if (pending) commitCompEditIfDeactivated(desc, entity, nullptr);
+            }
+            else if (desc.id == "prefab")
+            {
+                auto &p = *world.getComponent<ECS::PrefabInstanceComponent>(entity);
+                ImGui::TextDisabled("Source");
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s", p.source.empty() ? "<unlinked>" : p.source.c_str());
+                const auto ov = Scene::computePrefabOverrides(*engine_, entity, asset_root_);
+                ImGui::TextDisabled("Overrides: %zu member(s)", ov.is_object() ? ov.size() : 0u);
+                if (ImGui::Button("Apply to Prefab") && onApplyPrefab) onApplyPrefab(entity);
+                ImGui::SameLine();
+                if (ImGui::Button("Revert") && onRevertPrefab) onRevertPrefab(entity);
+                ImGui::SameLine();
+                if (ImGui::Button("Unpack") && onUnpackPrefab) onUnpackPrefab(entity);
             }
             else if (desc.id == "mesh")
             {
@@ -1495,44 +1653,54 @@ namespace Genesis
             ImGui::Separator();
 
             ImGui::BeginChild("##ac_list", ImVec2(0.0f, 0.0f), false);
-            std::string cur_cat;
-            for (const auto &desc : allComponentDescriptors())
+            // Group by category so related components stay together with no duplicate headings.
+            std::vector<std::string> cat_order;
+            const auto &all = allComponentDescriptors();
+            for (const auto &desc : all)
             {
                 if (desc.has(*engine_, entity)) continue;
                 if (!icontainsIns(desc.display_name, add_comp_search_) &&
-                    !icontainsIns(desc.category, add_comp_search_))
+                    !icontainsIns(desc.category, add_comp_search_) &&
+                    !icontainsIns(desc.id, add_comp_search_))
                     continue;
-
-                if (cur_cat != desc.category)
+                if (std::find(cat_order.begin(), cat_order.end(), desc.category) == cat_order.end())
+                    cat_order.push_back(desc.category);
+            }
+            for (const std::string &cat : cat_order)
+            {
+                ImGui::Spacing();
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", cat.c_str());
+                for (const auto &desc : all)
                 {
-                    cur_cat = desc.category;
-                    ImGui::Spacing();
-                    ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", cur_cat.c_str());
-                }
+                    if (desc.category != cat || desc.has(*engine_, entity)) continue;
+                    if (!icontainsIns(desc.display_name, add_comp_search_) &&
+                        !icontainsIns(desc.category, add_comp_search_) &&
+                        !icontainsIns(desc.id, add_comp_search_))
+                        continue;
+                    if (ImGui::Selectable(("  " + desc.display_name).c_str()))
+                    {
+                        desc.add_default(*engine_, entity);
+                        const std::string snap = desc.capture_json(*engine_, entity).dump();
+                        const uint64_t uid = uidOf(engine_->world(), entity);
+                        const std::string cid = desc.id;
+                        const std::string cname = desc.display_name;
+                        Engine *eng = engine_;
 
-                if (ImGui::Selectable(("  " + desc.display_name).c_str()))
-                {
-                    desc.add_default(*engine_, entity);
-                    const std::string snap = desc.capture_json(*engine_, entity).dump();
-                    const uint64_t uid = uidOf(engine_->world(), entity);
-                    const std::string cid = desc.id;
-                    const std::string cname = desc.display_name;
-                    Engine *eng = engine_;
-
-                    undo_redo_->push(
-                        "Add " + cname,
-                        [eng, uid, cid]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), uid);
-                            if (const auto *d = findComponentDescriptor(cid))
-                                if (c.valid()) d->remove(*eng, c);
-                        },
-                        [eng, uid, cid, snap]() {
-                            ECS::Entity c = findEntityByUid(eng->world(), uid);
-                            if (const auto *d = findComponentDescriptor(cid))
-                                if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(snap, nullptr, false));
-                        });
-                    if (onLog) onLog("Added component '" + cname + "'");
-                    ImGui::CloseCurrentPopup();
+                        undo_redo_->push(
+                            "Add " + cname,
+                            [eng, uid, cid]() {
+                                ECS::Entity c = findEntityByUid(eng->world(), uid);
+                                if (const auto *d = findComponentDescriptor(cid))
+                                    if (c.valid()) d->remove(*eng, c);
+                            },
+                            [eng, uid, cid, snap]() {
+                                ECS::Entity c = findEntityByUid(eng->world(), uid);
+                                if (const auto *d = findComponentDescriptor(cid))
+                                    if (c.valid()) d->restore_json(*eng, c, nlohmann::json::parse(snap, nullptr, false));
+                            });
+                        if (onLog) onLog("Added component '" + cname + "'");
+                        ImGui::CloseCurrentPopup();
+                    }
                 }
             }
             ImGui::EndChild();

@@ -12,7 +12,12 @@
 #ifndef __GENESIS_SCENE_LOADER_HPP__
 #define __GENESIS_SCENE_LOADER_HPP__
 
+#include "ecs/ecs.hpp"
+#include "external/json.hpp"
+
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace Genesis
 {
@@ -47,6 +52,21 @@ namespace Genesis
         bool validatePipelineForSave(Engine &engine, std::string *error);
         bool saveToFile(Engine &engine, const std::string &scene_path, const std::string &asset_root = "",
                         const std::string &scene_name = "Genesis Scene", std::string *error = nullptr);
+
+        // Shared entity/material JSON helpers used by both `.scene.json` and `.prefab.json`.
+        nlohmann::json exportMaterialsForEntities(Engine &engine, const std::vector<ECS::Entity> &entities,
+                                                  const std::string &asset_root,
+                                                  std::unordered_map<int32_t, std::string> &exported_materials,
+                                                  bool include_scope_materials = false);
+        nlohmann::json serializeEntityToJson(Engine &engine, ECS::Entity entity, const std::string &asset_root,
+                                             const std::unordered_map<int32_t, std::string> &exported_materials,
+                                             bool omit_self_prefab = false,
+                                             const std::string *parent_name_override = nullptr);
+        LoadResult loadEntitiesFromDocument(Engine &engine, const nlohmann::json &document,
+                                            const std::string &asset_root, const std::string &debug_name,
+                                            std::vector<ECS::Entity> *out_entities = nullptr,
+                                            int prefab_depth = 0,
+                                            std::vector<std::string> *prefab_stack = nullptr);
 
     } // namespace Scene
 } // namespace Genesis

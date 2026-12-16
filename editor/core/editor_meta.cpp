@@ -3,6 +3,7 @@
  */
 #include "editor/core/editor_meta.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,8 @@ namespace Genesis
             case EditorNodeKind::TileMap: return "TileMap";
             case EditorNodeKind::Camera2D: return "Camera2D";
             case EditorNodeKind::Physics2D: return "Physics2D";
+            case EditorNodeKind::UILayout: return "UILayout";
+            case EditorNodeKind::UIWidget: return "UIWidget";
             default: return "Node3D";
             }
         }
@@ -84,6 +87,8 @@ namespace Genesis
             case EditorNodeKind::TileMap: return "Paintable world tiles with atlas and collision.";
             case EditorNodeKind::Camera2D: return "World camera with follow target, zoom and limits.";
             case EditorNodeKind::Physics2D: return "Static or moving 2D box with an optional texture.";
+            case EditorNodeKind::UILayout: return "Responsive 2D UI anchor, flex, grid or scroll container.";
+            case EditorNodeKind::UIWidget: return "Interactive 2D UI control (label, button, toggle, slider, input).";
             default: return "";
             }
         }
@@ -108,7 +113,8 @@ namespace Genesis
                    kind == EditorNodeKind::ColorRect2D ||
                    kind == EditorNodeKind::Label2D ||
                    kind == EditorNodeKind::AudioStreamPlayer2D || kind == EditorNodeKind::TileMap ||
-                   kind == EditorNodeKind::Camera2D || kind == EditorNodeKind::Physics2D;
+                   kind == EditorNodeKind::Camera2D || kind == EditorNodeKind::Physics2D ||
+                   kind == EditorNodeKind::UILayout || kind == EditorNodeKind::UIWidget;
         }
 
         bool isNodeKind3D(EditorNodeKind kind)
@@ -119,7 +125,8 @@ namespace Genesis
         Math::Vec2 CanvasItem2D::extent(float aspect) const
         {
             const auto &size = transform.size;
-            if (source == CanvasSource::TileMap || source == CanvasSource::Camera2D || source == CanvasSource::Physics2D)
+            if (source == CanvasSource::TileMap || source == CanvasSource::Camera2D ||
+                source == CanvasSource::Physics2D || source == CanvasSource::UILayout)
                 return size;
             if (source == CanvasSource::CanvasItem)
                 return {std::max(4.f, size.x * scale.x), std::max(4.f, size.y * scale.y)};
@@ -147,6 +154,16 @@ namespace Genesis
                 {
                     const auto view = Game::cameraView(world, {1280, 720}, camera, true);
                     out = {CanvasSource::Camera2D, {view.origin, view.extent}, {1, 1}, camera->background, 100001};
+                    return true;
+                }
+                if (auto *uil = world.getComponent<ECS::UILayoutComponent>(e))
+                {
+                    if (!uil->visible || !uil->tree_visible) return false;
+                    const Math::Vec2 pos = uil->layout_visible ? Math::Vec2(uil->rect.x, uil->rect.y) : uil->offset;
+                    const Math::Vec2 sz = uil->layout_visible ? Math::Vec2(uil->rect.z, uil->rect.w) : uil->size;
+                    const auto *uiw = world.getComponent<ECS::UIWidgetComponent>(e);
+                    out = {CanvasSource::UILayout, {pos, sz}, {1, 1}, uiw ? uiw->bg_color : Math::Color::white(),
+                           50000 + uil->z_index};
                     return true;
                 }
             }
@@ -201,6 +218,15 @@ namespace Genesis
                 if (auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
                     camera->center = transform.position + transform.size * 0.5f - camera->offset;
             }
+            else if (source == CanvasSource::UILayout)
+            {
+                if (auto *uil = world.getComponent<ECS::UILayoutComponent>(e))
+                {
+                    const Math::Vec2 delta = transform.position - Math::Vec2(uil->rect.x, uil->rect.y);
+                    uil->offset += delta;
+                    uil->size = {std::max(8.0f, transform.size.x), std::max(8.0f, transform.size.y)};
+                }
+            }
             else if (source == CanvasSource::Video)
                 writeMedia(world.getComponent<ECS::VideoComponent>(e));
             else if (source == CanvasSource::Sprite)
@@ -218,6 +244,8 @@ namespace Genesis
             if (world.hasComponent<ECS::TileMapComponent>(e)) return EditorNodeKind::TileMap;
             if (world.hasComponent<ECS::Body2DComponent>(e)) return EditorNodeKind::Physics2D;
             if (world.hasComponent<ECS::Camera2DComponent>(e)) return EditorNodeKind::Camera2D;
+            if (world.hasComponent<ECS::UIWidgetComponent>(e)) return EditorNodeKind::UIWidget;
+            if (world.hasComponent<ECS::UILayoutComponent>(e)) return EditorNodeKind::UILayout;
             if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
             {
                 if (txt->screen_space) return EditorNodeKind::Label2D;
@@ -355,6 +383,7 @@ namespace Genesis
             if (auto *m = world.getComponent<ECS::TileMapComponent>(root)) m->tree_visible = vis;
             if (auto *b = world.getComponent<ECS::Body2DComponent>(root)) b->tree_visible = vis;
             if (auto *c = world.getComponent<ECS::Camera2DComponent>(root)) c->tree_visible = vis;
+            if (auto *u = world.getComponent<ECS::UILayoutComponent>(root)) u->tree_visible = vis;
 
             for (ECS::Entity child : world.childrenOf(root))
                 syncVisibilityRecursive(world, child);

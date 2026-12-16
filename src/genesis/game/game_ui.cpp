@@ -86,13 +86,15 @@ namespace Genesis
             clicked_id_.clear();
         }
 
-        void GameUI::setViewportInputOverride(bool hovered, const Math::Vec2 &mouse_pos, bool mouse_down, bool mouse_pressed)
+        void GameUI::setViewportInputOverride(bool hovered, const Math::Vec2 &mouse_pos, bool mouse_down, bool mouse_pressed,
+                                              float wheel_delta)
         {
             viewport_override_enabled_ = true;
             viewport_override_hovered_ = hovered;
             viewport_override_pos_ = mouse_pos;
             viewport_override_down_ = hovered && mouse_down;
             viewport_override_pressed_ = hovered && mouse_pressed;
+            viewport_override_wheel_ = hovered ? wheel_delta : 0.0f;
         }
 
         void GameUI::clearViewportInputOverride()
@@ -102,6 +104,19 @@ namespace Genesis
             viewport_override_pos_ = Math::Vec2(-1.0f, -1.0f);
             viewport_override_down_ = false;
             viewport_override_pressed_ = false;
+            viewport_override_wheel_ = 0.0f;
+        }
+
+        bool GameUI::viewportInputOverride(bool &hovered, Math::Vec2 &mouse_pos, bool &mouse_down,
+                                           bool &mouse_pressed, float &wheel_delta) const
+        {
+            if (!viewport_override_enabled_) return false;
+            hovered = viewport_override_hovered_;
+            mouse_pos = viewport_override_pos_;
+            mouse_down = viewport_override_down_;
+            mouse_pressed = viewport_override_pressed_;
+            wheel_delta = viewport_override_wheel_;
+            return true;
         }
 
         void GameUI::detach()

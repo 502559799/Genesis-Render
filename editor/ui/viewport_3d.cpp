@@ -5,6 +5,7 @@
 #include "editor/ui/editor_theme.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -246,7 +247,8 @@ namespace Genesis
                     engine_->gameUI().setViewportInputOverride(
                         hovered, local_mouse,
                         ImGui::IsMouseDown(ImGuiMouseButton_Left),
-                        ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left),
+                        hovered ? io.MouseWheel : 0.0f);
                 }
             }
 
@@ -722,7 +724,8 @@ namespace Genesis
 
         void Viewport3D::drawTopLeftHud(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size, bool game_preview_mode)
         {
-            bool has_game_overlay = game_preview_mode && engine_ && Game::activeCamera2D(engine_->world());
+            bool has_game_overlay = game_preview_mode && engine_ &&
+                                    (Game::activeCamera2D(engine_->world()) || Game::hasUICanvas(engine_->world()));
             if (game_preview_mode && engine_)
             {
                 for (const auto &cb : engine_->render().commandBuffers(Render::CameraEvent::AfterPost))

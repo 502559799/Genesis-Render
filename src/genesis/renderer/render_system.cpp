@@ -205,6 +205,7 @@ namespace Genesis
             clearCommandBuffers();
             for (auto &cb : immediate_) cb.clear();
             world_2d_.clear();
+            ui_canvas_.clear();
             screen_media_.clear();
             world_sprites_.clear();
             clearDebugLines();

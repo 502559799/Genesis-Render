@@ -1,0 +1,97 @@
+{
+  "prefab_version": 1,
+  "name": "MissionRow",
+  "entities": [
+    {
+      "name": "MissionRow",
+      "components": {
+        "ui_layout": {
+          "size": [600, 48],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [12, 8],
+          "spacing": 10
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.11, 0.16, 0.25, 0.95],
+          "border_color": [0.22, 0.33, 0.48, 0.9],
+          "border_width": 1.0
+        }
+      }
+    },
+    {
+      "name": "Code",
+      "parent": "MissionRow",
+      "components": {
+        "ui_layout": {
+          "size": [84, 28],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "text": "OPS-01",
+          "font_size": 15,
+          "text_color": [0.96, 0.74, 0.30, 1.0]
+        }
+      }
+    },
+    {
+      "name": "Summary",
+      "parent": "MissionRow",
+      "components": {
+        "ui_layout": {
+          "size": [0, 28],
+          "padding": [0, 0],
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "label",
+          "text": "Inspect orbital relay telemetry",
+          "font_size": 15,
+          "text_color": [0.90, 0.95, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "Progress",
+      "parent": "MissionRow",
+      "components": {
+        "ui_layout": {
+          "size": [110, 20],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "progress_bar",
+          "value": 0.4,
+          "min_value": 0.0,
+          "max_value": 1.0,
+          "bg_color": [0.06, 0.09, 0.14, 0.95],
+          "accent_color": [0.22, 0.80, 0.56, 1.0],
+          "border_color": [0.24, 0.36, 0.52, 0.85],
+          "border_width": 1.0
+        }
+      }
+    },
+    {
+      "name": "Action",
+      "parent": "MissionRow",
+      "components": {
+        "ui_layout": {
+          "size": [80, 30],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "text": "+25%",
+          "font_size": 14,
+          "bg_color": [0.16, 0.25, 0.39, 0.96],
+          "hover_color": [0.24, 0.39, 0.58, 1.0],
+          "accent_color": [0.96, 0.74, 0.30, 1.0],
+          "border_color": [0.34, 0.48, 0.68, 0.95],
+          "border_width": 1.2
+        }
+      }
+    }
+  ]
+}

@@ -20,6 +20,7 @@
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
+#include "game/ui_layout.hpp"
 #include "game/project_manifest.hpp"
 #include "builtin_game_runtime.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -850,17 +851,48 @@ namespace
             out["font_ready"] = font != nullptr;
             out["missing_glyphs"] = font ? font->missingGlyphCount() : 0;
             out["screen_sprites"] = screenSprites();
+            Json widgets_arr = Json::array();
             if (engine->hasGameUI())
             {
                 try
                 {
-                    out["ui_widgets"] = Json::parse(engine->gameUI().widgetsJson());
+                    widgets_arr = Json::parse(engine->gameUI().widgetsJson());
                 }
                 catch (...)
                 {
-                    out["ui_widgets"] = Json::array();
                 }
             }
+            for (const Game::UISnapshotWidget &w : Game::collectUIWidgets(engine->world()))
+            {
+                Json item = {
+                    {"entity_id", w.entity_id},
+                    {"id", w.id},
+                    {"kind", w.kind},
+                    {"label", w.label},
+                    {"x", w.x},
+                    {"y", w.y},
+                    {"w", w.w},
+                    {"h", w.h},
+                    {"hovered", w.hovered},
+                    {"clicked", w.clicked},
+                    {"changed", w.changed},
+                    {"submitted", w.submitted},
+                    {"checked", w.checked},
+                    {"focused", w.focused},
+                    {"value", w.value},
+                    {"min_value", w.min_value},
+                    {"max_value", w.max_value},
+                    {"text", w.text},
+                };
+                if (w.scrollable)
+                {
+                    item["scrollable"] = true;
+                    item["scroll_y"] = w.scroll_y;
+                    item["content_height"] = w.content_height;
+                }
+                widgets_arr.push_back(std::move(item));
+            }
+            out["ui_widgets"] = std::move(widgets_arr);
 
             Json ents = Json::array();
             const auto all_ents = engine->world().entities();
@@ -967,6 +999,27 @@ namespace
                         for (const Game::UiWidgetInfo &w : engine->gameUI().widgets())
                         {
                             if (w.kind != "button") continue;
+                            if ((!target_id.empty() && w.id == target_id) ||
+                                (!target_label.empty() && w.label == target_label))
+                            {
+                                const float cx = w.x + w.w * 0.5f;
+                                const float cy = w.y + w.h * 0.5f;
+                                engine->input().injectMouseMove(cx, cy);
+                                engine->input().injectMouseButton(0, true, cx, cy);
+                                engine->tick();
+                                engine->input().injectMouseButton(0, false, cx, cy);
+                                engine->tick();
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched)
+                    {
+                        for (const Game::UISnapshotWidget &w : Game::collectUIWidgets(engine->world()))
+                        {
+                            if (w.kind != "button" && w.kind != "toggle" && w.kind != "text_input" && w.kind != "slider")
+                                continue;
                             if ((!target_id.empty() && w.id == target_id) ||
                                 (!target_label.empty() && w.label == target_label))
                             {

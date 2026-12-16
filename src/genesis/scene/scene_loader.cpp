@@ -3,6 +3,8 @@
  */
 #include "scene/scene_loader.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/ui_layout_json.hpp"
+#include "scene/prefab.hpp"
 
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
@@ -122,6 +124,23 @@ namespace Genesis
                 for (size_t i = 0; i < entities->size(); ++i)
                 {
                     const auto &node = (*entities)[i];
+                    auto checkPrefab = [&](const Json &pj, const char *where) -> bool {
+                        if (!pj.is_object() || !pj.contains("source") || !pj["source"].is_string() ||
+                            pj["source"].get<std::string>().empty())
+                        {
+                            error = scene + ": entities[" + std::to_string(i) + "]." + where +
+                                    ": prefab requires a non-empty string source";
+                            return false;
+                        }
+                        if (pj.contains("overrides") && !pj["overrides"].is_object())
+                        {
+                            error = scene + ": entities[" + std::to_string(i) + "]." + where +
+                                    ": prefab overrides must be an object";
+                            return false;
+                        }
+                        return true;
+                    };
+                    if (node.contains("prefab") && !checkPrefab(node["prefab"], "prefab")) return false;
                     const auto c = node.find("components");
                     if (c == node.end() || !c->is_object()) continue;
                     try
@@ -129,12 +148,15 @@ namespace Genesis
                         if (c->contains("tilemap")) (void)c->at("tilemap").get<ECS::TileMapComponent>();
                         if (c->contains("camera2d")) (void)c->at("camera2d").get<ECS::Camera2DComponent>();
                         if (c->contains("physics2d")) (void)c->at("physics2d").get<ECS::Body2DComponent>();
+                        if (c->contains("ui_layout")) (void)c->at("ui_layout").get<ECS::UILayoutComponent>();
+                        if (c->contains("ui_widget")) (void)c->at("ui_widget").get<ECS::UIWidgetComponent>();
                     }
                     catch (const std::exception &ex)
                     {
                         error = scene + ": entities[" + std::to_string(i) + "].components: " + ex.what();
                         return false;
                     }
+                    if (c->contains("prefab") && !checkPrefab(c->at("prefab"), "components.prefab")) return false;
                     const auto selected = selectMedia(*c);
                     for (const auto &media : {selected.sprite, selected.video})
                     {
@@ -419,6 +441,14 @@ namespace Genesis
                     }
                     if (c.contains("camera2d"))
                         world.addComponent<ECS::Camera2DComponent>(entity, c.at("camera2d").get<ECS::Camera2DComponent>());
+                    if (c.contains("ui_layout"))
+                        world.addComponent<ECS::UILayoutComponent>(entity, c.at("ui_layout").get<ECS::UILayoutComponent>());
+                    if (c.contains("ui_widget"))
+                    {
+                        auto &widget = world.addComponent<ECS::UIWidgetComponent>(entity);
+                        c.at("ui_widget").get_to(widget);
+                        widget.texture = resolve(root, widget.texture);
+                    }
                     if (c.contains("camera") && c["camera"].is_object())
                     {
                         const Json &j = c["camera"];
@@ -977,10 +1007,39 @@ namespace Genesis
                 ps.sleeping = b(j, "sleeping", true);
             }
 
+            LoadResult ent_res = loadEntitiesFromDocument(engine, document, root, debug_name);
+            if (!ent_res.ok)
+            {
+                result.error = ent_res.error;
+                return result;
+            }
+            result.entities += ent_res.entities;
+            result.materials += ent_res.materials;
+            result.scripts += ent_res.scripts;
+            result.physics_bodies += ent_res.physics_bodies;
+            result.particle_emitters += ent_res.particle_emitters;
+            result.ok = true;
+            GEN_LOG_INFO("[Scene] '%s': %zu entities, %zu materials, %zu scripts, %zu physics bodies",
+                         debug_name.c_str(), result.entities, result.materials, result.scripts, result.physics_bodies);
+            return result;
+        }
+
+        LoadResult loadEntitiesFromDocument(Engine &engine, const Json &document, const std::string &asset_root,
+                                            const std::string &debug_name, std::vector<ECS::Entity> *out_entities,
+                                            int prefab_depth, std::vector<std::string> *prefab_stack)
+        {
+            LoadResult result;
+            if (!validateComponents(document, debug_name, result.error))
+            {
+                GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
+                return result;
+            }
+
+            Render::RenderSystem &render = engine.render();
+            ECS::World &world = engine.world();
+            const std::string root = asset_root;
+
             // ---- materials ----------------------------------------------
-            // Both inline material arrays and standalone *.material.json
-            // files are supported; the packer ships the latter so artists can
-            // iterate on shaders/materials independently of the scene.
             std::vector<Json> material_defs;
             if (document.contains("materials") && document["materials"].is_array())
                 for (const Json &j : document["materials"]) material_defs.push_back(j);
@@ -1006,48 +1065,46 @@ namespace Genesis
                     }
                 }
             }
+            for (const Json &j : material_defs)
             {
-                for (const Json &j : material_defs)
+                if (!j.is_object()) continue;
+                Render::MaterialPtr material = render.scene().createMaterial(s(j, "name", "material"));
+                material->base_color = color(j, "base_color", Math::Color(1, 1, 1, 1));
+                material->metallic = f(j, "metallic", 0.0f);
+                material->roughness = f(j, "roughness", 0.5f);
+                material->emissive = color(j, "emissive", Math::Color(0, 0, 0, 1));
+                material->emissive_strength = f(j, "emissive_strength", 1.0f);
+                material->normal_scale = f(j, "normal_scale", 1.0f);
+                material->occlusion_strength = f(j, "occlusion_strength", 1.0f);
+                material->alpha_cutoff = f(j, "alpha_cutoff", 0.5f);
+                material->subsurface = f(j, "subsurface", 0.0f);
+                material->subsurface_color = color(j, "subsurface_color", Math::Color(1.0f, 0.45f, 0.32f, 1.0f));
+                material->sheen = f(j, "sheen", 0.0f);
+                material->sheen_roughness = f(j, "sheen_roughness", 0.6f);
+                material->sheen_color = color(j, "sheen_color", Math::Color(0.9f, 0.88f, 0.85f, 1.0f));
+                material->thickness = f(j, "thickness", 1.0f);
+                material->uv_scale = vec2(j, "uv_scale", Math::Vec2(1.0f, 1.0f));
+                material->uv_offset = vec2(j, "uv_offset", Math::Vec2(0.0f, 0.0f));
+                material->shading = shadingFrom(s(j, "shading", "default"));
+                material->blend = blendFrom(s(j, "blend", "opaque"));
+                material->cull = cullFrom(s(j, "cull", "back"));
+                material->double_sided = b(j, "double_sided", false);
+                material->depth_test = b(j, "depth_test", true);
+                material->depth_write = b(j, "depth_write", true);
+                if (j.contains("textures") && j["textures"].is_object())
                 {
-                    if (!j.is_object()) continue;
-                    Render::MaterialPtr material = render.scene().createMaterial(s(j, "name", "material"));
-                    material->base_color = color(j, "base_color", Math::Color(1, 1, 1, 1));
-                    material->metallic = f(j, "metallic", 0.0f);
-                    material->roughness = f(j, "roughness", 0.5f);
-                    material->emissive = color(j, "emissive", Math::Color(0, 0, 0, 1));
-                    material->emissive_strength = f(j, "emissive_strength", 1.0f);
-                    material->normal_scale = f(j, "normal_scale", 1.0f);
-                    material->occlusion_strength = f(j, "occlusion_strength", 1.0f);
-                    material->alpha_cutoff = f(j, "alpha_cutoff", 0.5f);
-                    material->subsurface = f(j, "subsurface", 0.0f);
-                    material->subsurface_color = color(j, "subsurface_color", Math::Color(1.0f, 0.45f, 0.32f, 1.0f));
-                    material->sheen = f(j, "sheen", 0.0f);
-                    material->sheen_roughness = f(j, "sheen_roughness", 0.6f);
-                    material->sheen_color = color(j, "sheen_color", Math::Color(0.9f, 0.88f, 0.85f, 1.0f));
-                    material->thickness = f(j, "thickness", 1.0f);
-                    material->uv_scale = vec2(j, "uv_scale", Math::Vec2(1.0f, 1.0f));
-                    material->uv_offset = vec2(j, "uv_offset", Math::Vec2(0.0f, 0.0f));
-                    material->shading = shadingFrom(s(j, "shading", "default"));
-                    material->blend = blendFrom(s(j, "blend", "opaque"));
-                    material->cull = cullFrom(s(j, "cull", "back"));
-                    material->double_sided = b(j, "double_sided", false);
-                    material->depth_test = b(j, "depth_test", true);
-                    material->depth_write = b(j, "depth_write", true);
-                    if (j.contains("textures") && j["textures"].is_object())
+                    for (auto it = j["textures"].begin(); it != j["textures"].end(); ++it)
                     {
-                        for (auto it = j["textures"].begin(); it != j["textures"].end(); ++it)
-                        {
-                            Render::TextureSlot slot;
-                            if (!Render::textureSlotFromName(it.key(), slot) || !it.value().is_string()) continue;
-                            const std::string full = resolve(root, it.value().get<std::string>());
-                            if (!material->setTexture(slot, full))
-                                GEN_LOG_WARN("[Scene] texture '%s' missing for material '%s'", full.c_str(),
-                                             material->name.c_str());
-                        }
+                        Render::TextureSlot slot;
+                        if (!Render::textureSlotFromName(it.key(), slot) || !it.value().is_string()) continue;
+                        const std::string full = resolve(root, it.value().get<std::string>());
+                        if (!material->setTexture(slot, full))
+                            GEN_LOG_WARN("[Scene] texture '%s' missing for material '%s'", full.c_str(),
+                                         material->name.c_str());
                     }
-                    material->touch();
-                    ++result.materials;
                 }
+                material->touch();
+                ++result.materials;
             }
 
             // ---- entities -----------------------------------------------
@@ -1058,6 +1115,54 @@ namespace Genesis
                 for (const Json &j : document["entities"])
                 {
                     if (!j.is_object()) continue;
+                    const Json *prefab_spec = nullptr;
+                    if (j.contains("prefab") && j["prefab"].is_object())
+                        prefab_spec = &j["prefab"];
+                    else if (j.contains("components") && j["components"].is_object() &&
+                             j["components"].contains("prefab") && j["components"]["prefab"].is_object())
+                        prefab_spec = &j["components"]["prefab"];
+
+                    if (prefab_spec)
+                    {
+                        const std::string src = s(*prefab_spec, "source");
+                        Json overrides = prefab_spec->contains("overrides") && (*prefab_spec)["overrides"].is_object()
+                                             ? (*prefab_spec)["overrides"]
+                                             : Json::object();
+                        // Inline transform/mesh/component fields on the instance node merge onto root ("").
+                        Json root_inline = Json::object();
+                        if (j.contains("transform") && j["transform"].is_object()) root_inline["transform"] = j["transform"];
+                        if (j.contains("mesh") && j["mesh"].is_object()) root_inline["mesh"] = j["mesh"];
+                        if (j.contains("material") && j["material"].is_string()) root_inline["material"] = j["material"];
+                        if (j.contains("components") && j["components"].is_object())
+                        {
+                            Json extra_comps = j["components"];
+                            extra_comps.erase("prefab");
+                            if (!extra_comps.empty()) root_inline["components"] = std::move(extra_comps);
+                        }
+                        if (!root_inline.empty())
+                        {
+                            if (!overrides.contains("") || !overrides[""].is_object()) overrides[""] = Json::object();
+                            mergeJsonPatch(overrides[""], root_inline);
+                        }
+
+                        const std::string ename = s(j, "name");
+                        const PrefabResult pr = instantiatePrefabFromFile(
+                            engine, src, root, ECS::nullEntity(), ename, overrides, prefab_depth + 1, prefab_stack);
+                        if (!pr.ok || !pr.root.valid())
+                        {
+                            result.error = pr.error.empty() ? ("failed to instantiate prefab: " + src) : pr.error;
+                            GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
+                            return result;
+                        }
+                        if (!ename.empty()) by_name[ename] = pr.root;
+                        else by_name[world.entityName(pr.root)] = pr.root;
+                        const std::string parent = s(j, "parent");
+                        if (!parent.empty()) parent_links.push_back({parent, pr.root});
+                        result.entities += pr.entities.size();
+                        if (out_entities) out_entities->push_back(pr.root);
+                        continue;
+                    }
+
                     ECS::Entity entity = buildEntity(engine, j, root, by_name, result);
                     const std::string parent = s(j, "parent");
                     if (!parent.empty()) parent_links.push_back({parent, entity});
@@ -1066,17 +1171,20 @@ namespace Genesis
                         if (ECS::HingeJointComponent *hinge = world.getComponent<ECS::HingeJointComponent>(entity))
                             hinge->other = (ECS::EntityId)j["hinge_other"].get<int64_t>();
                     }
+                    if (out_entities) out_entities->push_back(entity);
                 }
             }
             for (const auto &link : parent_links)
             {
                 auto it = by_name.find(link.first);
                 if (it != by_name.end()) world.setParent(link.second, it->second);
+                else
+                {
+                    ECS::Entity existing = world.findEntity(link.first);
+                    if (existing.valid()) world.setParent(link.second, existing);
+                }
             }
-
             result.ok = true;
-            GEN_LOG_INFO("[Scene] '%s': %zu entities, %zu materials, %zu scripts, %zu physics bodies",
-                         debug_name.c_str(), result.entities, result.materials, result.scripts, result.physics_bodies);
             return result;
         }
 
@@ -1232,24 +1340,45 @@ namespace Genesis
                 doc["physics"] = std::move(pj);
             }
 
-            // Keep current document definitions (including script-only materials)
-            // plus explicit references to cached materials. Re-exporting the
-            // GPU library from every prior document used to double the file on reload.
+            std::vector<ECS::Entity> top_entities;
+            for (ECS::Entity e : engine.world().entities())
+                if (!isOwnedByActivePrefab(engine.world(), e)) top_entities.push_back(e);
+
+            std::unordered_map<int32_t, std::string> exported;
+            doc["materials"] = exportMaterialsForEntities(engine, top_entities, asset_root, exported, true);
+
+            Json ents = Json::array();
+            for (ECS::Entity e : top_entities)
+                ents.push_back(serializeEntityToJson(engine, e, asset_root, exported, false));
+            doc["entities"] = std::move(ents);
+            return doc.dump(indent);
+        }
+
+        Json exportMaterialsForEntities(Engine &engine, const std::vector<ECS::Entity> &entities,
+                                        const std::string &asset_root,
+                                        std::unordered_map<int32_t, std::string> &exported,
+                                        bool include_scope_materials)
+        {
             Json mats = Json::array();
             const Render::RenderScene &rscene = engine.render().scene();
             std::vector<int32_t> indices;
-            engine.world().each<ECS::MeshComponent>([&](ECS::Entity, const ECS::MeshComponent &mesh) {
-                if (mesh.material_overrides.empty()) return;
-                const auto index = mesh.material_overrides.front();
-                if (index >= 0) indices.push_back(index);
-            });
+            const ECS::World &world = engine.world();
+            for (ECS::Entity e : entities)
+            {
+                if (const auto *mesh = world.getComponent<ECS::MeshComponent>(e))
+                {
+                    if (mesh->material_overrides.empty()) continue;
+                    const auto index = mesh->material_overrides.front();
+                    if (index >= 0) indices.push_back(index);
+                }
+            }
             std::sort(indices.begin(), indices.end());
             indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
             const size_t used = indices.size();
-            for (size_t i = rscene.materialScopeBegin(); i < rscene.materialCount(); ++i)
-                indices.push_back(int32_t(i));
+            if (include_scope_materials)
+                for (size_t i = rscene.materialScopeBegin(); i < rscene.materialCount(); ++i)
+                    indices.push_back(int32_t(i));
             std::unordered_set<std::string> names;
-            std::unordered_map<int32_t, std::string> exported;
             for (size_t n = 0; n < indices.size(); ++n)
             {
                 const auto i = indices[n];
@@ -1317,17 +1446,39 @@ namespace Genesis
                 if (!texs.empty()) mj["textures"] = std::move(texs);
                 mats.push_back(std::move(mj));
             }
-            doc["materials"] = std::move(mats);
+            return mats;
+        }
 
-            // Export entities
+        Json serializeEntityToJson(Engine &engine, ECS::Entity e, const std::string &asset_root,
+                                   const std::unordered_map<int32_t, std::string> &exported,
+                                   bool omit_self_prefab, const std::string *parent_name_override)
+        {
             ECS::World &world = engine.world();
-            Json ents = Json::array();
-            for (ECS::Entity e : world.entities())
-            {
+            const Render::RenderScene &rscene = engine.render().scene();
                 Json ej;
                 ej["name"] = world.entityName(e);
                 ECS::Entity parent = world.parentOf(e);
-                if (parent.valid()) ej["parent"] = world.entityName(parent);
+                if (parent_name_override)
+                {
+                    if (!parent_name_override->empty()) ej["parent"] = *parent_name_override;
+                }
+                else if (parent.valid())
+                {
+                    ej["parent"] = world.entityName(parent);
+                }
+
+                if (!omit_self_prefab)
+                {
+                    if (const auto *pi = world.getComponent<ECS::PrefabInstanceComponent>(e);
+                        pi && !pi->source.empty())
+                    {
+                        Json pj = {{"source", makeRelative(pi->source, asset_root)}};
+                        const Json ov = computePrefabOverrides(engine, e, asset_root);
+                        if (ov.is_object() && !ov.empty()) pj["overrides"] = ov;
+                        ej["prefab"] = std::move(pj);
+                        return ej;
+                    }
+                }
 
                 if (const auto *t = world.getComponent<ECS::TransformComponent>(e))
                 {
@@ -1474,6 +1625,13 @@ namespace Genesis
                 }
                 if (const auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
                     comps["camera2d"] = *camera;
+                if (const auto *uil = world.getComponent<ECS::UILayoutComponent>(e))
+                    comps["ui_layout"] = *uil;
+                if (const auto *uiw = world.getComponent<ECS::UIWidgetComponent>(e))
+                {
+                    comps["ui_widget"] = *uiw;
+                    if (!uiw->texture.empty()) comps["ui_widget"]["texture"] = makeRelative(uiw->texture, asset_root);
+                }
                 if (const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e))
                 {
                     const std::string sp_tex = (sp->texture.rfind("builtin:", 0) == 0 || sp->texture.rfind("rt:", 0) == 0)
@@ -1636,10 +1794,7 @@ namespace Genesis
                     comps["script"] = std::move(sj);
                 }
                 if (!comps.empty()) ej["components"] = std::move(comps);
-                ents.push_back(std::move(ej));
-            }
-            doc["entities"] = std::move(ents);
-            return doc.dump(indent);
+                return ej;
         }
 
         bool validatePipelineForSave(Engine &engine, std::string *error)

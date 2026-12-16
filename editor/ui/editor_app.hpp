@@ -123,6 +123,11 @@ namespace Genesis
             bool exportCurrentSceneGpkg(const std::string &gpkg_path,
                                         const std::string &staging_dir = "");
             bool importGpkgForEditing(const std::string &gpkg_path);
+            void saveEntityAsPrefab(ECS::Entity root);
+            void instantiatePrefabFromPath(const std::string &path, ECS::Entity parent = ECS::nullEntity());
+            void applyPrefabInstance(ECS::Entity root);
+            void revertPrefabInstance(ECS::Entity root);
+            void unpackPrefabInstance(ECS::Entity root);
 
             int executeAutomatedSelfTest(const EditorLaunchOptions &options);
 

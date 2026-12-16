@@ -56,8 +56,11 @@ namespace Genesis
             void clear();
             void detach();
             // Optional per-frame viewport-local mouse override (used by Editor Game Preview).
-            void setViewportInputOverride(bool hovered, const Math::Vec2 &mouse_pos, bool mouse_down, bool mouse_pressed);
+            void setViewportInputOverride(bool hovered, const Math::Vec2 &mouse_pos, bool mouse_down, bool mouse_pressed,
+                                          float wheel_delta = 0.0f);
             void clearViewportInputOverride();
+            bool viewportInputOverride(bool &hovered, Math::Vec2 &mouse_pos, bool &mouse_down, bool &mouse_pressed,
+                                       float &wheel_delta) const;
 
             void begin();
             void panel(float x, float y, float w, float h,
@@ -113,6 +116,7 @@ namespace Genesis
             Math::Vec2 viewport_override_pos_ = Math::Vec2(-1.0f, -1.0f);
             bool viewport_override_down_ = false;
             bool viewport_override_pressed_ = false;
+            float viewport_override_wheel_ = 0.0f;
             bool hovered_any_ = false;
             std::string clicked_id_;
             std::vector<UiWidgetInfo> widgets_;

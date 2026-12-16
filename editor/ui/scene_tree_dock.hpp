@@ -39,6 +39,10 @@ namespace Genesis
 
             std::function<void()> onFocusRequested;
             std::function<void(const std::string &msg)> onLog;
+            std::function<void(ECS::Entity root)> onSaveAsPrefab;
+            std::function<void(ECS::Entity root)> onApplyPrefab;
+            std::function<void(ECS::Entity root)> onRevertPrefab;
+            std::function<void(ECS::Entity root)> onUnpackPrefab;
 
         private:
             void drawEntityRow(ECS::Entity entity);

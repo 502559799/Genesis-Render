@@ -3,6 +3,8 @@
  */
 #include "editor/ui/scene_tree_dock.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
+#include "scene/prefab.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_commands.hpp"
@@ -196,6 +198,39 @@ namespace Genesis
             case EditorNodeKind::Physics2D:
                 world.addComponent<ECS::Body2DComponent>(e);
                 break;
+            case EditorNodeKind::UILayout:
+            {
+                auto &l = world.addComponent<ECS::UILayoutComponent>(e);
+                auto &w = world.addComponent<ECS::UIWidgetComponent>(e);
+                w.kind = ECS::UIWidgetKind::Panel;
+                l.size = {320.0f, 220.0f};
+                l.offset = {40.0f, 40.0f};
+                if (extra_preset == "vbox") l.layout = ECS::UILayoutMode::Vertical;
+                else if (extra_preset == "hbox") { l.layout = ECS::UILayoutMode::Horizontal; l.size = {460.0f, 80.0f}; }
+                else if (extra_preset == "grid") { l.layout = ECS::UILayoutMode::Grid; l.columns = 2; }
+                else if (extra_preset == "scroll")
+                {
+                    l.layout = ECS::UILayoutMode::Vertical;
+                    l.clip_children = true;
+                    l.scrollable = true;
+                }
+                break;
+            }
+            case EditorNodeKind::UIWidget:
+            {
+                auto &l = world.addComponent<ECS::UILayoutComponent>(e);
+                auto &w = world.addComponent<ECS::UIWidgetComponent>(e);
+                l.offset = {60.0f, 60.0f};
+                l.padding = {0.0f, 0.0f};
+                if (extra_preset == "label") { w.kind = ECS::UIWidgetKind::Label; w.text = "UI Label"; l.size = {200, 32}; }
+                else if (extra_preset == "button") { w.kind = ECS::UIWidgetKind::Button; w.text = "Button"; l.size = {160, 40}; }
+                else if (extra_preset == "image") { w.kind = ECS::UIWidgetKind::Image; w.texture = "textures/checker_albedo.png"; l.size = {96, 96}; }
+                else if (extra_preset == "progress") { w.kind = ECS::UIWidgetKind::ProgressBar; w.value = 0.65f; l.size = {220, 24}; }
+                else if (extra_preset == "toggle") { w.kind = ECS::UIWidgetKind::Toggle; w.text = "Enable Option"; w.checked = true; l.size = {220, 34}; }
+                else if (extra_preset == "slider") { w.kind = ECS::UIWidgetKind::Slider; w.text = "Power"; w.min_value = 0; w.max_value = 100; w.value = 60; l.size = {240, 46}; }
+                else if (extra_preset == "input") { w.kind = ECS::UIWidgetKind::TextInput; w.placeholder = "Enter text..."; l.size = {240, 38}; }
+                break;
+            }
             case EditorNodeKind::Node2D:
                 meta.canvas_pos = Math::Vec2(120.0f, 100.0f);
                 meta.canvas_size = Math::Vec2(64.0f, 64.0f);
@@ -579,6 +614,17 @@ namespace Genesis
                     std::snprintf(rename_buf_, sizeof(rename_buf_), "%s", name.c_str());
                 }
                 ImGui::Separator();
+                if (ImGui::MenuItem("Save as Prefab..."))
+                {
+                    if (onSaveAsPrefab) onSaveAsPrefab(entity);
+                }
+                if (world.hasComponent<ECS::PrefabInstanceComponent>(entity))
+                {
+                    if (ImGui::MenuItem("Apply to Prefab") && onApplyPrefab) onApplyPrefab(entity);
+                    if (ImGui::MenuItem("Revert from Prefab") && onRevertPrefab) onRevertPrefab(entity);
+                    if (ImGui::MenuItem("Unpack Prefab") && onUnpackPrefab) onUnpackPrefab(entity);
+                }
+                ImGui::Separator();
                 if (ImGui::MenuItem("Delete Node", "Del"))
                 {
                     ImGui::EndPopup();
@@ -613,8 +659,11 @@ namespace Genesis
             }
             else
             {
-                dl->AddText(ImVec2(icon_cx + 11.0f, row_pos.y + 2.0f),
-                            visible_in_tree ? Theme::kText : Theme::kTextDisabled, name.c_str());
+                const bool is_prefab = world.hasComponent<ECS::PrefabInstanceComponent>(entity);
+                const std::string display = is_prefab ? (name + "  [Prefab]") : name;
+                const ImU32 text_col = !visible_in_tree ? Theme::kTextDisabled
+                                                        : (is_prefab ? IM_COL32(118, 214, 255, 255) : Theme::kText);
+                dl->AddText(ImVec2(icon_cx + 11.0f, row_pos.y + 2.0f), text_col, display.c_str());
             }
 
             // Right-aligned [Eye visible] & [Lock] vector buttons
@@ -708,6 +757,18 @@ namespace Genesis
                 {"2D Canvas & HUD", "TileMap", "Paint world tiles and solid terrain", EditorNodeKind::TileMap, ""},
                 {"2D Canvas & HUD", "Camera2D", "World camera, follow and bounds", EditorNodeKind::Camera2D, ""},
                 {"2D Canvas & HUD", "Physics2D", "Moving or static box, trigger and sprite", EditorNodeKind::Physics2D, ""},
+                {"2D Canvas & HUD", "UIPanel", "Responsive anchored UI panel container", EditorNodeKind::UILayout, "panel"},
+                {"2D Canvas & HUD", "UIVBox", "Vertical flex layout container", EditorNodeKind::UILayout, "vbox"},
+                {"2D Canvas & HUD", "UIHBox", "Horizontal flex layout container", EditorNodeKind::UILayout, "hbox"},
+                {"2D Canvas & HUD", "UIGrid", "Multi-column grid layout container", EditorNodeKind::UILayout, "grid"},
+                {"2D Canvas & HUD", "UIScrollView", "Scrollable clipped vertical container", EditorNodeKind::UILayout, "scroll"},
+                {"2D Canvas & HUD", "UILabel", "Responsive SDF UI text label", EditorNodeKind::UIWidget, "label"},
+                {"2D Canvas & HUD", "UIButton", "Interactive clickable UI button", EditorNodeKind::UIWidget, "button"},
+                {"2D Canvas & HUD", "UIToggle", "Interactive boolean toggle switch", EditorNodeKind::UIWidget, "toggle"},
+                {"2D Canvas & HUD", "UISlider", "Interactive numeric range slider", EditorNodeKind::UIWidget, "slider"},
+                {"2D Canvas & HUD", "UITextInput", "Editable single-line UTF-8 text box", EditorNodeKind::UIWidget, "input"},
+                {"2D Canvas & HUD", "UIProgressBar", "Fillable progress meter widget", EditorNodeKind::UIWidget, "progress"},
+                {"2D Canvas & HUD", "UIImage", "Textured UI image widget", EditorNodeKind::UIWidget, "image"},
                 {"2D Canvas & HUD", "Sprite2D", "2D textured quad (exports to screen-space runtime sprite)", EditorNodeKind::Sprite2D, ""},
                 {"2D Canvas & HUD", "Label2D", "2D HUD screen text (exports cleanly to .gpkg)", EditorNodeKind::Label2D, ""},
                 {"2D Canvas & HUD", "ColorRect2D", "2D tinted UI panel / backdrop", EditorNodeKind::ColorRect2D, ""},

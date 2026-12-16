@@ -1,0 +1,562 @@
+{
+  "version": 2,
+  "name": "UI & Prefab Command Deck",
+  "render": {
+    "ibl": false,
+    "skybox": false,
+    "shadows": false,
+    "ssao": false,
+    "bloom": false
+  },
+  "entities": [
+    {
+      "name": "CommandDeck",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [0, 0],
+          "anchor_max": [1, 1],
+          "padding": [20, 18],
+          "spacing": 14,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.055, 0.082, 0.133, 1.0],
+          "border_color": [0.16, 0.24, 0.38, 1.0],
+          "border_width": 0.0
+        },
+        "script": {
+          "path": "scripts/ui_prefab_studio.lua"
+        }
+      }
+    },
+    {
+      "name": "HeaderBar",
+      "parent": "CommandDeck",
+      "components": {
+        "ui_layout": {
+          "size": [0, 56],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [16, 8],
+          "spacing": 12
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.09, 0.13, 0.21, 0.98],
+          "border_color": [0.24, 0.37, 0.56, 0.95],
+          "border_width": 1.5
+        }
+      }
+    },
+    {
+      "name": "TitleLabel",
+      "parent": "HeaderBar",
+      "components": {
+        "ui_layout": {
+          "size": [0, 32],
+          "padding": [0, 0],
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "label",
+          "text": "OUTPOST COMMAND DECK",
+          "font_size": 22,
+          "text_color": [0.98, 0.85, 0.48, 1.0]
+        }
+      }
+    },
+    {
+      "name": "HeaderBadge",
+      "parent": "HeaderBar",
+      "components": {
+        "ui_layout": {
+          "size": [360, 30],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "header_badge",
+          "text": "SQUAD: VANGUARD   |   MISSIONS: 0/6 DONE",
+          "font_size": 15,
+          "align": "right",
+          "text_color": [0.76, 0.88, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "BodyRow",
+      "parent": "CommandDeck",
+      "components": {
+        "ui_layout": {
+          "size": [0, 0],
+          "layout": "horizontal",
+          "align": "stretch",
+          "padding": [0, 0],
+          "spacing": 14,
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0, 0, 0, 0],
+          "border_color": [0, 0, 0, 0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "ControlPanel",
+      "parent": "BodyRow",
+      "components": {
+        "ui_layout": {
+          "size": [286, 0],
+          "layout": "vertical",
+          "align": "stretch",
+          "padding": [16, 14],
+          "spacing": 12
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.085, 0.125, 0.195, 0.98],
+          "border_color": [0.22, 0.34, 0.50, 0.95],
+          "border_width": 1.5
+        }
+      }
+    },
+    {
+      "name": "ControlsHeading",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 24],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "text": "CONTROLS & WIDGETS",
+          "font_size": 15,
+          "text_color": [0.58, 0.78, 0.98, 1.0]
+        }
+      }
+    },
+    {
+      "name": "SquadInput",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 40],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "text_input",
+          "id": "squad_input",
+          "text": "VANGUARD",
+          "placeholder": "Type squad name...",
+          "font_size": 16,
+          "bg_color": [0.06, 0.09, 0.15, 0.98],
+          "hover_color": [0.10, 0.15, 0.24, 1.0],
+          "accent_color": [0.96, 0.74, 0.30, 1.0],
+          "border_color": [0.28, 0.42, 0.62, 0.95]
+        }
+      }
+    },
+    {
+      "name": "PowerSlider",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 52],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "slider",
+          "id": "power_slider",
+          "text": "Reactor Power (%)",
+          "min_value": 0,
+          "max_value": 100,
+          "value": 68,
+          "step": 1,
+          "font_size": 15,
+          "bg_color": [0.07, 0.10, 0.16, 0.85],
+          "accent_color": [0.96, 0.72, 0.28, 1.0],
+          "border_color": [0.25, 0.36, 0.52, 0.9]
+        }
+      }
+    },
+    {
+      "name": "ShieldToggle",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 38],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "toggle",
+          "id": "shield_toggle",
+          "text": "Shield Overdrive",
+          "checked": true,
+          "font_size": 16,
+          "bg_color": [0.07, 0.10, 0.16, 0.7],
+          "accent_color": [0.20, 0.82, 0.58, 1.0]
+        }
+      }
+    },
+    {
+      "name": "AlertToggle",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 38],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "toggle",
+          "id": "alert_toggle",
+          "text": "Reactor +15% Boost",
+          "checked": false,
+          "font_size": 16,
+          "bg_color": [0.07, 0.10, 0.16, 0.7],
+          "accent_color": [0.96, 0.68, 0.24, 1.0]
+        }
+      }
+    },
+    {
+      "name": "SpawnButton",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 42],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "spawn_mission",
+          "text": "+ Spawn Mission Prefab",
+          "font_size": 16,
+          "bg_color": [0.20, 0.34, 0.52, 0.98],
+          "hover_color": [0.27, 0.45, 0.68, 1.0],
+          "accent_color": [0.96, 0.76, 0.32, 1.0],
+          "border_color": [0.40, 0.60, 0.84, 0.95]
+        }
+      }
+    },
+    {
+      "name": "BoostButton",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 40],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "boost_cards",
+          "text": "Step Power +10%",
+          "font_size": 15,
+          "bg_color": [0.14, 0.22, 0.34, 0.96],
+          "hover_color": [0.22, 0.33, 0.49, 1.0]
+        }
+      }
+    },
+    {
+      "name": "ResetButton",
+      "parent": "ControlPanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 38],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "reset_deck",
+          "text": "Reset Deck",
+          "font_size": 15,
+          "bg_color": [0.22, 0.14, 0.18, 0.95],
+          "hover_color": [0.34, 0.20, 0.25, 1.0],
+          "border_color": [0.58, 0.34, 0.40, 0.9]
+        }
+      }
+    },
+    {
+      "name": "RightColumn",
+      "parent": "BodyRow",
+      "components": {
+        "ui_layout": {
+          "size": [0, 0],
+          "layout": "vertical",
+          "align": "stretch",
+          "padding": [0, 0],
+          "spacing": 14,
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0, 0, 0, 0],
+          "border_color": [0, 0, 0, 0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "CardRow",
+      "parent": "RightColumn",
+      "components": {
+        "ui_layout": {
+          "size": [0, 136],
+          "layout": "horizontal",
+          "align": "stretch",
+          "padding": [0, 0],
+          "spacing": 12
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0, 0, 0, 0],
+          "border_color": [0, 0, 0, 0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "CardReactor",
+      "parent": "CardRow",
+      "prefab": {
+        "source": "prefabs/stat_card.prefab.json",
+        "overrides": {
+          "Title": {"ui_widget": {"text": "REACTOR CORE"}},
+          "Metric": {"ui_widget": {"text": "68% OUTPUT"}},
+          "Bar": {"ui_widget": {"value": 0.68, "accent_color": [0.96, 0.72, 0.28, 1.0]}}
+        }
+      }
+    },
+    {
+      "name": "CardShield",
+      "parent": "CardRow",
+      "prefab": {
+        "source": "prefabs/stat_card.prefab.json",
+        "overrides": {
+          "Title": {"ui_widget": {"text": "SHIELD GRID"}},
+          "Metric": {"ui_widget": {"text": "OVERDRIVE 92%"}},
+          "Bar": {"ui_widget": {"value": 0.92, "accent_color": [0.20, 0.82, 0.58, 1.0]}}
+        }
+      }
+    },
+    {
+      "name": "CardUplink",
+      "parent": "CardRow",
+      "prefab": {
+        "source": "prefabs/stat_card.prefab.json",
+        "overrides": {
+          "Title": {"ui_widget": {"text": "ORBITAL UPLINK"}},
+          "Metric": {"ui_widget": {"text": "6 ACTIVE"}},
+          "Bar": {"ui_widget": {"value": 0.45, "accent_color": [0.26, 0.74, 0.98, 1.0]}}
+        }
+      }
+    },
+    {
+      "name": "QueuePanel",
+      "parent": "RightColumn",
+      "components": {
+        "ui_layout": {
+          "size": [0, 0],
+          "layout": "vertical",
+          "align": "stretch",
+          "padding": [14, 12],
+          "spacing": 10,
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.085, 0.125, 0.195, 0.98],
+          "border_color": [0.22, 0.34, 0.50, 0.95],
+          "border_width": 1.5
+        }
+      }
+    },
+    {
+      "name": "QueueHeader",
+      "parent": "QueuePanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 26],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [0, 0],
+          "spacing": 8
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0, 0, 0, 0],
+          "border_color": [0, 0, 0, 0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "QueueTitle",
+      "parent": "QueueHeader",
+      "components": {
+        "ui_layout": {
+          "size": [0, 24],
+          "padding": [0, 0],
+          "flex_grow": 1
+        },
+        "ui_widget": {
+          "kind": "label",
+          "text": "MISSION QUEUE  (CLIPPED SCROLL VIEW + PREFABS)",
+          "font_size": 15,
+          "text_color": [0.58, 0.78, 0.98, 1.0]
+        }
+      }
+    },
+    {
+      "name": "ScrollStatus",
+      "parent": "QueueHeader",
+      "components": {
+        "ui_layout": {
+          "size": [200, 24],
+          "padding": [0, 0]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "scroll_status",
+          "text": "Scroll 0 / 0 px",
+          "font_size": 13,
+          "align": "right",
+          "text_color": [0.68, 0.78, 0.90, 0.9]
+        }
+      }
+    },
+    {
+      "name": "MissionScroll",
+      "parent": "QueuePanel",
+      "components": {
+        "ui_layout": {
+          "size": [0, 0],
+          "layout": "vertical",
+          "align": "stretch",
+          "padding": [10, 10],
+          "spacing": 8,
+          "flex_grow": 1,
+          "clip_children": true,
+          "scrollable": true
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.055, 0.082, 0.133, 0.96],
+          "border_color": [0.18, 0.28, 0.42, 0.9],
+          "border_width": 1.0
+        }
+      }
+    },
+    {
+      "name": "Mission1",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-01"}},
+          "Summary": {"ui_widget": {"text": "Stabilize north ridge telemetry"}},
+          "Progress": {"ui_widget": {"value": 0.50}}
+        }
+      }
+    },
+    {
+      "name": "Mission2",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-02"}},
+          "Summary": {"ui_widget": {"text": "Route reactor coolant to bay 3"}},
+          "Progress": {"ui_widget": {"value": 0.75}}
+        }
+      }
+    },
+    {
+      "name": "Mission3",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-03"}},
+          "Summary": {"ui_widget": {"text": "Synchronize perimeter shield nodes"}},
+          "Progress": {"ui_widget": {"value": 0.25}}
+        }
+      }
+    },
+    {
+      "name": "Mission4",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-04"}},
+          "Summary": {"ui_widget": {"text": "Launch orbital uplink drone"}},
+          "Progress": {"ui_widget": {"value": 0.50}}
+        }
+      }
+    },
+    {
+      "name": "Mission5",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-05"}},
+          "Summary": {"ui_widget": {"text": "Inspect thermal vent pressure"}},
+          "Progress": {"ui_widget": {"value": 0.25}}
+        }
+      }
+    },
+    {
+      "name": "Mission6",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-06"}},
+          "Summary": {"ui_widget": {"text": "Verify emergency battery reserves"}},
+          "Progress": {"ui_widget": {"value": 0.75}}
+        }
+      }
+    },
+    {
+      "name": "Mission7",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-07"}},
+          "Summary": {"ui_widget": {"text": "Survey south canyon wind turbines"}},
+          "Progress": {"ui_widget": {"value": 0.50}}
+        }
+      }
+    },
+    {
+      "name": "Mission8",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-08"}},
+          "Summary": {"ui_widget": {"text": "Balance greenhouse humidity array"}},
+          "Progress": {"ui_widget": {"value": 0.25}}
+        }
+      }
+    },
+    {
+      "name": "Mission9",
+      "parent": "MissionScroll",
+      "prefab": {
+        "source": "prefabs/mission_row.prefab.json",
+        "overrides": {
+          "Code": {"ui_widget": {"text": "OPS-09"}},
+          "Summary": {"ui_widget": {"text": "Run automated cryo-line diagnostics"}},
+          "Progress": {"ui_widget": {"value": 0.75}}
+        }
+      }
+    }
+  ]
+}

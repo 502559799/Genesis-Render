@@ -28,6 +28,10 @@ namespace Genesis
             void draw();
 
             std::function<void(const std::string &msg)> onLog;
+            std::function<void(ECS::Entity root)> onApplyPrefab;
+            std::function<void(ECS::Entity root)> onRevertPrefab;
+            std::function<void(ECS::Entity root)> onUnpackPrefab;
+            void setAssetRoot(const std::string &root) { asset_root_ = root; }
 
         private:
             void drawNodeHeader(ECS::Entity entity, EditorMetaComponent &meta);
@@ -51,6 +55,7 @@ namespace Genesis
             AssetPipelineBridge *bridge_ = nullptr;
             SelectionManager *selection_ = nullptr;
             UndoRedoManager *undo_redo_ = nullptr;
+            std::string asset_root_ = "assets";
 
             uint64_t active_edit_uid_ = 0;
             std::string active_comp_id_;

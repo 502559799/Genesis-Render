@@ -4,6 +4,7 @@
 #include "editor/ui/viewport_2d.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "game/world_2d.hpp"
+#include "game/ui_layout.hpp"
 
 #include "animation/animation_system.hpp"
 #include "assets/asset_pipeline.hpp"
@@ -165,6 +166,7 @@ namespace Genesis
 
             // Collect & Z-sort 2D CanvasItems
             ECS::World &world = engine_->world();
+            if (Game::hasUICanvas(world)) Game::computeUILayout(world, Math::Vec2(1280.0f, 720.0f));
             struct DrawItem2D
             {
                 ECS::Entity entity;
@@ -172,8 +174,14 @@ namespace Genesis
                 CanvasItem2D canvas;
                 Animation::AnimationSystem::MediaPreview frame;
                 ImVec2 quad[4];
+                int paint_order = 0;
             };
             std::vector<DrawItem2D> items;
+            std::unordered_map<ECS::EntityId, int> ui_order;
+            {
+                const auto order = Game::collectUIPaintOrder(world);
+                for (size_t i = 0; i < order.size(); ++i) ui_order[order[i].id] = int(i);
+            }
             for (ECS::Entity e : world.entities())
             {
                 CanvasItem2D canvas;
@@ -182,11 +190,14 @@ namespace Genesis
                 {
                     CanvasItem2D sprite;
                     if (readCanvasItem2D(world, e, sprite, CanvasSource::Sprite))
-                        items.push_back({e, metaOf(world, e), sprite, {}, {}});
+                        items.push_back({e, metaOf(world, e), sprite, {}, {}, 0});
                 }
-                items.push_back({e, metaOf(world, e), canvas, {}, {}});
+                const int po = ui_order.count(e.id) ? ui_order[e.id] : 0;
+                items.push_back({e, metaOf(world, e), canvas, {}, {}, po});
             }
             std::stable_sort(items.begin(), items.end(), [](const DrawItem2D &a, const DrawItem2D &b) {
+                if (a.canvas.source == CanvasSource::UILayout && b.canvas.source == CanvasSource::UILayout)
+                    return a.paint_order < b.paint_order;
                 return a.canvas.z_index < b.canvas.z_index;
             });
 
@@ -288,6 +299,87 @@ namespace Genesis
                         dl->AddImage((ImTextureID)tex, q[0], q[2], {0, 0}, {1, 1}, tint);
                     else dl->AddRectFilled(q[0], q[2], tint);
                     dl->AddRect(q[0], q[2], body.sensor ? IM_COL32(255, 193, 78, 220) : IM_COL32(116, 250, 182, 210));
+                }
+                else if (canvas.source == CanvasSource::UILayout)
+                {
+                    const auto &uil = *world.getComponent<ECS::UILayoutComponent>(it.entity);
+                    if (uil.clip_rect.z > 0.5f && uil.clip_rect.w > 0.5f)
+                    {
+                        const ImVec2 cmin = canvasToScreen({uil.clip_rect.x, uil.clip_rect.y}, canvas_pos);
+                        const ImVec2 cmax = canvasToScreen({uil.clip_rect.x + uil.clip_rect.z,
+                                                            uil.clip_rect.y + uil.clip_rect.w}, canvas_pos);
+                        dl->PushClipRect(cmin, cmax, true);
+                        auto col32 = [](const Math::Color &c) {
+                            return ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a));
+                        };
+                        if (const auto *uiw = world.getComponent<ECS::UIWidgetComponent>(it.entity))
+                        {
+                            const float fsz = std::max(8.0f, uiw->font_size * zoom);
+                            if (uiw->kind == ECS::UIWidgetKind::Panel || uiw->kind == ECS::UIWidgetKind::Button ||
+                                uiw->kind == ECS::UIWidgetKind::TextInput)
+                            {
+                                dl->AddRectFilled(q[0], q[2], col32(uiw->bg_color));
+                                if (uiw->border_width > 0.0f)
+                                    dl->AddRect(q[0], q[2], col32(uiw->border_color), 0.0f, 0, std::max(1.0f, uiw->border_width * zoom));
+                                const std::string &lbl = (uiw->kind == ECS::UIWidgetKind::TextInput && uiw->text.empty())
+                                                             ? uiw->placeholder : uiw->text;
+                                if (!lbl.empty())
+                                    dl->AddText(ImGui::GetFont(), fsz, ImVec2(q[0].x + 8 * zoom, q[0].y + (q[2].y - q[0].y - fsz) * 0.5f),
+                                                col32(uiw->text_color), lbl.c_str());
+                            }
+                            else if (uiw->kind == ECS::UIWidgetKind::Label)
+                            {
+                                dl->AddText(ImGui::GetFont(), fsz, ImVec2(q[0].x + 4 * zoom, q[0].y + (q[2].y - q[0].y - fsz) * 0.5f),
+                                            col32(uiw->text_color), uiw->text.c_str());
+                            }
+                            else if (uiw->kind == ECS::UIWidgetKind::Image)
+                            {
+                                if (auto *tex = worldTexture(uiw->texture))
+                                    dl->AddImage((ImTextureID)tex, q[0], q[2], {uiw->uv_min.x, uiw->uv_min.y},
+                                                 {uiw->uv_max.x, uiw->uv_max.y}, col32(uiw->text_color));
+                                else dl->AddRectFilled(q[0], q[2], col32(uiw->bg_color));
+                            }
+                            else if (uiw->kind == ECS::UIWidgetKind::ProgressBar)
+                            {
+                                const float ratio = uiw->max_value > uiw->min_value
+                                                        ? std::clamp((uiw->value - uiw->min_value) / (uiw->max_value - uiw->min_value), 0.f, 1.f)
+                                                        : 0.f;
+                                dl->AddRectFilled(q[0], q[2], col32(uiw->bg_color));
+                                dl->AddRectFilled(q[0], ImVec2(q[0].x + (q[2].x - q[0].x) * ratio, q[2].y), col32(uiw->accent_color));
+                                dl->AddRect(q[0], q[2], col32(uiw->border_color));
+                            }
+                            else if (uiw->kind == ECS::UIWidgetKind::Toggle)
+                            {
+                                const float sh = std::clamp((q[2].y - q[0].y) * 0.58f, 10.f, 22.f);
+                                const ImVec2 s0(q[0].x + 6 * zoom, q[0].y + (q[2].y - q[0].y - sh) * 0.5f);
+                                const ImVec2 s1(s0.x + sh * 1.85f, s0.y + sh);
+                                dl->AddRectFilled(s0, s1, col32(uiw->checked ? uiw->accent_color : uiw->bg_color));
+                                dl->AddRect(s0, s1, col32(uiw->border_color));
+                                dl->AddText(ImGui::GetFont(), fsz, ImVec2(s1.x + 8 * zoom, q[0].y + (q[2].y - q[0].y - fsz) * 0.5f),
+                                            col32(uiw->text_color), uiw->text.c_str());
+                            }
+                            else if (uiw->kind == ECS::UIWidgetKind::Slider)
+                            {
+                                const float ratio = uiw->max_value > uiw->min_value
+                                                        ? std::clamp((uiw->value - uiw->min_value) / (uiw->max_value - uiw->min_value), 0.f, 1.f)
+                                                        : 0.f;
+                                const float ty = q[2].y - 10 * zoom;
+                                dl->AddRectFilled(ImVec2(q[0].x + 8 * zoom, ty - 3 * zoom), ImVec2(q[2].x - 8 * zoom, ty + 3 * zoom),
+                                                  IM_COL32(40, 50, 70, 230));
+                                const float fx = q[0].x + 8 * zoom + (q[2].x - q[0].x - 16 * zoom) * ratio;
+                                dl->AddRectFilled(ImVec2(q[0].x + 8 * zoom, ty - 3 * zoom), ImVec2(fx, ty + 3 * zoom),
+                                                  col32(uiw->accent_color));
+                                if (!uiw->text.empty())
+                                    dl->AddText(ImGui::GetFont(), std::min(fsz, 14 * zoom), ImVec2(q[0].x + 8 * zoom, q[0].y + 2 * zoom),
+                                                col32(uiw->text_color), uiw->text.c_str());
+                            }
+                        }
+                        else
+                        {
+                            dl->AddRect(q[0], q[2], IM_COL32(95, 195, 255, 140));
+                        }
+                        dl->PopClipRect();
+                    }
                 }
                 else if (media || m.kind == EditorNodeKind::Sprite2D)
                 {
@@ -392,7 +484,9 @@ namespace Genesis
 
             if (primary && !primary->meta->locked && !gizmo_consumed && primary->canvas.source != CanvasSource::Camera2D)
             {
-                const bool rotate = primary->canvas.source != CanvasSource::Physics2D && primary->canvas.source != CanvasSource::TileMap;
+                const bool rotate = primary->canvas.source != CanvasSource::Physics2D &&
+                                    primary->canvas.source != CanvasSource::TileMap &&
+                                    primary->canvas.source != CanvasSource::UILayout;
                 const bool resize = primary->canvas.source != CanvasSource::TileMap;
                 const auto &q = primary->quad;
                 const ImVec2 center((q[0].x + q[2].x) * 0.5f, (q[0].y + q[2].y) * 0.5f);
@@ -455,7 +549,9 @@ namespace Genesis
                         next.position.x = snapPx(before_.position.x + d_canvas.x);
                     else if (drag_kind_ == DragKind::MoveY)
                         next.position.y = snapPx(before_.position.y + d_canvas.y);
-                    else if (drag_kind_ == DragKind::ResizeCorner && (drag_source_ == CanvasSource::CanvasItem || drag_source_ == CanvasSource::Physics2D))
+                    else if (drag_kind_ == DragKind::ResizeCorner &&
+                             (drag_source_ == CanvasSource::CanvasItem || drag_source_ == CanvasSource::Physics2D ||
+                              drag_source_ == CanvasSource::UILayout))
                     {
                         next.size.x = std::max(8.0f, snapPx(before_.size.x + d_canvas.x));
                         next.size.y = std::max(8.0f, snapPx(before_.size.y + d_canvas.y));

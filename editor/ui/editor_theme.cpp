@@ -97,6 +97,8 @@ namespace Genesis
                 case EditorNodeKind::Camera3D: return EditorIcon::Camera;
                 case EditorNodeKind::Physics2D: return EditorIcon::Physics;
                 case EditorNodeKind::TileMap: return EditorIcon::Sprite2D;
+                case EditorNodeKind::UILayout: return EditorIcon::Node2D;
+                case EditorNodeKind::UIWidget: return EditorIcon::Label;
                 case EditorNodeKind::DirectionalLight3D: return EditorIcon::LightDir;
                 case EditorNodeKind::OmniLight3D: return EditorIcon::LightOmni;
                 case EditorNodeKind::SpotLight3D: return EditorIcon::LightSpot;

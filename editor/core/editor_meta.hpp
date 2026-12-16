@@ -47,6 +47,8 @@ namespace Genesis
             TileMap,
             Camera2D,
             Physics2D,
+            UILayout,
+            UIWidget,
 
             Count
         };
@@ -102,7 +104,7 @@ namespace Genesis
         };
 
         // Frame-local projection for drawing and picking; never stored on a node.
-        enum class CanvasSource { CanvasItem, Sprite, Video, TileMap, Camera2D, Physics2D };
+        enum class CanvasSource { CanvasItem, Sprite, Video, TileMap, Camera2D, Physics2D, UILayout };
 
         struct CanvasTransform2D
         {
