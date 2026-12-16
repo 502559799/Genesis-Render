@@ -2,6 +2,7 @@
  * Genesis Render - WebGPU backend: descriptor sets (bind groups), texture
  * uploads and immediate command submission.
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -331,6 +332,7 @@ namespace Genesis
         void WebGPUDevice::writeTexture(RHITexture *texture, const void *data, uint64_t size, uint32_t width,
                                         uint32_t height, uint32_t mip, uint32_t base_layer, uint32_t layer_count)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             WebGPUTexture *tex = static_cast<WebGPUTexture *>(texture);
             if (!tex || !tex->texture || !data || size == 0 || width == 0 || height == 0) return;
 

@@ -8,6 +8,7 @@
 #include "editor/bridge/package_exporter.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "editor/core/frame_history.hpp"
 #include "editor/core/game_studio.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/studio_agent.hpp"
@@ -64,12 +65,17 @@ namespace Genesis
             uint32_t max_frames = 0;
             uint32_t benchmark_frames = 0;
             bool benchmark_legacy_main = false;
+            bool benchmark_profile = false;
+            bool no_profile = false;
 
             std::string asset_root;           // Auto-detected `assets/` if empty
             std::string initial_scene_path;   // `--scene <path.scene.json>`
             std::string editor_socket;
             std::string rhi_report;
             bool show_rhi = false;
+            bool show_profiler = false;
+            std::string profile_report;
+            float slow_ms = 33.3f;
             std::string new_game_dir, game_template, game_prompt;
             std::string import_package_path;  // `--import-package <path.gpkg>`
             std::string export_package_path;  // `--export-package <out.gpkg>`
@@ -102,6 +108,7 @@ namespace Genesis
             void requestPackageExport();
             void drawPipelineGraphCanvas(ImVec2 avail_size);
             void drawRhiDiagnostics();
+            void drawFrameProfiler();
             void drawDialogs();
             void drawStatusBar();
             void handleGlobalShortcuts();
@@ -198,6 +205,8 @@ namespace Genesis
             bool pg_output_depth_ = false;
             bool pg_show_passes_ = false;
             bool pg_show_rhi_ = false;
+            bool pg_profiler_ = false;
+            FrameHistory history_;
             bool export_rhi_ = false;
             bool rhi_issues_only_ = false;
             std::vector<RHI::Feature> rhi_features_;

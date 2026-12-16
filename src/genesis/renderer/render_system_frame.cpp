@@ -19,6 +19,7 @@
  *   batch    : 2D / 3D quads, lines, images and SDF text, merged into as
  *              few draws as the texture / space / depth state allows
  */
+#include "debug/frame_profile.hpp"
 #include "renderer/render_system.hpp"
 #include "renderer/render_internal.hpp"
 #include "animation/skeleton.hpp"
@@ -175,19 +176,20 @@ namespace Genesis
                 bi.clears[0].color[3] = clear_color_.a;
                 bi.clears[1].depth = clear_depth_;
                 bi.clears[1].stencil = 0;
-                cmd_->beginRenderPass(pending_clear_ ? target_.pass_clear : target_.pass_load, target_.framebuffer, bi);
-                pass_open_ = true;
-                pending_clear_ = false;
-                if (target_ == present_) present_rendered_ = true;
-                ++rs_.stats_.passes;
-                if (inspecting_)
+                if (inspecting_ || Profile::current)
                 {
                     const auto *graph = rs_.fg_.get();
                     const auto *graph_name = graph ? graph->executingName() : nullptr;
                     pass_name_ = buffer_name_ ? *buffer_name_ : graph_name ? *graph_name :
                         target_ == present_ ? "Present" : target_.color ? target_.color->name() : "Scene";
                     pass_node_ = graph ? graph->executingNode() : 0;
+                    if (Profile::current) Profile::current->beginPass(pass_name_, pass_node_);
                 }
+                cmd_->beginRenderPass(pending_clear_ ? target_.pass_clear : target_.pass_load, target_.framebuffer, bi);
+                pass_open_ = true;
+                pending_clear_ = false;
+                if (target_ == present_) present_rendered_ = true;
+                ++rs_.stats_.passes;
                 resetBoundState();
                 applyViewport();
             }
@@ -197,6 +199,7 @@ namespace Genesis
                 if (!pass_open_) return;
                 flushBatch();
                 cmd_->endRenderPass();
+                if (Profile::current) Profile::current->endPass();
                 pass_open_ = false;
                 if (inspecting_)
                 {
@@ -245,6 +248,7 @@ namespace Genesis
                 key.depth_format = dst.depth_format;
                 auto *pipe = rs_.pipelines_.get(key, "pass.preview");
                 if (!set || !pipe) return;
+                Profile::Scope timing(GS_PROFILE_SITE(Preview), uint64_t(w) * h);
                 FgParamsUBO u{};
                 u.inv_projection = GpuMat4::from(view_.projection.inversed());
                 u.p0.z = view_.near_plane;
@@ -263,6 +267,7 @@ namespace Genesis
                 if (transition) cmd_->pipelineBarrier(&barrier, 1);
                 RHI::RenderPassBeginInfo begin{};
                 begin.clear_count = 1;
+                if (Profile::current) Profile::current->beginPass("Preview / " + pass_name_, pass_node_, true);
                 cmd_->beginRenderPass(dst.pass_clear, dst.framebuffer, begin);
                 cmd_->setViewport({0, 0, float(w), float(h), 0, 1});
                 cmd_->setScissor({0, 0, w, h});
@@ -271,6 +276,7 @@ namespace Genesis
                 cmd_->bindDescriptorSets(pipe, &set, 1, &offset, 1);
                 cmd_->draw(6, 0, 1, 0);
                 cmd_->endRenderPass();
+                if (Profile::current) Profile::current->endPass();
                 if (transition)
                 {
                     std::swap(barrier.old_layout, barrier.new_layout);
@@ -1383,7 +1389,8 @@ namespace Genesis
             void execute(const CommandBuffer &cb, const TargetRef &default_target, const CameraState *prepared_view = nullptr)
             {
                 const std::string *previous_buffer = buffer_name_;
-                if (inspecting_) { endPass(); buffer_name_ = &cb.name(); }
+                if (inspecting_) endPass();
+                if (inspecting_ || Profile::current) buffer_name_ = &cb.name();
                 if (!prepared_view)
                 {
                     setTarget(default_target);
@@ -1405,7 +1412,8 @@ namespace Genesis
                     else run(c);
                 }
                 flushBatch();
-                if (inspecting_) { endPass(); buffer_name_ = previous_buffer; }
+                if (inspecting_) endPass();
+                buffer_name_ = previous_buffer;
             }
 
             void run(const DrawCommand &c)
@@ -1863,7 +1871,7 @@ namespace Genesis
                              const std::string &error)
             {
                 if (!error.empty()) rs_.source_error_ = error;
-                if (!inspecting_ && !rs_.inspect_routes_) return;
+                if (!inspecting_ && !rs_.inspect_routes_ && !Profile::current) return;
                 if (!error.empty())
                 {
                     if (route.cause == RHI::Cause::None || route.cause == RHI::Cause::Unknown)
@@ -2763,7 +2771,9 @@ namespace Genesis
                     graph.addPass(node->title).write(rid).execute([this, dst, node, source, requested](const fg::ExecuteContext &)
                     {
                         endPass();
+                        if (Profile::current) Profile::current->beginPass("Source / " + node->title, node->id, false, false);
                         auto image = source(*node, main_view_, cmd_, inspecting_);
+                        if (Profile::current) Profile::current->endPass();
                         if (!image.color && image.error.empty()) image.error = "Ray source produced no image";
                         if (!*image.route.id)
                         {

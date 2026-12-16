@@ -22,6 +22,7 @@
  * shared staging buffers and blit encoders, so cubemaps, mip chains and
  * render targets behave the same as on Vulkan.
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/metal/metal_ray_query.hpp"
 #include "rhi/metal/metal_backend.hpp"
 #include "rhi/rhi_raytracing.hpp"
@@ -425,6 +426,92 @@ namespace Genesis
             id<MTLComputeCommandEncoder> compute = nil;
             bool compute_bound = false;
             bool frame_buffer = false; // owned by the device frame loop
+            id<MTLCounterSampleBuffer> samples[kMetalFramesInFlight] = {};
+            id<MTLCounterSampleBuffer> timestamps = nil;
+            bool tried_samples[kMetalFramesInFlight] = {};
+            MTLTimestamp first_cpu = 0, first_gpu = 0;
+            unsigned sample_count = 0;
+            std::array<unsigned, Profile::maxPasses> indices{};
+
+            void beginTiming(id<MTLDevice> gpu, unsigned slot)
+            {
+                timestamps = nil;
+                sample_count = 0;
+                if (!Profile::current) return;
+                auto &frame = *Profile::current;
+                frame.gpu = std::make_shared<Profile::GPU>();
+                frame.gpu_note = "Metal command buffer only (no stage counters)";
+                if (@available(macOS 11.0, iOS 14.0, *))
+                {
+                    if (!tried_samples[slot])
+                    {
+                        tried_samples[slot] = true;
+                        if (![gpu supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) return;
+                        for (id<MTLCounterSet> set in gpu.counterSets)
+                        {
+                            if (![set.name isEqualToString:MTLCommonCounterSetTimestamp]) continue;
+                            auto d = [MTLCounterSampleBufferDescriptor new];
+                            d.counterSet = set;
+                            d.storageMode = MTLStorageModeShared;
+                            d.sampleCount = Profile::maxPasses * 4;
+                            samples[slot] = [gpu newCounterSampleBufferWithDescriptor:d error:nil];
+                            break;
+                        }
+                    }
+                    timestamps = samples[slot];
+                    if (timestamps)
+                    {
+                        frame.gpu_note = "Metal command buffer + raster stage intervals";
+                        [gpu sampleTimestamps:&first_cpu gpuTimestamp:&first_gpu];
+                    }
+                }
+            }
+
+            void finishTiming(id<MTLDevice> gpu, id<MTLCommandBuffer> buffer)
+            {
+                if (!Profile::current || !Profile::current->gpu) return;
+                auto result = Profile::current->gpu;
+                auto counters = timestamps;
+                const unsigned count = sample_count;
+                const auto mapping = indices;
+                double ms_per_tick = 0;
+                if (@available(macOS 11.0, iOS 14.0, *))
+                {
+                    if (count)
+                    {
+                        MTLTimestamp cpu, ticks;
+                        [gpu sampleTimestamps:&cpu gpuTimestamp:&ticks];
+                        // Metal's CPU sample is in nanoseconds. Applying the
+                        // mach_absolute_time conversion again inflates Apple Silicon results.
+                        if (ticks > first_gpu && cpu > first_cpu)
+                            ms_per_tick = double(cpu - first_cpu) / (ticks - first_gpu) / 1e6;
+                    }
+                }
+                // Resolve before the existing frame semaphore releases this slot.
+                [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                    if (completed.status == MTLCommandBufferStatusCompleted)
+                    {
+                        if (completed.GPUEndTime > completed.GPUStartTime && completed.GPUStartTime > 0)
+                            result->ms = (completed.GPUEndTime - completed.GPUStartTime) * 1000;
+                        if (@available(macOS 11.0, iOS 14.0, *))
+                        {
+                            if (count && ms_per_tick > 0)
+                            {
+                                NSData *data = [counters resolveCounterRange:NSMakeRange(0, count * 4)];
+                                auto *values = static_cast<const MTLCounterResultTimestamp *>(data.bytes);
+                                if (data.length >= count * 4 * sizeof(*values))
+                                    for (unsigned i = 0; i < count; ++i)
+                                    {
+                                        auto start = values[i * 4].timestamp, end = values[i * 4 + 3].timestamp;
+                                        if (start && end > start && end != MTLCounterErrorValue)
+                                            result->passes[mapping[i]] = (end - start) * ms_per_tick;
+                                    }
+                            }
+                        }
+                    }
+                    result->ready.store(true);
+                }];
+            }
 
             MTLPipelineRHI *pipeline = nullptr;
             MTLBufferRHI *index_buffer = nullptr;
@@ -885,13 +972,13 @@ namespace Genesis
                     return false;
                 }
 
-                dispatch_semaphore_wait(frame_semaphore, DISPATCH_TIME_FOREVER);
+                Profile::measure(GS_PROFILE_SITE(Fence), [&] { dispatch_semaphore_wait(frame_semaphore, DISPATCH_TIME_FOREVER); });
                 drawable = nil;
                 if (needs_drawable)
                 {
                     @autoreleasepool
                     {
-                        drawable = [layer nextDrawable];
+                        Profile::measure(GS_PROFILE_SITE(Drawable), [&] { drawable = [layer nextDrawable]; });
                     }
                     if (!drawable || !drawable.texture)
                     {
@@ -918,6 +1005,7 @@ namespace Genesis
 
                 ++frame_number;
                 frame_slot = (uint32_t)(frame_number % kMetalFramesInFlight);
+                frame_cmd->beginTiming(device, frame_slot);
                 in_frame = true;
                 return true;
             }
@@ -951,6 +1039,7 @@ namespace Genesis
                 frame_cmd->endEncoders();
                 id<MTLCommandBuffer> cb = frame_cmd->cb;
                 frame_cmd->cb = nil;
+                frame_cmd->finishTiming(device, cb);
                 dispatch_semaphore_t sema = frame_semaphore;
                 [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
                     if (completed.status == MTLCommandBufferStatusError || completed.error)
@@ -964,7 +1053,7 @@ namespace Genesis
                     // both successful and error completion.
                     dispatch_semaphore_signal(sema);
                 }];
-                if (present_drawable) [cb presentDrawable:present_drawable];
+                if (present_drawable) Profile::measure(GS_PROFILE_SITE(Present), [&] { [cb presentDrawable:present_drawable]; });
                 [cb commit];
             }
 
@@ -973,6 +1062,7 @@ namespace Genesis
 
             void waitIdle() override
             {
+                GS_PROFILE_SCOPE(Idle);
                 if (!device && !queue) return;
                 // The queue executes in submission order: an empty buffer that
                 // completes means everything before it has completed.
@@ -1118,6 +1208,7 @@ namespace Genesis
 
             RHIShader *createShader(const ShaderStageDesc &sd) override
             {
+                GS_PROFILE_SCOPE(Shader);
                 id<MTLFunction> fn = compileFunction(sd);
                 if (!fn) return nullptr;
                 MTLShaderRHI *out = new MTLShaderRHI();
@@ -1138,6 +1229,7 @@ namespace Genesis
 
             RHIPipeline *createPipeline(const PipelineDesc &d) override
             {
+                GS_PROFILE_SCOPE(Pipeline);
                 if (d.is_compute)
                 {
                     id<MTLFunction> fn = nil;
@@ -1367,6 +1459,7 @@ namespace Genesis
             //--------------------------------------------------------------
             void writeBuffer(RHIBuffer *buffer, const void *data, uint64_t size, uint64_t offset) override
             {
+                Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
                 MTLBufferRHI *b = static_cast<MTLBufferRHI *>(buffer);
                 if (!b || !data || !size) return;
                 if (offset + size > b->desc.size)
@@ -1380,6 +1473,7 @@ namespace Genesis
             void writeTexture(RHITexture *texture, const void *data, uint64_t size, uint32_t width, uint32_t height,
                               uint32_t mip, uint32_t base_layer, uint32_t layer_count) override
             {
+                Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
                 MTLTextureRHI *t = static_cast<MTLTextureRHI *>(texture);
                 if (!t || !data || !size) return;
                 const PixelFormat pf = t->format();
@@ -1440,7 +1534,7 @@ namespace Genesis
                 }
                 [blit endEncoding];
                 [cb commit];
-                [cb waitUntilCompleted];
+                Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { [cb waitUntilCompleted]; });
                 if (cb.status == MTLCommandBufferStatusError || cb.error)
                 {
                     GEN_LOG_ERROR("[Metal] writeTexture command buffer failed: %s",
@@ -1465,7 +1559,7 @@ namespace Genesis
                 record_fn(&cmd, user_data);
                 cmd.end();
                 [cmd.cb commit];
-                [cmd.cb waitUntilCompleted];
+                Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { [cmd.cb waitUntilCompleted]; });
                 if (cmd.cb.status == MTLCommandBufferStatusError || cmd.cb.error)
                 {
                     NSError *error = cmd.cb.error;
@@ -1482,7 +1576,7 @@ namespace Genesis
                 if (!cmd || !cmd->cb) return;
                 cmd->endEncoders();
                 [cmd->cb commit];
-                [cmd->cb waitUntilCompleted];
+                Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { [cmd->cb waitUntilCompleted]; });
                 if (cmd->cb.status == MTLCommandBufferStatusError || cmd->cb.error)
                 {
                     GEN_LOG_ERROR("[Metal] command buffer failed: %s",
@@ -1612,6 +1706,21 @@ namespace Genesis
                     ca.loadAction = load;
                     ca.storeAction = store;
                     ca.clearColor = MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2], cv.color[3]);
+                }
+            }
+            if (@available(macOS 11.0, iOS 14.0, *))
+            {
+                if (timestamps && Profile::current && Profile::current->raster &&
+                    Profile::current->active_pass >= 0 && sample_count < Profile::maxPasses)
+                {
+                    auto a = rpd.sampleBufferAttachments[0];
+                    unsigned base = sample_count * 4;
+                    a.sampleBuffer = timestamps;
+                    a.startOfVertexSampleIndex = base;
+                    a.endOfVertexSampleIndex = base + 1;
+                    a.startOfFragmentSampleIndex = base + 2;
+                    a.endOfFragmentSampleIndex = base + 3;
+                    indices[sample_count++] = Profile::current->active_pass;
                 }
             }
             render = [cb renderCommandEncoderWithDescriptor:rpd];
@@ -1879,6 +1988,7 @@ namespace Genesis
 
         bool MTLCommandBufferRHI::readImagePixels(RHITexture *src, uint32_t mip, uint32_t layer, void *dst, uint32_t dst_size_bytes)
         {
+            GS_PROFILE_SCOPE(Readback);
             MTLTextureRHI *t = static_cast<MTLTextureRHI *>(src);
             if (!t || !dst) return false;
             if (render)
@@ -1920,7 +2030,7 @@ namespace Genesis
                 destinationBytesPerImage:(NSUInteger)w * h * mtl_bpp];
             [b endEncoding];
             [once commit];
-            [once waitUntilCompleted];
+            Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { [once waitUntilCompleted]; });
             if (once.status == MTLCommandBufferStatusError || once.error)
             {
                 GEN_LOG_ERROR("[Metal] readImagePixels command buffer failed: %s",

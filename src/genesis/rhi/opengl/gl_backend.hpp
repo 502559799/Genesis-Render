@@ -18,6 +18,7 @@
 #ifndef __GENESIS_GL_BACKEND_HPP__
 #define __GENESIS_GL_BACKEND_HPP__
 
+#include "debug/frame_profile.hpp"
 #include "rhi/rhi.hpp"
 #include "rhi/opengl/gl_loader.hpp"
 
@@ -427,6 +428,17 @@ namespace Genesis
             GLRenderPass *swapchain_render_pass_ = nullptr;
             GLFramebuffer *swapchain_framebuffer_ = nullptr;
             GLCommandBuffer *frame_command_buffer_ = nullptr;
+            struct TimerSlot
+            {
+                GLuint queries[2 + 2 * Profile::maxPasses]{};
+                unsigned used = 0, allocated = 0;
+                std::shared_ptr<Profile::GPU> result;
+                void stamp(unsigned index);
+                void poll();
+            };
+            TimerSlot timers_[4];
+            TimerSlot *recording_ = nullptr;
+            GLint timestamp_bits_ = -1, elapsed_bits_ = 0;
             uint64_t frame_number_ = 0;
             IRHIRayTracing *ray_tracing_ = nullptr;
             bool initialized_ = false;

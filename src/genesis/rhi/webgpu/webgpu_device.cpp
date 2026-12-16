@@ -2,6 +2,7 @@
  * Genesis Render - WebGPU backend: device lifetime, frames, synchronisation,
  * swapchain surface (best effort).
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
 #include "rhi/rhi_raytracing.hpp"
@@ -189,6 +190,9 @@ namespace Genesis
             has_d32s8_ = want(WGPUFeatureName_Depth32FloatStencil8);
             has_float32_filterable_ = want(WGPUFeatureName_Float32Filterable);
             want(WGPUFeatureName_Float32Blendable);
+#if GS_WGPU_NATIVE
+            timestamp_query_ = want(WGPUFeatureName_TimestampQuery);
+#endif
 
             // Request the adapter's full limit set on wgpu-native so extension
             // limits such as maxImmediateSize are non-zero on the device.  On
@@ -371,6 +375,10 @@ namespace Genesis
                 return;
             }
             waitQueueIdle();
+#if GS_WGPU_NATIVE
+            recording_.reset();
+            for (auto &slot : timers_) slot.reset();
+#endif
             delete ray_tracing_;
             ray_tracing_ = nullptr;
 
@@ -426,6 +434,7 @@ namespace Genesis
         //==================================================================
         void WebGPUDevice::waitQueueIdle()
         {
+            GS_PROFILE_SCOPE(Idle);
             if (!queue_ || !instance_) return;
             DoneCtx ctx;
             WGPUQueueWorkDoneCallbackInfo ci{};
@@ -434,6 +443,11 @@ namespace Genesis
             ci.userdata1 = &ctx;
             wgpuQueueOnSubmittedWorkDone(queue_, ci);
             wgPumpUntil(instance_, [&] { return ctx.done; });
+#if GS_WGPU_NATIVE
+            // Drain outstanding profile copies only during an explicit offline
+            // drain/shutdown. Resource waits inside a frame must not do this.
+            if (!Profile::current && resolveTimings()) wgpuDevicePoll(device_, true, nullptr);
+#endif
         }
 
         void WebGPUDevice::pushValidationScope()
@@ -495,11 +509,127 @@ namespace Genesis
         //==================================================================
         // Frame loop (headless: record encoder, finish+submit on endFrame)
         //==================================================================
+#if GS_WGPU_NATIVE
+        WebGPUDevice::TimerSlot::~TimerSlot()
+        {
+            if (staging) wgpuBufferRelease(staging);
+            if (resolve) wgpuBufferRelease(resolve);
+            if (queries) wgpuQuerySetRelease(queries);
+        }
+
+        void WebGPUDevice::beginTiming()
+        {
+            if (timers_[0] && std::any_of(timers_.begin(), timers_.end(), [](const auto &slot) {
+                    return slot && slot->result && !slot->result->ready.load();
+                }))
+            {
+                wgpuDevicePoll(device_, false, nullptr);
+                resolveTimings();
+            }
+            if (!Profile::current || !timestamp_query_) return;
+            auto &frame = *Profile::current;
+            frame.gpu_note = "WebGPU timestamp slots busy";
+            for (auto &slot : timers_)
+            {
+                if (slot && slot->result && !slot->result->ready.load()) continue;
+                if (!slot)
+                {
+                    slot = std::make_shared<TimerSlot>();
+                    WGPUQuerySetDescriptor qs{};
+                    qs.type = WGPUQueryType_Timestamp;
+                    qs.count = 2 * Profile::maxPasses;
+                    slot->queries = wgpuDeviceCreateQuerySet(device_, &qs);
+                    slot->period = wgpuQueueGetTimestampPeriod(queue_);
+                    WGPUBufferDescriptor bd{};
+                    bd.size = qs.count * sizeof(uint64_t);
+                    bd.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+                    slot->resolve = wgpuDeviceCreateBuffer(device_, &bd);
+                    bd.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
+                    slot->staging = wgpuDeviceCreateBuffer(device_, &bd);
+                }
+                if (!slot->queries || !slot->resolve || !slot->staging || slot->period <= 0)
+                {
+                    frame.gpu_note = "WebGPU timestamp resources unavailable";
+                    return;
+                }
+                slot->count = 0;
+                recording_ = slot;
+                frame.gpu = slot->result = std::make_shared<Profile::GPU>();
+                frame.gpu_note = "WebGPU raster span (first to last raster pass)";
+                return;
+            }
+        }
+
+        // A callback holds the slot, never the editor or the device. Poll once
+        // per frame and skip sampling if all staging buffers are in use.
+        void WebGPUDevice::mapTiming(std::shared_ptr<TimerSlot> slot)
+        {
+            using Handle = std::shared_ptr<TimerSlot>;
+            WGPUBufferMapCallbackInfo info{};
+            info.mode = GS_WGPU_CALLBACK_MODE;
+            info.userdata1 = new Handle(slot);
+            info.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *user, void *) {
+                std::unique_ptr<Handle> owner(static_cast<Handle *>(user));
+                auto &s = **owner;
+                auto result = s.result;
+                if (status == WGPUMapAsyncStatus_Success)
+                {
+                    auto ticks = static_cast<const uint64_t *>(wgpuBufferGetConstMappedRange(
+                        s.staging, 0, 2 * s.count * sizeof(uint64_t)));
+                    if (ticks)
+                    {
+                        auto interval = [&](unsigned a, unsigned b) {
+                            return ticks[a] && ticks[b] >= ticks[a] ? double(ticks[b] - ticks[a]) * s.period / 1e6 : -1.;
+                        };
+                        // Raster stages can overlap or start out of order.
+                        uint64_t first = ticks[0], last = ticks[1];
+                        bool valid = true;
+                        for (unsigned i = 0; i < s.count; ++i)
+                        {
+                            first = std::min(first, ticks[i * 2]);
+                            last = std::max(last, ticks[i * 2 + 1]);
+                            valid &= ticks[i * 2] != 0 && ticks[i * 2 + 1] >= ticks[i * 2];
+                        }
+                        if (valid) result->ms = double(last - first) * s.period / 1e6;
+                        for (unsigned i = 0; i < s.count; ++i)
+                            result->passes[s.indices[i]] = interval(i * 2, i * 2 + 1);
+                    }
+                    wgpuBufferUnmap(s.staging);
+                }
+                result->ready.store(true);
+            };
+            wgpuBufferMapAsync(slot->staging, WGPUMapMode_Read, 0, 2 * slot->count * sizeof(uint64_t), info);
+        }
+
+        // The Metal adapter may return the previous slot's last fragment
+        // timestamp if resolved before the raster submission completes.
+        bool WebGPUDevice::resolveTimings()
+        {
+            bool copied = false;
+            for (auto &slot : timers_)
+            {
+                if (!slot || !slot->submitted.exchange(false)) continue;
+                auto &s = *slot;
+                auto encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
+                wgpuCommandEncoderResolveQuerySet(encoder, s.queries, 0, s.count * 2, s.resolve, 0);
+                wgpuCommandEncoderCopyBufferToBuffer(encoder, s.resolve, 0, s.staging, 0, s.count * 2 * sizeof(uint64_t));
+                auto copy = wgpuCommandEncoderFinish(encoder, nullptr);
+                wgpuCommandEncoderRelease(encoder);
+                wgpuQueueSubmit(queue_, 1, &copy);
+                wgpuCommandBufferRelease(copy);
+                mapTiming(slot);
+                copied = true;
+            }
+            return copied;
+        }
+#endif
+
         bool WebGPUDevice::beginFrame()
         {
+            if (Profile::current) Profile::current->gpu_note = "WebGPU timestamp-query not enabled on this device";
             if (!initialized_) return false;
 #if !GS_WGPU_EMSCRIPTEN
-            if (present_enabled_ && !acquireSwapchainImage()) return false;
+            if (present_enabled_ && !Profile::measure(GS_PROFILE_SITE(Drawable), [&] { return acquireSwapchainImage(); })) return false;
 #endif
             ++frame_number_;
             if (!frame_command_buffer_)
@@ -508,6 +638,9 @@ namespace Genesis
             // New frame: previous frame's writes were already ordered before its
             // queue submit, so ring slots can be handed out from offset 0 again.
             resetPushRing();
+#if GS_WGPU_NATIVE
+            beginTiming();
+#endif
             return true;
         }
 
@@ -529,6 +662,26 @@ namespace Genesis
                 wgpuQueueSubmit(queue_, 1, &cb);
                 wgpuCommandBufferRelease(cb);
             }
+#if GS_WGPU_NATIVE
+            if (recording_)
+            {
+                if (cb && queue_ && recording_->count)
+                {
+                    using Handle = std::shared_ptr<TimerSlot>;
+                    WGPUQueueWorkDoneCallbackInfo info{};
+                    info.mode = GS_WGPU_CALLBACK_MODE;
+                    info.userdata1 = new Handle(recording_);
+                    info.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void *user, void *) {
+                        std::unique_ptr<Handle> owner(static_cast<Handle *>(user));
+                        if (status == WGPUQueueWorkDoneStatus_Success) (*owner)->submitted.store(true);
+                        else (*owner)->result->ready.store(true);
+                    };
+                    wgpuQueueOnSubmittedWorkDone(queue_, info);
+                }
+                else recording_->result->ready.store(true);
+                recording_.reset();
+            }
+#endif
 #if GS_WGPU_EMSCRIPTEN
             // Asyncify may yield while recording the scene. Only acquire the
             // canvas after submission, then queue its copy in the same JS turn.
@@ -553,7 +706,7 @@ namespace Genesis
             // stale handle so the next begin() starts from a clean state.
             frame_command_buffer_->finished = nullptr;
             if (present_enabled_)
-                finishPresent();
+                Profile::measure(GS_PROFILE_SITE(Present), [&] { finishPresent(); });
             // wgpu-native manages its own frame pacing; no explicit wait.
         }
 

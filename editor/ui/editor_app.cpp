@@ -613,6 +613,9 @@ namespace Genesis
                 workspace_ = (WorkspaceTab)options.initial_workspace;
             if (options.game_agent) studio_.use_agent = true;
             pg_show_rhi_ = options.show_rhi;
+            pg_profiler_ = options.show_profiler;
+            history_.threshold = options.slow_ms;
+            history_.enabled = !options.no_profile && (!options.benchmark_frames || options.benchmark_profile);
             export_rhi_ = !options.rhi_report.empty();
             rhi_features_ = RHI::capabilityMatrix(*engine_.device());
             engine_.render().inspectRoutes(export_rhi_);
@@ -662,7 +665,24 @@ namespace Genesis
             {
                 const auto before = options.benchmark_frames ? engine_.render().stats().frame_index : 0;
                 const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
+                auto sample = history_.enabled ? std::make_shared<FrameSample>() : nullptr;
+                Profile::Capture capture(sample);
                 if (!engine_.tick()) break;
+                std::optional<Profile::Scope> editor_tasks;
+                if (Profile::current && Profile::current->index)
+                {
+                    editor_tasks.emplace(GS_PROFILE_SITE(Editor));
+                    static constexpr const char *names[] = {"3D", "2D", "Pipeline", "Game", "Studio", "Center"};
+                    Profile::current->workspace = workspace_ == WorkspaceTab::Pipeline && pg_profiler_ ?
+                        "Profiler" : names[int(workspace_)];
+                    if (sample)
+                    {
+                        sample->simulation_ms = engine_.simulationDelta() * 1000.0;
+                        sample->render = engine_.render().stats();
+                        sample->routes = engine_.render().passRoutes();
+                        sample->source_error = engine_.render().pipelineSourceError();
+                    }
+                }
                 // Switch projects only after this frame's UI draw lists have been submitted.
                 pollAgent();
                 if (game_action_.kind != GameCenter::Action::None) handleGameCenterAction();
@@ -703,6 +723,9 @@ namespace Genesis
                     });
                 }
 
+                editor_tasks.reset();
+                capture.finish();
+                if (sample && history_.enabled && sample->index) history_.append(std::move(sample));
                 ++frames_run;
                 if (options.benchmark_frames)
                 {
@@ -740,6 +763,33 @@ namespace Genesis
                 }
             }
 
+            if (!options.profile_report.empty())
+            {
+                std::error_code ec;
+                const auto &path = options.profile_report;
+                if (history_.recent.empty() || frames_run < options.max_frames ||
+                    (!current_scene_path_.empty() && fs::equivalent(current_scene_path_, path, ec)) ||
+                    (!options.rhi_report.empty() && (path == options.rhi_report || fs::equivalent(options.rhi_report, path, ec))))
+                {
+                    std::fprintf(stderr, "[Editor] Incomplete profile or conflicting output path.\n");
+                    shutdown();
+                    return 7;
+                }
+                // Offline export only. Interactive capture never drains the queue.
+                engine_.device()->waitIdle();
+                Profile::flushTraceResults();
+                auto doc = history_.report();
+                doc["backend"] = RHI::backendTypeName(engine_.device()->backend());
+                doc["device"] = engine_.device()->info().device_name;
+                doc["capabilities"] = rhiReport(engine_, rhi_features_)["features"];
+                std::ofstream out(path);
+                if (!(out << doc.dump(2) << std::endl))
+                {
+                    std::fprintf(stderr, "[Editor] Cannot write profile to %s\n", path.c_str());
+                    shutdown();
+                    return 7;
+                }
+            }
             if (export_rhi_)
             {
                 std::error_code ec;
@@ -1114,7 +1164,7 @@ namespace Genesis
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
             engine_.render().inspectRoutes(export_rhi_ || (inspect && pg_show_rhi_));
-            engine_.render().inspectPasses(inspect && !pg_show_rhi_ &&
+            engine_.render().inspectPasses(inspect && !pg_show_rhi_ && !pg_profiler_ &&
                 (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);

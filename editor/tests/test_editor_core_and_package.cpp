@@ -24,6 +24,7 @@
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/editor_app.hpp"
+#include "debug/profiler.hpp"
 #include "animation/animation_system.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
@@ -83,6 +84,68 @@ namespace
 
 int main()
 {
+    {
+        if (!Profile::tracyConnected())
+        {
+            int evaluated = 0;
+            GS_ZONE_DYNAMIC(std::string("inactive") + std::to_string(++evaluated));
+            ED_CHECK(evaluated == 0);
+            Profile::Capture disabled;
+            ED_CHECK(!Profile::current);
+        }
+        FrameHistory history;
+        history.threshold = 25.f;
+        auto first = std::make_shared<FrameSample>();
+        first->index = 1;
+        first->workspace = "3D";
+        first->wall_ms = -1;
+        first->gpu = std::make_shared<Profile::GPU>();
+        {
+            Profile::Capture capture(first);
+            {
+                Profile::Capture nested;
+                ED_CHECK(Profile::current == first.get());
+            }
+            ED_CHECK(Profile::current == first.get());
+            Profile::Scope upload(GS_PROFILE_SITE(Upload), 128);
+            for (unsigned i = 0; i <= Profile::maxPasses; ++i)
+            {
+                first->beginPass("test", 7);
+                Profile::measure(GS_PROFILE_SITE(TransferWait), [] {});
+                first->endPass();
+            }
+        }
+        ED_CHECK(!Profile::current);
+        ED_CHECK(first->wall_ms >= first->counters[Profile::Upload].ms);
+        first->wall_ms = 25;
+        ED_CHECK(first->dropped == 1 && first->passes.size() == Profile::maxPasses);
+        ED_CHECK(first->counters[Profile::Upload].units == 128);
+        ED_CHECK(first->counters[Profile::TransferWait].calls == Profile::maxPasses + 1);
+        ED_CHECK(first->json()["gpu_ms"].is_null() && first->json()["gpu_state"] == "pending");
+        history.append(first);
+        history.pinned = first;
+        history.threshold = 30;
+        for (unsigned i = 0; i < 350; ++i)
+        {
+            auto f = std::make_shared<FrameSample>();
+            f->index = i + 2;
+            f->wall_ms = i;
+            f->workspace = "Pipeline";
+            history.append(f);
+        }
+        ED_CHECK(history.recent.size() == 300 && history.slow.size() == 32);
+        ED_CHECK(history.last_3d_slow == first && history.selected() == first && first->slow());
+        ED_CHECK(history.worst->wall_ms == 349 && history.recent.front()->index == 52);
+        first->gpu->ms = 4.5;
+        first->gpu->passes[0] = 2.1;
+        first->gpu->ready.store(true);
+        auto row = history.selected()->json();
+        ED_CHECK(row["gpu_ms"] == 4.5 && row["passes"][0]["gpu_ms"] == 2.1);
+        history.pinned.reset();
+        ED_CHECK(history.selected()->index == 351 && !history.selected()->result());
+        history.clear();
+        ED_CHECK(history.slow.empty() && !history.selected() && !history.last_3d_slow && !history.worst);
+    }
     const std::string asset_root = findAssetDir();
     std::printf("[GenesisEditorTests] Starting test suite (assets = %s)...\n", asset_root.c_str());
 

@@ -1,6 +1,7 @@
 /*
  * Genesis Render - Engine Asset Pipeline implementation
  */
+#include "debug/frame_profile.hpp"
 #include "assets/asset_pipeline.hpp"
 
 #include "engine/engine.hpp"
@@ -1486,6 +1487,8 @@ namespace Genesis
 
         bool AssetPipeline::runImportLocked(AssetRecord &rec, std::string *error)
         {
+            GS_PROFILE_SCOPE(Import);
+            if (Profile::current) Profile::current->import_path = rec.virtual_path;
             ++scan_epoch_;
             gtex_cache_.erase(rec.uid);
             model_cache_.erase(rec.uid);

@@ -1,6 +1,7 @@
 /*
  * Genesis Render - OpenGL backend implementation (command buffer)
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/opengl/gl_backend.hpp"
 #include "rhi/opengl/gl_convert.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -536,6 +537,7 @@ namespace Genesis
 
         bool GLCommandBuffer::readImagePixels(RHITexture *src, uint32_t mip, uint32_t layer, void *dst, uint32_t dst_size_bytes)
         {
+            GS_PROFILE_SCOPE(Readback);
             GLTexture *s = static_cast<GLTexture *>(src);
             if (!s || !dst) return false;
             GLFormatMapping fmt = glPixelFormatMapping(s->format());

@@ -1,6 +1,7 @@
 /*
  * Genesis Render - Vulkan backend implementation (device + resources)
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/vulkan/vk_backend.hpp"
 #include "rhi/vulkan/vk_convert.hpp"
 #include "rhi/vulkan/vk_raytracing.hpp"
@@ -333,6 +334,7 @@ namespace Genesis
                      VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion));
             info_.api_version = ver;
             info_.max_texture_size = props.limits.maxImageDimension2D;
+            timestamp_period_ = props.limits.timestampPeriod;
             info_.max_uniform_buffer_bindings = 32;
             info_.max_texture_image_units = props.limits.maxPerStageDescriptorSampledImages;
             info_.max_uniform_buffer_range = props.limits.maxUniformBufferRange;
@@ -610,6 +612,7 @@ namespace Genesis
                 }
             }
             if (graphics_queue_family_ == UINT32_MAX) return false;
+            timestamp_bits_ = qfs[graphics_queue_family_].timestampValidBits;
             info_.probes = {};
             info_.probes.compute = {(qfs[graphics_queue_family_].queueFlags & VK_QUEUE_COMPUTE_BIT) ?
                 ProbeState::Exposed : ProbeState::DriverLimited, "VK_QUEUE_COMPUTE_BIT on selected graphics queue"};
@@ -1089,17 +1092,74 @@ namespace Genesis
         //==================================================================
         // Frame loop
         //==================================================================
+        // Reuse only after the existing in-flight fence. Never wait on a query.
+        void VkDeviceRHI::resolveTiming(VkCommandBufferRHI &cb)
+        {
+            if (!cb.timing) return;
+            uint64_t ticks[2 + 2 * Profile::maxPasses]{};
+            if (vkGetQueryPoolResults(device_, cb.timestamps, 0, cb.query_count, sizeof(ticks),
+                                      ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
+                const uint64_t mask = UINT64_MAX >> (64 - timestamp_bits_);
+                auto interval = [&](unsigned i) {
+                    return double((ticks[i + 1] - ticks[i]) & mask) * timestamp_period_ / 1e6;
+                };
+                cb.timing->ms = interval(0);
+                for (unsigned i = 2; i < cb.query_count; i += 2)
+                    cb.timing->passes[i / 2 - 1] = interval(i);
+            }
+            cb.timing->ready.store(true);
+            cb.timing.reset();
+        }
+
+        void VkDeviceRHI::beginTiming(VkCommandBufferRHI &cb)
+        {
+            resolveTiming(cb);
+            if (!Profile::current) return;
+            auto &frame = *Profile::current;
+            frame.gpu_note = "No graphics queue timestamps";
+            if (!timestamp_bits_ || timestamp_period_ <= 0) return;
+            constexpr unsigned capacity = 2 + 2 * Profile::maxPasses;
+            if (!cb.timestamps)
+            {
+                VkQueryPoolCreateInfo desc{};
+                desc.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                desc.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                desc.queryCount = capacity;
+                if (vkCreateQueryPool(device_, &desc, nullptr, &cb.timestamps) != VK_SUCCESS)
+                {
+                    cb.timestamps = VK_NULL_HANDLE;
+                    frame.gpu_note = "Vulkan timestamp pool creation failed";
+                    return;
+                }
+            }
+            frame.gpu_note = "Vulkan timestamp intervals (delayed by frame slots)";
+            frame.gpu = cb.timing = std::make_shared<Profile::GPU>();
+            cb.query_count = 2;
+            vkCmdResetQueryPool(cb.cmd, cb.timestamps, 0, capacity);
+            vkCmdWriteTimestamp(cb.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, cb.timestamps, 0);
+            frame.context = &cb;
+            frame.timestamp = [](void *context, unsigned pass, bool begin) {
+                auto &slot = *static_cast<VkCommandBufferRHI *>(context);
+                const unsigned index = 2 + 2 * pass + (begin ? 0 : 1);
+                vkCmdWriteTimestamp(slot.cmd, begin ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT :
+                                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.timestamps, index);
+                slot.query_count = index + 1;
+            };
+        }
+
         bool VkDeviceRHI::beginFrame()
         {
             if (desc_.headless)
             {
-                VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
+                VkResult res = Profile::measure(GS_PROFILE_SITE(Fence), [&] { return vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX); });
                 if (res != VK_SUCCESS) return false;
                 ++frame_number_;
                 vkResetFences(device_, 1, &in_flight_fences_[current_frame_]);
                 VkCommandBufferRHI *cb = frame_command_buffers_[current_frame_];
                 vkResetCommandBuffer(cb->cmd, 0);
                 cb->begin(CommandBufferUsage::RenderFrame);
+                beginTiming(*cb);
                 in_frame_ = true;
                 return true;
             }
@@ -1114,11 +1174,11 @@ namespace Genesis
                 if (!swapchain_valid_ || swapchain_minimized_) return false;
             }
 
-            VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
+            VkResult res = Profile::measure(GS_PROFILE_SITE(Fence), [&] { return vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX); });
             if (res != VK_SUCCESS) return false;
 
-            res = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_[current_frame_],
-                                        VK_NULL_HANDLE, &image_index_);
+            res = Profile::measure(GS_PROFILE_SITE(Drawable), [&] { return vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_[current_frame_],
+                                        VK_NULL_HANDLE, &image_index_); });
             if (res == VK_ERROR_OUT_OF_DATE_KHR)
             {
                 framebuffer_resized_ = false;
@@ -1142,6 +1202,7 @@ namespace Genesis
             VkCommandBufferRHI *cb = frame_command_buffers_[current_frame_];
             vkResetCommandBuffer(cb->cmd, 0);
             cb->begin(CommandBufferUsage::RenderFrame);
+            beginTiming(*cb);
             in_frame_ = true;
             return true;
         }
@@ -1152,6 +1213,11 @@ namespace Genesis
             in_frame_ = false;
             if (!swapchain_valid_ && !desc_.headless) return;
             VkCommandBufferRHI *cb = frame_command_buffers_[current_frame_];
+            if (cb->timing)
+            {
+                if (Profile::current) Profile::current->timestamp = nullptr;
+                vkCmdWriteTimestamp(cb->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, cb->timestamps, 1);
+            }
             cb->end();
 
             if (desc_.headless)
@@ -1195,7 +1261,7 @@ namespace Genesis
             pi.pSwapchains = &swapchain_;
             pi.pImageIndices = &image_index_;
 
-            VkResult res = vkQueuePresentKHR(present_queue_, &pi);
+            VkResult res = Profile::measure(GS_PROFILE_SITE(Present), [&] { return vkQueuePresentKHR(present_queue_, &pi); });
             if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR || framebuffer_resized_)
             {
                 framebuffer_resized_ = false;
@@ -1210,7 +1276,9 @@ namespace Genesis
 
         void VkDeviceRHI::waitIdle()
         {
-            if (device_) vkDeviceWaitIdle(device_);
+            GS_PROFILE_SCOPE(Idle);
+            if (device_ && vkDeviceWaitIdle(device_) == VK_SUCCESS && !in_frame_)
+                for (auto *cb : frame_command_buffers_) resolveTiming(*cb);
         }
 
         void VkDeviceRHI::shutdown()
@@ -1224,6 +1292,7 @@ namespace Genesis
 
             for (auto *p : command_buffers_)
             {
+                if (p->timestamps) vkDestroyQueryPool(device_, p->timestamps, nullptr);
                 if (p->pool && p->cmd) vkFreeCommandBuffers(device_, p->pool, 1, &p->cmd);
                 delete p;
             }
@@ -1486,6 +1555,7 @@ namespace Genesis
 
         RHIShader *VkDeviceRHI::createShader(const ShaderStageDesc &desc)
         {
+            GS_PROFILE_SCOPE(Shader);
             if (desc.code_type != ShaderCodeType::Spirv || !desc.code)
             {
                 GEN_LOG_ERROR("[VK] shader '%s': Vulkan backend requires SPIR-V", desc.name.c_str());
@@ -1673,6 +1743,7 @@ namespace Genesis
 
         RHIPipeline *VkDeviceRHI::createPipeline(const PipelineDesc &desc)
         {
+            GS_PROFILE_SCOPE(Pipeline);
             VkPipelineRHI *pipeline = new VkPipelineRHI();
             pipeline->desc_ = desc;
             pipeline->compute_ = desc.is_compute;
@@ -2202,7 +2273,7 @@ namespace Genesis
             si.commandBufferCount = 1;
             si.pCommandBuffers = &cmd;
             vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE);
-            vkQueueWaitIdle(graphics_queue_);
+            Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { vkQueueWaitIdle(graphics_queue_); });
             vkFreeCommandBuffers(device_, transient_pool_, 1, &cmd);
         }
 
@@ -2301,6 +2372,7 @@ namespace Genesis
 
         void VkDeviceRHI::writeBuffer(RHIBuffer *buffer, const void *data, uint64_t size, uint64_t offset)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             VkBufferRHI *b = static_cast<VkBufferRHI *>(buffer);
             if (!b || !data || size == 0) return;
             if (b->mapped && !std::getenv("GENESIS_VK_STAGING_WRITES"))
@@ -2333,6 +2405,7 @@ namespace Genesis
         void VkDeviceRHI::writeTexture(RHITexture *texture, const void *data, uint64_t size,
                                        uint32_t width, uint32_t height, uint32_t mip, uint32_t base_layer, uint32_t layer_count)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             VkTextureRHI *t = static_cast<VkTextureRHI *>(texture);
             if (!t || !data || size == 0) return;
 
@@ -2405,7 +2478,7 @@ namespace Genesis
                 if (fence) vkDestroyFence(device_, fence, nullptr);
                 return;
             }
-            vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
+            Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX); });
             vkDestroyFence(device_, fence, nullptr);
         }
 

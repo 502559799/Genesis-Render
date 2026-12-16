@@ -2,6 +2,7 @@
  * Genesis Render - WebGPU backend: resource creation, pipelines, descriptor
  * sets, buffer/texture uploads and CPU mapping.
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -740,6 +741,7 @@ namespace Genesis
 
         RHIShader *WebGPUDevice::createShader(const ShaderStageDesc &desc)
         {
+            GS_PROFILE_SCOPE(Shader);
             WGPUShaderModule mod = nullptr;
             if (gsWgpuHasNativeSpirv())
             {
@@ -820,6 +822,7 @@ namespace Genesis
 
         void WebGPUDevice::writeBuffer(RHIBuffer *buffer, const void *data, uint64_t size, uint64_t offset)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             WebGPUBuffer *b = static_cast<WebGPUBuffer *>(buffer);
             if (!b || !b->buffer || !data || size == 0) return;
 

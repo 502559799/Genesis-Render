@@ -189,7 +189,20 @@ namespace Genesis::Editor
             undo_redo_.markExplicitDirty();
         }
         ImGui::SameLine();
-        ImGui::Checkbox("RHI", &pg_show_rhi_);
+        if (ImGui::Checkbox("RHI", &pg_show_rhi_)) pg_profiler_ = false;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Profiler", &pg_profiler_))
+        {
+            pg_show_rhi_ = false;
+            engine_.render().inspectPasses(false);
+            if (pg_profiler_ && !history_.pinned && !history_.slow.empty())
+                history_.pinned = history_.slow.back();
+        }
+        if (pg_profiler_)
+        {
+            drawFrameProfiler();
+            return;
+        }
         if (pg_show_rhi_)
         {
             drawRhiDiagnostics();

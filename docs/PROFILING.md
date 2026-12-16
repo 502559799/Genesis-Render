@@ -1,14 +1,60 @@
 # Profiling Genesis Render (Tracy 0.14+)
 
 Genesis Render ships with **Tracy v0.14.1** client source vendored under
-`src/external/tracy`. All engine instrumentation is compiled through the
-backend-neutral `debug/profiler.hpp` macros (`GS_ZONE_*`, `GS_FRAME_MARK`,
-`GS_PLOT_*`, `GS_MESSAGE_S`). When the CMake option is off (the default), every
-macro is a zero-cost `do {} while (0)` and `TracyClient.cpp` is not compiled.
+`src/external/tracy`. The [Editor Profiler](EDITOR.md#pipeline-profiler) and
+Tracy share the frame instrumentation in `debug/frame_profile.hpp`. Additional
+Tracy-only CPU zones, plots and messages use `debug/profiler.hpp`. The default
+build omits `TracyClient.cpp` and still supports Editor capture.
 
-The same instrumentation is backend-independent, so identical CPU timelines
-are produced for the **OpenGL, Vulkan, Metal and WebGPU** RHI backends on
-Linux, macOS and Windows.
+## Shared frame capture
+
+| Editor Record | Tracy connection | What runs |
+|---|---|---|
+| Off | None | No new frame records or GPU queries. Already submitted samples may finish. |
+| On | None | Local history and slow-frame capture. |
+| Off | Connected | Tracy consumes the runtime frame. No Editor history is appended. |
+| On | Connected | Both consumers share one frame, its pass records and one set of backend timestamps. |
+
+Use `GS_PROFILE_SCOPE(Render)` for a shared stage. For a byte count use
+`Profile::Scope timing(GS_PROFILE_SITE(Upload), size)`. For a single call
+use `Profile::measure(GS_PROFILE_SITE(Fence), [&] { return wait(); })`.
+Each site retains its source location for Tracy. Keep `GS_ZONE_N` and
+`GS_ZONE_DYNAMIC` for extra call-tree detail such as ECS systems. Avoid
+placing a second zone around a shared scope. Tracy uses its own clock for
+native CPU zones. The numeric frame and pass records use the same millisecond
+samples as the Editor.
+
+A submitted frame has one zero-based `pass_id` per pass, in recording order.
+Match the Editor JSON and Tracy messages by `frame` and `pass_id`. Multiple
+passes can share a graph node. The engine's frame index can differ from
+Tracy's capture-local ordinal, especially after attaching mid-run.
+`Engine/frame ms` spans tick plus host Editor tasks when present.
+`Engine/tick interval ms` measures the interval between tick starts.
+Only successful submissions produce the shared frame mark.
+
+GPU completions are asynchronous. The recording thread publishes
+`Genesis/GPU ms` alongside `Genesis/GPU source frame` when data becomes
+available. Use the **Messages** view for `Genesis Frame`, `Genesis GPU`
+and `Genesis Pass` rows. The adapter emits durations and does not construct
+native Tracy GPU timeline zones. A duration alone cannot place an interval
+on an absolute GPU timeline. Missing values appear as `n/a` or
+`unavailable`. The adapter retains up to 16 pending frames, drops stale
+results across reconnects and never blocks the driver callback thread.
+See [backend timing coverage](EDITOR.md#pipeline-profiler).
+
+For a local integration check with the matching Tracy tools, build with
+`GENESIS_ENABLE_TRACY=ON` and run from the repository root.
+
+```bash
+python3 tools/test_tracy_profile.py --editor build-profile/bin/genesis_editor \
+  --tools /path/to/tracy/bin --out /tmp/genesis-tracy-review \
+  --backends metal vulkan gl webgpu
+```
+
+The test connects to each Editor over loopback, reads the recorded
+`.tracy` files using `tracy-csvexport`, checks CPU source locations and
+compares retained frame and pass values with JSON. It also runs the first
+backend with `--no-profile` to verify independent Tracy capture.
 
 ---
 
@@ -44,10 +90,8 @@ cmake --build build-profile -j
 ```
 
 The Tracy client supports macOS directly; the engine zones do not reference
-any GL/Vulkan symbols in common code. Metal GPU command timing is available
-through Tracy's `TracyMetal.hmm` for integrators; the built-in engine zones
-already measure RenderSystem / FrameGraph CPU recording time and frame
-boundaries for every backend.
+any GL/Vulkan symbols in common code. Metal GPU durations come from the shared command buffer and
+raster timestamp provider.
 
 ---
 
@@ -73,7 +117,7 @@ The timeline contains:
 
 | Zone | Covers |
 |---|---|
-| `Engine::tick` | whole frame |
+| `Engine::tick` | engine work through submission, followed by `Editor/tasks` in the Editor |
 | `Input/pollEvents`, `UI/build (ImGui)`, `RHI/beginFrame`, `RHI/endFrame+present` | top-level phases |
 | `ECS/world.update` and one **dynamic** `ECS::<SystemName>` zone per scheduler system | Lua/JS, camera, animation, physics, transform, RenderSystem sync |
 | `Render/renderFrame`, `RenderSystem::executeFrame`, `syncFromWorld`, `renderAndCapture` | renderer entry points and GPU readback stalls |

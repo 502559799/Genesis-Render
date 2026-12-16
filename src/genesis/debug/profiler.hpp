@@ -16,9 +16,8 @@
  *   GS_MESSAGE(str, len)      - text message shown in the Tracy timeline
  *   GS_PLOT("name", value)    - scalar plot (draw calls, ms, bytes, ...)
  *
- * GPU-specific context helpers live in the individual RHI backends
- * (TracyOpenGL.hpp / TracyVulkan.hpp / TracyMetal.hmm) and are intentionally
- * not included from this backend-independent header.
+ * Shared frame stages and asynchronous GPU results are routed through
+ * debug/frame_profile.hpp. These macros cover additional Tracy-only detail.
  */
 #ifndef __GENESIS_DEBUG_PROFILER_HPP__
 #define __GENESIS_DEBUG_PROFILER_HPP__
@@ -57,8 +56,10 @@ namespace Genesis
 #define GS_ZONE_DYNAMIC(name)                                                                                          \
     ZoneScoped;                                                                                                        \
     do {                                                                                                               \
+        if (!ZoneIsActive) break;                                                                                      \
+        const auto &_gs_name = (name);                                                                                 \
         size_t _gs_len = 0;                                                                                            \
-        const char *_gs_n = ::Genesis::Debug::zoneName((name), _gs_len);                                              \
+        const char *_gs_n = ::Genesis::Debug::zoneName(_gs_name, _gs_len);                                              \
         if (_gs_n && _gs_len) ZoneName(_gs_n, (uint32_t)_gs_len);                                                      \
     } while (0)
 
@@ -90,7 +91,7 @@ namespace Genesis
 
 #define GS_ZONE_SCOPED do {} while (0)
 #define GS_ZONE_N(name_literal) do {} while (0)
-#define GS_ZONE_DYNAMIC(name) do { (void)(name); } while (0)
+#define GS_ZONE_DYNAMIC(name) do {} while (0)
 #define GS_FRAME_MARK do {} while (0)
 #define GS_FRAME_MARK_N(name_literal) do {} while (0)
 #define GS_MESSAGE(text, size) do { (void)(text); (void)(size); } while (0)

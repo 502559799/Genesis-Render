@@ -2,6 +2,7 @@
  * Genesis Render - WebGPU backend: command recording, render/compute passes,
  * dynamic offset splitting and synchronous pixel readback.
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -167,6 +168,19 @@ namespace Genesis
             desc.colorAttachments = colors.data();
             if (has_depth) desc.depthStencilAttachment = &depth;
 
+#if GS_WGPU_NATIVE
+            WGPUPassTimestampWrites writes{};
+            auto *slot = device->recording_.get();
+            if (slot && this == device->frame_command_buffer_ && Profile::current &&
+                Profile::current->raster && Profile::current->active_pass >= 0 && slot->count < Profile::maxPasses)
+            {
+                writes.querySet = slot->queries;
+                writes.beginningOfPassWriteIndex = slot->count * 2;
+                writes.endOfPassWriteIndex = slot->count * 2 + 1;
+                slot->indices[slot->count++] = Profile::current->active_pass;
+                desc.timestampWrites = &writes;
+            }
+#endif
             render_pass = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
             inside_render_pass = true;
         }
@@ -523,6 +537,7 @@ namespace Genesis
         bool WebGPUCommandBuffer::readImagePixels(RHITexture *src, uint32_t mip, uint32_t layer, void *dst,
                                                   uint32_t dst_size_bytes)
         {
+            GS_PROFILE_SCOPE(Readback);
             WebGPUTexture *t = static_cast<WebGPUTexture *>(src);
             if (!t || !dst || !device || !device->wgDevice()) return false;
             if (inside_render_pass || compute_pass)

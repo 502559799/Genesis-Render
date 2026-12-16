@@ -4,6 +4,7 @@
 #include "editor/ui/editor_app.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,10 +28,14 @@ namespace
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
             "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
             "  --headless                           Run without presenting an OS window\n"
-            "  --workspace <3d|2d|pipeline|rhi|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --workspace <3d|2d|pipeline|rhi|profiler|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --no-profile                         Start without Editor history (Tracy remains independent)\n"
+            "  --profile-report <file.json>         Write bounded frame history (requires --frames)\n"
+            "  --slow-ms <ms>                       Slow wall-frame threshold, 0.1 to 10000 (default 33.3)\n"
             "  --rhi-report <file.json>             Write desktop capabilities and final frame routes (requires --frames)\n"
             "  --frames <N>                         Auto-exit after N rendered frames\n"
             "  --benchmark <N>                      Time N frames after warmup (fixed 60 Hz simulation)\n"
+            "  --benchmark-profile                  Enable capture during --benchmark for A/B comparison\n"
             "  --benchmark-legacy-main              Retain the main scene behind the 3D viewport for A/B\n"
             "  --screenshot <out.png>               Save final frame capture before exit\n"
             "  --selftest                           Run automated end-to-end verification\n"
@@ -137,6 +142,8 @@ int main(int argc, char **argv)
                 return 2;
             }
         }
+        else if (arg == "--benchmark-profile")
+            opts.benchmark_profile = true;
         else if (arg == "--benchmark-legacy-main")
         {
             opts.benchmark_legacy_main = true;
@@ -152,10 +159,11 @@ int main(int argc, char **argv)
             {
                 if (ws == "3d" || ws == "3D") opts.initial_workspace = 0;
                 else if (ws == "2d" || ws == "2D") opts.initial_workspace = 1;
-                else if (ws == "pipeline" || ws == "rhi")
+                else if (ws == "pipeline" || ws == "rhi" || ws == "profiler")
                 {
                     opts.initial_workspace = 2;
                     opts.show_rhi = ws == "rhi";
+                    opts.show_profiler = ws == "profiler";
                 }
                 else if (ws == "game") opts.initial_workspace = 3;
                 else if (ws == "studio" || ws == "agent")
@@ -164,6 +172,24 @@ int main(int argc, char **argv)
                     opts.game_agent = ws == "agent";
                 }
                 else if (ws == "center") opts.initial_workspace = 5;
+            }
+        }
+        else if (arg == "--no-profile")
+            opts.no_profile = true;
+        else if (arg == "--profile-report")
+        {
+            if (!nextArg(opts.profile_report) || opts.profile_report.empty()) return 2;
+        }
+        else if (arg == "--slow-ms")
+        {
+            std::string value;
+            if (!nextArg(value)) return 2;
+            char *end = nullptr;
+            opts.slow_ms = std::strtof(value.c_str(), &end);
+            if (*end || !std::isfinite(opts.slow_ms) || opts.slow_ms < 0.1f || opts.slow_ms > 10000.f)
+            {
+                std::fprintf(stderr, "--slow-ms must be between 0.1 and 10000.\n");
+                return 2;
             }
         }
         else if (arg == "--rhi-report")
@@ -203,9 +229,14 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (!opts.rhi_report.empty() && (!opts.max_frames || opts.run_selftest || !opts.make_particles_gpkg.empty()))
+    if (opts.no_profile && (!opts.profile_report.empty() || opts.benchmark_profile))
     {
-        std::fprintf(stderr, "--rhi-report requires a normal --frames run.\n");
+        std::fprintf(stderr, "--no-profile conflicts with --profile-report or --benchmark-profile.\n");
+        return 2;
+    }
+    if ((!opts.profile_report.empty() || !opts.rhi_report.empty()) && (!opts.max_frames || opts.run_selftest || !opts.make_particles_gpkg.empty()))
+    {
+        std::fprintf(stderr, "--profile-report and --rhi-report require a normal --frames run.\n");
         return 2;
     }
     Genesis::Editor::EditorApp app;

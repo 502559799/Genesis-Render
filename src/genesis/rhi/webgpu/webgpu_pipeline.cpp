@@ -2,6 +2,7 @@
  * Genesis Render - WebGPU backend: layouts, pipelines, render passes,
  * framebuffers, command buffer objects and destruction.
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_device.hpp"
 #include "rhi/webgpu/webgpu_util.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -92,6 +93,7 @@ namespace Genesis
         //==================================================================
         RHIPipeline *WebGPUDevice::createPipeline(const PipelineDesc &desc)
         {
+            GS_PROFILE_SCOPE(Pipeline);
             const bool compute = desc.is_compute;
 
             // ---- Resolve all shader stages + reflection ------------------

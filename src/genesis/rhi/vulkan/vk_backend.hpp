@@ -12,6 +12,7 @@
 #ifndef __GENESIS_VK_BACKEND_HPP__
 #define __GENESIS_VK_BACKEND_HPP__
 
+#include "debug/frame_profile.hpp"
 #include "rhi/rhi.hpp"
 
 #include <vulkan/vulkan.h>
@@ -201,6 +202,9 @@ namespace Genesis
         {
         public:
             VkCommandBuffer cmd = VK_NULL_HANDLE;
+            VkQueryPool timestamps = VK_NULL_HANDLE;
+            std::shared_ptr<Profile::GPU> timing;
+            unsigned query_count = 0;
             VkCommandPool pool = VK_NULL_HANDLE;
             VkDeviceRHI *device = nullptr;
             VkRenderPass current_pass = VK_NULL_HANDLE;
@@ -376,6 +380,10 @@ namespace Genesis
             VkCommandPool command_pool_ = VK_NULL_HANDLE;
             VkCommandPool transient_pool_ = VK_NULL_HANDLE;
             std::vector<VkCommandBufferRHI *> frame_command_buffers_;
+            float timestamp_period_ = 0;
+            unsigned timestamp_bits_ = 0;
+            void resolveTiming(VkCommandBufferRHI &cb);
+            void beginTiming(VkCommandBufferRHI &cb);
 
             VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
 

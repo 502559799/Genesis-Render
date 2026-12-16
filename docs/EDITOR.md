@@ -84,7 +84,7 @@
   --assets <dir>                       指定项目 res:// 资产根目录（默认自动定位 assets/）
   --scene <file.scene.json>            启动时直接打开指定 Schema v2 场景文件
   --editor-socket <absolute-path>      显式开启本机对象级 MCP（macOS / Linux）
-  --workspace <3d|2d|pipeline|rhi|game|studio|agent|center>  指定工作区，rhi 打开 Pipeline 的设备诊断面板
+  --workspace <3d|2d|pipeline|rhi|profiler|game|studio|agent|center>  指定工作区，rhi 打开 Pipeline 的设备诊断面板
   --rhi-report <file.json>             配合 --frames 导出设备能力和最后一帧的实际渲染路径
   --new-game <dir>                     创建新游戏工程并试玩，目录必须不存在
   --game-template <id>                 指定模板，搭配 --new-game
@@ -213,3 +213,33 @@ build/bin/genesis_tests --all-backends --filter hybrid_rhi
 单独导出可使用 `--headless --workspace rhi --frames 12 --rhi-report /tmp/device.json`。JSON 的 `features` 是设备预判，`frame.routes` 是实际执行的源节点，`frame.fallback` 是整条渲染管线回退的原因。空的节点列表表示当帧没有记录到受监测的节点。报告不包含逐 Pass GPU 耗时。
 
 报告版本 `schema_version = 2` 保留原有 `status`、`path` 和 `reason`。设备与当帧条目新增 `implementation`、`cause`、`probe.state` 和 `probe.evidence`。自动化优先使用这些结构化字段。举例来说，`probe.state = exposed` 与 `cause = engine_missing` 可以同时成立。替代路径可进一步区分 `portable`（可移植）、`emulated`（模拟）和 `fallback`（回退）。
+
+## Pipeline Profiler
+
+[升级路线及验收顺序](ENGINE_UPGRADE_ROADMAP.md) 中的 P0-3。桌面 Editor 默认跨工作区记录帧数据，无需打开 Tracy。进入 **Pipeline → Profiler** 可直接回看 3D 视口。打开 Profiler 会关闭 Pass 附件预览，保留之前的采集数据。
+
+1. 清空冷启动记录，保持 **Record** 勾选，设置 **Slow ms**（默认 33.3 毫秒）。返回 3D 拖动、绕转或编辑材质。想快速验证捕获，可暂时调低阈值。
+2. 回到 Pipeline，用 **3D spike** 调出最近一次 3D 慢帧，或在 **Slow captures** 选历史帧。**Worst** 固定最慢的超阈值帧，**Live** 恢复跟随当前工作区的最近完成帧。点击柱形图也可固定任意帧。固定查看时后台仍会采集，关闭 **Record** 可停止新采集。
+3. 核对帧号、工作区、路径、最大 CPU 阶段和等待位置。按 Node 编号匹配源节点的状态、执行路径和 Pass 行。**Copy JSON** 复制所选帧。**Clear** 清空记录并保留阈值。历史保留 300 帧、最近 32 个超阈值帧，另保留固定帧、最慢帧及最近一个 3D 慢帧。每帧最多 128 行，超出部分计入 `dropped_passes`。
+4. 需要比较预览成本时，退出 Profiler 并打开缩略图或 Pass inspector，再回到 Profiler 选择之前的 Pipeline 帧。预览拷贝行包含目标像素数和录制开销。时间线以当前阈值的 1.6 倍封顶，悬停显示原始毫秒数，橙色按采样时的阈值标记。
+
+### Tracy 联合采集
+
+勾选 **Record** 控制 Editor 历史记录。Tracy 连接状态独立显示为 `not built`、`waiting` 或 `connected`。使用 `--no-profile` 启动时默认不写入 Editor 历史。连接 Tracy 后，两端共享 CPU 埋点、帧号、Pass 序号和 GPU 时间戳。Tracy 的 Messages 视图中按 `frame` 和 `pass` 查找，分别对应 JSON 的 `frame` 和 `pass_id`。其中 `tracy_connected` 表示开始记录该帧时的连接状态。详见[联合采集与验证](PROFILING.md#shared-frame-capture)。
+
+### 指标与范围
+
+- `wall_ms` 从 Editor 调用 tick 到当帧编辑器任务完成，包含等待。按此值触发慢帧。模拟步长单列。最小化和未成功取得帧的循环不进入历史。
+- CPU 阶段记录主线程的实际耗时。上传字节数取 RHI 写入调用的请求大小。资源导入记录次数、耗时和最后一个路径。等待位置记录同步 API 整个调用的耗时，包含可能的驱动工作。帧表按位置累计，Pass 表列出最长单次调用。嵌套细节和 GPU 区间可能重叠，不可累加成帧时间。
+- Metal 记录帧命令缓冲区及可用的顶点开始到片元结束区间。Vulkan 使用图形队列时间戳并在已有帧栅栏完成后读取。OpenGL 优先使用时间戳，只支持 elapsed query 时仅显示整帧。桌面 wgpu-native 使用首个光栅阶段开始至最后光栅阶段结束的跨度，独立计算和呈现可能不在范围内。异步查询按提交帧关联，当前驱动缺失或未完成的样本显示为横线或空值。不同后端的 GPU 整帧范围有差异。
+- 采集不保留历史图像，不为计时发起图像回读。GPU 查询数据使用有限缓冲，槽位忙时允许跳过采样。命令行导出结束时会等待在途结果。基准测试默认关闭采集，使用 `--benchmark-profile` 做对照。基准测试自身逐帧同步，数据口径与实时视口不同。
+
+### 自动验收
+
+```bash
+python3 tools/test_frame_profiler.py --out /tmp/genesis-profile-review
+build/bin/genesis_editor --backend metal --workspace 3d --headless --frames 120 --profile-report /tmp/viewport.json
+build/bin/genesis_editor --backend metal --workspace profiler --scene assets/scenes/rhi_diagnostics.scene.json
+```
+
+`--profile-report` 需要 `--frames`，可搭配 `--slow-ms 16.7`。JSON 包含设备能力、近期帧、慢帧列表和最慢帧。浏览器 WebGPU 不在桌面专项测试范围内。

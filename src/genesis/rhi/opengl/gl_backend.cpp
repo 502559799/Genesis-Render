@@ -1,6 +1,7 @@
 /*
  * Genesis Render - OpenGL backend implementation (device + resources)
  */
+#include "debug/frame_profile.hpp"
 #include "rhi/opengl/gl_backend.hpp"
 #include "rhi/opengl/gl_convert.hpp"
 #include "rhi/rhi_raytracing.hpp"
@@ -507,6 +508,7 @@ namespace Genesis
         {
             if (!initialized_) return;
             waitIdle();
+            for (auto &slot : timers_) glDeleteQueries(slot.allocated, slot.queries);
             delete ray_tracing_;
             ray_tracing_ = nullptr;
 
@@ -599,22 +601,101 @@ namespace Genesis
             if (swapchain_framebuffer_) swapchain_framebuffer_->resize(width, height);
         }
 
+        void GLDevice::TimerSlot::stamp(unsigned index)
+        {
+            if (allocated <= index)
+            {
+                unsigned next = std::min(allocated + 16u, 2 + 2 * Profile::maxPasses);
+                glGenQueries(next - allocated, queries + allocated);
+                allocated = next;
+            }
+            glQueryCounter(queries[index], GL_TIMESTAMP);
+            used = std::max(used, index + 1);
+        }
+
+        void GLDevice::TimerSlot::poll()
+        {
+            if (!result) return;
+            GLint done = 0;
+            glGetQueryObjectiv(queries[used ? 1 : 0], GL_QUERY_RESULT_AVAILABLE, &done);
+            if (!done) return;
+            if (!used)
+            {
+                GLuint64 elapsed = 0;
+                glGetQueryObjectui64v(queries[0], GL_QUERY_RESULT, &elapsed);
+                if (elapsed) result->ms = double(elapsed) / 1e6;
+            }
+            for (unsigned i = 0; i < used; i += 2)
+            {
+                GLuint64 a = 0, b = 0;
+                glGetQueryObjectui64v(queries[i], GL_QUERY_RESULT, &a);
+                glGetQueryObjectui64v(queries[i + 1], GL_QUERY_RESULT, &b);
+                if (b >= a) (i ? result->passes[i / 2 - 1] : result->ms) = double(b - a) / 1e6;
+            }
+            result->ready.store(true);
+            result.reset();
+        }
+
         bool GLDevice::beginFrame()
         {
             ++frame_number_;
+            if (timestamp_bits_ > 0 || elapsed_bits_) for (auto &slot : timers_) slot.poll();
+            if (!Profile::current) return true;
+            if (timestamp_bits_ < 0)
+            {
+                glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &timestamp_bits_);
+                if (!timestamp_bits_) glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &elapsed_bits_);
+            }
+            auto &frame = *Profile::current;
+            frame.gpu_note = (timestamp_bits_ || elapsed_bits_) ? "GL timestamp ring busy" : "GL timestamp and elapsed queries expose zero bits";
+            if (timestamp_bits_ > 0 || elapsed_bits_)
+                for (auto &slot : timers_)
+                {
+                    if (slot.result) continue;
+                    recording_ = &slot;
+                    frame.gpu_note = "OpenGL timestamp intervals";
+                    frame.gpu = slot.result = std::make_shared<Profile::GPU>();
+                    slot.used = 0;
+                    if (elapsed_bits_)
+                    {
+                        if (!slot.allocated)
+                        {
+                            slot.allocated = 1;
+                            glGenQueries(1, slot.queries);
+                        }
+                        frame.gpu_note = "OpenGL elapsed query (frame only)";
+                        glBeginQuery(GL_TIME_ELAPSED, slot.queries[0]);
+                        break;
+                    }
+                    slot.stamp(0);
+                    frame.context = &slot;
+                    frame.timestamp = [](void *ctx, unsigned pass, bool begin) {
+                        static_cast<TimerSlot *>(ctx)->stamp(2 + 2 * pass + (begin ? 0 : 1));
+                    };
+                    break;
+                }
             return true;
         }
 
         void GLDevice::endFrame()
         {
+            if (recording_)
+            {
+                if (Profile::current) Profile::current->timestamp = nullptr;
+                if (elapsed_bits_) glEndQuery(GL_TIME_ELAPSED);
+                else recording_->stamp(1);
+                recording_ = nullptr;
+            }
             if (window_ && !desc_.headless)
-                SDL_GL_SwapWindow(reinterpret_cast<SDL_Window *>(window_));
+                Profile::measure(GS_PROFILE_SITE(Present), [&] { SDL_GL_SwapWindow(reinterpret_cast<SDL_Window *>(window_)); });
         }
 
         void GLDevice::waitIdle()
         {
+            GS_PROFILE_SCOPE(Idle);
             if (!initialized_) return;
             glFinish();
+            for (auto &slot : timers_) if (&slot != recording_) slot.poll();
         }
 
         //==================================================================
@@ -787,6 +868,7 @@ namespace Genesis
 
         RHIShader *GLDevice::createShader(const ShaderStageDesc &desc)
         {
+            GS_PROFILE_SCOPE(Shader);
             if (desc.code_type != ShaderCodeType::GlslSource || !desc.code)
             {
                 GEN_LOG_ERROR("[GL] shader '%s': OpenGL backend requires GLSL source", desc.name.c_str());
@@ -846,6 +928,7 @@ namespace Genesis
 
         RHIPipeline *GLDevice::createPipeline(const PipelineDesc &desc)
         {
+            GS_PROFILE_SCOPE(Pipeline);
             GLuint program = glCreateProgram();
             std::vector<GLuint> stages;
             for (const auto &sd : desc.shaders)
@@ -1075,6 +1158,7 @@ namespace Genesis
         //==================================================================
         void GLDevice::writeBuffer(RHIBuffer *buffer, const void *data, uint64_t size, uint64_t offset)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             GLBuffer *b = static_cast<GLBuffer *>(buffer);
             if (!b || !data || !size) return;
             if (offset + size > b->size())
@@ -1092,6 +1176,7 @@ namespace Genesis
                                     uint32_t width, uint32_t height,
                                     uint32_t mip, uint32_t base_layer, uint32_t layer_count)
         {
+            Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             GLTexture *t = static_cast<GLTexture *>(texture);
             if (!t) return;
             GLFormatMapping fmt = glPixelFormatMapping(t->format());

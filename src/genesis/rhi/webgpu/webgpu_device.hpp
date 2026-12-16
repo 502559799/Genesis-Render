@@ -26,6 +26,7 @@
 #ifndef __GENESIS_WEBGPU_DEVICE_HPP__
 #define __GENESIS_WEBGPU_DEVICE_HPP__
 
+#include "debug/frame_profile.hpp"
 #include "rhi/webgpu/webgpu_backend.hpp"
 #include "rhi/webgpu/webgpu_convert.hpp"
 #include "rhi/webgpu/webgpu_spirv.hpp"
@@ -509,6 +510,28 @@ namespace Genesis
             bool initialized_ = false;
 
             WebGPUCommandBuffer *frame_command_buffer_ = nullptr;
+#if GS_WGPU_NATIVE
+            friend class WebGPUCommandBuffer;
+            struct TimerSlot
+            {
+                WGPUQuerySet queries = nullptr;
+                WGPUBuffer resolve = nullptr, staging = nullptr;
+                std::shared_ptr<Profile::GPU> result;
+                unsigned count = 0;
+                float period = 0;
+                std::atomic<bool> submitted{false};
+                std::array<unsigned, Profile::maxPasses> indices{};
+                ~TimerSlot();
+            };
+            bool timestamp_query_ = false;
+            // Resolve and mapping complete in separate submissions. Allocate
+            // additional slots lazily during bursts, with a hard memory bound.
+            std::array<std::shared_ptr<TimerSlot>, 8> timers_{};
+            std::shared_ptr<TimerSlot> recording_;
+            void beginTiming();
+            bool resolveTimings();
+            static void mapTiming(std::shared_ptr<TimerSlot> slot);
+#endif
 
             // Interned bind group layouts (key -> native handle), owned here.
             std::map<std::string, WGPUBindGroupLayout> bgl_cache_;

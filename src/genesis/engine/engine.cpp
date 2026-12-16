@@ -1,6 +1,7 @@
 /*
  * Genesis Render - engine facade implementation
  */
+#include "debug/frame_profile.hpp"
 #include "engine/engine.hpp"
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
@@ -262,6 +263,7 @@ namespace Genesis
     {
         if (!initialized_ && !device_) return;
         if (device_) device_->waitIdle();
+        Profile::flushTraceResults();
 
         if (config_.enable_ui) ui_.shutdown();
         if (Reflect::context().engine == this) Reflect::context() = Reflect::EngineContext();
@@ -335,8 +337,9 @@ namespace Genesis
 
     bool Engine::tick()
     {
-        GS_ZONE_N("Engine::tick");
         if (!initialized_) return false;
+        Profile::Capture frame;
+        GS_ZONE_N("Engine::tick");
 
         const double dt_seconds = timer_.tick();
         const float delta_time = beginFrameDelta(dt_seconds);
@@ -353,7 +356,7 @@ namespace Genesis
 
         // ---- input ------------------------------------------------------
         {
-            GS_ZONE_N("Input/pollEvents");
+            GS_PROFILE_SCOPE(Input);
             input_.beginFrame();
             window_.pollEvents([this](const SDL_Event &event)
                                {
@@ -362,19 +365,18 @@ namespace Genesis
             input_.flushSyntheticEvents();
         }
 
-        if (window_.shouldClose() || quit_requested_) { GS_FRAME_MARK; return false; }
-        if (config_.quit_on_escape && input_.escapePressed() && !input_.ui_wants_keyboard) { GS_FRAME_MARK; return false; }
+        if (window_.shouldClose() || quit_requested_) return false;
+        if (config_.quit_on_escape && input_.escapePressed() && !input_.ui_wants_keyboard) return false;
 
         // ---- resize -----------------------------------------------------
         if (!config_.headless && window_.isMinimized())
         {
             SDL_Delay(8);
-            GS_FRAME_MARK;
             return true;
         }
         if (window_.wasResized())
         {
-            GS_ZONE_N("Swapchain/resize");
+            GS_PROFILE_SCOPE(Resize);
             uint32_t w = window_.drawableWidth();
             uint32_t h = window_.drawableHeight();
             if (w > 0 && h > 0)
@@ -388,14 +390,14 @@ namespace Genesis
         // ---- asset pipeline auto-reimport polling -----------------------
         if (assets_ && assets_->isInitialized())
         {
-            GS_ZONE_N("Assets/update");
+            GS_PROFILE_SCOPE(Assets);
             assets_->update(delta_time);
         }
 
         // ---- UI frame (must be finished before the render pass records it)
         if (config_.enable_ui)
         {
-            GS_ZONE_N("UI/build (ImGui)");
+            GS_PROFILE_SCOPE(UI);
             ui_.beginFrame(&input_, delta_time);
             if (ui_draw_callback_)
             {
@@ -407,32 +409,28 @@ namespace Genesis
 
         // ---- simulation + render ---------------------------------------
         {
-            GS_ZONE_N("RHI/beginFrame");
+            GS_PROFILE_SCOPE(Acquire);
             if (!device_->beginFrame())
             {
                 if (device_->deviceLost())
                 {
                     GEN_LOG_ERROR("[Engine] rendering device was lost; terminating instead of presenting black frames");
-                    GS_FRAME_MARK;
                     return false;
                 }
                 if (device_->surfaceOccluded())
                 {
                     frame_acquire_failures_ = 0;
                     SDL_Delay(16);
-                    GS_FRAME_MARK;
                     return true;
                 }
                 if (++frame_acquire_failures_ >= 120)
                 {
                     GEN_LOG_ERROR("[Engine] frame acquisition failed for 120 consecutive frames");
-                    GS_FRAME_MARK;
                     return false;
                 }
                 if (frame_acquire_failures_ == 1 || frame_acquire_failures_ % 30 == 0)
                     GEN_LOG_WARN("[Engine] device->beginFrame() failed; retrying (%u/120)", frame_acquire_failures_);
                 SDL_Delay(8);
-                GS_FRAME_MARK;
                 return true;
             }
             frame_acquire_failures_ = 0;
@@ -444,33 +442,32 @@ namespace Genesis
         }
         if (pending_scene_load_.pending && !simulationSuspended())
         {
-            GS_ZONE_N("Scene/deferredLoad");
+            GS_PROFILE_SCOPE(SceneLoad);
             processPendingSceneLoad();
         }
         {
-            GS_ZONE_N("ECS/world.update");
+            GS_PROFILE_SCOPE(Update);
             updateSimulation(delta_time);
         }
         {
-            GS_ZONE_N("Render/renderFrame");
+            GS_PROFILE_SCOPE(Render);
             graph_ray_sources_->releaseUnused();
             render_->renderFrame(*world_, simulation_delta_, !config_.headless);
         }
         {
-            GS_ZONE_N("RHI/endFrame+present");
+            GS_PROFILE_SCOPE(Submit);
             device_->endFrame();
             if (device_->deviceLost())
             {
                 GEN_LOG_ERROR("[Engine] rendering device was lost while submitting a frame");
-                GS_FRAME_MARK;
                 return false;
             }
         }
 
         ++frame_count_;
-        GS_PLOT_F("Engine/frame ms", frame_ms_);
+        if (Profile::current) Profile::current->index = render_->stats().frame_index;
+        GS_PLOT_F("Engine/tick interval ms", frame_ms_);
         GS_PLOT("Engine/fps", (double)fps_);
-        GS_FRAME_MARK;
         if (config_.max_frames > 0 && frame_count_ >= config_.max_frames) return false;
         return true;
     }
