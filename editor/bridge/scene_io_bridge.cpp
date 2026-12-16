@@ -9,6 +9,7 @@
 #include "json.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "scene/scene_loader.hpp"
+#include "game/world_2d.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -314,6 +315,19 @@ namespace Genesis
                         // The standalone loader has no editor tree. Bake the effective
                         // visibility into the package only, retaining local switches for re-import.
                         const bool visible_in_tree = isVisibleInTree(world, e);
+                        bool has_world2d = false;
+                        for (const auto *key : {"tilemap", "physics2d", "camera2d"})
+                        {
+                            if (!ej.contains("components") || !ej["components"].contains(key)) continue;
+                            has_world2d = true;
+                            screen_media = true;
+                            if (visible_in_tree) continue;
+                            auto &component = ej["components"][key];
+                            const char *field = std::string_view(key) == "camera2d" ? "active" : "visible";
+                            nodes_meta[ename]["world2d_visible"][key] = component.value(field, true);
+                            component[field] = false;
+                        }
+                        if (has_world2d) nodes_meta[ename].erase("canvas");
                         if (!visible_in_tree && ej.contains("mesh")) ej["mesh"]["visible"] = false;
                         if (has_media && !visible_in_tree)
                         {
@@ -327,7 +341,7 @@ namespace Genesis
                         }
 
                         // Only plain, visible CanvasItems need a runtime fallback.
-                        if (visible_in_tree && !has_media && isNodeKind2D(meta->kind))
+                        if (visible_in_tree && !has_media && !has_world2d && isNodeKind2D(meta->kind))
                         {
                             if (!ej.contains("components") || !ej["components"].is_object())
                                 ej["components"] = Json::object();
@@ -384,7 +398,7 @@ namespace Genesis
             if (bake_runtime_fallbacks)
             {
                 // Ensure Asset Package Browser always gets an active orbitable camera
-                if (!has_active_camera)
+                if (!has_active_camera && (world_content || !Game::activeCamera2D(world)))
                 {
                     bool promoted = false;
                     for (Json &ej : clean_entities)
@@ -629,6 +643,13 @@ namespace Genesis
                         world.addComponent<EditorMetaComponent>(e, meta);
 
                         const auto &node = doc["editor"]["nodes"][ename];
+                        if (node.contains("world2d_visible"))
+                        {
+                            const auto &v = node["world2d_visible"];
+                            if (auto *m = world.getComponent<ECS::TileMapComponent>(e)) m->visible = v.value("tilemap", m->visible);
+                            if (auto *b = world.getComponent<ECS::Body2DComponent>(e)) b->visible = v.value("physics2d", b->visible);
+                            if (auto *c = world.getComponent<ECS::Camera2DComponent>(e)) c->active = v.value("camera2d", c->active);
+                        }
                         if (node.contains("media_visible"))
                         {
                             const auto &local = node["media_visible"];
@@ -810,6 +831,9 @@ namespace Genesis
                     const Math::Vec3 offset(24.0f, 24.0f, 0.0f);
                     if (sprite && sprite->screen_space) sprite->screen_position += offset;
                     if (video && video->screen_space) video->screen_position += offset;
+                    if (auto *m = world.getComponent<ECS::TileMapComponent>(e)) m->position += Math::Vec2(24);
+                    if (auto *b = world.getComponent<ECS::Body2DComponent>(e)) b->position += Math::Vec2(24);
+                    if (auto *c = world.getComponent<ECS::Camera2DComponent>(e)) c->center += Math::Vec2(24);
                     if (isNodeKind2D(meta.kind) && !sprite && !video)
                         metaOf(world, e)->canvas_pos += Math::Vec2(offset.x, offset.y);
                 }

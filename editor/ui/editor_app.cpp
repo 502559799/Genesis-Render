@@ -10,6 +10,7 @@
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "game/game_storage.hpp"
+#include "game/world_2d.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
@@ -107,7 +108,8 @@ namespace Genesis
 
         void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const
         {
-            engine.setSimulationSuspended(game_scene && workspace != WorkspaceTab::GamePreview);
+            engine.setSimulationSuspended(workspace != WorkspaceTab::GamePreview &&
+                                          (game_scene || Game::hasWorld2D(engine.world())));
             // The timeline controls automatic stepping only. Scrubbing is
             // explicit, and neither switch owns the game's particle flags.
             if (engine.hasParticles())
@@ -416,7 +418,11 @@ namespace Genesis
                 if (!m.hidden_internal && isNodeKind2D(m.kind)) has_2d_canvas = true;
             });
 
-            if (has_scripts && !has_3d_visuals && !has_2d_canvas)
+            // The first frame may use the full window before docking resolves.
+            viewport_2d_.cameraFitFrames = Game::hasWorld2D(world) && !has_3d_visuals ? 2 : 0;
+            if (viewport_2d_.cameraFitFrames)
+                workspace_ = WorkspaceTab::Space2D;
+            else if (has_scripts && !has_3d_visuals && !has_2d_canvas)
             {
                 game_scene_ = true;
                 workspace_ = WorkspaceTab::GamePreview;

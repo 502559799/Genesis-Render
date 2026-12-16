@@ -1,5 +1,6 @@
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "game/world_2d.hpp"
 
 #include <type_traits>
 
@@ -47,6 +48,7 @@ namespace Genesis::Editor
                     else if constexpr (std::is_same_v<T, Math::Color>) v = Math::Color(j[0], j[1], j[2], j[3]);
                     else v = j.get<T>();
                     if constexpr (std::is_same_v<C, Transform>) component->local_dirty = true;
+                    if constexpr (std::is_same_v<C, ECS::Body2DComponent>) component->started = false;
                     if constexpr (std::is_same_v<C, Meta> && std::is_same_v<T, bool>)
                         if (member == &Meta::visible) syncVisibilityRecursive(world, e);
                 }};
@@ -72,6 +74,19 @@ namespace Genesis::Editor
             field("camera.orthographic", &Camera::orthographic),
             field("camera.ortho_size", &Camera::ortho_size, number(0.1, 500)),
             field("canvas.position", &Meta::canvas_pos, vectorRule(2, -1e7, 1e7)),
+            field("tilemap.position", &ECS::TileMapComponent::position, vectorRule(2, -1e7, 1e7)),
+            field("tilemap.solid", &ECS::TileMapComponent::solid),
+            field("tilemap.tile_size", &ECS::TileMapComponent::tile_size, number(1, 4096, "integer")),
+            field("camera2d.center", &ECS::Camera2DComponent::center, vectorRule(2, -1e7, 1e7)),
+            field("camera2d.zoom", &ECS::Camera2DComponent::zoom, number(0.05, 100)),
+            field("camera2d.active", &ECS::Camera2DComponent::active),
+            field("camera2d.follow", &ECS::Camera2DComponent::follow, {{"type", "string"}, {"maxBytes", 255}}),
+            field("physics2d.position", &ECS::Body2DComponent::position, vectorRule(2, -1e7, 1e7)),
+            field("physics2d.size", &ECS::Body2DComponent::size, vectorRule(2, 1, 1e7)),
+            field("physics2d.velocity", &ECS::Body2DComponent::velocity, vectorRule(2, -1e7, 1e7)),
+            field("physics2d.gravity", &ECS::Body2DComponent::gravity, number(-1e6, 1e6)),
+            field("physics2d.dynamic", &ECS::Body2DComponent::dynamic),
+            field("physics2d.sensor", &ECS::Body2DComponent::sensor),
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),
@@ -100,7 +115,8 @@ namespace Genesis::Editor
                 if (id == "transform")
                     return w.hasComponent<Transform>(e) && (!isNodeKind2D(m->kind) ||
                         (sp && !sp->screen_space) || (video && !video->screen_space)) ? &p : nullptr;
-                if (!isNodeKind2D(m->kind) || sp || video) return nullptr;
+                if (!isNodeKind2D(m->kind) || sp || video || w.hasComponent<ECS::TileMapComponent>(e) ||
+                    w.hasComponent<ECS::Body2DComponent>(e) || w.hasComponent<ECS::Camera2DComponent>(e)) return nullptr;
                 if ((path == "canvas.text" || path == "canvas.font_size") && m->kind != EditorNodeKind::Label2D)
                     return nullptr;
                 return &p;

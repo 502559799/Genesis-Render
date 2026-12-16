@@ -820,6 +820,8 @@ namespace Genesis
                         !media.resource(comps["environment"]["hdr"])) return res;
                     if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture") &&
                         !media.resource(comps["particle_emitter"]["texture"])) return res;
+                    for (const auto *key : {"tilemap", "physics2d"})
+                        if (comps.contains(key) && comps[key].contains("texture") && !media.resource(comps[key]["texture"])) return res;
                     if (comps.contains("sprite") && !media.sprite(comps["sprite"])) return res;
                     if (comps.contains("video") && !media.video(comps["video"])) return res;
                     if (comps.contains("script"))

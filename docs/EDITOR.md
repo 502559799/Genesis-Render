@@ -28,12 +28,12 @@
 ## 二、核心功能矩阵
 
 1. **左侧 `Scene` 层级树**：
-   - 支持分类创建 **17 种 3D / 2D / 环境 / 音频节点**；
+   - 支持分类创建 **20 种 3D / 2D / 环境 / 音频节点**；
    - 支持拖拽改父级（内置 `wouldCreateHierarchyCycle` 祖先环路拦截，并自动换算保持世界坐标 `Transform` 不跳变）；
    - 每行最右侧对齐 **`[眼睛 visible]`（树级递归显隐传播）** 与 **`[锁 locked]`（防误选/防拖拽锁定）** 开关；
    - 支持搜索过滤、`F2` 内联重命名、`Cmd/Ctrl+D` 深拷贝（自动克隆独立材质实例）。
 2. **右侧全动态 `Inspector` 属性检查器**：
-   - 除固定的 `Transform` 外，注册表支持 **19 种可动态增删的 ECS 组件**；
+   - 除固定的 `Transform` 外，注册表支持 **22 种可动态增删的 ECS 组件**；
    - [序列帧与视频](VIDEO_SPRITE.md)：在 `2D & UI` 下添加 `Sprite / Sequence Animation` 或 `Video Player`，从 `FileSystem` 拖入清单或视频。`Initial Frame` 会保存，`Seek Frame` 回车只定位预览。视频可在播放中切换 `Audio`、调整 `Volume`、`Bus` 和解码输出最长边；`Apply Import Defaults` 显式复制导入预设。序列帧可继承清单时长、循环或改用统一 FPS；
    - 场景树眼睛和媒体组件自身 `Visible` 分开保存。父级隐藏时媒体不绘制、视频不再送出声音；恢复父级后，组件本地开关仍生效。取消 `Screen Space (2D)` 后，`3D` 和 `Game` 分别按自己的相机绘制世界空间内容；
    - 底部 **`+ Add Component...`** 分类搜索弹窗动态挂载任意缺失组件；
@@ -43,8 +43,9 @@
 3. **中央六工作区（`3D | 2D | Pipeline | Game | AI Game Studio | Game Center`）**：
    - **`3D`**：独立 `EditorCamera3D`（绝不覆盖场景内 `Camera3D` 实体位姿），离屏 `RGBA16F HDR -> ACES Tonemap -> RGBA8 LDR` 双缓冲渲染，94px 屏幕恒定像素尺寸平移/旋转/缩放 Gizmo（含双轴平面柄、Ctrl 步进吸附、Esc 取消回滚），相机视锥/点光球/聚光锥/粒子发射器形状辅助线框，右上角可点击 XYZ 方向标；
    - **`2D`**：带顶部/左侧像素标尺与 `1280×720` 设计安全框的独立 2D 画布，支持 `Node2D / Sprite2D / Label2D / ColorRect2D` 框选与 2D 平移/旋转/缩放手柄。屏幕空间媒体复用上次提交的预览纹理，直接编辑组件的位置、角度和宽度。最终效果以目标分辨率的 `Game` 为准；
+   - [2D 关卡](WORLD_2D.md)支持 `TileMap`、`Camera2D` 和 `Physics2D`。选中地图后按住 Shift 拖动绘制，按住 Alt 拖动擦除，Esc 取消当前笔画。相机框标出 16:9 参考范围，实际画面跟随 Game 视口宽高比。
    - **`Pipeline`** 提供渲染路径选择、节点连线和逐 Pass 附件预览，操作见下表。
-   - **`Game`**：实时切换至场景主 `Camera3D` 预览最终运行时画面与 2D HUD 叠加效果。
+   - **`Game`**：预览场景主 `Camera3D`、`Camera2D` 世界层和屏幕 HUD。含 2D 世界组件的场景在离开 `Game` 时暂停模拟。
    - **`AI Game Studio`**：`Local templates` 用 `Apply prompt` 预览参数、`Create & Play` 创建或 `Update & Play` 调参。`Game Agent` 用 `Generate & Test` 生成和测试 Lua、场景与素材，在审阅截图和差异后 `Apply & Play` 或 `Discard draft`，支持继续对话和最近一次更新回退。已有标准工程可用 `Verify & Cover` 离线试玩并更新封面。
    - **`Game Center`**：浏览 `~/GenesisGames`、内置包和最近项目。用 `Folders → Scan` 加入其他目录；点击 `Preview` 试玩，`Continue editing` 重开工程。自动验证包在 `Packages` 中单独列出。扫描不会加载游戏逻辑。
 4. **底部 `VFX Timeline` 与一键 `.gpkg` 打包**：

@@ -3,6 +3,7 @@
  */
 #include "editor/ui/viewport_2d.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "game/world_2d.hpp"
 
 #include "animation/animation_system.hpp"
 #include "assets/asset_pipeline.hpp"
@@ -96,6 +97,19 @@ namespace Genesis
             const ImVec2 canvas_pos(full_pos.x + ruler_w, full_pos.y + ruler_w);
             const ImVec2 canvas_size(std::max(32.0f, full_size.x - ruler_w), std::max(32.0f, full_size.y - ruler_w));
 
+            if (cameraFitFrames > 0 && canvas_size.x > 80 && canvas_size.y > 80)
+            {
+                --cameraFitFrames;
+                auto &world = engine_->world();
+                const auto view = Game::cameraView(world, {1280, 720}, Game::activeCamera2D(world), true);
+                zoom = std::clamp(std::min((canvas_size.x - 48) / view.extent.x,
+                                           (canvas_size.y - 48) / view.extent.y), 0.12f, 8.f);
+                pan = Math::Vec2(24, 24) - view.origin * zoom;
+            }
+            auto worldTexture = [&](const std::string &path) -> RHI::RHITexture * {
+                return path.empty() ? nullptr : engine_->render().scene().textures().acquirePath(path, false).texture;
+            };
+
             ImGui::InvisibleButton("##vp2d_surface", full_size,
                                    ImGuiButtonFlags_MouseButtonLeft |
                                        ImGuiButtonFlags_MouseButtonRight |
@@ -182,7 +196,7 @@ namespace Genesis
             {
                 const auto &m = *it.meta;
                 const auto &canvas = it.canvas;
-                const bool media = canvas.source != CanvasSource::CanvasItem;
+                const bool media = canvas.source == CanvasSource::Video || canvas.source == CanvasSource::Sprite;
                 if (selection_->primaryUid() == m.uid) primary = &it;
                 if (drag_uid_ == m.uid && drag_source_ == canvas.source) dragged = &it;
 
@@ -225,7 +239,57 @@ namespace Genesis
                 const ImU32 tint = ImGui::ColorConvertFloat4ToU32(
                     ImVec4(color.r, color.g, color.b, color.a));
 
-                if (media || m.kind == EditorNodeKind::Sprite2D)
+                if (canvas.source == CanvasSource::TileMap)
+                {
+                    const auto &map = *world.getComponent<ECS::TileMapComponent>(it.entity);
+                    auto *tex = worldTexture(map.texture);
+                    const auto lo = screenToCanvas(canvas_pos, canvas_pos);
+                    const auto hi = lo + Math::Vec2(canvas_size.x, canvas_size.y) / zoom;
+                    const float side = map.tile_size * zoom;
+                    map.visit(lo, hi, [&](int x, int y, uint16_t id) {
+                        const auto p = canvasToScreen(map.origin(x, y), canvas_pos);
+                        const ImVec2 end(p.x + side, p.y + side);
+                        if (!tex) dl->AddRectFilled(p, end, tint);
+                        else
+                        {
+                            Math::Vec2 a, b;
+                            map.uv(id, a, b);
+                            const Math::Vec2 inset(0.5f / tex->width(), 0.5f / tex->height());
+                            a += inset; b -= inset;
+                            dl->AddImage((ImTextureID)tex, p, end, {a.x, a.y}, {b.x, b.y}, tint);
+                        }
+                    });
+                    dl->AddRect(q[0], q[2], IM_COL32(100, 195, 180, 130));
+                    if (selection_->primaryUid() == m.uid && side >= 8)
+                    {
+                        for (int x = std::max(0, int((lo.x - map.position.x) / map.tile_size)); x <= map.columns; ++x)
+                        {
+                            const auto p = canvasToScreen(map.origin(x, 0), canvas_pos);
+                            if (p.x > canvas_pos.x + canvas_size.x) break;
+                            dl->AddLine(p, {p.x, q[2].y}, IM_COL32(110, 225, 210, 65));
+                        }
+                        for (int y = std::max(0, int((lo.y - map.position.y) / map.tile_size)); y <= map.rows; ++y)
+                        {
+                            const auto p = canvasToScreen(map.origin(0, y), canvas_pos);
+                            if (p.y > canvas_pos.y + canvas_size.y) break;
+                            dl->AddLine(p, {q[2].x, p.y}, IM_COL32(110, 225, 210, 65));
+                        }
+                    }
+                }
+                else if (canvas.source == CanvasSource::Camera2D)
+                {
+                    dl->AddRect(q[0], q[2], IM_COL32(255, 202, 90, 220), 0, 0, 2);
+                    dl->AddText({q[0].x + 6, q[0].y + 5}, IM_COL32(255, 202, 90, 255), "Camera2D  /  16:9");
+                }
+                else if (canvas.source == CanvasSource::Physics2D)
+                {
+                    const auto &body = *world.getComponent<ECS::Body2DComponent>(it.entity);
+                    if (auto *tex = worldTexture(body.texture))
+                        dl->AddImage((ImTextureID)tex, q[0], q[2], {0, 0}, {1, 1}, tint);
+                    else dl->AddRectFilled(q[0], q[2], tint);
+                    dl->AddRect(q[0], q[2], body.sensor ? IM_COL32(255, 193, 78, 220) : IM_COL32(116, 250, 182, 210));
+                }
+                else if (media || m.kind == EditorNodeKind::Sprite2D)
                 {
                     if (frame.texture)
                     {
@@ -271,8 +335,65 @@ namespace Genesis
                 before_ = item.canvas.transform;
             };
 
-            if (primary && !primary->meta->locked)
+            if (!paint_uid_ && primary && primary->canvas.source == CanvasSource::TileMap &&
+                !primary->meta->locked && hovered && (io.KeyShift || io.KeyAlt) &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left) && drag_kind_ == DragKind::None)
             {
+                paint_uid_ = primary->meta->uid;
+                paint_id_ = io.KeyAlt ? 0 : primary->meta->tile_brush;
+                last_x_ = -1;
+                stroke_.clear();
+            }
+            if (paint_uid_)
+            {
+                gizmo_consumed = true;
+                const auto e = findEntityByUid(world, paint_uid_);
+                auto *map = world.getComponent<ECS::TileMapComponent>(e);
+                const bool cancel = !map || !primary || primary->meta->uid != paint_uid_ ||
+                                    primary->meta->locked || ImGui::IsKeyPressed(ImGuiKey_Escape);
+                if (cancel || !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                {
+                    if (cancel && map)
+                        for (auto i = stroke_.rbegin(); i != stroke_.rend(); ++i) map->set(i->x, i->y, i->before);
+                    else if (!cancel && !stroke_.empty())
+                    {
+                        auto apply = [&world, uid = paint_uid_, cells = std::move(stroke_)](bool redo) {
+                            auto *m = world.getComponent<ECS::TileMapComponent>(findEntityByUid(world, uid));
+                            if (!m) return;
+                            if (redo) for (auto &c : cells) m->set(c.x, c.y, c.after);
+                            else for (auto i = cells.rbegin(); i != cells.rend(); ++i) m->set(i->x, i->y, i->before);
+                        };
+                        undo_redo_->push("Paint TileMap", [apply] { apply(false); }, [apply] { apply(true); });
+                    }
+                    paint_uid_ = 0;
+                }
+                else if (hovered)
+                {
+                    const auto cell = (screenToCanvas(io.MousePos, canvas_pos) - map->position) / float(map->tile_size);
+                    const int x = int(std::floor(cell.x)), y = int(std::floor(cell.y));
+                    if (x >= 0 && x < map->columns && y >= 0 && y < map->rows)
+                    {
+                        if (last_x_ < 0) { last_x_ = x; last_y_ = y; }
+                        const int steps = std::max({1, std::abs(x - last_x_), std::abs(y - last_y_)});
+                        for (int i = 1; i <= steps; ++i)
+                        {
+                            const int tx = last_x_ + int(std::round(float(x - last_x_) * i / steps));
+                            const int ty = last_y_ + int(std::round(float(y - last_y_) * i / steps));
+                            const auto old = map->tile(tx, ty);
+                            if (old != paint_id_ && map->set(tx, ty, paint_id_))
+                                stroke_.push_back({tx, ty, old, uint16_t(paint_id_)});
+                        }
+                        last_x_ = x;
+                        last_y_ = y;
+                    }
+                    else last_x_ = -1;
+                }
+            }
+
+            if (primary && !primary->meta->locked && !gizmo_consumed && primary->canvas.source != CanvasSource::Camera2D)
+            {
+                const bool rotate = primary->canvas.source != CanvasSource::Physics2D && primary->canvas.source != CanvasSource::TileMap;
+                const bool resize = primary->canvas.source != CanvasSource::TileMap;
                 const auto &q = primary->quad;
                 const ImVec2 center((q[0].x + q[2].x) * 0.5f, (q[0].y + q[2].y) * 0.5f);
                 const ImVec2 x_end(center.x + 58.0f, center.y);
@@ -283,16 +404,19 @@ namespace Genesis
                 dl->AddCircleFilled(x_end, 4.5f, Theme::kAxisX, 10);
                 dl->AddLine(center, y_end, Theme::kAxisY, 2.4f);
                 dl->AddCircleFilled(y_end, 4.5f, Theme::kAxisY, 10);
-                dl->AddLine(ImVec2((q[0].x + q[1].x) * 0.5f, (q[0].y + q[1].y) * 0.5f), rot_knob, Theme::kAccentBright, 1.6f);
-                dl->AddCircleFilled(rot_knob, 5.5f, Theme::kAccentBright, 12);
-                dl->AddRectFilled(ImVec2(q[2].x - 5.0f, q[2].y - 5.0f), ImVec2(q[2].x + 5.0f, q[2].y + 5.0f), Theme::kGizmoActive);
+                if (rotate)
+                {
+                    dl->AddLine(ImVec2((q[0].x + q[1].x) * 0.5f, (q[0].y + q[1].y) * 0.5f), rot_knob, Theme::kAccentBright, 1.6f);
+                    dl->AddCircleFilled(rot_knob, 5.5f, Theme::kAccentBright, 12);
+                }
+                if (resize) dl->AddRectFilled(ImVec2(q[2].x - 5.0f, q[2].y - 5.0f), ImVec2(q[2].x + 5.0f, q[2].y + 5.0f), Theme::kGizmoActive);
                 dl->AddCircleFilled(center, 5.5f, IM_COL32(255, 255, 255, 235), 12);
 
                 if (drag_kind_ == DragKind::None && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                 {
                     const ImVec2 mp = io.MousePos;
-                    if (std::hypot(mp.x - rot_knob.x, mp.y - rot_knob.y) <= 9.0f) drag_kind_ = DragKind::Rotate;
-                    else if (std::hypot(mp.x - q[2].x, mp.y - q[2].y) <= 9.0f) drag_kind_ = DragKind::ResizeCorner;
+                    if (rotate && std::hypot(mp.x - rot_knob.x, mp.y - rot_knob.y) <= 9.0f) drag_kind_ = DragKind::Rotate;
+                    else if (resize && std::hypot(mp.x - q[2].x, mp.y - q[2].y) <= 9.0f) drag_kind_ = DragKind::ResizeCorner;
                     else if (std::hypot(mp.x - x_end.x, mp.y - x_end.y) <= 9.0f) drag_kind_ = DragKind::MoveX;
                     else if (std::hypot(mp.x - y_end.x, mp.y - y_end.y) <= 9.0f) drag_kind_ = DragKind::MoveY;
                     else if (std::hypot(mp.x - center.x, mp.y - center.y) <= 10.0f) drag_kind_ = DragKind::MoveFree;
@@ -331,7 +455,7 @@ namespace Genesis
                         next.position.x = snapPx(before_.position.x + d_canvas.x);
                     else if (drag_kind_ == DragKind::MoveY)
                         next.position.y = snapPx(before_.position.y + d_canvas.y);
-                    else if (drag_kind_ == DragKind::ResizeCorner && drag_source_ == CanvasSource::CanvasItem)
+                    else if (drag_kind_ == DragKind::ResizeCorner && (drag_source_ == CanvasSource::CanvasItem || drag_source_ == CanvasSource::Physics2D))
                     {
                         next.size.x = std::max(8.0f, snapPx(before_.size.x + d_canvas.x));
                         next.size.y = std::max(8.0f, snapPx(before_.size.y + d_canvas.y));
@@ -377,7 +501,7 @@ namespace Genesis
                 const DrawItem2D *hit = nullptr;
                 for (auto it = items.rbegin(); it != items.rend(); ++it)
                 {
-                    if (it->meta->locked) continue;
+                    if (it->meta->locked || it->canvas.source == CanvasSource::Camera2D) continue;
                     // Project the pointer onto both edges of the actual rotated quad.
                     const auto &q = it->quad;
                     const Math::Vec2 p(io.MousePos.x - q[0].x, io.MousePos.y - q[0].y);

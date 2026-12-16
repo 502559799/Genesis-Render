@@ -28,6 +28,7 @@ namespace Genesis
 
             Math::Vec2 pan = Math::Vec2(60.0f, 48.0f);
             float zoom = 0.85f;
+            int cameraFitFrames = 0;
             bool showGrid = true;
             bool showRulers = true;
             float pixelSnap = 8.0f;
@@ -59,6 +60,10 @@ namespace Genesis
             CanvasSource drag_source_ = CanvasSource::CanvasItem;
             ImVec2 drag_mouse_start_{0.0f, 0.0f};
             CanvasTransform2D before_;
+            struct CellEdit { int x, y; uint16_t before, after; };
+            std::vector<CellEdit> stroke_;
+            uint64_t paint_uid_ = 0;
+            int last_x_ = -1, last_y_ = -1, paint_id_ = 0;
         };
 
     } // namespace Editor

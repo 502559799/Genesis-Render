@@ -4,6 +4,7 @@
 #include "editor/ui/viewport_3d.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "game/game_ui.hpp"
+#include "game/world_2d.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -721,7 +722,7 @@ namespace Genesis
 
         void Viewport3D::drawTopLeftHud(ImDrawList *dl, ImVec2 vp_pos, ImVec2 vp_size, bool game_preview_mode)
         {
-            bool has_game_overlay = false;
+            bool has_game_overlay = game_preview_mode && engine_ && Game::activeCamera2D(engine_->world());
             if (game_preview_mode && engine_)
             {
                 for (const auto &cb : engine_->render().commandBuffers(Render::CameraEvent::AfterPost))

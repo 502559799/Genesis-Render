@@ -2,6 +2,7 @@
  * Genesis Render - JSON scene loader implementation
  */
 #include "scene/scene_loader.hpp"
+#include "scene/world_2d_json.hpp"
 
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
@@ -114,7 +115,7 @@ namespace Genesis
                 return size != j.end() ? size : j.find("width");
             }
 
-            bool validateMediaWidths(const Json &document, const std::string &scene, std::string &error)
+            bool validateComponents(const Json &document, const std::string &scene, std::string &error)
             {
                 const auto entities = document.find("entities");
                 if (entities == document.end() || !entities->is_array()) return true;
@@ -123,6 +124,17 @@ namespace Genesis
                     const auto &node = (*entities)[i];
                     const auto c = node.find("components");
                     if (c == node.end() || !c->is_object()) continue;
+                    try
+                    {
+                        if (c->contains("tilemap")) (void)c->at("tilemap").get<ECS::TileMapComponent>();
+                        if (c->contains("camera2d")) (void)c->at("camera2d").get<ECS::Camera2DComponent>();
+                        if (c->contains("physics2d")) (void)c->at("physics2d").get<ECS::Body2DComponent>();
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        error = scene + ": entities[" + std::to_string(i) + "].components: " + ex.what();
+                        return false;
+                    }
                     const auto selected = selectMedia(*c);
                     for (const auto &media : {selected.sprite, selected.video})
                     {
@@ -392,6 +404,21 @@ namespace Genesis
                 if (node.contains("components") && node["components"].is_object())
                 {
                     const Json &c = node["components"];
+                    if (c.contains("tilemap"))
+                    {
+                        auto &map = world.addComponent<ECS::TileMapComponent>(entity);
+                        c.at("tilemap").get_to(map);
+                        map.texture = resolve(root, map.texture);
+                    }
+                    if (c.contains("physics2d"))
+                    {
+                        auto &body = world.addComponent<ECS::Body2DComponent>(entity);
+                        c.at("physics2d").get_to(body);
+                        body.texture = resolve(root, body.texture);
+                        ++result.physics_bodies;
+                    }
+                    if (c.contains("camera2d"))
+                        world.addComponent<ECS::Camera2DComponent>(entity, c.at("camera2d").get<ECS::Camera2DComponent>());
                     if (c.contains("camera") && c["camera"].is_object())
                     {
                         const Json &j = c["camera"];
@@ -826,7 +853,7 @@ namespace Genesis
             }
 
             // Fail before changing render settings, creating materials or spawning entities.
-            if (!validateMediaWidths(document, debug_name, result.error))
+            if (!validateComponents(document, debug_name, result.error))
             {
                 GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
                 return result;
@@ -1435,6 +1462,18 @@ namespace Genesis
                     {
                     }
                 }
+                if (const auto *map = world.getComponent<ECS::TileMapComponent>(e))
+                {
+                    comps["tilemap"] = *map;
+                    if (!map->texture.empty()) comps["tilemap"]["texture"] = makeRelative(map->texture, asset_root);
+                }
+                if (const auto *body = world.getComponent<ECS::Body2DComponent>(e))
+                {
+                    comps["physics2d"] = *body;
+                    if (!body->texture.empty()) comps["physics2d"]["texture"] = makeRelative(body->texture, asset_root);
+                }
+                if (const auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
+                    comps["camera2d"] = *camera;
                 if (const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e))
                 {
                     const std::string sp_tex = (sp->texture.rfind("builtin:", 0) == 0 || sp->texture.rfind("rt:", 0) == 0)

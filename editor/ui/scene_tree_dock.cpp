@@ -2,6 +2,7 @@
  * Genesis Render Editor - Godot 4 Style Scene Hierarchy Dock
  */
 #include "editor/ui/scene_tree_dock.hpp"
+#include "game/world_2d.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_commands.hpp"
@@ -186,6 +187,15 @@ namespace Genesis
                 world.addComponent<ECS::AudioListener3DComponent>(e);
                 break;
             }
+            case EditorNodeKind::TileMap:
+                world.addComponent<ECS::TileMapComponent>(e);
+                break;
+            case EditorNodeKind::Camera2D:
+                world.addComponent<ECS::Camera2DComponent>(e);
+                break;
+            case EditorNodeKind::Physics2D:
+                world.addComponent<ECS::Body2DComponent>(e);
+                break;
             case EditorNodeKind::Node2D:
                 meta.canvas_pos = Math::Vec2(120.0f, 100.0f);
                 meta.canvas_size = Math::Vec2(64.0f, 64.0f);
@@ -695,6 +705,9 @@ namespace Genesis
                 {"3D Physics, Text & Audio", "AudioStreamPlayer3D", "3D spatialized sound emitter", EditorNodeKind::AudioStreamPlayer3D, ""},
                 {"3D Physics, Text & Audio", "AudioListener3D", "3D spatial audio listener", EditorNodeKind::AudioListener3D, ""},
                 {"2D Canvas & HUD", "Node2D", "2D transform group in CanvasItem space", EditorNodeKind::Node2D, ""},
+                {"2D Canvas & HUD", "TileMap", "Paint world tiles and solid terrain", EditorNodeKind::TileMap, ""},
+                {"2D Canvas & HUD", "Camera2D", "World camera, follow and bounds", EditorNodeKind::Camera2D, ""},
+                {"2D Canvas & HUD", "Physics2D", "Moving or static box, trigger and sprite", EditorNodeKind::Physics2D, ""},
                 {"2D Canvas & HUD", "Sprite2D", "2D textured quad (exports to screen-space runtime sprite)", EditorNodeKind::Sprite2D, ""},
                 {"2D Canvas & HUD", "Label2D", "2D HUD screen text (exports cleanly to .gpkg)", EditorNodeKind::Label2D, ""},
                 {"2D Canvas & HUD", "ColorRect2D", "2D tinted UI panel / backdrop", EditorNodeKind::ColorRect2D, ""},

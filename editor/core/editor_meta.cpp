@@ -2,6 +2,7 @@
  * Genesis Render Editor - Node metadata, hierarchy visibility & world-space math
  */
 #include "editor/core/editor_meta.hpp"
+#include "game/world_2d.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,9 @@ namespace Genesis
             case EditorNodeKind::ColorRect2D: return "ColorRect";
             case EditorNodeKind::Label2D: return "Label2D";
             case EditorNodeKind::AudioStreamPlayer2D: return "AudioStreamPlayer2D";
+            case EditorNodeKind::TileMap: return "TileMap";
+            case EditorNodeKind::Camera2D: return "Camera2D";
+            case EditorNodeKind::Physics2D: return "Physics2D";
             default: return "Node3D";
             }
         }
@@ -77,6 +81,9 @@ namespace Genesis
             case EditorNodeKind::ColorRect2D: return "2D tinted rectangle panel / HUD backdrop.";
             case EditorNodeKind::Label2D: return "2D screen-space HUD text label (exports cleanly to .gpkg).";
             case EditorNodeKind::AudioStreamPlayer2D: return "2D stereo panned positional audio player.";
+            case EditorNodeKind::TileMap: return "Paintable world tiles with atlas and collision.";
+            case EditorNodeKind::Camera2D: return "World camera with follow target, zoom and limits.";
+            case EditorNodeKind::Physics2D: return "Static or moving 2D box with an optional texture.";
             default: return "";
             }
         }
@@ -100,7 +107,8 @@ namespace Genesis
                    kind == EditorNodeKind::Sprite2D ||
                    kind == EditorNodeKind::ColorRect2D ||
                    kind == EditorNodeKind::Label2D ||
-                   kind == EditorNodeKind::AudioStreamPlayer2D;
+                   kind == EditorNodeKind::AudioStreamPlayer2D || kind == EditorNodeKind::TileMap ||
+                   kind == EditorNodeKind::Camera2D || kind == EditorNodeKind::Physics2D;
         }
 
         bool isNodeKind3D(EditorNodeKind kind)
@@ -111,6 +119,8 @@ namespace Genesis
         Math::Vec2 CanvasItem2D::extent(float aspect) const
         {
             const auto &size = transform.size;
+            if (source == CanvasSource::TileMap || source == CanvasSource::Camera2D || source == CanvasSource::Physics2D)
+                return size;
             if (source == CanvasSource::CanvasItem)
                 return {std::max(4.f, size.x * scale.x), std::max(4.f, size.y * scale.y)};
             return {size.x, aspect > 0 && std::isfinite(aspect) ? size.x / aspect : size.x};
@@ -120,10 +130,29 @@ namespace Genesis
         {
             const auto *m = metaOf(world, e);
             if (!m || m->hidden_internal) return false;
+            if (!isVisibleInTree(world, e)) return false;
+            if (requested == CanvasSource::CanvasItem)
+            {
+                if (auto *map = world.getComponent<ECS::TileMapComponent>(e))
+                {
+                    out = {CanvasSource::TileMap, {map->position, map->extent()}, {1, 1}, map->tint, map->z_index};
+                    return map->visible;
+                }
+                if (auto *body = world.getComponent<ECS::Body2DComponent>(e))
+                {
+                    out = {CanvasSource::Physics2D, {body->position, body->size}, {1, 1}, body->tint, body->z_index};
+                    return body->visible;
+                }
+                if (auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
+                {
+                    const auto view = Game::cameraView(world, {1280, 720}, camera, true);
+                    out = {CanvasSource::Camera2D, {view.origin, view.extent}, {1, 1}, camera->background, 100001};
+                    return true;
+                }
+            }
             const auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e);
             const auto *vid = world.getComponent<ECS::VideoComponent>(e);
             if (!sp && !vid && !isNodeKind2D(m->kind)) return false;
-            if (!isVisibleInTree(world, e)) return false;
 
             auto readMedia = [&](const auto *media, CanvasSource source) {
                 if (!media || !media->screen_space || !media->visible || !media->tree_visible || !(media->size > 0))
@@ -154,7 +183,25 @@ namespace Genesis
                 media->rotation_degrees = transform.rotation_degrees;
                 media->size = transform.size.x;
             };
-            if (source == CanvasSource::Video)
+            if (source == CanvasSource::TileMap)
+            {
+                if (auto *map = world.getComponent<ECS::TileMapComponent>(e)) map->position = transform.position;
+            }
+            else if (source == CanvasSource::Physics2D)
+            {
+                if (auto *body = world.getComponent<ECS::Body2DComponent>(e))
+                {
+                    body->position = transform.position;
+                    body->size = transform.size;
+                    body->started = false;
+                }
+            }
+            else if (source == CanvasSource::Camera2D)
+            {
+                if (auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
+                    camera->center = transform.position + transform.size * 0.5f - camera->offset;
+            }
+            else if (source == CanvasSource::Video)
                 writeMedia(world.getComponent<ECS::VideoComponent>(e));
             else if (source == CanvasSource::Sprite)
                 writeMedia(world.getComponent<ECS::SpriteAnimationComponent>(e));
@@ -168,6 +215,9 @@ namespace Genesis
 
         EditorNodeKind inferNodeKindFromComponents(const ECS::World &world, ECS::Entity e)
         {
+            if (world.hasComponent<ECS::TileMapComponent>(e)) return EditorNodeKind::TileMap;
+            if (world.hasComponent<ECS::Body2DComponent>(e)) return EditorNodeKind::Physics2D;
+            if (world.hasComponent<ECS::Camera2DComponent>(e)) return EditorNodeKind::Camera2D;
             if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
             {
                 if (txt->screen_space) return EditorNodeKind::Label2D;
@@ -302,6 +352,9 @@ namespace Genesis
             if (auto *txt = world.getComponent<ECS::TextComponent>(root)) txt->visible = vis;
             if (auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(root)) sp->tree_visible = vis;
             if (auto *vid = world.getComponent<ECS::VideoComponent>(root)) vid->tree_visible = vis;
+            if (auto *m = world.getComponent<ECS::TileMapComponent>(root)) m->tree_visible = vis;
+            if (auto *b = world.getComponent<ECS::Body2DComponent>(root)) b->tree_visible = vis;
+            if (auto *c = world.getComponent<ECS::Camera2DComponent>(root)) c->tree_visible = vis;
 
             for (ECS::Entity child : world.childrenOf(root))
                 syncVisibilityRecursive(world, child);

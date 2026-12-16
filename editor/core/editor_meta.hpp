@@ -44,6 +44,9 @@ namespace Genesis
             ColorRect2D,
             Label2D,
             AudioStreamPlayer2D,
+            TileMap,
+            Camera2D,
+            Physics2D,
 
             Count
         };
@@ -92,13 +95,14 @@ namespace Genesis
             std::string canvas_texture;
             float canvas_font_size = 22.0f;
             int32_t z_index = 0;
+            int tile_brush = 1; // Editor tool state, never serialized.
 
             // ---- Parametric runtime motion --------------------------------
             EditorMotionConfig motion;
         };
 
         // Frame-local projection for drawing and picking; never stored on a node.
-        enum class CanvasSource { CanvasItem, Sprite, Video };
+        enum class CanvasSource { CanvasItem, Sprite, Video, TileMap, Camera2D, Physics2D };
 
         struct CanvasTransform2D
         {

@@ -7,6 +7,7 @@
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "script/js_system.hpp"
+#include "scene/world_2d_json.hpp"
 
 #include "imgui.h"
 
@@ -322,7 +323,8 @@ namespace Genesis
                                                         const char *action_label)
         {
             // Media groups also commit single-shot controls (combo, button and asset drop).
-            const bool media = desc.id == "sprite" || desc.id == "video";
+            const bool media = desc.id == "sprite" || desc.id == "video" || desc.id == "tilemap" ||
+                               desc.id == "camera2d" || desc.id == "physics2d";
             if ((media ? !ImGui::IsItemActive() : ImGui::IsItemDeactivatedAfterEdit()) && engine_ && undo_redo_)
             {
                 const uint64_t uid = uidOf(engine_->world(), entity);
@@ -389,7 +391,9 @@ namespace Genesis
 
             const auto *sprite = world.getComponent<ECS::SpriteAnimationComponent>(entity);
             const auto *video = world.getComponent<ECS::VideoComponent>(entity);
-            if (isNodeKind2D(meta->kind) && !sprite && !video)
+            const bool world2d = world.hasComponent<ECS::TileMapComponent>(entity) ||
+                world.hasComponent<ECS::Camera2DComponent>(entity) || world.hasComponent<ECS::Body2DComponent>(entity);
+            if (isNodeKind2D(meta->kind) && !sprite && !video && !world2d)
                 drawCanvasItem2DSection(entity, *meta);
             else if (!isNodeKind2D(meta->kind) || (sprite && !sprite->screen_space) || (video && !video->screen_space))
                 drawTransform3DSection(entity);
@@ -616,7 +620,140 @@ namespace Genesis
                 commitCompEditIfDeactivated(desc, entity, lbl);
             };
 
-            if (desc.id == "mesh")
+            if (desc.id == "tilemap" || desc.id == "camera2d" || desc.id == "physics2d")
+            {
+                const auto uid = uidOf(world, entity);
+                bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();
+                auto begin = [&] {
+                    if (pending) return;
+                    active_edit_uid_ = uid;
+                    active_comp_id_ = desc.id;
+                    active_before_json_ = desc.capture_json(*engine_, entity).dump();
+                    pending = true;
+                };
+                // Copy individual controls only. Large cell arrays are captured once per edit.
+                auto edit = [&](auto &field, auto widget) {
+                    auto value = field;
+                    if (widget(value)) { begin(); field = std::move(value); }
+                };
+                constexpr auto flags = ImGuiSliderFlags_AlwaysClamp;
+                auto vec = [&](const char *label, Math::Vec2 &v, float lo = -1e7f) {
+                    edit(v, [&](auto &p) { return ImGui::DragFloat2(label, &p.x, 1.f, lo, 1e7f, "%.2f", flags); });
+                };
+                auto toggle = [&](const char *label, bool &v) {
+                    edit(v, [&](bool &b) { return ImGui::Checkbox(label, &b); });
+                };
+                auto visual = [&](auto &v) {
+                    toggle("Visible", v.visible);
+                    vec("Position", v.position);
+                    edit(v.z_index, [&](int &n) { return ImGui::DragInt("Z Index", &n, 1, -100000, 100000, "%d", flags); });
+                    edit(v.texture, [](auto &s) { return mediaText("Texture", s, true); });
+                    edit(v.tint, [](auto &c) { return ImGui::ColorEdit4("Tint", &c.r); });
+                };
+                ImGui::BeginGroup();
+                if (desc.id == "tilemap")
+                {
+                    auto &m = *world.getComponent<ECS::TileMapComponent>(entity);
+                    visual(m);
+                    ImGui::Button("Drop .tilemap.json to replace terrain");
+                    if (ImGui::BeginDragDropTarget())
+                    {
+                        const auto *payload = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET");
+                        ImGui::EndDragDropTarget();
+                        if (payload)
+                        {
+                            try
+                            {
+                                const auto path = stripResPrefix(static_cast<const char *>(payload->Data));
+                                std::string text;
+                                if (!engine_->assets().loadText(path, text)) throw std::invalid_argument("Cannot read map");
+                                const auto doc = nlohmann::json::parse(text);
+                                if (!doc.contains("tiles")) throw std::invalid_argument("Expected generated .tilemap.json");
+                                auto imported = doc.get<ECS::TileMapComponent>();
+                                imported.position = m.position;
+                                imported.z_index = m.z_index;
+                                imported.visible = m.visible;
+                                imported.tree_visible = m.tree_visible;
+                                imported.tint = m.tint;
+                                imported.solid = m.solid;
+                                begin();
+                                m = std::move(imported);
+                                if (onLog) onLog("Imported terrain from " + path + " (object markers excluded)");
+                            }
+                            catch (const std::exception &ex)
+                            {
+                                if (onLog) onLog(std::string("TileMap import failed: ") + ex.what());
+                            }
+                        }
+                    }
+                    toggle("Solid tiles", m.solid);
+                    int dims[] = {m.columns, m.rows};
+                    if (ImGui::InputInt2("Grid (W, H)", dims, ImGuiInputTextFlags_EnterReturnsTrue))
+                    {
+                        begin();
+                        if (!m.resize(dims[0], dims[1])) ImGui::SetTooltip("Maximum side 2048, total 1048576 tiles");
+                    }
+                    edit(m.tile_size, [&](int &s) { return ImGui::DragInt("Tile size", &s, 1, 1, 4096, "%d", flags); });
+                    int atlas[] = {m.atlas_columns, m.atlas_rows};
+                    if (ImGui::DragInt2("Atlas (W, H)", atlas, 1, 1, 256, "%d", flags))
+                    {
+                        if (*std::max_element(m.cells.begin(), m.cells.end()) <= atlas[0] * atlas[1])
+                        {
+                            begin();
+                            m.atlas_columns = atlas[0];
+                            m.atlas_rows = atlas[1];
+                            if (m.one_way_id > atlas[0] * atlas[1]) m.one_way_id = 0;
+                        }
+                        else ImGui::SetTooltip("Erase higher tile IDs before shrinking the atlas");
+                    }
+                    auto &brush = metaOf(world, entity)->tile_brush;
+                    const int last = std::min(65535, m.atlas_columns * m.atlas_rows);
+                    edit(m.one_way_id, [&](int &id) {
+                        return ImGui::DragInt("One-way ID", &id, 1, 0, last, id ? "%d" : "Off (0)", flags);
+                    });
+                    brush = std::clamp(brush, 1, last);
+                    ImGui::DragInt("Brush ID", &brush, 1, 1, last, "%d", flags);
+                    ImGui::TextWrapped("2D canvas: Shift + drag to paint, Alt + drag to erase. Tile IDs start at 1.");
+                }
+                else if (desc.id == "physics2d")
+                {
+                    auto &b = *world.getComponent<ECS::Body2DComponent>(entity);
+                    visual(b);
+                    toggle("Dynamic", b.dynamic);
+                    toggle("Sensor", b.sensor);
+                    vec("Size", b.size, 1);
+                    vec("Velocity", b.velocity);
+                    edit(b.gravity, [&](float &g) { return ImGui::DragFloat("Gravity Y", &g, 10, -1e6f, 1e6f, "%.1f", flags); });
+                    edit(b.restitution, [&](float &r) { return ImGui::SliderFloat("Bounce", &r, 0, 1, "%.2f", flags); });
+                    if (ImGui::Button("Reset to spawn") || pending) b.started = false;
+                    if (b.started) ImGui::Text("Live  %.1f, %.1f   %s", b.current.x, b.current.y, b.grounded ? "Grounded" : "");
+                }
+                else
+                {
+                    auto &c = *world.getComponent<ECS::Camera2DComponent>(entity);
+                    toggle("Active", c.active);
+                    vec("Center", c.center);
+                    edit(c.zoom, [&](float &z) { return ImGui::DragFloat("Zoom", &z, 0.01f, 0.05f, 100.f, "%.2f", flags); });
+                    edit(c.view_height, [&](float &h) { return ImGui::DragFloat("View height", &h, 1, 1, 32768, "%.1f", flags); });
+                    edit(c.follow, [](auto &s) { return mediaText("Follow body", s); });
+                    vec("Offset", c.offset);
+                    toggle("Limit to bounds", c.bounded);
+                    if (c.bounded)
+                    {
+                        vec("Min", c.bounds_min);
+                        vec("Max", c.bounds_max);
+                        for (int axis = 0; axis < 2; ++axis)
+                        {
+                            c.bounds_min[axis] = std::min(c.bounds_min[axis], 9999999.f);
+                            c.bounds_max[axis] = std::max(c.bounds_max[axis], c.bounds_min[axis] + 1);
+                        }
+                    }
+                    edit(c.background, [](auto &bg) { return ImGui::ColorEdit4("Background", &bg.r); });
+                }
+                ImGui::EndGroup();
+                if (pending) commitCompEditIfDeactivated(desc, entity, nullptr);
+            }
+            else if (desc.id == "mesh")
             {
                 drawMeshAndMaterialEditor(entity);
             }

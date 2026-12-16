@@ -356,6 +356,7 @@ namespace Genesis
             // Replace this frame's z-sorted ECS sprite/video layer. It is drawn
             // after scene post-processing, before AfterPost and the Overlay HUD,
             // independently of script registrations and immediate().clear().
+            CommandBuffer &beginWorld2D() { world_2d_.clear(); return world_2d_; }
             CommandBuffer &beginScreenMedia()
             {
                 screen_media_.clear();
@@ -568,6 +569,7 @@ namespace Genesis
             CommandList once_;
             CommandList custom_;
             CommandBuffer immediate_[(size_t)CameraEvent::Count];
+            CommandBuffer world_2d_{"World 2D"};
             CommandBuffer screen_media_{"Screen media"};
             std::vector<WorldSprite> world_sprites_;
 

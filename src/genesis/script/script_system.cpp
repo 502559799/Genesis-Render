@@ -2,6 +2,7 @@
  * Genesis Render - Lua scripting system implementation
  */
 #include "script/script_system.hpp"
+#include "game/world_2d.hpp"
 #include "script/lua_reflection.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -309,6 +310,81 @@ namespace Genesis
                 for (const auto &p : table)
                     if (std::strcmp(p.n, name) == 0) return p.c;
                 return SDL_SCANCODE_UNKNOWN;
+            }
+
+            template<class T>
+            T *component2D(lua_State *L, int arg = 1)
+            {
+                auto *ctx = context(L);
+                const auto entity = toEntity(ctx, luaL_checkinteger(L, arg));
+                auto *c = ctx && ctx->world ? ctx->world->getComponent<T>(entity) : nullptr;
+                if (!c) luaL_error(L, "entity has no %s component", T::kComponentName);
+                return c;
+            }
+
+            float value2D(lua_State *L, int arg)
+            {
+                const auto n = luaL_checknumber(L, arg);
+                if (!std::isfinite(n) || std::abs(n) > 1e7) luaL_error(L, "invalid 2D coordinate");
+                return float(n);
+            }
+
+            int bodyState(lua_State *L)
+            {
+                auto &b = *component2D<ECS::Body2DComponent>(L);
+                const auto p = b.location(), v = b.started ? b.speed : b.velocity;
+                lua_pushnumber(L, p.x); lua_pushnumber(L, p.y);
+                lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
+                lua_pushboolean(L, b.grounded); lua_pushboolean(L, b.hit_wall); lua_pushboolean(L, b.hit_ceiling);
+                return 7;
+            }
+
+            int bodyVelocity(lua_State *L)
+            {
+                auto &b = *component2D<ECS::Body2DComponent>(L);
+                if (!b.started) b.reset();
+                b.speed = {value2D(L, 2), value2D(L, 3)};
+                return 0;
+            }
+
+            int bodyTeleport(lua_State *L)
+            {
+                auto &b = *component2D<ECS::Body2DComponent>(L);
+                b.reset();
+                if (!lua_isnoneornil(L, 2)) b.current = {value2D(L, 2), value2D(L, 3)};
+                return 0;
+            }
+
+            int bodyOverlap(lua_State *L)
+            {
+                lua_pushboolean(L, Game::overlaps(*component2D<ECS::Body2DComponent>(L),
+                                                *component2D<ECS::Body2DComponent>(L, 2)));
+                return 1;
+            }
+
+            int tileAccess(lua_State *L)
+            {
+                auto &map = *component2D<ECS::TileMapComponent>(L);
+                const auto x = luaL_checkinteger(L, 2), y = luaL_checkinteger(L, 3);
+                const bool valid = x >= 0 && y >= 0 && x < map.columns && y < map.rows;
+                if (lua_gettop(L) == 3) lua_pushinteger(L, valid ? map.tile(int(x), int(y)) : 0);
+                else
+                {
+                    const auto id = luaL_checkinteger(L, 4);
+                    lua_pushboolean(L, valid && id >= 0 && id <= UINT16_MAX && map.set(int(x), int(y), int(id)));
+                }
+                return 1;
+            }
+
+            int cameraUnproject(lua_State *L)
+            {
+                auto *ctx = context(L);
+                if (!ctx || !ctx->render || !ctx->world) return pushError(L, "no 2D viewport");
+                const auto view = Game::cameraView(*ctx->world, {float(ctx->render->logicalWidth()), float(ctx->render->logicalHeight())},
+                                                   Game::activeCamera2D(*ctx->world));
+                const auto p = view.unproject({value2D(L, 1), value2D(L, 2)});
+                lua_pushnumber(L, p.x); lua_pushnumber(L, p.y);
+                return 2;
             }
 
             int lua_input_key(lua_State *L)
@@ -880,6 +956,12 @@ namespace Genesis
                 {"set_parent", lua_set_parent},
                 {"light_set", lua_light_set},
                 {"input_key", lua_input_key},
+                {"body2d_state", bodyState},
+                {"body2d_velocity", bodyVelocity},
+                {"body2d_teleport", bodyTeleport},
+                {"body2d_overlap", bodyOverlap},
+                {"tile2d", tileAccess},
+                {"screen_to_world2d", cameraUnproject},
                 {"input_key_pressed", lua_input_key_pressed},
                 {"input_mouse", lua_input_mouse},
                 {"input_mouse_pos", lua_input_mouse_pos},

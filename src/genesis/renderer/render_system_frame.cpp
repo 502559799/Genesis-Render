@@ -1528,6 +1528,8 @@ namespace Genesis
                 if (graph_events_[(size_t)e] && !explicit_node) return;
                 // Media follows the AfterPost destination, including an explicit
                 // graph node. Within each event, injected still precedes immediate.
+                if (e == CameraEvent::AfterPost && !rs_.world_2d_.empty())
+                    execute(rs_.world_2d_, default_target);
                 if (e == CameraEvent::AfterPost && !rs_.screen_media_.empty())
                     execute(rs_.screen_media_, default_target);
                 for (const CommandBufferPtr &cb : rs_.injected_[(size_t)e])
@@ -1711,7 +1713,7 @@ namespace Genesis
                 if (!rs_.editor_allow_skip_main_ || !run_ui || !rs_.post_present_callback_ || inspecting_ || rs_.game_view_target_ ||
                     !rs_.suppressPresentOverlays() || rs_.hasLogicalViewportOverride() ||
                     s.pipeline_mode != PipelineMode::Forward || s.framegraph || s.use_pipeline_graph ||
-                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.screen_media_.empty() || !rs_.debug_vertices_.empty() ||
+                    !rs_.once_.empty() || !rs_.custom_.empty() || !rs_.world_2d_.empty() || !rs_.screen_media_.empty() || !rs_.debug_vertices_.empty() ||
                     rs_.hdr_target_.use_count() != 1) return false;
 
                 // Check after world.update(): scripts can submit offscreen work after
@@ -3143,6 +3145,7 @@ namespace Genesis
         {
             setEditorViewportOutput({}, false);
             for (auto &cb : immediate_) cb.clear();
+            world_2d_.clear();
             screen_media_.clear();
             world_sprites_.clear();
             once_.clear();

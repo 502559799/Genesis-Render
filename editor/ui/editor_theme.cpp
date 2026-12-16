@@ -93,7 +93,10 @@ namespace Genesis
                 {
                 case EditorNodeKind::Node3D: return EditorIcon::Node3D;
                 case EditorNodeKind::MeshInstance3D: return EditorIcon::Mesh;
+                case EditorNodeKind::Camera2D:
                 case EditorNodeKind::Camera3D: return EditorIcon::Camera;
+                case EditorNodeKind::Physics2D: return EditorIcon::Physics;
+                case EditorNodeKind::TileMap: return EditorIcon::Sprite2D;
                 case EditorNodeKind::DirectionalLight3D: return EditorIcon::LightDir;
                 case EditorNodeKind::OmniLight3D: return EditorIcon::LightOmni;
                 case EditorNodeKind::SpotLight3D: return EditorIcon::LightSpot;

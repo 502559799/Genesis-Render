@@ -10,6 +10,7 @@
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
+#include "game/world_2d.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
 #include "renderer/render_system.hpp"
@@ -646,6 +647,36 @@ namespace Genesis
                     .property("tag", &Tag::tag)
                     .property("layer", &Tag::layer);
                 bindComponent<Tag>();
+
+                using Grid2D = ECS::TileMapComponent;
+                registerClass<Grid2D>("TileMap", "2D tile layer, one-based atlas IDs")
+                    .readonly("columns", [](Grid2D &m) { return m.columns; })
+                    .readonly("rows", [](Grid2D &m) { return m.rows; })
+                    .readonly("tile_size", [](Grid2D &m) { return m.tile_size; })
+                    .readonly("one_way_id", [](Grid2D &m) { return m.one_way_id; })
+                    .property("solid", &Grid2D::solid)
+                    .property("visible", &Grid2D::visible)
+                    .property("texture", &Grid2D::texture);
+                bindComponent<Grid2D>();
+
+                using Cam2D = ECS::Camera2DComponent;
+                registerClass<Cam2D>("Camera2D", "Orthographic 2D view")
+                    .property("active", &Cam2D::active)
+                    .property("follow", &Cam2D::follow)
+                    .property("zoom", [](Cam2D &c) { return c.zoom; }, [](Cam2D &c, float z) {
+                        if (std::isfinite(z)) c.zoom = std::clamp(z, 0.05f, 100.f);
+                    })
+                    .readonly("view_height", [](Cam2D &c) { return c.view_height; });
+                bindComponent<Cam2D>();
+
+                using Body2D = ECS::Body2DComponent;
+                registerClass<Body2D>("Physics2D", "Axis-aligned arcade body or trigger")
+                    .property("sensor", &Body2D::sensor)
+                    .property("visible", &Body2D::visible)
+                    .property("texture", &Body2D::texture)
+                    .readonly("position", [](Body2D &b) { return b.location(); })
+                    .readonly("grounded", [](Body2D &b) { return b.grounded; });
+                bindComponent<Body2D>();
 
                 const auto mediaIndex = [](int64_t n) {
                     return static_cast<uint32_t>(std::clamp<int64_t>(n, 0, UINT32_MAX));

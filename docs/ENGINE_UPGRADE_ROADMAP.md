@@ -9,8 +9,8 @@
 | P0-2.1 | 设备探测与不支持原因分类 | 已验收，`1491f17` |
 | P0-3 | [Pipeline 性能分析和慢帧捕获](EDITOR.md#pipeline-profiler) | 已验收，`e0d90fb` |
 | P0-3.1 | [Editor Profiler 与 Tracy 统一采集](PROFILING.md#shared-frame-capture) | 已验收，`e0d90fb` |
-| P0-4 | [Vulkan Ray Query 独立能力协商](HYBRID_RHI_ARCHITECTURE.md#vulkan-ray-query-独立协商)与[运行环境诊断](EDITOR.md#vulkan-运行环境) | 已验收 |
-| P1-1 | TileMap、Camera2D、Physics2D | 待开始 |
+| P0-4 | [Vulkan Ray Query 独立能力协商](HYBRID_RHI_ARCHITECTURE.md#vulkan-ray-query-独立协商)与[运行环境诊断](EDITOR.md#vulkan-运行环境) | 已验收，`ffabdb4` |
+| P1-1 | [TileMap、Camera2D、Physics2D](WORLD_2D.md) | 已验收 |
 | P1-2 | UI 布局、控件、Prefab | 待开始 |
 | P1-3 | TAA、阴影、Forward+ | 待开始 |
 | P1-4 | 资源依赖闭包和内存预算 | 待开始 |

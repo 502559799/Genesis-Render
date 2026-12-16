@@ -32,6 +32,7 @@
 #include "particles/particle_system.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
+#include "game/world_2d.hpp"
 #include "script/js_system.hpp"
 
 #include <chrono>
@@ -338,7 +339,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 19);
+        ED_CHECK(descs.size() == 22);
         ED_CHECK(findComponentDescriptor("frame_animation") == findComponentDescriptor("sprite"));
         ED_CHECK(findComponentDescriptor("video_player") == findComponentDescriptor("video"));
 
@@ -358,6 +359,25 @@ int main()
     }
 
     // -----------------------------------------------------------------------
+    // World nodes use authored positions on the canvas, even after preview.
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        auto &world = engine.world();
+        const auto host = world.createEntity("Runner");
+        world.addComponent<EditorMetaComponent>(host).uid = uids.next();
+        auto &b = world.addComponent<ECS::Body2DComponent>(host);
+        b.reset();
+        b.current = {901, 421};
+        CanvasItem2D item;
+        ED_CHECK(readCanvasItem2D(world, host, item));
+        ED_CHECK(item.source == CanvasSource::Physics2D && item.transform.position.x == b.position.x);
+        GamePreviewPlayback preview;
+        preview.sync(engine, false, WorkspaceTab::Space2D);
+        ED_CHECK(engine.simulationSuspended());
+        preview.sync(engine, false, WorkspaceTab::GamePreview);
+        ED_CHECK(!engine.simulationSuspended());
+    }
+
     // 2b. Video + Sequence Frame component scene roundtrip
     // -----------------------------------------------------------------------
     {

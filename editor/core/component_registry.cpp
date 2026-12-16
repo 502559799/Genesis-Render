@@ -8,6 +8,7 @@
 #include "animation/skeleton.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
+#include "scene/world_2d_json.hpp"
 #include "reflection/engine_bindings.hpp"
 
 #include <algorithm>
@@ -359,10 +360,33 @@ namespace Genesis
             eng.world().addComponent<ECS::SpriteAnimationComponent>(e, s);
         }
 
+        template<class T>
+        static ComponentDescriptor worldComponent(const char *id, const char *description)
+        {
+            return {id, T::kComponentName, "2D & UI", description,
+                [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<T>(e); },
+                [](Engine &eng, ECS::Entity e) {
+                    eng.world().addComponent<T>(e).tree_visible = isVisibleInTree(eng.world(), e);
+                },
+                [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<T>(e); },
+                [](const Engine &eng, ECS::Entity e) -> Json {
+                    if (const auto *c = eng.world().getComponent<T>(e)) return *c;
+                    return nullptr;
+                },
+                [](Engine &eng, ECS::Entity e, const Json &j) {
+                    auto value = j.get<T>();
+                    value.tree_visible = isVisibleInTree(eng.world(), e);
+                    eng.world().addComponent<T>(e, value);
+                }};
+        }
+
         const std::vector<ComponentDescriptor> &allComponentDescriptors()
         {
             static const std::vector<ComponentDescriptor> kRegistry = []() {
                 std::vector<ComponentDescriptor> list;
+                list.push_back(worldComponent<ECS::TileMapComponent>("tilemap", "Paintable tile atlas with optional solid cells."));
+                list.push_back(worldComponent<ECS::Camera2DComponent>("camera2d", "World camera with target tracking and bounds."));
+                list.push_back(worldComponent<ECS::Body2DComponent>("physics2d", "Static or dynamic box with sprite and sensor support."));
 
                 // 1. MeshComponent (+ Material)
                 list.push_back({
