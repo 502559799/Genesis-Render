@@ -31,6 +31,7 @@ namespace Genesis::RHI
     {
         Probe compute, acceleration, inline_query, trace_rays, indirect_rays;
         Probe mesh, task, rate_map, sparse_2d;
+        Probe indirect_draw, multi_draw_indirect;
         bool rt_init_failed = false;
         Probe rt_dependencies;
         VulkanRayFeatures vulkan_enabled;
@@ -71,6 +72,7 @@ namespace Genesis::RHI
     HybridDecision selectHybrid(const DeviceInfo &, const RayTracingCapabilities *primary,
                                 const RayTracingCapabilities *portable);
     HybridDecision selectHybrid(RHIDevice &device);
+    Feature gpuDriven(const DeviceInfo &info);
     Feature sphereTrace(bool gpu, Probe compute = {});
     std::vector<Feature> capabilityMatrix(const DeviceInfo &, const RayTracingCapabilities *primary,
                                           const RayTracingCapabilities *portable);

@@ -372,6 +372,28 @@ namespace Genesis
                                              vertex_offset, first_instance);
         }
 
+        void WebGPUCommandBuffer::drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                               uint32_t stride)
+        {
+            WebGPUBuffer *b = static_cast<WebGPUBuffer *>(indirect_buffer);
+            if (!render_pass || !b || !b->buffer || !draw_count) return;
+            flushImmediates();
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndirectCommand);
+            for (uint32_t i = 0; i < draw_count; ++i)
+                wgpuRenderPassEncoderDrawIndirect(render_pass, b->buffer, offset + (uint64_t)i * step);
+        }
+
+        void WebGPUCommandBuffer::drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                                      uint32_t stride)
+        {
+            WebGPUBuffer *b = static_cast<WebGPUBuffer *>(indirect_buffer);
+            if (!render_pass || !b || !b->buffer || !draw_count) return;
+            flushImmediates();
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndexedIndirectCommand);
+            for (uint32_t i = 0; i < draw_count; ++i)
+                wgpuRenderPassEncoderDrawIndexedIndirect(render_pass, b->buffer, offset + (uint64_t)i * step);
+        }
+
         //==================================================================
         // Compute / barriers / copies
         //==================================================================

@@ -194,6 +194,9 @@ namespace Genesis
 
             if (!createTargets(width, height)) return false;
 
+            if (!gpu_driven_.initialize(device_, &frames_, &pipelines_, mesh_layout_))
+                GEN_LOG_WARN("[Render] GPU Driven indirect path unavailable on this device");
+
             if (!ttf_path.empty())
             {
                 if (!font_.load(device_, ttf_path))
@@ -240,6 +243,7 @@ namespace Genesis
             face_framebuffers_.clear();
 
             font_.release();
+            gpu_driven_.shutdown();
             if (scene_) scene_->releaseAll();
             scene_.reset();
 
@@ -610,10 +614,12 @@ namespace Genesis
             out_render_targets.peak_bytes = out_render_targets.used_bytes;
 
             out_transient_rings.name = "GPU Transient Rings";
-            const uint64_t ring_bytes = (kUniformRingPerFrame + kVertexRingPerFrame) * std::max(1u, frames_.slotCount());
+            const uint64_t gpu_driven_bytes = gpu_driven_.gpuMemoryBytes();
+            const uint64_t ring_bytes = (kUniformRingPerFrame + kVertexRingPerFrame) * std::max(1u, frames_.slotCount()) +
+                                        gpu_driven_bytes;
             out_transient_rings.used_bytes = ring_bytes;
             out_transient_rings.peak_bytes = ring_bytes;
-            out_transient_rings.item_count = std::max(1u, frames_.slotCount()) * 2u;
+            out_transient_rings.item_count = std::max(1u, frames_.slotCount()) * 2u + (gpu_driven_bytes > 0 ? 1u : 0u);
         }
 
         Assets::EvictionResult RenderSystem::enforceGpuTextureBudget(uint64_t max_bytes, uint64_t min_age_frames)

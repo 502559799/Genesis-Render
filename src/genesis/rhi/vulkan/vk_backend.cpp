@@ -382,6 +382,11 @@ namespace Genesis
             info_.supports_compute = info_.probes.compute.state == ProbeState::Exposed;
             info_.supports_geometry_shader = device_features.geometryShader == VK_TRUE;
             info_.supports_tessellation = device_features.tessellationShader == VK_TRUE;
+            info_.supports_indirect_draw = true;
+            info_.supports_multi_draw_indirect = device_features_.multiDrawIndirect == VK_TRUE;
+            info_.probes.indirect_draw = {ProbeState::Exposed, "Vulkan core vkCmdDrawIndexedIndirect"};
+            info_.probes.multi_draw_indirect = {info_.supports_multi_draw_indirect ? ProbeState::Exposed : ProbeState::DriverLimited,
+                                                "VkPhysicalDeviceFeatures.multiDrawIndirect"};
             info_.supports_multisample = true;
             info_.supports_srgb_framebuffer = true;
             info_.clip_depth_zero_to_one = true;
@@ -726,6 +731,7 @@ namespace Genesis
             features.wideLines = device_feats.wideLines;
             features.largePoints = device_feats.largePoints;
             features.multiViewport = device_feats.multiViewport;
+            features.multiDrawIndirect = device_feats.multiDrawIndirect;
             features.textureCompressionBC = VK_FALSE;
 
             // Record the feature mask so callers can query capabilities.

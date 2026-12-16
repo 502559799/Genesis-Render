@@ -1,0 +1,83 @@
+/*
+ * Genesis Render - GPU Driven frustum/distance culling + indirect compaction (compute)
+ *
+ * One invocation per submitted instance:
+ *   1. Tests the instance's world bounding sphere against the 6 frustum planes
+ *      (and optional max distance).
+ *   2. For surviving instances, atomically increments DrawIndexedIndirectCommand.instance_count
+ *      for the target view's batch slot and writes the compacted instance index into
+ *      `GpuVisibleIndices`.
+ *
+ * Indirect buffer layout: flat uint32 array where each DrawIndexedIndirectCommand
+ * occupies 5 uint32 words (20 bytes):
+ *   [0] index_count
+ *   [1] instance_count  <-- atomicAdd(..., 1u)
+ *   [2] first_index
+ *   [3] vertex_offset
+ *   [4] first_instance  (always 0; per-batch visibility offset passed via push constants)
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 64) in;
+
+GS_UBO(0, 0, GpuCullParams)
+{
+    vec4 u_planes[6];
+    uvec4 u_counts;         // x = instance_count, y = batch_count, z = cull_enabled, w = cmd_base_index
+    uvec4 u_offsets;        // x = vis_base_index, yzw = reserved
+    vec4 u_camera_max_dist; // xyz = camera world position, w = max cull distance (<= 0 disabled)
+};
+
+struct GpuInstance
+{
+    mat4 model;
+    mat4 normal_matrix;
+    vec4 bounds_sphere; // xyz = world center, w = world radius (<= 0 always visible)
+    uvec4 meta;         // x = batch_id, y = pick_id, z = flags, w = pad
+};
+
+GS_SSBO_RO(0, 1, GpuInstances) { GpuInstance instances[]; } gpu_instances;
+GS_SSBO_RO(0, 2, GpuBatches) { uvec4 batches[]; } gpu_batches;
+GS_SSBO(0, 3, GpuIndirectCommands) { uint words[]; } gpu_indirect;
+GS_SSBO_WO(0, 4, GpuVisibleIndices) { uint indices[]; } gpu_visible;
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= u_counts.x) return;
+
+    GpuInstance inst = gpu_instances.instances[idx];
+    uint batch_id = inst.meta.x;
+    if (batch_id >= u_counts.y) return;
+
+    bool visible = true;
+    if (u_counts.z != 0u && inst.bounds_sphere.w > 0.0)
+    {
+        vec3 c = inst.bounds_sphere.xyz;
+        float r = inst.bounds_sphere.w;
+        for (int i = 0; i < 6; ++i)
+        {
+            if (dot(u_planes[i].xyz, c) + u_planes[i].w < -r)
+            {
+                visible = false;
+                break;
+            }
+        }
+        if (visible && u_camera_max_dist.w > 0.0)
+        {
+            vec3 d = c - u_camera_max_dist.xyz;
+            float max_d = u_camera_max_dist.w + r;
+            if (dot(d, d) > max_d * max_d) visible = false;
+        }
+    }
+
+    if (!visible) return;
+
+    uvec4 batch = gpu_batches.batches[batch_id];
+    uint cmd_idx = u_counts.w + batch_id;
+    uint slot = atomicAdd(gpu_indirect.words[cmd_idx * 5u + 1u], 1u);
+    if (slot < batch.y)
+    {
+        gpu_visible.indices[u_offsets.x + batch.x + slot] = idx;
+    }
+}

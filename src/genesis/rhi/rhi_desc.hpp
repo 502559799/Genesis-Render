@@ -124,6 +124,8 @@ namespace Genesis
             std::string name;
             // Raw float/depth reads paired with a nearest-only sampler.
             bool unfilterable_float = false;
+            // Storage buffer bound read-only (required by WebGPU in vertex/fragment stages).
+            bool read_only = false;
         };
 
         struct ResourceLayoutDesc
@@ -340,6 +342,8 @@ namespace Genesis
             bool supports_task_shader = false;
             bool supports_vrs = false;
             bool supports_virtual_textures = false;
+            bool supports_indirect_draw = false;
+            bool supports_multi_draw_indirect = false;
             DeviceProbes probes;
 
             // Conventions the renderer must honour (never infer them from the
@@ -411,6 +415,32 @@ namespace Genesis
             uint32_t height = 1;
             uint32_t depth = 1;
         };
+
+        //------------------------------------------------------------------
+        // Indirect draw argument structs
+        //
+        // Binary layout matches VkDrawIndirectCommand / VkDrawIndexedIndirectCommand,
+        // MTLDrawPrimitivesIndirectArguments / MTLDrawIndexedPrimitivesIndirectArguments,
+        // WebGPU drawIndirect / drawIndexedIndirect, and OpenGL DrawArrays/ElementsIndirect.
+        //------------------------------------------------------------------
+        struct DrawIndirectCommand
+        {
+            uint32_t vertex_count = 0;
+            uint32_t instance_count = 0;
+            uint32_t first_vertex = 0;
+            uint32_t first_instance = 0;
+        };
+        static_assert(sizeof(DrawIndirectCommand) == 16, "DrawIndirectCommand must be 16 bytes");
+
+        struct DrawIndexedIndirectCommand
+        {
+            uint32_t index_count = 0;
+            uint32_t instance_count = 0;
+            uint32_t first_index = 0;
+            int32_t vertex_offset = 0;
+            uint32_t first_instance = 0;
+        };
+        static_assert(sizeof(DrawIndexedIndirectCommand) == 20, "DrawIndexedIndirectCommand must be 20 bytes");
 
     } // namespace RHI
 } // namespace Genesis

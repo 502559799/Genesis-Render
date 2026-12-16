@@ -1311,6 +1311,11 @@ namespace Genesis
                     .property("taa_blend", &S::taa_blend).range(0.0f, 0.96f)
                     .property("taa_variance_gamma", &S::taa_variance_gamma).range(0.5f, 3.0f)
                     .property("taa_sharpen", &S::taa_sharpen).range(0.0f, 0.5f)
+                    .property("gpu_driven", &S::gpu_driven_enabled)
+                    .property("gpu_cull", &S::gpu_cull_enabled)
+                    .property("gpu_cull_freeze_camera", &S::gpu_cull_freeze_camera)
+                    .property("gpu_cull_max_distance", &S::gpu_cull_max_distance).range(0.0f, 2000.0f)
+                    .property("gpu_driven_min_batch", &S::gpu_driven_min_batch).range(1.0f, 64.0f)
                     .enumProperty("pipeline", names({"forward", "custom"}), [](S &s) { return (int)s.pipeline_mode; },
                                   [](S &s, int v) { s.pipeline_mode = (Render::PipelineMode)v; });
 
@@ -1334,7 +1339,15 @@ namespace Genesis
                     .readonly("fp_avg_lights_per_tile", [](RS &r) { return (double)r.stats().fp_avg_lights_per_tile; })
                     .readonly("taa_active", [](RS &r) { return r.stats().taa_active; })
                     .readonly("taa_history_frames", [](RS &r) { return (int64_t)r.stats().taa_history_frames; })
+                    .readonly("gpu_driven_batches", [](RS &r) { return (int64_t)r.stats().gpu_driven_batches; })
+                    .readonly("gpu_driven_submitted", [](RS &r) { return (int64_t)r.stats().gpu_driven_submitted_instances; })
+                    .readonly("gpu_driven_visible", [](RS &r) { return (int64_t)r.stats().gpu_driven_visible_instances; })
+                    .readonly("gpu_driven_culled", [](RS &r) { return (int64_t)r.stats().gpu_driven_culled_instances; })
+                    .readonly("gpu_driven_indirect_draws", [](RS &r) { return (int64_t)r.stats().gpu_driven_indirect_draws; })
+                    .readonly("gpu_driven_shadow_draws", [](RS &r) { return (int64_t)r.stats().gpu_driven_shadow_indirect_draws; })
+                    .readonly("gpu_driven_path", [](RS &r) { return std::string(r.stats().gpu_driven_path ? r.stats().gpu_driven_path : "off"); })
                     .method("resetTaaHistory", [](RS &r) { r.resetTaaHistory(); }, "reset temporal anti-aliasing history")
+                    .method("resetFrozenCullFrustum", [](RS &r) { r.resetFrozenCullFrustum(); }, "recapture frozen GPU culling frustum")
                     .method("createMaterial", [](RS &r, Value name, Value shading)
                             {
                                 auto m = r.scene().createMaterial(name.isNil() ? "material" : name.asString());

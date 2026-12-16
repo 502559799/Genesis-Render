@@ -367,8 +367,41 @@ namespace Genesis
             constexpr uint32_t OP_COMPOSITE_EXTRACT = 81;
             constexpr uint32_t OP_COMPOSITE_CONSTRUCT = 80;
             constexpr uint32_t DEC_BUILTIN = 11;
+            constexpr uint32_t DEC_NON_WRITABLE = 24;
             constexpr uint32_t BUILTIN_POSITION = 0;
             constexpr uint32_t STORAGE_OUTPUT = 3;
+            constexpr uint32_t STORAGE_BUFFER = 12;
+
+            // Collect readonly StorageBuffer variables in vertex shaders: glslang
+            // emits NonWritable on block members rather than OpVariable, while
+            // Naga's SPIR-V frontend inspects OpVariable decorations to classify
+            // StorageAccess::LOAD (required for vertex-stage storage buffers).
+            std::unordered_set<uint32_t> nonwritable_structs;
+            std::unordered_set<uint32_t> var_has_nonwritable;
+            std::unordered_map<uint32_t, uint32_t> storage_ptr_pointee;
+            for (const Inst &w : insts)
+            {
+                const uint32_t op = opcode(w[0]);
+                if (op == OP_MEMBER_DECORATE && w.size() >= 4 && w[3] == DEC_NON_WRITABLE)
+                    nonwritable_structs.insert(w[1]);
+                else if (op == OP_DECORATE && w.size() >= 3 && w[2] == DEC_NON_WRITABLE)
+                    var_has_nonwritable.insert(w[1]);
+                else if (op == OP_TYPE_POINTER && w.size() >= 4 && w[2] == STORAGE_BUFFER)
+                    storage_ptr_pointee[w[1]] = w[3];
+            }
+            std::vector<Inst> ro_var_decs;
+            for (const Inst &w : insts)
+            {
+                if (opcode(w[0]) == OP_VARIABLE && w.size() >= 4 && w[3] == STORAGE_BUFFER)
+                {
+                    auto pit = storage_ptr_pointee.find(w[1]);
+                    if (pit != storage_ptr_pointee.end() && nonwritable_structs.count(pit->second) &&
+                        !var_has_nonwritable.count(w[2]))
+                    {
+                        ro_var_decs.push_back(makeInst({(3u << 16) | OP_DECORATE, w[2], DEC_NON_WRITABLE}));
+                    }
+                }
+            }
 
             // struct id carrying BuiltIn Position member 0
             uint32_t per_vertex_struct = 0;
@@ -482,10 +515,23 @@ namespace Genesis
                 out.push_back(w);
             }
 
-            if (flipped_stores == 0)
+            if (flipped_stores == 0 && ro_var_decs.empty())
             {
                 fallback.assign(code, code + word_count);
                 return fallback;
+            }
+
+            if (!ro_var_decs.empty())
+            {
+                int64_t insert_at = -1;
+                for (size_t i = 0; i < out.size(); ++i)
+                {
+                    const uint32_t op = opcode(out[i][0]);
+                    if (op == OP_DECORATE || op == OP_MEMBER_DECORATE) insert_at = (int64_t)i + 1;
+                    else if (op == OP_FUNCTION) break;
+                }
+                if (insert_at >= 0)
+                    out.insert(out.begin() + insert_at, ro_var_decs.begin(), ro_var_decs.end());
             }
 
             std::vector<uint32_t> result;

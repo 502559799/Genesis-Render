@@ -278,10 +278,14 @@ namespace Genesis
                 sampler_type = WGPUSamplerBindingType_NonFiltering;
         }
 
-        static WGPUBufferBindingType bufferTypeFor(ResourceType t, bool &dynamic)
+        static WGPUBufferBindingType bufferTypeFor(const ResourceBinding &b, bool &dynamic)
         {
             dynamic = false;
-            switch (t)
+            const bool read_only_storage =
+                b.read_only ||
+                ((b.stages & (uint32_t)ShaderStageFlagBits::Vertex) != 0 &&
+                 (b.stages & (uint32_t)ShaderStageFlagBits::Compute) == 0);
+            switch (b.type)
             {
             case ResourceType::UniformBufferDynamic:
                 dynamic = true;
@@ -290,9 +294,9 @@ namespace Genesis
                 return WGPUBufferBindingType_Uniform;
             case ResourceType::StorageBufferDynamic:
                 dynamic = true;
-                return WGPUBufferBindingType_Storage;
+                return read_only_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
             case ResourceType::StorageBuffer:
-                return WGPUBufferBindingType_Storage;
+                return read_only_storage ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
             default:
                 return WGPUBufferBindingType_Uniform;
             }
@@ -315,7 +319,7 @@ namespace Genesis
                 const ResourceBinding &b = *pb;
                 WGPUShaderStage vis = wgStageFlags(b.stages);
                 bool dynamic = false;
-                WGPUBufferBindingType bt = bufferTypeFor(b.type, dynamic);
+                WGPUBufferBindingType bt = bufferTypeFor(b, dynamic);
 
                 if (resourceTypeIsBuffer(b.type))
                 {
@@ -447,7 +451,7 @@ namespace Genesis
                 const ResourceBinding &b = *pb;
                 WGPUShaderStage vis = wgStageFlags(b.stages);
                 bool dynamic = false;
-                WGPUBufferBindingType bt = bufferTypeFor(b.type, dynamic);
+                WGPUBufferBindingType bt = bufferTypeFor(b, dynamic);
 
                 if (resourceTypeIsBuffer(b.type))
                 {

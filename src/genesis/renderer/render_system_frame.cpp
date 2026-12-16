@@ -610,6 +610,7 @@ namespace Genesis
                             map->width(), sh_cascades, s.shadow_max_distance, s.shadow_cascade_lambda, z01);
                         if (editor)
                         {
+                            prepareGpuDriven(view_opaque_, *editor, &csm, true);
                             shadow_ready = drawShadowMap(map->target(), csm, view_opaque_);
                         }
                         else
@@ -632,6 +633,8 @@ namespace Genesis
                     }
                 }
                 lights_offset_ = rs_.frames_.pushUniform(lights);
+                if (editor && !gpu_prepared_for_editor_)
+                    prepareGpuDriven(view_opaque_, *editor, nullptr, true);
 
                 EnvironmentUBO env;
                 const float rotation = Math::toRadians(s.env_rotation_degrees);
@@ -657,6 +660,7 @@ namespace Genesis
                 transparent.clear();
                 if (!world_ || !rs_.scene_) return;
                 const bool cull = rs_.settings_.frustum_culling;
+                const bool defer_opaque_cull = rs_.settings_.gpu_driven_enabled && rs_.gpu_driven_.ready();
                 Math::Frustum frustum = Math::Frustum::fromViewProjection(cam.view_projection);
                 uint32_t culled = 0;
                 world_->each<ECS::MeshComponent>([&](ECS::Entity e, ECS::MeshComponent &mc)
@@ -664,7 +668,8 @@ namespace Genesis
                     if (!mc.visible || !mc.model) return;
                     auto bit = rs_.bindings_.find(e.id);
                     if (bit == rs_.bindings_.end() || bit->second.entity.generation != e.generation) return;
-                    appendEntityItems(e, mc, bit->second, cam, cull ? &frustum : nullptr, opaque, transparent, culled);
+                    appendEntityItems(e, mc, bit->second, cam, cull ? &frustum : nullptr, defer_opaque_cull,
+                                      opaque, transparent, culled);
                 });
                 std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b)
                 {
@@ -686,8 +691,8 @@ namespace Genesis
             }
 
             void appendEntityItems(ECS::Entity e, const ECS::MeshComponent &mc, const RenderSystem::EntityMeshBinding &binding,
-                                   const CameraState &cam, const Math::Frustum *frustum, std::vector<RenderItem> &opaque,
-                                   std::vector<RenderItem> &transparent, uint32_t &culled)
+                                   const CameraState &cam, const Math::Frustum *frustum, bool defer_opaque_cull,
+                                   std::vector<RenderItem> &opaque, std::vector<RenderItem> &transparent, uint32_t &culled)
             {
                 ECS::TransformComponent *t = world_->getComponent<ECS::TransformComponent>(e);
                 const Math::Mat4 model = t ? t->world_matrix : Math::Mat4::identity();
@@ -742,7 +747,9 @@ namespace Genesis
                     item.pick_id = mc.pick_id;
                     item.entity = e;
                     item.depth = Math::length(cam.position - item.world_bounds.center());
-                    if (frustum && item.world_bounds.valid && !frustum->intersectsAABB(item.world_bounds))
+                    const bool is_transparent = material->isTransparent();
+                    if (frustum && item.world_bounds.valid && (is_transparent || !defer_opaque_cull) &&
+                        !frustum->intersectsAABB(item.world_bounds))
                     {
                         ++culled;
                         continue;
@@ -764,6 +771,181 @@ namespace Genesis
                     if (material->isTransparent()) transparent.push_back(item);
                     else opaque.push_back(item);
                 }
+            }
+
+            //--------------------------------------------------------------
+            // P1-5: GPU Driven indirect batching & compute frustum culling
+            //--------------------------------------------------------------
+            bool useGpuDriven() const
+            {
+                return rs_.settings_.gpu_driven_enabled && rs_.gpu_driven_.ready();
+            }
+
+            void prepareGpuDriven(const std::vector<RenderItem> &opaque_items, const CameraState &cam,
+                                  const CascadeShadowData *csm, bool update_stats)
+            {
+                endPass();
+                gpu_main_view_ = GpuCullViewResult{};
+                for (uint32_t c = 0; c < kMaxShadowCascades; ++c) gpu_shadow_views_[c] = GpuCullViewResult{};
+                if (!rs_.settings_.gpu_cull_freeze_camera) rs_.gpu_cull_frozen_valid_ = false;
+                if (!useGpuDriven())
+                {
+                    gpu_plan_.clear();
+                    if (update_stats) rs_.stats_.gpu_driven_path = "off";
+                    return;
+                }
+
+                if (!gpu_plan_uploaded_)
+                {
+                    gpu_plan_ = GpuDrivenPlan::build(opaque_items, rs_.settings_.gpu_driven_min_batch,
+                                                     [&](const Material &m) { return samplesTarget(m); });
+                    if (!gpu_plan_.hasBatches())
+                    {
+                        if (update_stats) rs_.stats_.gpu_driven_path = rs_.gpu_driven_.pathName();
+                        return;
+                    }
+                    if (!rs_.gpu_driven_.uploadPlan(gpu_plan_))
+                    {
+                        gpu_plan_.clear();
+                        return;
+                    }
+                    gpu_plan_uploaded_ = true;
+                }
+                else if (!gpu_plan_.hasBatches())
+                {
+                    if (update_stats) rs_.stats_.gpu_driven_path = rs_.gpu_driven_.pathName();
+                    return;
+                }
+
+                Math::Frustum cull_frustum = Math::Frustum::fromViewProjection(cam.view_projection);
+                Math::Vec3 cull_pos = cam.position;
+                if (rs_.settings_.gpu_cull_freeze_camera)
+                {
+                    if (!rs_.gpu_cull_frozen_valid_)
+                    {
+                        rs_.gpu_cull_frozen_vp_ = cam.view_projection;
+                        rs_.gpu_cull_frozen_inv_vp_ = cam.inv_view_projection;
+                        rs_.gpu_cull_frozen_pos_ = cam.position;
+                        rs_.gpu_cull_frozen_z01_ = cam.depth_zero_to_one;
+                        rs_.gpu_cull_frozen_valid_ = true;
+                    }
+                    cull_frustum = Math::Frustum::fromViewProjection(rs_.gpu_cull_frozen_vp_);
+                    cull_pos = rs_.gpu_cull_frozen_pos_;
+                }
+
+                const bool do_cull = rs_.settings_.gpu_cull_enabled && rs_.settings_.frustum_culling;
+                gpu_main_view_ = rs_.gpu_driven_.cullView(cmd_, gpu_plan_, cull_frustum, cull_pos,
+                                                          do_cull, rs_.settings_.gpu_cull_max_distance);
+                if (csm)
+                {
+                    const uint32_t cascade_count = std::clamp(csm->cascade_count, 1u, kMaxShadowCascades);
+                    for (uint32_t c = 0; c < cascade_count; ++c)
+                    {
+                        const Math::Frustum cf = Math::Frustum::fromViewProjection(csm->matrices[c]);
+                        gpu_shadow_views_[c] = rs_.gpu_driven_.cullView(cmd_, gpu_plan_, cf, cull_pos,
+                                                                        rs_.settings_.gpu_cull_enabled, 0.0f);
+                    }
+                }
+                rs_.gpu_driven_.insertPostCullBarriers(cmd_);
+                gpu_prepared_for_editor_ = true;
+
+                if (update_stats && gpu_main_view_.valid)
+                {
+                    rs_.stats_.gpu_driven_path = rs_.gpu_driven_.pathName();
+                    rs_.stats_.gpu_driven_batches = (uint32_t)gpu_plan_.batches.size();
+                    rs_.stats_.gpu_driven_submitted_instances = gpu_main_view_.submitted_instances;
+                    rs_.stats_.gpu_driven_visible_instances = gpu_main_view_.visible_instances;
+                    rs_.stats_.gpu_driven_culled_instances = gpu_main_view_.culled_instances;
+                    rs_.stats_.culled_items += gpu_main_view_.culled_instances;
+                    rs_.stats_.opaque_items = (rs_.stats_.opaque_items > gpu_main_view_.culled_instances)
+                        ? (rs_.stats_.opaque_items - gpu_main_view_.culled_instances) : 0u;
+                }
+            }
+
+            void drawFrozenFrustumWireframe()
+            {
+                if (!rs_.settings_.gpu_cull_freeze_camera || !rs_.gpu_cull_frozen_valid_) return;
+                Math::Vec3 c[8];
+                computeFrustumCorners(rs_.gpu_cull_frozen_inv_vp_, rs_.gpu_cull_frozen_z01_, c);
+                // Push near plane slightly forward (so viewing from the exact frozen camera
+                // never fills screen edges) and clamp far length so huge far planes stay legible.
+                for (int i = 0; i < 4; ++i)
+                {
+                    const Math::Vec3 ray = c[i + 4] - c[i];
+                    const float len = Math::length(ray);
+                    if (len > 1e-3f)
+                    {
+                        const Math::Vec3 dir = ray / len;
+                        const float near_push = std::min(1.5f, len * 0.1f);
+                        const float far_len = std::min(len, 80.0f);
+                        c[i + 4] = c[i] + dir * far_len;
+                        c[i] = c[i] + dir * near_push;
+                    }
+                }
+                const Math::Color col(0.12f, 1.0f, 0.48f, 0.95f);
+                const int edges[12][2] = {
+                    {0, 1}, {1, 2}, {2, 3}, {3, 0},
+                    {4, 5}, {5, 6}, {6, 7}, {7, 4},
+                    {0, 4}, {1, 5}, {2, 6}, {3, 7},
+                };
+                for (int i = 0; i < 12; ++i) line3D(c[edges[i][0]], c[edges[i][1]], col, 0.14f);
+                flushBatch();
+            }
+
+            void drawOpaqueList(const std::vector<RenderItem> &items, bool allow_gpu_driven)
+            {
+                if (allow_gpu_driven && gpu_main_view_.valid && gpu_plan_.hasBatches())
+                {
+                    flushBatch();
+                    ensurePass();
+                    uint32_t ind_tris = 0;
+                    const uint32_t ind_draws = rs_.gpu_driven_.drawOpaqueBatches(
+                        cmd_, gpu_plan_, gpu_main_view_, *rs_.scene_, scene_set_,
+                        view_offset_, lights_offset_, env_offset_,
+                        [&](Material &m) { return materialOffset(m); },
+                        target_.color_format, target_.depth_format, rs_.settings_.wireframe, ind_tris);
+                    resetBoundState();
+                    rs_.stats_.draw_calls += ind_draws;
+                    rs_.stats_.triangles += ind_tris;
+                    rs_.stats_.gpu_driven_indirect_draws += ind_draws;
+
+                    const bool do_cull = rs_.settings_.frustum_culling;
+                    const Math::Frustum f = Math::Frustum::fromViewProjection(
+                        (rs_.settings_.gpu_cull_freeze_camera && rs_.gpu_cull_frozen_valid_)
+                            ? rs_.gpu_cull_frozen_vp_ : view_.view_projection);
+                    for (const RenderItem &item : gpu_plan_.fallback_items)
+                    {
+                        if (do_cull && item.world_bounds.valid && !f.intersectsAABB(item.world_bounds))
+                        {
+                            ++rs_.stats_.culled_items;
+                            if (rs_.stats_.opaque_items > 0) --rs_.stats_.opaque_items;
+                            continue;
+                        }
+                        drawMeshItem(item.mesh, item.material, item.model, item.normal_matrix, item.pick_id,
+                                     item.vertex_buffer_override, item.vertex_buffer_offset,
+                                     item.cpu_vertices, item.cpu_vertex_count);
+                    }
+                    drawFrozenFrustumWireframe();
+                    return;
+                }
+                if (useGpuDriven() && rs_.settings_.frustum_culling)
+                {
+                    const Math::Frustum f = Math::Frustum::fromViewProjection(view_.view_projection);
+                    for (const RenderItem &item : items)
+                    {
+                        if (item.world_bounds.valid && !f.intersectsAABB(item.world_bounds))
+                        {
+                            ++rs_.stats_.culled_items;
+                            if (rs_.stats_.opaque_items > 0) --rs_.stats_.opaque_items;
+                            continue;
+                        }
+                        drawMeshItem(item.mesh, item.material, item.model, item.normal_matrix, item.pick_id,
+                                     item.vertex_buffer_override, item.vertex_buffer_offset,
+                                     item.cpu_vertices, item.cpu_vertex_count);
+                    }
+                    return;
+                }
+                drawItems(items);
             }
 
             //--------------------------------------------------------------
@@ -1018,12 +1200,12 @@ namespace Genesis
             {
                 if (following_main_ && main_items_)
                 {
-                    drawItems(rs_.opaque_items_);
+                    drawOpaqueList(rs_.opaque_items_, true);
                     drawTransparentScene(rs_.transparent_items_);
                     return;
                 }
                 ensureItems();
-                drawItems(view_opaque_);
+                drawOpaqueList(view_opaque_, gpu_prepared_for_editor_);
                 drawTransparentScene(view_transparent_);
             }
 
@@ -1035,7 +1217,7 @@ namespace Genesis
                 if (!mc || !mc->model || !b) return;
                 std::vector<RenderItem> opaque, transparent;
                 uint32_t culled = 0;
-                appendEntityItems(e, *mc, *b, view_, nullptr, opaque, transparent, culled);
+                appendEntityItems(e, *mc, *b, view_, nullptr, false, opaque, transparent, culled);
                 drawItems(opaque);
                 drawItems(transparent);
             }
@@ -1703,7 +1885,6 @@ namespace Genesis
                 RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
                 if (p)
                 {
-                    bindPipelineCached(p);
                     struct ShadowPC { float vp[16]; float model[16]; } pc{};
                     const uint32_t cascade_count = std::clamp(csm.cascade_count, 1u, kMaxShadowCascades);
                     for (uint32_t c = 0; c < cascade_count; ++c)
@@ -1714,9 +1895,22 @@ namespace Genesis
                         cmd_->setScissor(RHI::Rect2D{(int32_t)avp.x, (int32_t)avp.y,
                                                      (uint32_t)std::max(1.0f, avp.z),
                                                      (uint32_t)std::max(1.0f, avp.w)});
+                        const bool use_ind = gpu_shadow_views_[c].valid && gpu_plan_.hasBatches();
+                        if (use_ind)
+                        {
+                            const uint32_t sh_draws = rs_.gpu_driven_.drawShadowBatches(
+                                cmd_, gpu_plan_, gpu_shadow_views_[c], csm.matrices[c],
+                                target.color_format, target.depth_format);
+                            resetBoundState();
+                            rs_.stats_.draw_calls += sh_draws;
+                            rs_.stats_.gpu_driven_shadow_indirect_draws += sh_draws;
+                        }
+                        const std::vector<RenderItem> &rem = use_ind ? gpu_plan_.fallback_items : items;
+                        if (rem.empty()) continue;
+                        bindPipelineCached(p);
                         std::memcpy(pc.vp, csm.matrices[c].m, sizeof(pc.vp));
                         const Math::Frustum cascade_frustum = Math::Frustum::fromViewProjection(csm.matrices[c]);
-                        for (const RenderItem &it : items)
+                        for (const RenderItem &it : rem)
                         {
                             GpuMesh *mesh = it.mesh;
                             if (!mesh) continue;
@@ -1821,7 +2015,7 @@ namespace Genesis
                 setMainView();
                 clearTarget(true, Math::Color(0.0f, 0.0f, 0.0f, 1.0f), true, 1.0f);
                 if (rs_.settings_.show_skybox) drawSkybox();
-                drawItems(rs_.opaque_items_);
+                drawOpaqueList(rs_.opaque_items_, true);
                 runEvent(CameraEvent::AfterOpaque, camera);
                 setTarget(camera);
                 setMainView();
@@ -2012,6 +2206,12 @@ namespace Genesis
                 {
                     GS_ZONE_N("Scene/upload shared uniforms");
                     uploadSharedUniforms();
+                }
+                {
+                    GS_ZONE_N("Scene/gpu driven cull");
+                    gpu_prepared_for_editor_ = false;
+                    prepareGpuDriven(rs_.opaque_items_, unjittered_main_view_,
+                                     rs_.shadow_active_ ? &rs_.shadow_csm_ : nullptr, true);
                 }
                 if (!editor_camera && rs_.editor_view_commands_ && !rs_.editor_view_commands_->empty())
                 {
@@ -2219,6 +2419,12 @@ namespace Genesis
             uint64_t last_2d_serial_ = ~0ull;
             bool flushing_ = false;
             std::vector<RenderTexturePtr> &scratch_ = rs_.scratch_targets_;
+
+            GpuDrivenPlan gpu_plan_;
+            bool gpu_plan_uploaded_ = false;
+            bool gpu_prepared_for_editor_ = false;
+            GpuCullViewResult gpu_main_view_;
+            GpuCullViewResult gpu_shadow_views_[kMaxShadowCascades];
         };
 
         //==================================================================
@@ -2346,7 +2552,7 @@ namespace Genesis
                     setMainView();
                     clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
                     if (settings.show_skybox) drawSkybox();
-                    drawItems(rs_.opaque_items_);
+                    drawOpaqueList(rs_.opaque_items_, true);
                     runEvent(CameraEvent::AfterOpaque, camera);
                     setTarget(camera);
                     setMainView();
@@ -2858,7 +3064,7 @@ namespace Genesis
                         setMainView();
                         clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
                         if (show_sky && rs_.settings_.show_skybox) drawSkybox();
-                        if (node->scene_layers & SceneOpaque) drawItems(rs_.opaque_items_);
+                        if (node->scene_layers & SceneOpaque) drawOpaqueList(rs_.opaque_items_, true);
                         runEvent(CameraEvent::AfterOpaque, camera);
                         setTarget(camera);
                         setMainView();
@@ -3481,6 +3687,8 @@ namespace Genesis
             uint64_t keep_frame = stats_.frame_index;
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
+            gpu_driven_.beginFrame(frames_.slot());
+            stats_.gpu_driven_path = (settings_.gpu_driven_enabled && gpu_driven_.ready()) ? gpu_driven_.pathName() : "off";
             time_ += delta_time;
             ++exec_serial_;
             FrameExecutor exec(*this, cmd, &world, delta_time, present, exec_serial_);

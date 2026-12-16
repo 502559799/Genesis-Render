@@ -69,6 +69,8 @@
 
 顶部折叠栏 **TAA / CSM Shadows / Forward+** 在各渲染路径下提供实时开关、调试视图和统计：可配置 CSM 级联数（1..4）、最大阴影距离与级联染色，控制 Forward+ 分块剔除、瓦片尺寸（8/16/32/64px）与瓦片密度热力图（实时显示光源数、网格尺寸与每瓦片最大/平均光数），以及开关 TAA、调整历史混合/方差裁剪/锐化与重置历史；Visual graph 还支持 `+ Pass` 添加 `Temporal AA (TAA)` 节点并在 `Directional Shadow` 节点覆写级联数。详见 [TAA、级联阴影与 Forward+ 验收说明](P13_RENDERING.md)。
 
+顶部折叠栏 **GPU Driven / Indirect Culling** 在各渲染路径及 3D 视口下提供实时开关与统计：可开关 `GPU Driven` 间接合批、`GPU Frustum Cull` 视锥剔除、`Freeze Cull Frustum`（锁定剔除视锥并绘制亮绿色 3D 视锥线框用于直观检视剔除效果）、`Max Dist` 距离裁剪与 `Min Batch` 合批阈值，并实时显示当前执行路径（`gpu_compute_indirect` / `cpu_cull_indirect`）、批次数、提交/可见/剔除实例数与主/阴影间接绘制数。详见 [GPU Driven、间接绘制与 GPU 剔除验收说明](P15_GPU_DRIVEN.md)。
+
 `3D` 的编辑相机每帧独立绘制一次，图中没有 Scene Pass 时也能继续编辑。切换到 `Game` 查看实际运行画面和 HUD。
 
 - 保存 Visual graph 场景时，Editor 会校验退出 Solo 后的图并将其写入 `render.pipeline_graph`。需要保留启用的 Viewport Output。通过 `Graph file` 单独保存的 `.graph.json` 也会退出 Solo。

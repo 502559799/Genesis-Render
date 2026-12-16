@@ -199,6 +199,7 @@ namespace Genesis
             HostWrite,
             AccelerationStructureRead,
             AccelerationStructureWrite,
+            IndirectCommandRead,
         };
 
         enum class CommandBufferUsage : uint32_t
@@ -238,6 +239,12 @@ namespace Genesis
             virtual void drawIndexed(uint32_t index_count, uint32_t first_index = 0,
                                      int32_t vertex_offset = 0,
                                      uint32_t instance_count = 1, uint32_t first_instance = 0) = 0;
+            virtual void drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                      uint32_t draw_count = 1,
+                                      uint32_t stride = sizeof(DrawIndirectCommand)) = 0;
+            virtual void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                             uint32_t draw_count = 1,
+                                             uint32_t stride = sizeof(DrawIndexedIndirectCommand)) = 0;
 
             // Compute
             virtual void dispatch(uint32_t group_x, uint32_t group_y = 1, uint32_t group_z = 1) = 0;

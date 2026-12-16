@@ -61,6 +61,7 @@
 #define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block
 #define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name
 #define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name
+#define GS_INSTANCE_ID uint(gl_InstanceIndex)
 #elif defined(GENESIS_VK) || defined(GENESIS_WGSL)
 // GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path
 // used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so
@@ -83,6 +84,7 @@
 #define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block
 #define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name
 #define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name
+#define GS_INSTANCE_ID uint(gl_InstanceIndex)
 #else
 #define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block
 #define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name
@@ -96,6 +98,7 @@
 #define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block
 #define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name
 #define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name
+#define GS_INSTANCE_ID uint(gl_InstanceID)
 #endif
 
 //----------------------------------------------------------------------

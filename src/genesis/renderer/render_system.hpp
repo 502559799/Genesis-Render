@@ -27,6 +27,7 @@
 #include "renderer/frame_resources.hpp"
 #include "renderer/gaussian_splat.hpp"
 #include "renderer/forward_plus.hpp"
+#include "renderer/gpu_driven.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
@@ -134,6 +135,13 @@ namespace Genesis
             float taa_variance_gamma = 1.25f; // YCoCg 3x3 variance box scale [0.5..3.0]
             float taa_sharpen = 0.15f;        // mild post-resolve contrast sharpen [0..0.5]
 
+            // P1-5: GPU Driven indirect rendering and GPU frustum/distance culling
+            bool gpu_driven_enabled = true;      // auto-batches opaque shared meshes (>= min_batch) via drawIndexedIndirect
+            bool gpu_cull_enabled = true;        // GPU compute sphere-frustum culling (CPU fallback on GL 4.1)
+            bool gpu_cull_freeze_camera = false; // debug: freeze culling frustum and draw its wireframe
+            float gpu_cull_max_distance = 0.0f;  // optional distance culling threshold (<= 0 disables)
+            uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
+
             // SSAO
             float ssao_radius = 0.35f;
             float ssao_bias = 0.025f;
@@ -212,6 +220,13 @@ namespace Genesis
             float fp_avg_lights_per_tile = 0.0f;
             bool taa_active = false;
             uint32_t taa_history_frames = 0;
+            uint32_t gpu_driven_batches = 0;
+            uint32_t gpu_driven_submitted_instances = 0;
+            uint32_t gpu_driven_visible_instances = 0;
+            uint32_t gpu_driven_culled_instances = 0;
+            uint32_t gpu_driven_indirect_draws = 0;
+            uint32_t gpu_driven_shadow_indirect_draws = 0;
+            const char *gpu_driven_path = "off";
             double scene_ms = 0.0;
             double present_ms = 0.0;
             uint64_t uniform_bytes = 0;
@@ -317,6 +332,9 @@ namespace Genesis
             const ForwardPlusCuller &forwardPlusCuller() const { return fp_culler_; }
             const CascadeShadowData &shadowCascades() const { return shadow_csm_; }
             void resetTaaHistory();
+            GpuDrivenRenderer &gpuDriven() { return gpu_driven_; }
+            const GpuDrivenRenderer &gpuDriven() const { return gpu_driven_; }
+            void resetFrozenCullFrustum() { gpu_cull_frozen_valid_ = false; }
             // P1-4: GPU memory accounting & safe deferred LRU texture eviction.
             void collectGpuMemoryStats(Assets::MemoryCategoryStats &out_textures,
                                        Assets::MemoryCategoryStats &out_meshes,
@@ -543,6 +561,12 @@ namespace Genesis
             uint32_t editor_light_grid_w_ = 0, editor_light_grid_h_ = 0;
             std::vector<uint8_t> editor_light_grid_last_bytes_;
             ForwardPlusCuller fp_culler_;
+            GpuDrivenRenderer gpu_driven_;
+            bool gpu_cull_frozen_valid_ = false;
+            Math::Mat4 gpu_cull_frozen_vp_ = Math::Mat4::identity();
+            Math::Mat4 gpu_cull_frozen_inv_vp_ = Math::Mat4::identity();
+            Math::Vec3 gpu_cull_frozen_pos_ = Math::Vec3(0.0f);
+            bool gpu_cull_frozen_z01_ = false;
             RenderTexturePtr game_view_target_;
             std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)

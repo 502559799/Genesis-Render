@@ -13,8 +13,8 @@
 | P1-1 | [TileMap、Camera2D、Physics2D](WORLD_2D.md) | 已验收，`992b2ff` |
 | P1-2 | [UI 布局、控件、Prefab](UI_AND_PREFAB.md) | 已验收，`03cddc9` |
 | P1-3 | [TAA、阴影、Forward+](P13_RENDERING.md) | 已验收，`aa68a30` |
-| P1-4 | [资源依赖闭包和内存预算](P14_RESOURCE_BUDGET.md) | 已验收 |
-| P1-5 | GPU Driven、间接绘制和 GPU 剔除 | 待开始 |
+| P1-4 | [资源依赖闭包和内存预算](P14_RESOURCE_BUDGET.md) | 已验收，`d212a0f` |
+| P1-5 | [GPU Driven、间接绘制和 GPU 剔除](P15_GPU_DRIVEN.md) | 已验收 |
 | P1-6 | Mesh / Task Shader | 待开始 |
 | P1-7 | 异步计算与多队列 | 待开始 |
 | P1-8 | VRS 和动态分辨率 | 待开始 |

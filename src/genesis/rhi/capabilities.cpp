@@ -168,6 +168,30 @@ namespace Genesis::RHI
         return selectHybrid(device.info(), caps(device.rayTracing()), caps(device.portableRayTracing()));
     }
 
+    Feature gpuDriven(const DeviceInfo &info)
+    {
+        constexpr auto id = "gpu_driven";
+        constexpr auto label = "GPU Driven indirect culling";
+        const auto &p = info.probes;
+        if (info.supports_compute && info.supports_indirect_draw)
+        {
+            const char *detail = info.supports_multi_draw_indirect
+                ? "Compute culling + native multi-draw indirect."
+                : "Compute culling + indirect draw commands.";
+            return {id, label, Support::Full, "gpu_compute_indirect", detail,
+                    Implementation::Native, Cause::None, p.indirect_draw};
+        }
+        if (info.supports_indirect_draw)
+        {
+            return {id, label, Support::Degraded, "cpu_cull_indirect",
+                    "Compute shaders unavailable. CPU frustum culling feeds indirect UBO-chunk draws.",
+                    Implementation::Fallback, limitation(p.compute), p.compute};
+        }
+        return {id, label, Support::Unavailable, "none",
+                "Indirect draw commands unavailable on this backend.",
+                Implementation::None, limitation(p.indirect_draw), p.indirect_draw};
+    }
+
     Feature sphereTrace(bool gpu, Probe compute)
     {
         return {"ray_trace", "Sphere ray tracer", gpu ? Support::Full : Support::Degraded,
@@ -227,6 +251,7 @@ namespace Genesis::RHI
         return {
             selectHybrid(info, primary, cpu).feature,
             sphereTrace(info.supports_compute, p.compute),
+            gpuDriven(info),
             flag("compute", "Compute shaders", info.supports_compute, p.compute, "Compute dispatch unavailable."),
             structures,
             inline_query,

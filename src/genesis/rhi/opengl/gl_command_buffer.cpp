@@ -375,6 +375,43 @@ namespace Genesis
             if (validating()) checkError(current_pipeline_ ? current_pipeline_->desc().name.c_str() : "drawIndexed");
         }
 
+        void GLCommandBuffer::drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                           uint32_t stride)
+        {
+            GLBuffer *b = static_cast<GLBuffer *>(indirect_buffer);
+            if (!current_pipeline_ || !b || !draw_count) return;
+            bindVAO(current_pipeline_);
+            const GLenum mode = glTopology(current_pipeline_->topology());
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndirectCommand);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, b->id());
+            for (uint32_t i = 0; i < draw_count; ++i)
+            {
+                const void *ptr = reinterpret_cast<const void *>(static_cast<uintptr_t>(offset + (uint64_t)i * step));
+                glDrawArraysIndirect(mode, ptr);
+            }
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+            if (validating()) checkError(current_pipeline_ ? current_pipeline_->desc().name.c_str() : "drawIndirect");
+        }
+
+        void GLCommandBuffer::drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                                  uint32_t stride)
+        {
+            GLBuffer *b = static_cast<GLBuffer *>(indirect_buffer);
+            if (!current_pipeline_ || !current_ib_ || !b || !draw_count) return;
+            bindVAO(current_pipeline_);
+            const GLenum mode = glTopology(current_pipeline_->topology());
+            const GLenum type = (current_index_type_ == IndexType::UInt32) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndexedIndirectCommand);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, b->id());
+            for (uint32_t i = 0; i < draw_count; ++i)
+            {
+                const void *ptr = reinterpret_cast<const void *>(static_cast<uintptr_t>(offset + (uint64_t)i * step));
+                glDrawElementsIndirect(mode, type, ptr);
+            }
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+            if (validating()) checkError(current_pipeline_ ? current_pipeline_->desc().name.c_str() : "drawIndexedIndirect");
+        }
+
         void GLCommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             // Compute requires GL 4.3.  The GL backend requests a 4.1 core
@@ -402,7 +439,8 @@ namespace Genesis
 #if !defined(__APPLE__)
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
                             GL_BUFFER_UPDATE_BARRIER_BIT | GL_TRANSFER_SRC_BARRIER_BIT |
-                            GL_TRANSFER_DST_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
+                            GL_TRANSFER_DST_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT |
+                            GL_COMMAND_BARRIER_BIT);
 #endif
             if (validating()) checkError("bufferBarrier");
         }

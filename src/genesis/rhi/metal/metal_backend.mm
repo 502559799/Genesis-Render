@@ -535,6 +535,10 @@ namespace Genesis
             void draw(uint32_t vertex_count, uint32_t first_vertex, uint32_t instance_count, uint32_t first_instance) override;
             void drawIndexed(uint32_t index_count, uint32_t first_index, int32_t vertex_offset,
                              uint32_t instance_count, uint32_t first_instance) override;
+            void drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                              uint32_t stride) override;
+            void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                     uint32_t stride) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             void copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size) override;
             void copyBufferToImage(RHIBuffer *src, RHITexture *dst, const BufferImageCopy &region) override;
@@ -763,6 +767,10 @@ namespace Genesis
                 info_.supports_tessellation = false;
                 info_.supports_multisample = true;
                 info_.supports_srgb_framebuffer = true;
+                info_.supports_indirect_draw = true;
+                info_.supports_multi_draw_indirect = false;
+                probes.indirect_draw = {P::Exposed, "Metal indirect draw arguments"};
+                probes.multi_draw_indirect = {P::ApiLimited, "Metal encodes indirect draws individually without ICB"};
                 info_.clip_depth_zero_to_one = true;
                 info_.present_row0_top = true;
                 info_.depth_format = depth24_supported ? PixelFormat::D24_UNORM_S8_UINT : PixelFormat::D32_SFLOAT_S8_UINT;
@@ -1883,6 +1891,38 @@ namespace Genesis
                             instanceCount:std::max(1u, instance_count)
                                baseVertex:vertex_offset
                              baseInstance:first_instance];
+        }
+
+        void MTLCommandBufferRHI::drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                               uint32_t stride)
+        {
+            MTLBufferRHI *b = static_cast<MTLBufferRHI *>(indirect_buffer);
+            if (!render || !pipeline || !b || !draw_count) return;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndirectCommand);
+            for (uint32_t i = 0; i < draw_count; ++i)
+            {
+                [render drawPrimitives:pipeline->primitive
+                        indirectBuffer:b->buffer
+                  indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * step)];
+            }
+        }
+
+        void MTLCommandBufferRHI::drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                                      uint32_t stride)
+        {
+            MTLBufferRHI *b = static_cast<MTLBufferRHI *>(indirect_buffer);
+            if (!render || !pipeline || !index_buffer || !b || !draw_count) return;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndexedIndirectCommand);
+            const MTLIndexType mtl_idx = (index_type == IndexType::UInt32) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+            for (uint32_t i = 0; i < draw_count; ++i)
+            {
+                [render drawIndexedPrimitives:pipeline->primitive
+                                    indexType:mtl_idx
+                                  indexBuffer:index_buffer->buffer
+                            indexBufferOffset:(NSUInteger)index_offset
+                               indirectBuffer:b->buffer
+                         indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * step)];
+            }
         }
 
         void MTLCommandBufferRHI::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)

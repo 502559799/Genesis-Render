@@ -270,6 +270,36 @@ namespace Genesis
             vkCmdDrawIndexed(cmd, index_count, instance_count, first_index, vertex_offset, first_instance);
         }
 
+        void VkCommandBufferRHI::drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                              uint32_t stride)
+        {
+            VkBufferRHI *b = static_cast<VkBufferRHI *>(indirect_buffer);
+            if (!b || !draw_count) return;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndirectCommand);
+            if (draw_count == 1 || (device && device->info().supports_multi_draw_indirect))
+            {
+                vkCmdDrawIndirect(cmd, b->buffer, (VkDeviceSize)offset, draw_count, step);
+                return;
+            }
+            for (uint32_t i = 0; i < draw_count; ++i)
+                vkCmdDrawIndirect(cmd, b->buffer, (VkDeviceSize)(offset + (uint64_t)i * step), 1, step);
+        }
+
+        void VkCommandBufferRHI::drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                                     uint32_t stride)
+        {
+            VkBufferRHI *b = static_cast<VkBufferRHI *>(indirect_buffer);
+            if (!b || !draw_count) return;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawIndexedIndirectCommand);
+            if (draw_count == 1 || (device && device->info().supports_multi_draw_indirect))
+            {
+                vkCmdDrawIndexedIndirect(cmd, b->buffer, (VkDeviceSize)offset, draw_count, step);
+                return;
+            }
+            for (uint32_t i = 0; i < draw_count; ++i)
+                vkCmdDrawIndexedIndirect(cmd, b->buffer, (VkDeviceSize)(offset + (uint64_t)i * step), 1, step);
+        }
+
         void VkCommandBufferRHI::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             vkCmdDispatch(cmd, group_x, group_y, group_z);
@@ -292,6 +322,7 @@ namespace Genesis
                 case BufferAccess::HostWrite: return VK_ACCESS_HOST_WRITE_BIT;
                 case BufferAccess::AccelerationStructureRead: return VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
                 case BufferAccess::AccelerationStructureWrite: return VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+                case BufferAccess::IndirectCommandRead: return VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
                 }
                 return 0;
             };
@@ -300,6 +331,8 @@ namespace Genesis
                 switch (a)
                 {
                 case BufferAccess::ShaderRead:
+                    return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
                 case BufferAccess::ShaderWrite: return VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
                 case BufferAccess::VertexAttributeRead: return VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
                 case BufferAccess::TransferRead:
@@ -308,6 +341,7 @@ namespace Genesis
                 case BufferAccess::HostWrite: return VK_PIPELINE_STAGE_HOST_BIT;
                 case BufferAccess::AccelerationStructureRead:
                 case BufferAccess::AccelerationStructureWrite: return VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+                case BufferAccess::IndirectCommandRead: return VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
                 }
                 return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
             };

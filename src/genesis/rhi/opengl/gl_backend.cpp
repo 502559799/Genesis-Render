@@ -472,6 +472,10 @@ namespace Genesis
             probes.mesh = probes.task = extension("GL_NV_mesh_shader");
             probes.rate_map = extension("GL_NV_shading_rate_image");
             probes.sparse_2d = extension("GL_ARB_sparse_texture");
+            info_.supports_indirect_draw = true;
+            info_.supports_multi_draw_indirect = false;
+            probes.indirect_draw = {P::Exposed, "OpenGL 4.0 glDrawElementsIndirect"};
+            probes.multi_draw_indirect = {P::ApiLimited, "glMultiDrawElementsIndirect requires OpenGL 4.3 core"};
             info_.supports_tessellation = true;
             info_.supports_multisample = true;
             info_.supports_srgb_framebuffer = true;

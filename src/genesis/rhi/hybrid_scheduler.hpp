@@ -119,6 +119,10 @@ namespace Genesis
             void drawIndexed(uint32_t index_count, uint32_t first_index = 0,
                              int32_t vertex_offset = 0,
                              uint32_t instance_count = 1, uint32_t first_instance = 0) override;
+            void drawIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count = 1,
+                              uint32_t stride = sizeof(DrawIndirectCommand)) override;
+            void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count = 1,
+                                     uint32_t stride = sizeof(DrawIndexedIndirectCommand)) override;
 
             void dispatch(uint32_t group_x, uint32_t group_y = 1, uint32_t group_z = 1) override;
             void bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after) override;

@@ -300,6 +300,10 @@ namespace Genesis
             probes.mesh = probes.task = {ProbeState::ApiLimited, "WebGPU core exposes vertex and fragment stages"};
             probes.rate_map = {ProbeState::ApiLimited, "No shading rate control in WebGPU core"};
             probes.sparse_2d = {ProbeState::ApiLimited, "No sparse bindings in WebGPU core"};
+            info_.supports_indirect_draw = true;
+            info_.supports_multi_draw_indirect = false;
+            probes.indirect_draw = {ProbeState::Exposed, "WebGPU drawIndirect / drawIndexedIndirect"};
+            probes.multi_draw_indirect = {ProbeState::ApiLimited, "WebGPU core dispatches indirect draws individually"};
             info_.supports_geometry_shader = false;   // no WebGPU equivalent
             info_.supports_tessellation = false;       // no WebGPU equivalent
             info_.supports_multisample = true;

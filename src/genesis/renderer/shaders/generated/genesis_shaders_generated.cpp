@@ -28190,6 +28190,1936 @@ static const char ui_imgui_vert_wgsl[] =
     "";
 static const size_t ui_imgui_vert_wgsl_size = 1477;
 
+// ---- scene/gpu_cull.comp (OpenGL variant) ----
+static const char scene_gpu_cull_comp_glsl[] =
+    "#version 430\n"
+    "#define GENESIS_GLSL 1\n"
+    "/*\n"
+    " * Genesis Render - GPU Driven frustum/distance culling + indirect compaction (compute)\n"
+    " *\n"
+    " * One invocation per submitted instance:\n"
+    " *   1. Tests the instance's world bounding sphere against the 6 frustum planes\n"
+    " *      (and optional max distance).\n"
+    " *   2. For surviving instances, atomically increments DrawIndexedIndirectCommand.instance_count\n"
+    " *      for the target view's batch slot and writes the compacted instance index into\n"
+    " *      `GpuVisibleIndices`.\n"
+    " *\n"
+    " * Indirect buffer layout: flat uint32 array where each DrawIndexedIndirectCommand\n"
+    " * occupies 5 uint32 words (20 bytes):\n"
+    " *   [0] index_count\n"
+    " *   [1] instance_count  <-- atomicAdd(..., 1u)\n"
+    " *   [2] first_index\n"
+    " *   [3] vertex_offset\n"
+    " *   [4] first_instance  (always 0; per-batch visibility offset passed via push constants)\n"
+    " */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)\n"
+    " *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceID)\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 128\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "layout(local_size_x = 64) in;\n"
+    "\n"
+    "GS_UBO(0, 0, GpuCullParams)\n"
+    "{\n"
+    "    vec4 u_planes[6];\n"
+    "    uvec4 u_counts;         // x = instance_count, y = batch_count, z = cull_enabled, w = cmd_base_index\n"
+    "    uvec4 u_offsets;        // x = vis_base_index, yzw = reserved\n"
+    "    vec4 u_camera_max_dist; // xyz = camera world position, w = max cull distance (<= 0 disabled)\n"
+    "};\n"
+    "\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    mat4 model;\n"
+    "    mat4 normal_matrix;\n"
+    "    vec4 bounds_sphere; // xyz = world center, w = world radius (<= 0 always visible)\n"
+    "    uvec4 meta;         // x = batch_id, y = pick_id, z = flags, w = pad\n"
+    "};\n"
+    "\n"
+    "GS_SSBO_RO(0, 1, GpuInstances) { GpuInstance instances[]; } gpu_instances;\n"
+    "GS_SSBO_RO(0, 2, GpuBatches) { uvec4 batches[]; } gpu_batches;\n"
+    "GS_SSBO(0, 3, GpuIndirectCommands) { uint words[]; } gpu_indirect;\n"
+    "GS_SSBO_WO(0, 4, GpuVisibleIndices) { uint indices[]; } gpu_visible;\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    uint idx = gl_GlobalInvocationID.x;\n"
+    "    if (idx >= u_counts.x) return;\n"
+    "\n"
+    "    GpuInstance inst = gpu_instances.instances[idx];\n"
+    "    uint batch_id = inst.meta.x;\n"
+    "    if (batch_id >= u_counts.y) return;\n"
+    "\n"
+    "    bool visible = true;\n"
+    "    if (u_counts.z != 0u && inst.bounds_sphere.w > 0.0)\n"
+    "    {\n"
+    "        vec3 c = inst.bounds_sphere.xyz;\n"
+    "        float r = inst.bounds_sphere.w;\n"
+    "        for (int i = 0; i < 6; ++i)\n"
+    "        {\n"
+    "            if (dot(u_planes[i].xyz, c) + u_planes[i].w < -r)\n"
+    "            {\n"
+    "                visible = false;\n"
+    "                break;\n"
+    "            }\n"
+    "        }\n"
+    "        if (visible && u_camera_max_dist.w > 0.0)\n"
+    "        {\n"
+    "            vec3 d = c - u_camera_max_dist.xyz;\n"
+    "            float max_d = u_camera_max_dist.w + r;\n"
+    "            if (dot(d, d) > max_d * max_d) visible = false;\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    if (!visible) return;\n"
+    "\n"
+    "    uvec4 batch = gpu_batches.batches[batch_id];\n"
+    "    uint cmd_idx = u_counts.w + batch_id;\n"
+    "    uint slot = atomicAdd(gpu_indirect.words[cmd_idx * 5u + 1u], 1u);\n"
+    "    if (slot < batch.y)\n"
+    "    {\n"
+    "        gpu_visible.indices[u_offsets.x + batch.x + slot] = idx;\n"
+    "    }\n"
+    "}\n"
+    "";
+static const size_t scene_gpu_cull_comp_glsl_size = 12693;
+
+// ---- scene/gpu_cull.comp (Vulkan SPIR-V variant, 1436 words) ----
+static const uint32_t scene_gpu_cull_comp_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x000000d4u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0006000fu, 0x00000005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000000bu, 0x00060010u, 0x00000004u,
+    0x00000011u, 0x00000040u, 0x00000001u, 0x00000001u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u,
+    0x00000004u, 0x6e69616du, 0x00000000u, 0x00030005u, 0x00000008u, 0x00786469u, 0x00080005u, 0x0000000bu,
+    0x475f6c67u, 0x61626f6cu, 0x766e496cu, 0x7461636fu, 0x496e6f69u, 0x00000044u, 0x00060005u, 0x00000016u,
+    0x43757047u, 0x506c6c75u, 0x6d617261u, 0x00000073u, 0x00060006u, 0x00000016u, 0x00000000u, 0x6c705f75u,
+    0x73656e61u, 0x00000000u, 0x00060006u, 0x00000016u, 0x00000001u, 0x6f635f75u, 0x73746e75u, 0x00000000u,
+    0x00060006u, 0x00000016u, 0x00000002u, 0x666f5f75u, 0x74657366u, 0x00000073u, 0x00080006u, 0x00000016u,
+    0x00000003u, 0x61635f75u, 0x6172656du, 0x78616d5fu, 0x7369645fu, 0x00000074u, 0x00030005u, 0x00000018u,
+    0x00000000u, 0x00050005u, 0x00000024u, 0x49757047u, 0x6174736eu, 0x0065636eu, 0x00050006u, 0x00000024u,
+    0x00000000u, 0x65646f6du, 0x0000006cu, 0x00070006u, 0x00000024u, 0x00000001u, 0x6d726f6eu, 0x6d5f6c61u,
+    0x69727461u, 0x00000078u, 0x00070006u, 0x00000024u, 0x00000002u, 0x6e756f62u, 0x735f7364u, 0x72656870u,
+    0x00000065u, 0x00050006u, 0x00000024u, 0x00000003u, 0x6174656du, 0x00000000u, 0x00040005u, 0x00000026u,
+    0x74736e69u, 0x00000000u, 0x00050005u, 0x00000027u, 0x49757047u, 0x6174736eu, 0x0065636eu, 0x00050006u,
+    0x00000027u, 0x00000000u, 0x65646f6du, 0x0000006cu, 0x00070006u, 0x00000027u, 0x00000001u, 0x6d726f6eu,
+    0x6d5f6c61u, 0x69727461u, 0x00000078u, 0x00070006u, 0x00000027u, 0x00000002u, 0x6e756f62u, 0x735f7364u,
+    0x72656870u, 0x00000065u, 0x00050006u, 0x00000027u, 0x00000003u, 0x6174656du, 0x00000000u, 0x00060005u,
+    0x00000029u, 0x49757047u, 0x6174736eu, 0x7365636eu, 0x00000000u, 0x00060006u, 0x00000029u, 0x00000000u,
+    0x74736e69u, 0x65636e61u, 0x00000073u, 0x00060005u, 0x0000002bu, 0x5f757067u, 0x74736e69u, 0x65636e61u,
+    0x00000073u, 0x00050005u, 0x0000003eu, 0x63746162u, 0x64695f68u, 0x00000000u, 0x00040005u, 0x0000004au,
+    0x69736976u, 0x00656c62u, 0x00030005u, 0x0000005du, 0x00000063u, 0x00030005u, 0x00000061u, 0x00000072u,
+    0x00030005u, 0x00000065u, 0x00000069u, 0x00030005u, 0x0000008cu, 0x00000064u, 0x00040005u, 0x00000092u,
+    0x5f78616du, 0x00000064u, 0x00040005u, 0x000000a5u, 0x63746162u, 0x00000068u, 0x00050005u, 0x000000a7u,
+    0x42757047u, 0x68637461u, 0x00007365u, 0x00050006u, 0x000000a7u, 0x00000000u, 0x63746162u, 0x00736568u,
+    0x00050005u, 0x000000a9u, 0x5f757067u, 0x63746162u, 0x00736568u, 0x00040005u, 0x000000aeu, 0x5f646d63u,
+    0x00786469u, 0x00040005u, 0x000000b3u, 0x746f6c73u, 0x00000000u, 0x00070005u, 0x000000b5u, 0x49757047u,
+    0x7269646eu, 0x43746365u, 0x616d6d6fu, 0x0073646eu, 0x00050006u, 0x000000b5u, 0x00000000u, 0x64726f77u,
+    0x00000073u, 0x00060005u, 0x000000b7u, 0x5f757067u, 0x69646e69u, 0x74636572u, 0x00000000u, 0x00070005u,
+    0x000000c6u, 0x56757047u, 0x62697369u, 0x6e49656cu, 0x65636964u, 0x00000073u, 0x00050006u, 0x000000c6u,
+    0x00000000u, 0x69646e69u, 0x00736563u, 0x00050005u, 0x000000c8u, 0x5f757067u, 0x69736976u, 0x00656c62u,
+    0x00040047u, 0x0000000bu, 0x0000000bu, 0x0000001cu, 0x00040047u, 0x00000014u, 0x00000006u, 0x00000010u,
+    0x00050048u, 0x00000016u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000016u, 0x00000001u,
+    0x00000023u, 0x00000060u, 0x00050048u, 0x00000016u, 0x00000002u, 0x00000023u, 0x00000070u, 0x00050048u,
+    0x00000016u, 0x00000003u, 0x00000023u, 0x00000080u, 0x00030047u, 0x00000016u, 0x00000002u, 0x00040047u,
+    0x00000018u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000018u, 0x00000021u, 0x00000000u, 0x00040048u,
+    0x00000027u, 0x00000000u, 0x00000005u, 0x00050048u, 0x00000027u, 0x00000000u, 0x00000023u, 0x00000000u,
+    0x00050048u, 0x00000027u, 0x00000000u, 0x00000007u, 0x00000010u, 0x00040048u, 0x00000027u, 0x00000001u,
+    0x00000005u, 0x00050048u, 0x00000027u, 0x00000001u, 0x00000023u, 0x00000040u, 0x00050048u, 0x00000027u,
+    0x00000001u, 0x00000007u, 0x00000010u, 0x00050048u, 0x00000027u, 0x00000002u, 0x00000023u, 0x00000080u,
+    0x00050048u, 0x00000027u, 0x00000003u, 0x00000023u, 0x00000090u, 0x00040047u, 0x00000028u, 0x00000006u,
+    0x000000a0u, 0x00040048u, 0x00000029u, 0x00000000u, 0x00000018u, 0x00050048u, 0x00000029u, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00030047u, 0x00000029u, 0x00000002u, 0x00040047u, 0x0000002bu, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x0000002bu, 0x00000021u, 0x00000001u, 0x00040047u, 0x000000a6u, 0x00000006u,
+    0x00000010u, 0x00040048u, 0x000000a7u, 0x00000000u, 0x00000018u, 0x00050048u, 0x000000a7u, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00030047u, 0x000000a7u, 0x00000002u, 0x00040047u, 0x000000a9u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x000000a9u, 0x00000021u, 0x00000002u, 0x00040047u, 0x000000b4u, 0x00000006u,
+    0x00000004u, 0x00050048u, 0x000000b5u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x000000b5u,
+    0x00000002u, 0x00040047u, 0x000000b7u, 0x00000022u, 0x00000000u, 0x00040047u, 0x000000b7u, 0x00000021u,
+    0x00000003u, 0x00040047u, 0x000000c5u, 0x00000006u, 0x00000004u, 0x00040048u, 0x000000c6u, 0x00000000u,
+    0x00000019u, 0x00050048u, 0x000000c6u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x000000c6u,
+    0x00000002u, 0x00040047u, 0x000000c8u, 0x00000022u, 0x00000000u, 0x00040047u, 0x000000c8u, 0x00000021u,
+    0x00000004u, 0x00040047u, 0x000000d3u, 0x0000000bu, 0x00000019u, 0x00020013u, 0x00000002u, 0x00030021u,
+    0x00000003u, 0x00000002u, 0x00040015u, 0x00000006u, 0x00000020u, 0x00000000u, 0x00040020u, 0x00000007u,
+    0x00000007u, 0x00000006u, 0x00040017u, 0x00000009u, 0x00000006u, 0x00000003u, 0x00040020u, 0x0000000au,
+    0x00000001u, 0x00000009u, 0x0004003bu, 0x0000000au, 0x0000000bu, 0x00000001u, 0x0004002bu, 0x00000006u,
+    0x0000000cu, 0x00000000u, 0x00040020u, 0x0000000du, 0x00000001u, 0x00000006u, 0x00030016u, 0x00000011u,
+    0x00000020u, 0x00040017u, 0x00000012u, 0x00000011u, 0x00000004u, 0x0004002bu, 0x00000006u, 0x00000013u,
+    0x00000006u, 0x0004001cu, 0x00000014u, 0x00000012u, 0x00000013u, 0x00040017u, 0x00000015u, 0x00000006u,
+    0x00000004u, 0x0006001eu, 0x00000016u, 0x00000014u, 0x00000015u, 0x00000015u, 0x00000012u, 0x00040020u,
+    0x00000017u, 0x00000002u, 0x00000016u, 0x0004003bu, 0x00000017u, 0x00000018u, 0x00000002u, 0x00040015u,
+    0x00000019u, 0x00000020u, 0x00000001u, 0x0004002bu, 0x00000019u, 0x0000001au, 0x00000001u, 0x00040020u,
+    0x0000001bu, 0x00000002u, 0x00000006u, 0x00020014u, 0x0000001eu, 0x00040018u, 0x00000023u, 0x00000012u,
+    0x00000004u, 0x0006001eu, 0x00000024u, 0x00000023u, 0x00000023u, 0x00000012u, 0x00000015u, 0x00040020u,
+    0x00000025u, 0x00000007u, 0x00000024u, 0x0006001eu, 0x00000027u, 0x00000023u, 0x00000023u, 0x00000012u,
+    0x00000015u, 0x0003001du, 0x00000028u, 0x00000027u, 0x0003001eu, 0x00000029u, 0x00000028u, 0x00040020u,
+    0x0000002au, 0x0000000cu, 0x00000029u, 0x0004003bu, 0x0000002au, 0x0000002bu, 0x0000000cu, 0x0004002bu,
+    0x00000019u, 0x0000002cu, 0x00000000u, 0x00040020u, 0x0000002eu, 0x0000000cu, 0x00000027u, 0x00040020u,
+    0x00000032u, 0x00000007u, 0x00000023u, 0x0004002bu, 0x00000019u, 0x00000037u, 0x00000002u, 0x00040020u,
+    0x00000038u, 0x00000007u, 0x00000012u, 0x0004002bu, 0x00000019u, 0x0000003bu, 0x00000003u, 0x00040020u,
+    0x0000003cu, 0x00000007u, 0x00000015u, 0x0004002bu, 0x00000006u, 0x00000042u, 0x00000001u, 0x00040020u,
+    0x00000049u, 0x00000007u, 0x0000001eu, 0x00030029u, 0x0000001eu, 0x0000004bu, 0x0004002bu, 0x00000006u,
+    0x0000004cu, 0x00000002u, 0x0004002bu, 0x00000006u, 0x00000052u, 0x00000003u, 0x00040020u, 0x00000053u,
+    0x00000007u, 0x00000011u, 0x0004002bu, 0x00000011u, 0x00000056u, 0x00000000u, 0x00040017u, 0x0000005bu,
+    0x00000011u, 0x00000003u, 0x00040020u, 0x0000005cu, 0x00000007u, 0x0000005bu, 0x00040020u, 0x00000064u,
+    0x00000007u, 0x00000019u, 0x0004002bu, 0x00000019u, 0x0000006cu, 0x00000006u, 0x00040020u, 0x0000006fu,
+    0x00000002u, 0x00000012u, 0x00040020u, 0x00000076u, 0x00000002u, 0x00000011u, 0x0003002au, 0x0000001eu,
+    0x0000007fu, 0x0003001du, 0x000000a6u, 0x00000015u, 0x0003001eu, 0x000000a7u, 0x000000a6u, 0x00040020u,
+    0x000000a8u, 0x0000000cu, 0x000000a7u, 0x0004003bu, 0x000000a8u, 0x000000a9u, 0x0000000cu, 0x00040020u,
+    0x000000abu, 0x0000000cu, 0x00000015u, 0x0003001du, 0x000000b4u, 0x00000006u, 0x0003001eu, 0x000000b5u,
+    0x000000b4u, 0x00040020u, 0x000000b6u, 0x0000000cu, 0x000000b5u, 0x0004003bu, 0x000000b6u, 0x000000b7u,
+    0x0000000cu, 0x0004002bu, 0x00000006u, 0x000000b9u, 0x00000005u, 0x00040020u, 0x000000bcu, 0x0000000cu,
+    0x00000006u, 0x0003001du, 0x000000c5u, 0x00000006u, 0x0003001eu, 0x000000c6u, 0x000000c5u, 0x00040020u,
+    0x000000c7u, 0x0000000cu, 0x000000c6u, 0x0004003bu, 0x000000c7u, 0x000000c8u, 0x0000000cu, 0x0004002bu,
+    0x00000006u, 0x000000d2u, 0x00000040u, 0x0006002cu, 0x00000009u, 0x000000d3u, 0x000000d2u, 0x00000042u,
+    0x00000042u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u,
+    0x0004003bu, 0x00000007u, 0x00000008u, 0x00000007u, 0x0004003bu, 0x00000025u, 0x00000026u, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x0000003eu, 0x00000007u, 0x0004003bu, 0x00000049u, 0x0000004au, 0x00000007u,
+    0x0004003bu, 0x0000005cu, 0x0000005du, 0x00000007u, 0x0004003bu, 0x00000053u, 0x00000061u, 0x00000007u,
+    0x0004003bu, 0x00000064u, 0x00000065u, 0x00000007u, 0x0004003bu, 0x0000005cu, 0x0000008cu, 0x00000007u,
+    0x0004003bu, 0x00000053u, 0x00000092u, 0x00000007u, 0x0004003bu, 0x0000003cu, 0x000000a5u, 0x00000007u,
+    0x0004003bu, 0x00000007u, 0x000000aeu, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000b3u, 0x00000007u,
+    0x00050041u, 0x0000000du, 0x0000000eu, 0x0000000bu, 0x0000000cu, 0x0004003du, 0x00000006u, 0x0000000fu,
+    0x0000000eu, 0x0003003eu, 0x00000008u, 0x0000000fu, 0x0004003du, 0x00000006u, 0x00000010u, 0x00000008u,
+    0x00060041u, 0x0000001bu, 0x0000001cu, 0x00000018u, 0x0000001au, 0x0000000cu, 0x0004003du, 0x00000006u,
+    0x0000001du, 0x0000001cu, 0x000500aeu, 0x0000001eu, 0x0000001fu, 0x00000010u, 0x0000001du, 0x000300f7u,
+    0x00000021u, 0x00000000u, 0x000400fau, 0x0000001fu, 0x00000020u, 0x00000021u, 0x000200f8u, 0x00000020u,
+    0x000100fdu, 0x000200f8u, 0x00000021u, 0x0004003du, 0x00000006u, 0x0000002du, 0x00000008u, 0x00060041u,
+    0x0000002eu, 0x0000002fu, 0x0000002bu, 0x0000002cu, 0x0000002du, 0x0004003du, 0x00000027u, 0x00000030u,
+    0x0000002fu, 0x00050051u, 0x00000023u, 0x00000031u, 0x00000030u, 0x00000000u, 0x00050041u, 0x00000032u,
+    0x00000033u, 0x00000026u, 0x0000002cu, 0x0003003eu, 0x00000033u, 0x00000031u, 0x00050051u, 0x00000023u,
+    0x00000034u, 0x00000030u, 0x00000001u, 0x00050041u, 0x00000032u, 0x00000035u, 0x00000026u, 0x0000001au,
+    0x0003003eu, 0x00000035u, 0x00000034u, 0x00050051u, 0x00000012u, 0x00000036u, 0x00000030u, 0x00000002u,
+    0x00050041u, 0x00000038u, 0x00000039u, 0x00000026u, 0x00000037u, 0x0003003eu, 0x00000039u, 0x00000036u,
+    0x00050051u, 0x00000015u, 0x0000003au, 0x00000030u, 0x00000003u, 0x00050041u, 0x0000003cu, 0x0000003du,
+    0x00000026u, 0x0000003bu, 0x0003003eu, 0x0000003du, 0x0000003au, 0x00060041u, 0x00000007u, 0x0000003fu,
+    0x00000026u, 0x0000003bu, 0x0000000cu, 0x0004003du, 0x00000006u, 0x00000040u, 0x0000003fu, 0x0003003eu,
+    0x0000003eu, 0x00000040u, 0x0004003du, 0x00000006u, 0x00000041u, 0x0000003eu, 0x00060041u, 0x0000001bu,
+    0x00000043u, 0x00000018u, 0x0000001au, 0x00000042u, 0x0004003du, 0x00000006u, 0x00000044u, 0x00000043u,
+    0x000500aeu, 0x0000001eu, 0x00000045u, 0x00000041u, 0x00000044u, 0x000300f7u, 0x00000047u, 0x00000000u,
+    0x000400fau, 0x00000045u, 0x00000046u, 0x00000047u, 0x000200f8u, 0x00000046u, 0x000100fdu, 0x000200f8u,
+    0x00000047u, 0x0003003eu, 0x0000004au, 0x0000004bu, 0x00060041u, 0x0000001bu, 0x0000004du, 0x00000018u,
+    0x0000001au, 0x0000004cu, 0x0004003du, 0x00000006u, 0x0000004eu, 0x0000004du, 0x000500abu, 0x0000001eu,
+    0x0000004fu, 0x0000004eu, 0x0000000cu, 0x000300f7u, 0x00000051u, 0x00000000u, 0x000400fau, 0x0000004fu,
+    0x00000050u, 0x00000051u, 0x000200f8u, 0x00000050u, 0x00060041u, 0x00000053u, 0x00000054u, 0x00000026u,
+    0x00000037u, 0x00000052u, 0x0004003du, 0x00000011u, 0x00000055u, 0x00000054u, 0x000500bau, 0x0000001eu,
+    0x00000057u, 0x00000055u, 0x00000056u, 0x000200f9u, 0x00000051u, 0x000200f8u, 0x00000051u, 0x000700f5u,
+    0x0000001eu, 0x00000058u, 0x0000004fu, 0x00000047u, 0x00000057u, 0x00000050u, 0x000300f7u, 0x0000005au,
+    0x00000000u, 0x000400fau, 0x00000058u, 0x00000059u, 0x0000005au, 0x000200f8u, 0x00000059u, 0x00050041u,
+    0x00000038u, 0x0000005eu, 0x00000026u, 0x00000037u, 0x0004003du, 0x00000012u, 0x0000005fu, 0x0000005eu,
+    0x0008004fu, 0x0000005bu, 0x00000060u, 0x0000005fu, 0x0000005fu, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0003003eu, 0x0000005du, 0x00000060u, 0x00060041u, 0x00000053u, 0x00000062u, 0x00000026u, 0x00000037u,
+    0x00000052u, 0x0004003du, 0x00000011u, 0x00000063u, 0x00000062u, 0x0003003eu, 0x00000061u, 0x00000063u,
+    0x0003003eu, 0x00000065u, 0x0000002cu, 0x000200f9u, 0x00000066u, 0x000200f8u, 0x00000066u, 0x000400f6u,
+    0x00000068u, 0x00000069u, 0x00000000u, 0x000200f9u, 0x0000006au, 0x000200f8u, 0x0000006au, 0x0004003du,
+    0x00000019u, 0x0000006bu, 0x00000065u, 0x000500b1u, 0x0000001eu, 0x0000006du, 0x0000006bu, 0x0000006cu,
+    0x000400fau, 0x0000006du, 0x00000067u, 0x00000068u, 0x000200f8u, 0x00000067u, 0x0004003du, 0x00000019u,
+    0x0000006eu, 0x00000065u, 0x00060041u, 0x0000006fu, 0x00000070u, 0x00000018u, 0x0000002cu, 0x0000006eu,
+    0x0004003du, 0x00000012u, 0x00000071u, 0x00000070u, 0x0008004fu, 0x0000005bu, 0x00000072u, 0x00000071u,
+    0x00000071u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0004003du, 0x0000005bu, 0x00000073u, 0x0000005du,
+    0x00050094u, 0x00000011u, 0x00000074u, 0x00000072u, 0x00000073u, 0x0004003du, 0x00000019u, 0x00000075u,
+    0x00000065u, 0x00070041u, 0x00000076u, 0x00000077u, 0x00000018u, 0x0000002cu, 0x00000075u, 0x00000052u,
+    0x0004003du, 0x00000011u, 0x00000078u, 0x00000077u, 0x00050081u, 0x00000011u, 0x00000079u, 0x00000074u,
+    0x00000078u, 0x0004003du, 0x00000011u, 0x0000007au, 0x00000061u, 0x0004007fu, 0x00000011u, 0x0000007bu,
+    0x0000007au, 0x000500b8u, 0x0000001eu, 0x0000007cu, 0x00000079u, 0x0000007bu, 0x000300f7u, 0x0000007eu,
+    0x00000000u, 0x000400fau, 0x0000007cu, 0x0000007du, 0x0000007eu, 0x000200f8u, 0x0000007du, 0x0003003eu,
+    0x0000004au, 0x0000007fu, 0x000200f9u, 0x00000068u, 0x000200f8u, 0x0000007eu, 0x000200f9u, 0x00000069u,
+    0x000200f8u, 0x00000069u, 0x0004003du, 0x00000019u, 0x00000081u, 0x00000065u, 0x00050080u, 0x00000019u,
+    0x00000082u, 0x00000081u, 0x0000001au, 0x0003003eu, 0x00000065u, 0x00000082u, 0x000200f9u, 0x00000066u,
+    0x000200f8u, 0x00000068u, 0x0004003du, 0x0000001eu, 0x00000083u, 0x0000004au, 0x000300f7u, 0x00000085u,
+    0x00000000u, 0x000400fau, 0x00000083u, 0x00000084u, 0x00000085u, 0x000200f8u, 0x00000084u, 0x00060041u,
+    0x00000076u, 0x00000086u, 0x00000018u, 0x0000003bu, 0x00000052u, 0x0004003du, 0x00000011u, 0x00000087u,
+    0x00000086u, 0x000500bau, 0x0000001eu, 0x00000088u, 0x00000087u, 0x00000056u, 0x000200f9u, 0x00000085u,
+    0x000200f8u, 0x00000085u, 0x000700f5u, 0x0000001eu, 0x00000089u, 0x00000083u, 0x00000068u, 0x00000088u,
+    0x00000084u, 0x000300f7u, 0x0000008bu, 0x00000000u, 0x000400fau, 0x00000089u, 0x0000008au, 0x0000008bu,
+    0x000200f8u, 0x0000008au, 0x0004003du, 0x0000005bu, 0x0000008du, 0x0000005du, 0x00050041u, 0x0000006fu,
+    0x0000008eu, 0x00000018u, 0x0000003bu, 0x0004003du, 0x00000012u, 0x0000008fu, 0x0000008eu, 0x0008004fu,
+    0x0000005bu, 0x00000090u, 0x0000008fu, 0x0000008fu, 0x00000000u, 0x00000001u, 0x00000002u, 0x00050083u,
+    0x0000005bu, 0x00000091u, 0x0000008du, 0x00000090u, 0x0003003eu, 0x0000008cu, 0x00000091u, 0x00060041u,
+    0x00000076u, 0x00000093u, 0x00000018u, 0x0000003bu, 0x00000052u, 0x0004003du, 0x00000011u, 0x00000094u,
+    0x00000093u, 0x0004003du, 0x00000011u, 0x00000095u, 0x00000061u, 0x00050081u, 0x00000011u, 0x00000096u,
+    0x00000094u, 0x00000095u, 0x0003003eu, 0x00000092u, 0x00000096u, 0x0004003du, 0x0000005bu, 0x00000097u,
+    0x0000008cu, 0x0004003du, 0x0000005bu, 0x00000098u, 0x0000008cu, 0x00050094u, 0x00000011u, 0x00000099u,
+    0x00000097u, 0x00000098u, 0x0004003du, 0x00000011u, 0x0000009au, 0x00000092u, 0x0004003du, 0x00000011u,
+    0x0000009bu, 0x00000092u, 0x00050085u, 0x00000011u, 0x0000009cu, 0x0000009au, 0x0000009bu, 0x000500bau,
+    0x0000001eu, 0x0000009du, 0x00000099u, 0x0000009cu, 0x000300f7u, 0x0000009fu, 0x00000000u, 0x000400fau,
+    0x0000009du, 0x0000009eu, 0x0000009fu, 0x000200f8u, 0x0000009eu, 0x0003003eu, 0x0000004au, 0x0000007fu,
+    0x000200f9u, 0x0000009fu, 0x000200f8u, 0x0000009fu, 0x000200f9u, 0x0000008bu, 0x000200f8u, 0x0000008bu,
+    0x000200f9u, 0x0000005au, 0x000200f8u, 0x0000005au, 0x0004003du, 0x0000001eu, 0x000000a0u, 0x0000004au,
+    0x000400a8u, 0x0000001eu, 0x000000a1u, 0x000000a0u, 0x000300f7u, 0x000000a3u, 0x00000000u, 0x000400fau,
+    0x000000a1u, 0x000000a2u, 0x000000a3u, 0x000200f8u, 0x000000a2u, 0x000100fdu, 0x000200f8u, 0x000000a3u,
+    0x0004003du, 0x00000006u, 0x000000aau, 0x0000003eu, 0x00060041u, 0x000000abu, 0x000000acu, 0x000000a9u,
+    0x0000002cu, 0x000000aau, 0x0004003du, 0x00000015u, 0x000000adu, 0x000000acu, 0x0003003eu, 0x000000a5u,
+    0x000000adu, 0x00060041u, 0x0000001bu, 0x000000afu, 0x00000018u, 0x0000001au, 0x00000052u, 0x0004003du,
+    0x00000006u, 0x000000b0u, 0x000000afu, 0x0004003du, 0x00000006u, 0x000000b1u, 0x0000003eu, 0x00050080u,
+    0x00000006u, 0x000000b2u, 0x000000b0u, 0x000000b1u, 0x0003003eu, 0x000000aeu, 0x000000b2u, 0x0004003du,
+    0x00000006u, 0x000000b8u, 0x000000aeu, 0x00050084u, 0x00000006u, 0x000000bau, 0x000000b8u, 0x000000b9u,
+    0x00050080u, 0x00000006u, 0x000000bbu, 0x000000bau, 0x00000042u, 0x00060041u, 0x000000bcu, 0x000000bdu,
+    0x000000b7u, 0x0000002cu, 0x000000bbu, 0x000700eau, 0x00000006u, 0x000000beu, 0x000000bdu, 0x00000042u,
+    0x0000000cu, 0x00000042u, 0x0003003eu, 0x000000b3u, 0x000000beu, 0x0004003du, 0x00000006u, 0x000000bfu,
+    0x000000b3u, 0x00050041u, 0x00000007u, 0x000000c0u, 0x000000a5u, 0x00000042u, 0x0004003du, 0x00000006u,
+    0x000000c1u, 0x000000c0u, 0x000500b0u, 0x0000001eu, 0x000000c2u, 0x000000bfu, 0x000000c1u, 0x000300f7u,
+    0x000000c4u, 0x00000000u, 0x000400fau, 0x000000c2u, 0x000000c3u, 0x000000c4u, 0x000200f8u, 0x000000c3u,
+    0x00060041u, 0x0000001bu, 0x000000c9u, 0x00000018u, 0x00000037u, 0x0000000cu, 0x0004003du, 0x00000006u,
+    0x000000cau, 0x000000c9u, 0x00050041u, 0x00000007u, 0x000000cbu, 0x000000a5u, 0x0000000cu, 0x0004003du,
+    0x00000006u, 0x000000ccu, 0x000000cbu, 0x00050080u, 0x00000006u, 0x000000cdu, 0x000000cau, 0x000000ccu,
+    0x0004003du, 0x00000006u, 0x000000ceu, 0x000000b3u, 0x00050080u, 0x00000006u, 0x000000cfu, 0x000000cdu,
+    0x000000ceu, 0x0004003du, 0x00000006u, 0x000000d0u, 0x00000008u, 0x00060041u, 0x000000bcu, 0x000000d1u,
+    0x000000c8u, 0x0000002cu, 0x000000cfu, 0x0003003eu, 0x000000d1u, 0x000000d0u, 0x000200f9u, 0x000000c4u,
+    0x000200f8u, 0x000000c4u, 0x000100fdu, 0x00010038u,
+};
+static const size_t scene_gpu_cull_comp_spirv_words = 1436;
+
+// ---- scene/gpu_cull.comp (Metal Shading Language 2.1 variant) ----
+static const char scene_gpu_cull_comp_msl[] =
+    "#pragma clang diagnostic ignored \"-Wunused-variable\"\n"
+    "\n"
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "#include <metal_atomic>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct GpuCullParams\n"
+    "{\n"
+    "    float4 u_planes[6];\n"
+    "    uint4 u_counts;\n"
+    "    uint4 u_offsets;\n"
+    "    float4 u_camera_max_dist;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    float4x4 model;\n"
+    "    float4x4 normal_matrix;\n"
+    "    float4 bounds_sphere;\n"
+    "    uint4 meta;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstance_1\n"
+    "{\n"
+    "    float4x4 model;\n"
+    "    float4x4 normal_matrix;\n"
+    "    float4 bounds_sphere;\n"
+    "    uint4 meta;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstances\n"
+    "{\n"
+    "    GpuInstance_1 instances[1];\n"
+    "};\n"
+    "\n"
+    "struct GpuBatches\n"
+    "{\n"
+    "    uint4 batches[1];\n"
+    "};\n"
+    "\n"
+    "struct GpuIndirectCommands\n"
+    "{\n"
+    "    uint words[1];\n"
+    "};\n"
+    "\n"
+    "struct GpuVisibleIndices\n"
+    "{\n"
+    "    uint indices[1];\n"
+    "};\n"
+    "\n"
+    "constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(64u, 1u, 1u);\n"
+    "\n"
+    "kernel void main0(constant GpuCullParams& _24 [[buffer(0)]], const device GpuInstances& gpu_instances [[buffer(1)]], const device GpuBatches& gpu_batches [[buffer(2)]], device GpuIndirectCommands& gpu_indirect [[buffer(3)]], device GpuVisibleIndices& gpu_visible [[buffer(4)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint idx = gl_GlobalInvocationID.x;\n"
+    "    if (idx >= _24.u_counts.x)\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    GpuInstance inst;\n"
+    "    inst.model = gpu_instances.instances[idx].model;\n"
+    "    inst.normal_matrix = gpu_instances.instances[idx].normal_matrix;\n"
+    "    inst.bounds_sphere = gpu_instances.instances[idx].bounds_sphere;\n"
+    "    inst.meta = gpu_instances.instances[idx].meta;\n"
+    "    uint batch_id = inst.meta.x;\n"
+    "    if (batch_id >= _24.u_counts.y)\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    bool visible = true;\n"
+    "    bool _79 = _24.u_counts.z != 0u;\n"
+    "    bool _88;\n"
+    "    if (_79)\n"
+    "    {\n"
+    "        _88 = inst.bounds_sphere.w > 0.0;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _88 = _79;\n"
+    "    }\n"
+    "    if (_88)\n"
+    "    {\n"
+    "        float3 c = inst.bounds_sphere.xyz;\n"
+    "        float r = inst.bounds_sphere.w;\n"
+    "        for (int i = 0; i < 6; i++)\n"
+    "        {\n"
+    "            if ((dot(_24.u_planes[i].xyz, c) + _24.u_planes[i].w) < (-r))\n"
+    "            {\n"
+    "                visible = false;\n"
+    "                break;\n"
+    "            }\n"
+    "        }\n"
+    "        bool _137;\n"
+    "        if (visible)\n"
+    "        {\n"
+    "            _137 = _24.u_camera_max_dist.w > 0.0;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _137 = visible;\n"
+    "        }\n"
+    "        if (_137)\n"
+    "        {\n"
+    "            float3 d = c - _24.u_camera_max_dist.xyz;\n"
+    "            float max_d = _24.u_camera_max_dist.w + r;\n"
+    "            if (dot(d, d) > (max_d * max_d))\n"
+    "            {\n"
+    "                visible = false;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    if (!visible)\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    uint4 batch = gpu_batches.batches[batch_id];\n"
+    "    uint cmd_idx = _24.u_counts.w + batch_id;\n"
+    "    uint _190 = atomic_fetch_add_explicit((device atomic_uint*)&gpu_indirect.words[(cmd_idx * 5u) + 1u], 1u, memory_order_relaxed);\n"
+    "    uint slot = _190;\n"
+    "    if (slot < batch.y)\n"
+    "    {\n"
+    "        gpu_visible.indices[(_24.u_offsets.x + batch.x) + slot] = idx;\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t scene_gpu_cull_comp_msl_size = 2915;
+
+// ---- scene/gpu_cull.comp (WGSL, Dawn / Emscripten) ----
+static const char scene_gpu_cull_comp_wgsl[] =
+    "struct GpuCullParams {\n"
+    "    u_planes: array<vec4<f32>, 6>,\n"
+    "    u_counts: vec4<u32>,\n"
+    "    u_offsets: vec4<u32>,\n"
+    "    u_camera_max_dist: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct GpuInstance {\n"
+    "    model: mat4x4<f32>,\n"
+    "    normal_matrix: mat4x4<f32>,\n"
+    "    bounds_sphere: vec4<f32>,\n"
+    "    inst_meta: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "struct GpuInstances {\n"
+    "    instances: array<GpuInstance>,\n"
+    "}\n"
+    "\n"
+    "struct GpuBatches {\n"
+    "    batches: array<vec4<u32>>,\n"
+    "}\n"
+    "\n"
+    "struct GpuIndirectCommands {\n"
+    "    words: array<atomic<u32>>,\n"
+    "}\n"
+    "\n"
+    "struct GpuVisibleIndices {\n"
+    "    indices: array<u32>,\n"
+    "}\n"
+    "\n"
+    "@group(0) @binding(0) var<uniform> cull_params: GpuCullParams;\n"
+    "@group(0) @binding(1) var<storage, read_write> gpu_instances: GpuInstances;\n"
+    "@group(0) @binding(2) var<storage, read_write> gpu_batches: GpuBatches;\n"
+    "@group(0) @binding(3) var<storage, read_write> gpu_indirect: GpuIndirectCommands;\n"
+    "@group(0) @binding(4) var<storage, read_write> gpu_visible: GpuVisibleIndices;\n"
+    "\n"
+    "@compute @workgroup_size(64, 1, 1)\n"
+    "fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n"
+    "    let idx: u32 = gid.x;\n"
+    "    if (idx >= cull_params.u_counts.x) {\n"
+    "        return;\n"
+    "    }\n"
+    "    let inst: GpuInstance = gpu_instances.instances[idx];\n"
+    "    let batch_id: u32 = inst.inst_meta.x;\n"
+    "    if (batch_id >= cull_params.u_counts.y) {\n"
+    "        return;\n"
+    "    }\n"
+    "\n"
+    "    var visible: bool = true;\n"
+    "    if (cull_params.u_counts.z != 0u && inst.bounds_sphere.w > 0.0) {\n"
+    "        let c: vec3<f32> = inst.bounds_sphere.xyz;\n"
+    "        let r: f32 = inst.bounds_sphere.w;\n"
+    "        for (var i: i32 = 0; i < 6; i = i + 1) {\n"
+    "            let p: vec4<f32> = cull_params.u_planes[i];\n"
+    "            if (dot(p.xyz, c) + p.w < -r) {\n"
+    "                visible = false;\n"
+    "                break;\n"
+    "            }\n"
+    "        }\n"
+    "        if (visible && cull_params.u_camera_max_dist.w > 0.0) {\n"
+    "            let d: vec3<f32> = c - cull_params.u_camera_max_dist.xyz;\n"
+    "            let max_d: f32 = cull_params.u_camera_max_dist.w + r;\n"
+    "            if (dot(d, d) > max_d * max_d) {\n"
+    "                visible = false;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    if (!visible) {\n"
+    "        return;\n"
+    "    }\n"
+    "\n"
+    "    let batch: vec4<u32> = gpu_batches.batches[batch_id];\n"
+    "    let cmd_idx: u32 = cull_params.u_counts.w + batch_id;\n"
+    "    let slot: u32 = atomicAdd(&gpu_indirect.words[cmd_idx * 5u + 1u], 1u);\n"
+    "    if (slot < batch.y) {\n"
+    "        gpu_visible.indices[cull_params.u_offsets.x + batch.x + slot] = idx;\n"
+    "    }\n"
+    "}\n"
+    "";
+static const size_t scene_gpu_cull_comp_wgsl_size = 2314;
+
+// ---- scene/pbr_mesh_instanced.vert (OpenGL variant) ----
+static const char scene_pbr_mesh_instanced_vert_glsl[] =
+    "#version 410\n"
+    "#define GENESIS_GLSL 1\n"
+    "/*\n"
+    " * Genesis Render - GPU Driven instanced PBR mesh pass (vertex)\n"
+    " *\n"
+    " * Pairs directly with `scene/pbr_mesh.frag` (full PBR, IBL, CSM shadows, Forward+).\n"
+    " *   - Vulkan / Metal / WebGPU: reads compacted instance IDs from set 2 binding 2\n"
+    " *     and full transforms from set 2 binding 1 (read-only storage buffers).\n"
+    " *   - OpenGL 4.1 fallback: reads chunked visible instance transforms from a\n"
+    " *     128-instance std140 UBO at set 2 binding 1 (16,384 bytes = GL 4.1 minimum).\n"
+    " */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)\n"
+    " *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceID)\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 128\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "// ---- begin common/ubo_layout.h ----\n"
+    "/*\n"
+    " * Genesis Render - uniform block layouts shared by every shader stage.\n"
+    " *\n"
+    " * !!! These layouts are mirrored byte-for-byte in C++ !!!\n"
+    " *     src/genesis/renderer/render_ubo.hpp\n"
+    " * Any change here must be reflected there (and vice versa).\n"
+    " *\n"
+    " * std140 rules used: only mat4, vec4 and float arrays appear, so the C++ side\n"
+    " * can use plain structs with alignas(16) and no padding surprises.\n"
+    " */\n"
+    "#ifndef GENESIS_UBO_LAYOUT_H\n"
+    "#define GENESIS_UBO_LAYOUT_H\n"
+    "\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// set 0 / binding 0 - per frame (scene) data\n"
+    "//----------------------------------------------------------------------\n"
+    "GS_UBO(0, 0, PerFrame)\n"
+    "{\n"
+    "    mat4 u_view;\n"
+    "    mat4 u_projection;\n"
+    "    mat4 u_view_projection;\n"
+    "    mat4 u_inv_view_projection;\n"
+    "    mat4 u_inv_view;\n"
+    "    vec4 u_camera_position;  // xyz = world space eye, w = vertical fov (radians)\n"
+    "    vec4 u_frame_params;     // x = time (s), y = delta time (s), z = frame index, w = exposure\n"
+    "    vec4 u_viewport_params;  // x = width, y = height, z = 1/width, w = 1/height\n"
+    "    vec4 u_backend_params;   // x = unused, y = depth [0,1] (1) or [-1,1] (0), zw = unused\n"
+    "};\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// set 0 / binding 1 - light array\n"
+    "//----------------------------------------------------------------------\n"
+    "struct GpuLight\n"
+    "{\n"
+    "    vec4 position_range;   // xyz = world position, w = range (point/spot)\n"
+    "    vec4 direction_cone;   // xyz = world direction (normalised), w = unused\n"
+    "    vec4 color_intensity;  // rgb = linear colour, w = intensity\n"
+    "    vec4 type_params;      // x = type (0 dir, 1 point, 2 spot), y = cos(inner),\n"
+    "                           // z = cos(outer), w = enabled (0/1)\n"
+    "};\n"
+    "\n"
+    "GS_UBO(0, 1, Lights)\n"
+    "{\n"
+    "    GpuLight u_lights[GS_MAX_LIGHTS];\n"
+    "    vec4 u_light_count_params;    // x = total active lights, y = directional light count,\n"
+    "                                  // z = forward+ enabled (0/1), w = forward+ heatmap debug (0/1)\n"
+    "    vec4 u_ambient_color;         // rgb = linear ambient, w = ambient intensity\n"
+    "    // Cascaded directional shadow maps (1..4 cascades packed into a 2x2 atlas).\n"
+    "    mat4 u_shadow_matrices[4];\n"
+    "    vec4 u_shadow_splits;         // view-space far split distances [c0, c1, c2, c3]\n"
+    "    vec4 u_shadow_cascade_scales; // per-cascade texel/radius scale relative to cascade 0\n"
+    "    vec4 u_shadow_params;         // x = enabled (0/1), y = 1/atlas_size,\n"
+    "                                  // z = depth bias, w = normal bias\n"
+    "    vec4 u_shadow_options;        // x = PCF radius (texels), y = strength,\n"
+    "                                  // z = cascade count (1..4), w = debug cascade tint (0/1)\n"
+    "    vec4 u_fp_grid_params;        // x = tile size (px), y = tiles_x, z = tiles_y,\n"
+    "                                  // w = max lights per tile\n"
+    "};\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// set 0 / binding 2 - environment / IBL parameters\n"
+    "//----------------------------------------------------------------------\n"
+    "GS_UBO(0, 2, Environment)\n"
+    "{\n"
+    "    vec4 u_env_params;    // x = env intensity, y = cos(rotation), z = sin(rotation), w = show skybox\n"
+    "    vec4 u_ibl_params;    // x = use IBL (0/1), y = prefilter mip count, z = max lod, w = unused\n"
+    "    vec4 u_sky_tint;      // procedural fallback sky colour (top)\n"
+    "    vec4 u_ground_tint;   // procedural fallback ground colour (bottom)\n"
+    "};\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// set 1 / binding 0 - material\n"
+    "//----------------------------------------------------------------------\n"
+    "GS_UBO(1, 0, Material)\n"
+    "{\n"
+    "    vec4 u_base_color_factor;   // rgba, linear (already converted on the CPU)\n"
+    "    vec4 u_emissive_factor;     // rgb linear, a = emissive strength\n"
+    "    vec4 u_material_params0;    // x = metallic, y = roughness, z = normal scale, w = occlusion strength\n"
+    "    vec4 u_material_params1;    // x = alpha cutoff, y = alpha mode, z = double sided,\n"
+    "                                // w = shading model (0 Cook-Torrance, 1 Blinn-Phong, 2 unlit)\n"
+    "    vec4 u_texture_mask;        // x = base colour, y = metallic-roughness, z = normal, w = occlusion (0/1)\n"
+    "    vec4 u_material_extra;      // x = emissive texture (0/1), y = subsurface strength,\n"
+    "                                // z = sheen/cloth strength, w = sheen roughness\n"
+    "    vec4 u_uv_transform;        // xy = uv scale, zw = uv offset\n"
+    "    vec4 u_material_color2;     // rgb = subsurface / sheen tint (linear), a = transmission/thickness\n"
+    "};\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// set 2 / binding 0 - per draw (dynamic offset)\n"
+    "//----------------------------------------------------------------------\n"
+    "GS_UBO(2, 0, PerDraw)\n"
+    "{\n"
+    "    mat4 u_model;\n"
+    "    mat4 u_normal_matrix;   // transpose(inverse(model)) upper 3x3\n"
+    "    vec4 u_object_params;   // x = pick id, y = wireframe (0/1), zw = unused\n"
+    "};\n"
+    "\n"
+    "#endif // GENESIS_UBO_LAYOUT_H\n"
+    "\n"
+    "// ---- end #include \"common/ubo_layout.h\" ----\n"
+    "\n"
+    "GS_IN(0, vec3, a_position);\n"
+    "GS_IN(1, vec3, a_normal);\n"
+    "GS_IN(2, vec4, a_tangent);\n"
+    "GS_IN(3, vec2, a_uv0);\n"
+    "GS_IN(4, vec2, a_uv1);\n"
+    "GS_IN(5, vec4, a_joints);\n"
+    "GS_IN(6, vec4, a_weights);\n"
+    "\n"
+    "GS_OUT(0, vec3, v_world_position);\n"
+    "GS_OUT(1, vec3, v_normal);\n"
+    "GS_OUT(2, vec4, v_tangent);\n"
+    "GS_OUT(3, vec2, v_uv0);\n"
+    "GS_OUT(4, vec2, v_uv1);\n"
+    "\n"
+    "#if defined(GENESIS_GLSL)\n"
+    "struct GpuInstancedChunkItem\n"
+    "{\n"
+    "    mat4 model;\n"
+    "    mat4 normal_matrix;\n"
+    "};\n"
+    "\n"
+    "GS_UBO(2, 1, GpuInstancedChunk)\n"
+    "{\n"
+    "    GpuInstancedChunkItem u_chunk_instances[128];\n"
+    "};\n"
+    "#else\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    mat4 model;\n"
+    "    mat4 normal_matrix;\n"
+    "    vec4 bounds_sphere;\n"
+    "    uvec4 meta;\n"
+    "};\n"
+    "\n"
+    "GS_SSBO_RO(2, 1, GpuInstances) { GpuInstance instances[]; } gpu_instances;\n"
+    "GS_SSBO_RO(2, 2, GpuVisibleIndices) { uint indices[]; } gpu_visible;\n"
+    "\n"
+    "GS_PUSH(PushConstants)\n"
+    "{\n"
+    "    uvec4 u_batch_params; // x = vis_offset, y = wireframe, z = batch_id, w = reserved\n"
+    "};\n"
+    "#endif\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "#if defined(GENESIS_GLSL)\n"
+    "    uint local_id = GS_INSTANCE_ID;\n"
+    "    mat4 inst_model = u_chunk_instances[local_id].model;\n"
+    "    mat4 inst_normal = u_chunk_instances[local_id].normal_matrix;\n"
+    "#else\n"
+    "    uint inst_id = gpu_visible.indices[u_batch_params.x + GS_INSTANCE_ID];\n"
+    "    mat4 inst_model = gpu_instances.instances[inst_id].model;\n"
+    "    mat4 inst_normal = gpu_instances.instances[inst_id].normal_matrix;\n"
+    "#endif\n"
+    "\n"
+    "    vec4 world_position = inst_model * vec4(a_position, 1.0);\n"
+    "    v_world_position = world_position.xyz;\n"
+    "\n"
+    "    mat3 normal_matrix = mat3(inst_normal);\n"
+    "    v_normal = normalize(normal_matrix * a_normal);\n"
+    "    vec3 tangent = normalize(normal_matrix * a_tangent.xyz);\n"
+    "    tangent = normalize(tangent - v_normal * dot(v_normal, tangent));\n"
+    "    v_tangent = vec4(tangent, a_tangent.w);\n"
+    "\n"
+    "    v_uv0 = a_uv0 * u_uv_transform.xy + u_uv_transform.zw;\n"
+    "    v_uv1 = a_uv1;\n"
+    "\n"
+    "    gl_Position = u_view_projection * world_position;\n"
+    "}\n"
+    "";
+static const size_t scene_pbr_mesh_instanced_vert_glsl_size = 17267;
+
+// ---- scene/pbr_mesh_instanced.vert (Vulkan SPIR-V variant, 1841 words) ----
+static const uint32_t scene_pbr_mesh_instanced_vert_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x000000a5u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0013000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000018u, 0x00000037u, 0x00000040u,
+    0x0000004eu, 0x00000050u, 0x00000058u, 0x00000066u, 0x00000072u, 0x00000074u, 0x00000083u, 0x00000084u,
+    0x0000008au, 0x000000a3u, 0x000000a4u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u,
+    0x6e69616du, 0x00000000u, 0x00040005u, 0x00000008u, 0x74736e69u, 0x0064695fu, 0x00070005u, 0x0000000au,
+    0x56757047u, 0x62697369u, 0x6e49656cu, 0x65636964u, 0x00000073u, 0x00050006u, 0x0000000au, 0x00000000u,
+    0x69646e69u, 0x00736563u, 0x00050005u, 0x0000000cu, 0x5f757067u, 0x69736976u, 0x00656c62u, 0x00060005u,
+    0x00000010u, 0x68737550u, 0x736e6f43u, 0x746e6174u, 0x00000073u, 0x00070006u, 0x00000010u, 0x00000000u,
+    0x61625f75u, 0x5f686374u, 0x61726170u, 0x0000736du, 0x00030005u, 0x00000012u, 0x00000000u, 0x00070005u,
+    0x00000018u, 0x495f6c67u, 0x6174736eu, 0x4965636eu, 0x7865646eu, 0x00000000u, 0x00050005u, 0x00000023u,
+    0x74736e69u, 0x646f6d5fu, 0x00006c65u, 0x00050005u, 0x00000024u, 0x49757047u, 0x6174736eu, 0x0065636eu,
+    0x00050006u, 0x00000024u, 0x00000000u, 0x65646f6du, 0x0000006cu, 0x00070006u, 0x00000024u, 0x00000001u,
+    0x6d726f6eu, 0x6d5f6c61u, 0x69727461u, 0x00000078u, 0x00070006u, 0x00000024u, 0x00000002u, 0x6e756f62u,
+    0x735f7364u, 0x72656870u, 0x00000065u, 0x00050006u, 0x00000024u, 0x00000003u, 0x6174656du, 0x00000000u,
+    0x00060005u, 0x00000026u, 0x49757047u, 0x6174736eu, 0x7365636eu, 0x00000000u, 0x00060006u, 0x00000026u,
+    0x00000000u, 0x74736e69u, 0x65636e61u, 0x00000073u, 0x00060005u, 0x00000028u, 0x5f757067u, 0x74736e69u,
+    0x65636e61u, 0x00000073u, 0x00050005u, 0x0000002du, 0x74736e69u, 0x726f6e5fu, 0x006c616du, 0x00060005u,
+    0x00000033u, 0x6c726f77u, 0x6f705f64u, 0x69746973u, 0x00006e6fu, 0x00050005u, 0x00000037u, 0x6f705f61u,
+    0x69746973u, 0x00006e6fu, 0x00070005u, 0x00000040u, 0x6f775f76u, 0x5f646c72u, 0x69736f70u, 0x6e6f6974u,
+    0x00000000u, 0x00060005u, 0x00000045u, 0x6d726f6eu, 0x6d5f6c61u, 0x69727461u, 0x00000078u, 0x00050005u,
+    0x0000004eu, 0x6f6e5f76u, 0x6c616d72u, 0x00000000u, 0x00050005u, 0x00000050u, 0x6f6e5f61u, 0x6c616d72u,
+    0x00000000u, 0x00040005u, 0x00000055u, 0x676e6174u, 0x00746e65u, 0x00050005u, 0x00000058u, 0x61745f61u,
+    0x6e65676eu, 0x00000074u, 0x00050005u, 0x00000066u, 0x61745f76u, 0x6e65676eu, 0x00000074u, 0x00040005u,
+    0x00000072u, 0x76755f76u, 0x00000030u, 0x00040005u, 0x00000074u, 0x76755f61u, 0x00000030u, 0x00050005u,
+    0x00000076u, 0x6574614du, 0x6c616972u, 0x00000000u, 0x00080006u, 0x00000076u, 0x00000000u, 0x61625f75u,
+    0x635f6573u, 0x726f6c6fu, 0x6361665fu, 0x00726f74u, 0x00080006u, 0x00000076u, 0x00000001u, 0x6d655f75u,
+    0x69737369u, 0x665f6576u, 0x6f746361u, 0x00000072u, 0x00080006u, 0x00000076u, 0x00000002u, 0x616d5f75u,
+    0x69726574u, 0x705f6c61u, 0x6d617261u, 0x00003073u, 0x00080006u, 0x00000076u, 0x00000003u, 0x616d5f75u,
+    0x69726574u, 0x705f6c61u, 0x6d617261u, 0x00003173u, 0x00070006u, 0x00000076u, 0x00000004u, 0x65745f75u,
+    0x72757478u, 0x616d5f65u, 0x00006b73u, 0x00080006u, 0x00000076u, 0x00000005u, 0x616d5f75u, 0x69726574u,
+    0x655f6c61u, 0x61727478u, 0x00000000u, 0x00070006u, 0x00000076u, 0x00000006u, 0x76755f75u, 0x6172745fu,
+    0x6f66736eu, 0x00006d72u, 0x00080006u, 0x00000076u, 0x00000007u, 0x616d5f75u, 0x69726574u, 0x635f6c61u,
+    0x726f6c6fu, 0x00000032u, 0x00030005u, 0x00000078u, 0x00000000u, 0x00040005u, 0x00000083u, 0x76755f76u,
+    0x00000031u, 0x00040005u, 0x00000084u, 0x76755f61u, 0x00000031u, 0x00060005u, 0x00000088u, 0x505f6c67u,
+    0x65567265u, 0x78657472u, 0x00000000u, 0x00060006u, 0x00000088u, 0x00000000u, 0x505f6c67u, 0x7469736fu,
+    0x006e6f69u, 0x00070006u, 0x00000088u, 0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u,
+    0x00070006u, 0x00000088u, 0x00000002u, 0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u,
+    0x00000088u, 0x00000003u, 0x435f6c67u, 0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x0000008au,
+    0x00000000u, 0x00050005u, 0x0000008bu, 0x46726550u, 0x656d6172u, 0x00000000u, 0x00050006u, 0x0000008bu,
+    0x00000000u, 0x69765f75u, 0x00007765u, 0x00070006u, 0x0000008bu, 0x00000001u, 0x72705f75u, 0x63656a6fu,
+    0x6e6f6974u, 0x00000000u, 0x00080006u, 0x0000008bu, 0x00000002u, 0x69765f75u, 0x705f7765u, 0x656a6f72u,
+    0x6f697463u, 0x0000006eu, 0x00090006u, 0x0000008bu, 0x00000003u, 0x6e695f75u, 0x69765f76u, 0x705f7765u,
+    0x656a6f72u, 0x6f697463u, 0x0000006eu, 0x00060006u, 0x0000008bu, 0x00000004u, 0x6e695f75u, 0x69765f76u,
+    0x00007765u, 0x00080006u, 0x0000008bu, 0x00000005u, 0x61635f75u, 0x6172656du, 0x736f705fu, 0x6f697469u,
+    0x0000006eu, 0x00070006u, 0x0000008bu, 0x00000006u, 0x72665f75u, 0x5f656d61u, 0x61726170u, 0x0000736du,
+    0x00080006u, 0x0000008bu, 0x00000007u, 0x69765f75u, 0x6f707765u, 0x705f7472u, 0x6d617261u, 0x00000073u,
+    0x00080006u, 0x0000008bu, 0x00000008u, 0x61625f75u, 0x6e656b63u, 0x61705f64u, 0x736d6172u, 0x00000000u,
+    0x00030005u, 0x0000008du, 0x00000000u, 0x00050005u, 0x00000095u, 0x4c757047u, 0x74686769u, 0x00000000u,
+    0x00070006u, 0x00000095u, 0x00000000u, 0x69736f70u, 0x6e6f6974u, 0x6e61725fu, 0x00006567u, 0x00070006u,
+    0x00000095u, 0x00000001u, 0x65726964u, 0x6f697463u, 0x6f635f6eu, 0x0000656eu, 0x00070006u, 0x00000095u,
+    0x00000002u, 0x6f6c6f63u, 0x6e695f72u, 0x736e6574u, 0x00797469u, 0x00060006u, 0x00000095u, 0x00000003u,
+    0x65707974u, 0x7261705fu, 0x00736d61u, 0x00040005u, 0x0000009au, 0x6867694cu, 0x00007374u, 0x00060006u,
+    0x0000009au, 0x00000000u, 0x696c5f75u, 0x73746867u, 0x00000000u, 0x00090006u, 0x0000009au, 0x00000001u,
+    0x696c5f75u, 0x5f746867u, 0x6e756f63u, 0x61705f74u, 0x736d6172u, 0x00000000u, 0x00070006u, 0x0000009au,
+    0x00000002u, 0x6d615f75u, 0x6e656962u, 0x6f635f74u, 0x00726f6cu, 0x00080006u, 0x0000009au, 0x00000003u,
+    0x68735f75u, 0x776f6461u, 0x74616d5fu, 0x65636972u, 0x00000073u, 0x00070006u, 0x0000009au, 0x00000004u,
+    0x68735f75u, 0x776f6461u, 0x6c70735fu, 0x00737469u, 0x00090006u, 0x0000009au, 0x00000005u, 0x68735f75u,
+    0x776f6461u, 0x7361635fu, 0x65646163u, 0x6163735fu, 0x0073656cu, 0x00070006u, 0x0000009au, 0x00000006u,
+    0x68735f75u, 0x776f6461u, 0x7261705fu, 0x00736d61u, 0x00080006u, 0x0000009au, 0x00000007u, 0x68735f75u,
+    0x776f6461u, 0x74706f5fu, 0x736e6f69u, 0x00000000u, 0x00080006u, 0x0000009au, 0x00000008u, 0x70665f75u,
+    0x6972675fu, 0x61705f64u, 0x736d6172u, 0x00000000u, 0x00030005u, 0x0000009cu, 0x00000000u, 0x00050005u,
+    0x0000009du, 0x69766e45u, 0x6d6e6f72u, 0x00746e65u, 0x00070006u, 0x0000009du, 0x00000000u, 0x6e655f75u,
+    0x61705f76u, 0x736d6172u, 0x00000000u, 0x00070006u, 0x0000009du, 0x00000001u, 0x62695f75u, 0x61705f6cu,
+    0x736d6172u, 0x00000000u, 0x00060006u, 0x0000009du, 0x00000002u, 0x6b735f75u, 0x69745f79u, 0x0000746eu,
+    0x00070006u, 0x0000009du, 0x00000003u, 0x72675f75u, 0x646e756fu, 0x6e69745fu, 0x00000074u, 0x00030005u,
+    0x0000009fu, 0x00000000u, 0x00040005u, 0x000000a0u, 0x44726550u, 0x00776172u, 0x00050006u, 0x000000a0u,
+    0x00000000u, 0x6f6d5f75u, 0x006c6564u, 0x00070006u, 0x000000a0u, 0x00000001u, 0x6f6e5f75u, 0x6c616d72u,
+    0x74616d5fu, 0x00786972u, 0x00070006u, 0x000000a0u, 0x00000002u, 0x626f5f75u, 0x7463656au, 0x7261705fu,
+    0x00736d61u, 0x00030005u, 0x000000a2u, 0x00000000u, 0x00050005u, 0x000000a3u, 0x6f6a5f61u, 0x73746e69u,
+    0x00000000u, 0x00050005u, 0x000000a4u, 0x65775f61u, 0x74686769u, 0x00000073u, 0x00040047u, 0x00000009u,
+    0x00000006u, 0x00000004u, 0x00040048u, 0x0000000au, 0x00000000u, 0x00000018u, 0x00050048u, 0x0000000au,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x0000000au, 0x00000002u, 0x00040047u, 0x0000000cu,
+    0x00000022u, 0x00000002u, 0x00040047u, 0x0000000cu, 0x00000021u, 0x00000002u, 0x00050048u, 0x00000010u,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000010u, 0x00000002u, 0x00040047u, 0x00000018u,
+    0x0000000bu, 0x0000002bu, 0x00040048u, 0x00000024u, 0x00000000u, 0x00000005u, 0x00050048u, 0x00000024u,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000024u, 0x00000000u, 0x00000007u, 0x00000010u,
+    0x00040048u, 0x00000024u, 0x00000001u, 0x00000005u, 0x00050048u, 0x00000024u, 0x00000001u, 0x00000023u,
+    0x00000040u, 0x00050048u, 0x00000024u, 0x00000001u, 0x00000007u, 0x00000010u, 0x00050048u, 0x00000024u,
+    0x00000002u, 0x00000023u, 0x00000080u, 0x00050048u, 0x00000024u, 0x00000003u, 0x00000023u, 0x00000090u,
+    0x00040047u, 0x00000025u, 0x00000006u, 0x000000a0u, 0x00040048u, 0x00000026u, 0x00000000u, 0x00000018u,
+    0x00050048u, 0x00000026u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000026u, 0x00000002u,
+    0x00040047u, 0x00000028u, 0x00000022u, 0x00000002u, 0x00040047u, 0x00000028u, 0x00000021u, 0x00000001u,
+    0x00040047u, 0x00000037u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000040u, 0x0000001eu, 0x00000000u,
+    0x00040047u, 0x0000004eu, 0x0000001eu, 0x00000001u, 0x00040047u, 0x00000050u, 0x0000001eu, 0x00000001u,
+    0x00040047u, 0x00000058u, 0x0000001eu, 0x00000002u, 0x00040047u, 0x00000066u, 0x0000001eu, 0x00000002u,
+    0x00040047u, 0x00000072u, 0x0000001eu, 0x00000003u, 0x00040047u, 0x00000074u, 0x0000001eu, 0x00000003u,
+    0x00050048u, 0x00000076u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000076u, 0x00000001u,
+    0x00000023u, 0x00000010u, 0x00050048u, 0x00000076u, 0x00000002u, 0x00000023u, 0x00000020u, 0x00050048u,
+    0x00000076u, 0x00000003u, 0x00000023u, 0x00000030u, 0x00050048u, 0x00000076u, 0x00000004u, 0x00000023u,
+    0x00000040u, 0x00050048u, 0x00000076u, 0x00000005u, 0x00000023u, 0x00000050u, 0x00050048u, 0x00000076u,
+    0x00000006u, 0x00000023u, 0x00000060u, 0x00050048u, 0x00000076u, 0x00000007u, 0x00000023u, 0x00000070u,
+    0x00030047u, 0x00000076u, 0x00000002u, 0x00040047u, 0x00000078u, 0x00000022u, 0x00000001u, 0x00040047u,
+    0x00000078u, 0x00000021u, 0x00000000u, 0x00040047u, 0x00000083u, 0x0000001eu, 0x00000004u, 0x00040047u,
+    0x00000084u, 0x0000001eu, 0x00000004u, 0x00050048u, 0x00000088u, 0x00000000u, 0x0000000bu, 0x00000000u,
+    0x00050048u, 0x00000088u, 0x00000001u, 0x0000000bu, 0x00000001u, 0x00050048u, 0x00000088u, 0x00000002u,
+    0x0000000bu, 0x00000003u, 0x00050048u, 0x00000088u, 0x00000003u, 0x0000000bu, 0x00000004u, 0x00030047u,
+    0x00000088u, 0x00000002u, 0x00040048u, 0x0000008bu, 0x00000000u, 0x00000005u, 0x00050048u, 0x0000008bu,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x0000008bu, 0x00000000u, 0x00000007u, 0x00000010u,
+    0x00040048u, 0x0000008bu, 0x00000001u, 0x00000005u, 0x00050048u, 0x0000008bu, 0x00000001u, 0x00000023u,
+    0x00000040u, 0x00050048u, 0x0000008bu, 0x00000001u, 0x00000007u, 0x00000010u, 0x00040048u, 0x0000008bu,
+    0x00000002u, 0x00000005u, 0x00050048u, 0x0000008bu, 0x00000002u, 0x00000023u, 0x00000080u, 0x00050048u,
+    0x0000008bu, 0x00000002u, 0x00000007u, 0x00000010u, 0x00040048u, 0x0000008bu, 0x00000003u, 0x00000005u,
+    0x00050048u, 0x0000008bu, 0x00000003u, 0x00000023u, 0x000000c0u, 0x00050048u, 0x0000008bu, 0x00000003u,
+    0x00000007u, 0x00000010u, 0x00040048u, 0x0000008bu, 0x00000004u, 0x00000005u, 0x00050048u, 0x0000008bu,
+    0x00000004u, 0x00000023u, 0x00000100u, 0x00050048u, 0x0000008bu, 0x00000004u, 0x00000007u, 0x00000010u,
+    0x00050048u, 0x0000008bu, 0x00000005u, 0x00000023u, 0x00000140u, 0x00050048u, 0x0000008bu, 0x00000006u,
+    0x00000023u, 0x00000150u, 0x00050048u, 0x0000008bu, 0x00000007u, 0x00000023u, 0x00000160u, 0x00050048u,
+    0x0000008bu, 0x00000008u, 0x00000023u, 0x00000170u, 0x00030047u, 0x0000008bu, 0x00000002u, 0x00040047u,
+    0x0000008du, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000008du, 0x00000021u, 0x00000000u, 0x00050048u,
+    0x00000095u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000095u, 0x00000001u, 0x00000023u,
+    0x00000010u, 0x00050048u, 0x00000095u, 0x00000002u, 0x00000023u, 0x00000020u, 0x00050048u, 0x00000095u,
+    0x00000003u, 0x00000023u, 0x00000030u, 0x00040047u, 0x00000097u, 0x00000006u, 0x00000040u, 0x00040047u,
+    0x00000099u, 0x00000006u, 0x00000040u, 0x00050048u, 0x0000009au, 0x00000000u, 0x00000023u, 0x00000000u,
+    0x00050048u, 0x0000009au, 0x00000001u, 0x00000023u, 0x00002000u, 0x00050048u, 0x0000009au, 0x00000002u,
+    0x00000023u, 0x00002010u, 0x00040048u, 0x0000009au, 0x00000003u, 0x00000005u, 0x00050048u, 0x0000009au,
+    0x00000003u, 0x00000023u, 0x00002020u, 0x00050048u, 0x0000009au, 0x00000003u, 0x00000007u, 0x00000010u,
+    0x00050048u, 0x0000009au, 0x00000004u, 0x00000023u, 0x00002120u, 0x00050048u, 0x0000009au, 0x00000005u,
+    0x00000023u, 0x00002130u, 0x00050048u, 0x0000009au, 0x00000006u, 0x00000023u, 0x00002140u, 0x00050048u,
+    0x0000009au, 0x00000007u, 0x00000023u, 0x00002150u, 0x00050048u, 0x0000009au, 0x00000008u, 0x00000023u,
+    0x00002160u, 0x00030047u, 0x0000009au, 0x00000002u, 0x00040047u, 0x0000009cu, 0x00000022u, 0x00000000u,
+    0x00040047u, 0x0000009cu, 0x00000021u, 0x00000001u, 0x00050048u, 0x0000009du, 0x00000000u, 0x00000023u,
+    0x00000000u, 0x00050048u, 0x0000009du, 0x00000001u, 0x00000023u, 0x00000010u, 0x00050048u, 0x0000009du,
+    0x00000002u, 0x00000023u, 0x00000020u, 0x00050048u, 0x0000009du, 0x00000003u, 0x00000023u, 0x00000030u,
+    0x00030047u, 0x0000009du, 0x00000002u, 0x00040047u, 0x0000009fu, 0x00000022u, 0x00000000u, 0x00040047u,
+    0x0000009fu, 0x00000021u, 0x00000002u, 0x00040048u, 0x000000a0u, 0x00000000u, 0x00000005u, 0x00050048u,
+    0x000000a0u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x000000a0u, 0x00000000u, 0x00000007u,
+    0x00000010u, 0x00040048u, 0x000000a0u, 0x00000001u, 0x00000005u, 0x00050048u, 0x000000a0u, 0x00000001u,
+    0x00000023u, 0x00000040u, 0x00050048u, 0x000000a0u, 0x00000001u, 0x00000007u, 0x00000010u, 0x00050048u,
+    0x000000a0u, 0x00000002u, 0x00000023u, 0x00000080u, 0x00030047u, 0x000000a0u, 0x00000002u, 0x00040047u,
+    0x000000a2u, 0x00000022u, 0x00000002u, 0x00040047u, 0x000000a2u, 0x00000021u, 0x00000000u, 0x00040047u,
+    0x000000a3u, 0x0000001eu, 0x00000005u, 0x00040047u, 0x000000a4u, 0x0000001eu, 0x00000006u, 0x00020013u,
+    0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00040015u, 0x00000006u, 0x00000020u, 0x00000000u,
+    0x00040020u, 0x00000007u, 0x00000007u, 0x00000006u, 0x0003001du, 0x00000009u, 0x00000006u, 0x0003001eu,
+    0x0000000au, 0x00000009u, 0x00040020u, 0x0000000bu, 0x0000000cu, 0x0000000au, 0x0004003bu, 0x0000000bu,
+    0x0000000cu, 0x0000000cu, 0x00040015u, 0x0000000du, 0x00000020u, 0x00000001u, 0x0004002bu, 0x0000000du,
+    0x0000000eu, 0x00000000u, 0x00040017u, 0x0000000fu, 0x00000006u, 0x00000004u, 0x0003001eu, 0x00000010u,
+    0x0000000fu, 0x00040020u, 0x00000011u, 0x00000009u, 0x00000010u, 0x0004003bu, 0x00000011u, 0x00000012u,
+    0x00000009u, 0x0004002bu, 0x00000006u, 0x00000013u, 0x00000000u, 0x00040020u, 0x00000014u, 0x00000009u,
+    0x00000006u, 0x00040020u, 0x00000017u, 0x00000001u, 0x0000000du, 0x0004003bu, 0x00000017u, 0x00000018u,
+    0x00000001u, 0x00040020u, 0x0000001cu, 0x0000000cu, 0x00000006u, 0x00030016u, 0x0000001fu, 0x00000020u,
+    0x00040017u, 0x00000020u, 0x0000001fu, 0x00000004u, 0x00040018u, 0x00000021u, 0x00000020u, 0x00000004u,
+    0x00040020u, 0x00000022u, 0x00000007u, 0x00000021u, 0x0006001eu, 0x00000024u, 0x00000021u, 0x00000021u,
+    0x00000020u, 0x0000000fu, 0x0003001du, 0x00000025u, 0x00000024u, 0x0003001eu, 0x00000026u, 0x00000025u,
+    0x00040020u, 0x00000027u, 0x0000000cu, 0x00000026u, 0x0004003bu, 0x00000027u, 0x00000028u, 0x0000000cu,
+    0x00040020u, 0x0000002au, 0x0000000cu, 0x00000021u, 0x0004002bu, 0x0000000du, 0x0000002fu, 0x00000001u,
+    0x00040020u, 0x00000032u, 0x00000007u, 0x00000020u, 0x00040017u, 0x00000035u, 0x0000001fu, 0x00000003u,
+    0x00040020u, 0x00000036u, 0x00000001u, 0x00000035u, 0x0004003bu, 0x00000036u, 0x00000037u, 0x00000001u,
+    0x0004002bu, 0x0000001fu, 0x00000039u, 0x3f800000u, 0x00040020u, 0x0000003fu, 0x00000003u, 0x00000035u,
+    0x0004003bu, 0x0000003fu, 0x00000040u, 0x00000003u, 0x00040018u, 0x00000043u, 0x00000035u, 0x00000003u,
+    0x00040020u, 0x00000044u, 0x00000007u, 0x00000043u, 0x0004003bu, 0x0000003fu, 0x0000004eu, 0x00000003u,
+    0x0004003bu, 0x00000036u, 0x00000050u, 0x00000001u, 0x00040020u, 0x00000054u, 0x00000007u, 0x00000035u,
+    0x00040020u, 0x00000057u, 0x00000001u, 0x00000020u, 0x0004003bu, 0x00000057u, 0x00000058u, 0x00000001u,
+    0x00040020u, 0x00000065u, 0x00000003u, 0x00000020u, 0x0004003bu, 0x00000065u, 0x00000066u, 0x00000003u,
+    0x0004002bu, 0x00000006u, 0x00000068u, 0x00000003u, 0x00040020u, 0x00000069u, 0x00000001u, 0x0000001fu,
+    0x00040017u, 0x00000070u, 0x0000001fu, 0x00000002u, 0x00040020u, 0x00000071u, 0x00000003u, 0x00000070u,
+    0x0004003bu, 0x00000071u, 0x00000072u, 0x00000003u, 0x00040020u, 0x00000073u, 0x00000001u, 0x00000070u,
+    0x0004003bu, 0x00000073u, 0x00000074u, 0x00000001u, 0x000a001eu, 0x00000076u, 0x00000020u, 0x00000020u,
+    0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00040020u, 0x00000077u,
+    0x00000002u, 0x00000076u, 0x0004003bu, 0x00000077u, 0x00000078u, 0x00000002u, 0x0004002bu, 0x0000000du,
+    0x00000079u, 0x00000006u, 0x00040020u, 0x0000007au, 0x00000002u, 0x00000020u, 0x0004003bu, 0x00000071u,
+    0x00000083u, 0x00000003u, 0x0004003bu, 0x00000073u, 0x00000084u, 0x00000001u, 0x0004002bu, 0x00000006u,
+    0x00000086u, 0x00000001u, 0x0004001cu, 0x00000087u, 0x0000001fu, 0x00000086u, 0x0006001eu, 0x00000088u,
+    0x00000020u, 0x0000001fu, 0x00000087u, 0x00000087u, 0x00040020u, 0x00000089u, 0x00000003u, 0x00000088u,
+    0x0004003bu, 0x00000089u, 0x0000008au, 0x00000003u, 0x000b001eu, 0x0000008bu, 0x00000021u, 0x00000021u,
+    0x00000021u, 0x00000021u, 0x00000021u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00040020u,
+    0x0000008cu, 0x00000002u, 0x0000008bu, 0x0004003bu, 0x0000008cu, 0x0000008du, 0x00000002u, 0x0004002bu,
+    0x0000000du, 0x0000008eu, 0x00000002u, 0x00040020u, 0x0000008fu, 0x00000002u, 0x00000021u, 0x0006001eu,
+    0x00000095u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x0004002bu, 0x00000006u, 0x00000096u,
+    0x00000080u, 0x0004001cu, 0x00000097u, 0x00000095u, 0x00000096u, 0x0004002bu, 0x00000006u, 0x00000098u,
+    0x00000004u, 0x0004001cu, 0x00000099u, 0x00000021u, 0x00000098u, 0x000b001eu, 0x0000009au, 0x00000097u,
+    0x00000020u, 0x00000020u, 0x00000099u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u,
+    0x00040020u, 0x0000009bu, 0x00000002u, 0x0000009au, 0x0004003bu, 0x0000009bu, 0x0000009cu, 0x00000002u,
+    0x0006001eu, 0x0000009du, 0x00000020u, 0x00000020u, 0x00000020u, 0x00000020u, 0x00040020u, 0x0000009eu,
+    0x00000002u, 0x0000009du, 0x0004003bu, 0x0000009eu, 0x0000009fu, 0x00000002u, 0x0005001eu, 0x000000a0u,
+    0x00000021u, 0x00000021u, 0x00000020u, 0x00040020u, 0x000000a1u, 0x00000002u, 0x000000a0u, 0x0004003bu,
+    0x000000a1u, 0x000000a2u, 0x00000002u, 0x0004003bu, 0x00000057u, 0x000000a3u, 0x00000001u, 0x0004003bu,
+    0x00000057u, 0x000000a4u, 0x00000001u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u,
+    0x000200f8u, 0x00000005u, 0x0004003bu, 0x00000007u, 0x00000008u, 0x00000007u, 0x0004003bu, 0x00000022u,
+    0x00000023u, 0x00000007u, 0x0004003bu, 0x00000022u, 0x0000002du, 0x00000007u, 0x0004003bu, 0x00000032u,
+    0x00000033u, 0x00000007u, 0x0004003bu, 0x00000044u, 0x00000045u, 0x00000007u, 0x0004003bu, 0x00000054u,
+    0x00000055u, 0x00000007u, 0x00060041u, 0x00000014u, 0x00000015u, 0x00000012u, 0x0000000eu, 0x00000013u,
+    0x0004003du, 0x00000006u, 0x00000016u, 0x00000015u, 0x0004003du, 0x0000000du, 0x00000019u, 0x00000018u,
+    0x0004007cu, 0x00000006u, 0x0000001au, 0x00000019u, 0x00050080u, 0x00000006u, 0x0000001bu, 0x00000016u,
+    0x0000001au, 0x00060041u, 0x0000001cu, 0x0000001du, 0x0000000cu, 0x0000000eu, 0x0000001bu, 0x0004003du,
+    0x00000006u, 0x0000001eu, 0x0000001du, 0x0003003eu, 0x00000008u, 0x0000001eu, 0x0004003du, 0x00000006u,
+    0x00000029u, 0x00000008u, 0x00070041u, 0x0000002au, 0x0000002bu, 0x00000028u, 0x0000000eu, 0x00000029u,
+    0x0000000eu, 0x0004003du, 0x00000021u, 0x0000002cu, 0x0000002bu, 0x0003003eu, 0x00000023u, 0x0000002cu,
+    0x0004003du, 0x00000006u, 0x0000002eu, 0x00000008u, 0x00070041u, 0x0000002au, 0x00000030u, 0x00000028u,
+    0x0000000eu, 0x0000002eu, 0x0000002fu, 0x0004003du, 0x00000021u, 0x00000031u, 0x00000030u, 0x0003003eu,
+    0x0000002du, 0x00000031u, 0x0004003du, 0x00000021u, 0x00000034u, 0x00000023u, 0x0004003du, 0x00000035u,
+    0x00000038u, 0x00000037u, 0x00050051u, 0x0000001fu, 0x0000003au, 0x00000038u, 0x00000000u, 0x00050051u,
+    0x0000001fu, 0x0000003bu, 0x00000038u, 0x00000001u, 0x00050051u, 0x0000001fu, 0x0000003cu, 0x00000038u,
+    0x00000002u, 0x00070050u, 0x00000020u, 0x0000003du, 0x0000003au, 0x0000003bu, 0x0000003cu, 0x00000039u,
+    0x00050091u, 0x00000020u, 0x0000003eu, 0x00000034u, 0x0000003du, 0x0003003eu, 0x00000033u, 0x0000003eu,
+    0x0004003du, 0x00000020u, 0x00000041u, 0x00000033u, 0x0008004fu, 0x00000035u, 0x00000042u, 0x00000041u,
+    0x00000041u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000040u, 0x00000042u, 0x0004003du,
+    0x00000021u, 0x00000046u, 0x0000002du, 0x00050051u, 0x00000020u, 0x00000047u, 0x00000046u, 0x00000000u,
+    0x0008004fu, 0x00000035u, 0x00000048u, 0x00000047u, 0x00000047u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x00050051u, 0x00000020u, 0x00000049u, 0x00000046u, 0x00000001u, 0x0008004fu, 0x00000035u, 0x0000004au,
+    0x00000049u, 0x00000049u, 0x00000000u, 0x00000001u, 0x00000002u, 0x00050051u, 0x00000020u, 0x0000004bu,
+    0x00000046u, 0x00000002u, 0x0008004fu, 0x00000035u, 0x0000004cu, 0x0000004bu, 0x0000004bu, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x00060050u, 0x00000043u, 0x0000004du, 0x00000048u, 0x0000004au, 0x0000004cu,
+    0x0003003eu, 0x00000045u, 0x0000004du, 0x0004003du, 0x00000043u, 0x0000004fu, 0x00000045u, 0x0004003du,
+    0x00000035u, 0x00000051u, 0x00000050u, 0x00050091u, 0x00000035u, 0x00000052u, 0x0000004fu, 0x00000051u,
+    0x0006000cu, 0x00000035u, 0x00000053u, 0x00000001u, 0x00000045u, 0x00000052u, 0x0003003eu, 0x0000004eu,
+    0x00000053u, 0x0004003du, 0x00000043u, 0x00000056u, 0x00000045u, 0x0004003du, 0x00000020u, 0x00000059u,
+    0x00000058u, 0x0008004fu, 0x00000035u, 0x0000005au, 0x00000059u, 0x00000059u, 0x00000000u, 0x00000001u,
+    0x00000002u, 0x00050091u, 0x00000035u, 0x0000005bu, 0x00000056u, 0x0000005au, 0x0006000cu, 0x00000035u,
+    0x0000005cu, 0x00000001u, 0x00000045u, 0x0000005bu, 0x0003003eu, 0x00000055u, 0x0000005cu, 0x0004003du,
+    0x00000035u, 0x0000005du, 0x00000055u, 0x0004003du, 0x00000035u, 0x0000005eu, 0x0000004eu, 0x0004003du,
+    0x00000035u, 0x0000005fu, 0x0000004eu, 0x0004003du, 0x00000035u, 0x00000060u, 0x00000055u, 0x00050094u,
+    0x0000001fu, 0x00000061u, 0x0000005fu, 0x00000060u, 0x0005008eu, 0x00000035u, 0x00000062u, 0x0000005eu,
+    0x00000061u, 0x00050083u, 0x00000035u, 0x00000063u, 0x0000005du, 0x00000062u, 0x0006000cu, 0x00000035u,
+    0x00000064u, 0x00000001u, 0x00000045u, 0x00000063u, 0x0003003eu, 0x00000055u, 0x00000064u, 0x0004003du,
+    0x00000035u, 0x00000067u, 0x00000055u, 0x00050041u, 0x00000069u, 0x0000006au, 0x00000058u, 0x00000068u,
+    0x0004003du, 0x0000001fu, 0x0000006bu, 0x0000006au, 0x00050051u, 0x0000001fu, 0x0000006cu, 0x00000067u,
+    0x00000000u, 0x00050051u, 0x0000001fu, 0x0000006du, 0x00000067u, 0x00000001u, 0x00050051u, 0x0000001fu,
+    0x0000006eu, 0x00000067u, 0x00000002u, 0x00070050u, 0x00000020u, 0x0000006fu, 0x0000006cu, 0x0000006du,
+    0x0000006eu, 0x0000006bu, 0x0003003eu, 0x00000066u, 0x0000006fu, 0x0004003du, 0x00000070u, 0x00000075u,
+    0x00000074u, 0x00050041u, 0x0000007au, 0x0000007bu, 0x00000078u, 0x00000079u, 0x0004003du, 0x00000020u,
+    0x0000007cu, 0x0000007bu, 0x0007004fu, 0x00000070u, 0x0000007du, 0x0000007cu, 0x0000007cu, 0x00000000u,
+    0x00000001u, 0x00050085u, 0x00000070u, 0x0000007eu, 0x00000075u, 0x0000007du, 0x00050041u, 0x0000007au,
+    0x0000007fu, 0x00000078u, 0x00000079u, 0x0004003du, 0x00000020u, 0x00000080u, 0x0000007fu, 0x0007004fu,
+    0x00000070u, 0x00000081u, 0x00000080u, 0x00000080u, 0x00000002u, 0x00000003u, 0x00050081u, 0x00000070u,
+    0x00000082u, 0x0000007eu, 0x00000081u, 0x0003003eu, 0x00000072u, 0x00000082u, 0x0004003du, 0x00000070u,
+    0x00000085u, 0x00000084u, 0x0003003eu, 0x00000083u, 0x00000085u, 0x00050041u, 0x0000008fu, 0x00000090u,
+    0x0000008du, 0x0000008eu, 0x0004003du, 0x00000021u, 0x00000091u, 0x00000090u, 0x0004003du, 0x00000020u,
+    0x00000092u, 0x00000033u, 0x00050091u, 0x00000020u, 0x00000093u, 0x00000091u, 0x00000092u, 0x00050041u,
+    0x00000065u, 0x00000094u, 0x0000008au, 0x0000000eu, 0x0003003eu, 0x00000094u, 0x00000093u, 0x000100fdu,
+    0x00010038u,
+};
+static const size_t scene_pbr_mesh_instanced_vert_spirv_words = 1841;
+
+// ---- scene/pbr_mesh_instanced.vert (Metal Shading Language 2.1 variant) ----
+static const char scene_pbr_mesh_instanced_vert_msl[] =
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct GpuVisibleIndices\n"
+    "{\n"
+    "    uint indices[1];\n"
+    "};\n"
+    "\n"
+    "struct PushConstants\n"
+    "{\n"
+    "    uint4 u_batch_params;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    float4x4 model;\n"
+    "    float4x4 normal_matrix;\n"
+    "    float4 bounds_sphere;\n"
+    "    uint4 meta;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstances\n"
+    "{\n"
+    "    GpuInstance instances[1];\n"
+    "};\n"
+    "\n"
+    "struct Material\n"
+    "{\n"
+    "    float4 u_base_color_factor;\n"
+    "    float4 u_emissive_factor;\n"
+    "    float4 u_material_params0;\n"
+    "    float4 u_material_params1;\n"
+    "    float4 u_texture_mask;\n"
+    "    float4 u_material_extra;\n"
+    "    float4 u_uv_transform;\n"
+    "    float4 u_material_color2;\n"
+    "};\n"
+    "\n"
+    "struct PerFrame\n"
+    "{\n"
+    "    float4x4 u_view;\n"
+    "    float4x4 u_projection;\n"
+    "    float4x4 u_view_projection;\n"
+    "    float4x4 u_inv_view_projection;\n"
+    "    float4x4 u_inv_view;\n"
+    "    float4 u_camera_position;\n"
+    "    float4 u_frame_params;\n"
+    "    float4 u_viewport_params;\n"
+    "    float4 u_backend_params;\n"
+    "};\n"
+    "\n"
+    "struct GpuLight\n"
+    "{\n"
+    "    float4 position_range;\n"
+    "    float4 direction_cone;\n"
+    "    float4 color_intensity;\n"
+    "    float4 type_params;\n"
+    "};\n"
+    "\n"
+    "struct Lights\n"
+    "{\n"
+    "    GpuLight u_lights[128];\n"
+    "    float4 u_light_count_params;\n"
+    "    float4 u_ambient_color;\n"
+    "    float4x4 u_shadow_matrices[4];\n"
+    "    float4 u_shadow_splits;\n"
+    "    float4 u_shadow_cascade_scales;\n"
+    "    float4 u_shadow_params;\n"
+    "    float4 u_shadow_options;\n"
+    "    float4 u_fp_grid_params;\n"
+    "};\n"
+    "\n"
+    "struct Environment\n"
+    "{\n"
+    "    float4 u_env_params;\n"
+    "    float4 u_ibl_params;\n"
+    "    float4 u_sky_tint;\n"
+    "    float4 u_ground_tint;\n"
+    "};\n"
+    "\n"
+    "struct PerDraw\n"
+    "{\n"
+    "    float4x4 u_model;\n"
+    "    float4x4 u_normal_matrix;\n"
+    "    float4 u_object_params;\n"
+    "};\n"
+    "\n"
+    "struct main0_out\n"
+    "{\n"
+    "    float3 v_world_position [[user(locn0)]];\n"
+    "    float3 v_normal [[user(locn1)]];\n"
+    "    float4 v_tangent [[user(locn2)]];\n"
+    "    float2 v_uv0 [[user(locn3)]];\n"
+    "    float2 v_uv1 [[user(locn4)]];\n"
+    "    float4 gl_Position [[position]];\n"
+    "};\n"
+    "\n"
+    "struct main0_in\n"
+    "{\n"
+    "    float3 a_position [[attribute(0)]];\n"
+    "    float3 a_normal [[attribute(1)]];\n"
+    "    float4 a_tangent [[attribute(2)]];\n"
+    "    float2 a_uv0 [[attribute(3)]];\n"
+    "    float2 a_uv1 [[attribute(4)]];\n"
+    "};\n"
+    "\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], constant PerFrame& _141 [[buffer(0)]], constant Material& _120 [[buffer(8)]], const device GpuInstances& gpu_instances [[buffer(17)]], const device GpuVisibleIndices& gpu_visible [[buffer(18)]], constant PushConstants& _18 [[buffer(24)]], uint gl_InstanceIndex [[instance_id]])\n"
+    "{\n"
+    "    main0_out out = {};\n"
+    "    uint inst_id = gpu_visible.indices[_18.u_batch_params.x + uint(int(gl_InstanceIndex))];\n"
+    "    float4x4 inst_model = gpu_instances.instances[inst_id].model;\n"
+    "    float4x4 inst_normal = gpu_instances.instances[inst_id].normal_matrix;\n"
+    "    float4 world_position = inst_model * float4(in.a_position, 1.0);\n"
+    "    out.v_world_position = world_position.xyz;\n"
+    "    float3x3 normal_matrix = float3x3(inst_normal[0].xyz, inst_normal[1].xyz, inst_normal[2].xyz);\n"
+    "    out.v_normal = fast::normalize(normal_matrix * in.a_normal);\n"
+    "    float3 tangent = fast::normalize(normal_matrix * in.a_tangent.xyz);\n"
+    "    tangent = fast::normalize(tangent - (out.v_normal * dot(out.v_normal, tangent)));\n"
+    "    out.v_tangent = float4(tangent, in.a_tangent.w);\n"
+    "    out.v_uv0 = (in.a_uv0 * _120.u_uv_transform.xy) + _120.u_uv_transform.zw;\n"
+    "    out.v_uv1 = in.a_uv1;\n"
+    "    out.gl_Position = _141.u_view_projection * world_position;\n"
+    "    out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t scene_pbr_mesh_instanced_vert_msl_size = 3329;
+
+// ---- scene/pbr_mesh_instanced.vert (WGSL, Dawn / Emscripten) ----
+static const char scene_pbr_mesh_instanced_vert_wgsl[] =
+    "struct PerFrame {\n"
+    "    u_view: mat4x4<f32>,\n"
+    "    u_projection: mat4x4<f32>,\n"
+    "    u_view_projection: mat4x4<f32>,\n"
+    "    u_inv_view_projection: mat4x4<f32>,\n"
+    "    u_inv_view: mat4x4<f32>,\n"
+    "    u_camera_position: vec4<f32>,\n"
+    "    u_frame_params: vec4<f32>,\n"
+    "    u_viewport_params: vec4<f32>,\n"
+    "    u_backend_params: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct Material {\n"
+    "    u_base_color_factor: vec4<f32>,\n"
+    "    u_emissive_factor: vec4<f32>,\n"
+    "    u_material_params0: vec4<f32>,\n"
+    "    u_material_params1: vec4<f32>,\n"
+    "    u_texture_mask: vec4<f32>,\n"
+    "    u_material_extra: vec4<f32>,\n"
+    "    u_uv_transform: vec4<f32>,\n"
+    "    u_material_color2: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct GpuInstance {\n"
+    "    model: mat4x4<f32>,\n"
+    "    normal_matrix: mat4x4<f32>,\n"
+    "    bounds_sphere: vec4<f32>,\n"
+    "    inst_meta: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "struct GpuInstances {\n"
+    "    instances: array<GpuInstance>,\n"
+    "}\n"
+    "\n"
+    "struct GpuVisibleIndices {\n"
+    "    indices: array<u32>,\n"
+    "}\n"
+    "\n"
+    "struct PushConstants {\n"
+    "    u_batch_params: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "struct VertexOutput {\n"
+    "    @location(0) v_world_position: vec3<f32>,\n"
+    "    @location(1) v_normal: vec3<f32>,\n"
+    "    @location(2) v_tangent: vec4<f32>,\n"
+    "    @location(3) v_uv0: vec2<f32>,\n"
+    "    @location(4) v_uv1: vec2<f32>,\n"
+    "    @builtin(position) gl_Position: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "@group(0) @binding(0) var<uniform> per_frame: PerFrame;\n"
+    "@group(1) @binding(0) var<uniform> mat: Material;\n"
+    "@group(2) @binding(1) var<storage, read> gpu_instances: GpuInstances;\n"
+    "@group(2) @binding(2) var<storage, read> gpu_visible: GpuVisibleIndices;\n"
+    "@group(3) @binding(0) var<uniform> push_constants: PushConstants;\n"
+    "\n"
+    "@vertex\n"
+    "fn main(\n"
+    "    @builtin(instance_index) instance_index: u32,\n"
+    "    @location(0) a_position: vec3<f32>,\n"
+    "    @location(1) a_normal: vec3<f32>,\n"
+    "    @location(2) a_tangent: vec4<f32>,\n"
+    "    @location(3) a_uv0: vec2<f32>,\n"
+    "    @location(4) a_uv1: vec2<f32>,\n"
+    "    @location(5) a_joints: vec4<f32>,\n"
+    "    @location(6) a_weights: vec4<f32>,\n"
+    ") -> VertexOutput {\n"
+    "    let inst_id: u32 = gpu_visible.indices[push_constants.u_batch_params.x + instance_index];\n"
+    "    let inst: GpuInstance = gpu_instances.instances[inst_id];\n"
+    "\n"
+    "    let world_position: vec4<f32> = inst.model * vec4<f32>(a_position, 1.0);\n"
+    "    let nm: mat3x3<f32> = mat3x3<f32>(\n"
+    "        inst.normal_matrix[0].xyz,\n"
+    "        inst.normal_matrix[1].xyz,\n"
+    "        inst.normal_matrix[2].xyz,\n"
+    "    );\n"
+    "    let n: vec3<f32> = normalize(nm * a_normal);\n"
+    "    var t: vec3<f32> = normalize(nm * a_tangent.xyz);\n"
+    "    t = normalize(t - n * dot(n, t));\n"
+    "\n"
+    "    let clip: vec4<f32> = per_frame.u_view_projection * world_position;\n"
+    "    var out: VertexOutput;\n"
+    "    out.v_world_position = world_position.xyz;\n"
+    "    out.v_normal = n;\n"
+    "    out.v_tangent = vec4<f32>(t, a_tangent.w);\n"
+    "    out.v_uv0 = a_uv0 * mat.u_uv_transform.xy + mat.u_uv_transform.zw;\n"
+    "    out.v_uv1 = a_uv1;\n"
+    "    out.gl_Position = vec4<f32>(clip.x, -clip.y, clip.z, clip.w);\n"
+    "    return out;\n"
+    "}\n"
+    "";
+static const size_t scene_pbr_mesh_instanced_vert_wgsl_size = 2764;
+
+// ---- scene/shadow_depth_instanced.vert (OpenGL variant) ----
+static const char scene_shadow_depth_instanced_vert_glsl[] =
+    "#version 410\n"
+    "#define GENESIS_GLSL 1\n"
+    "/*\n"
+    " * Genesis Render - GPU Driven instanced directional shadow depth pass (vertex)\n"
+    " *\n"
+    " * Pairs directly with `scene/shadow_depth.frag`.\n"
+    " */\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)\n"
+    " *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceID)\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 128\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "\n"
+    "GS_IN(0, vec3, a_position);\n"
+    "\n"
+    "GS_PUSH(PushConstants)\n"
+    "{\n"
+    "    mat4 u_shadow_vp;\n"
+    "    uvec4 u_batch_params; // x = vis_offset, yzw = reserved\n"
+    "};\n"
+    "\n"
+    "#if defined(GENESIS_GLSL)\n"
+    "struct GpuInstancedChunkItem\n"
+    "{\n"
+    "    mat4 model;\n"
+    "    mat4 normal_matrix;\n"
+    "};\n"
+    "\n"
+    "GS_UBO(0, 0, GpuInstancedChunk)\n"
+    "{\n"
+    "    GpuInstancedChunkItem u_chunk_instances[128];\n"
+    "};\n"
+    "#else\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    mat4 model;\n"
+    "    mat4 normal_matrix;\n"
+    "    vec4 bounds_sphere;\n"
+    "    uvec4 meta;\n"
+    "};\n"
+    "\n"
+    "GS_SSBO_RO(0, 0, GpuInstances) { GpuInstance instances[]; } gpu_instances;\n"
+    "GS_SSBO_RO(0, 1, GpuVisibleIndices) { uint indices[]; } gpu_visible;\n"
+    "#endif\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "#if defined(GENESIS_GLSL)\n"
+    "    mat4 inst_model = u_chunk_instances[GS_INSTANCE_ID].model;\n"
+    "#else\n"
+    "    uint inst_id = gpu_visible.indices[u_batch_params.x + GS_INSTANCE_ID];\n"
+    "    mat4 inst_model = gpu_instances.instances[inst_id].model;\n"
+    "#endif\n"
+    "    gl_Position = u_shadow_vp * inst_model * vec4(a_position, 1.0);\n"
+    "}\n"
+    "";
+static const size_t scene_shadow_depth_instanced_vert_glsl_size = 10980;
+
+// ---- scene/shadow_depth_instanced.vert (Vulkan SPIR-V variant, 601 words) ----
+static const uint32_t scene_shadow_depth_instanced_vert_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x00000044u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0008000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000001cu, 0x00000032u, 0x0000003au,
+    0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00040005u,
+    0x00000008u, 0x74736e69u, 0x0064695fu, 0x00070005u, 0x0000000au, 0x56757047u, 0x62697369u, 0x6e49656cu,
+    0x65636964u, 0x00000073u, 0x00050006u, 0x0000000au, 0x00000000u, 0x69646e69u, 0x00736563u, 0x00050005u,
+    0x0000000cu, 0x5f757067u, 0x69736976u, 0x00656c62u, 0x00060005u, 0x00000013u, 0x68737550u, 0x736e6f43u,
+    0x746e6174u, 0x00000073u, 0x00060006u, 0x00000013u, 0x00000000u, 0x68735f75u, 0x776f6461u, 0x0070765fu,
+    0x00070006u, 0x00000013u, 0x00000001u, 0x61625f75u, 0x5f686374u, 0x61726170u, 0x0000736du, 0x00030005u,
+    0x00000015u, 0x00000000u, 0x00070005u, 0x0000001cu, 0x495f6c67u, 0x6174736eu, 0x4965636eu, 0x7865646eu,
+    0x00000000u, 0x00050005u, 0x00000024u, 0x74736e69u, 0x646f6d5fu, 0x00006c65u, 0x00050005u, 0x00000025u,
+    0x49757047u, 0x6174736eu, 0x0065636eu, 0x00050006u, 0x00000025u, 0x00000000u, 0x65646f6du, 0x0000006cu,
+    0x00070006u, 0x00000025u, 0x00000001u, 0x6d726f6eu, 0x6d5f6c61u, 0x69727461u, 0x00000078u, 0x00070006u,
+    0x00000025u, 0x00000002u, 0x6e756f62u, 0x735f7364u, 0x72656870u, 0x00000065u, 0x00050006u, 0x00000025u,
+    0x00000003u, 0x6174656du, 0x00000000u, 0x00060005u, 0x00000027u, 0x49757047u, 0x6174736eu, 0x7365636eu,
+    0x00000000u, 0x00060006u, 0x00000027u, 0x00000000u, 0x74736e69u, 0x65636e61u, 0x00000073u, 0x00060005u,
+    0x00000029u, 0x5f757067u, 0x74736e69u, 0x65636e61u, 0x00000073u, 0x00060005u, 0x00000030u, 0x505f6c67u,
+    0x65567265u, 0x78657472u, 0x00000000u, 0x00060006u, 0x00000030u, 0x00000000u, 0x505f6c67u, 0x7469736fu,
+    0x006e6f69u, 0x00070006u, 0x00000030u, 0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u,
+    0x00070006u, 0x00000030u, 0x00000002u, 0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u,
+    0x00000030u, 0x00000003u, 0x435f6c67u, 0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x00000032u,
+    0x00000000u, 0x00050005u, 0x0000003au, 0x6f705f61u, 0x69746973u, 0x00006e6fu, 0x00040047u, 0x00000009u,
+    0x00000006u, 0x00000004u, 0x00040048u, 0x0000000au, 0x00000000u, 0x00000018u, 0x00050048u, 0x0000000au,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x0000000au, 0x00000002u, 0x00040047u, 0x0000000cu,
+    0x00000022u, 0x00000000u, 0x00040047u, 0x0000000cu, 0x00000021u, 0x00000001u, 0x00040048u, 0x00000013u,
+    0x00000000u, 0x00000005u, 0x00050048u, 0x00000013u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u,
+    0x00000013u, 0x00000000u, 0x00000007u, 0x00000010u, 0x00050048u, 0x00000013u, 0x00000001u, 0x00000023u,
+    0x00000040u, 0x00030047u, 0x00000013u, 0x00000002u, 0x00040047u, 0x0000001cu, 0x0000000bu, 0x0000002bu,
+    0x00040048u, 0x00000025u, 0x00000000u, 0x00000005u, 0x00050048u, 0x00000025u, 0x00000000u, 0x00000023u,
+    0x00000000u, 0x00050048u, 0x00000025u, 0x00000000u, 0x00000007u, 0x00000010u, 0x00040048u, 0x00000025u,
+    0x00000001u, 0x00000005u, 0x00050048u, 0x00000025u, 0x00000001u, 0x00000023u, 0x00000040u, 0x00050048u,
+    0x00000025u, 0x00000001u, 0x00000007u, 0x00000010u, 0x00050048u, 0x00000025u, 0x00000002u, 0x00000023u,
+    0x00000080u, 0x00050048u, 0x00000025u, 0x00000003u, 0x00000023u, 0x00000090u, 0x00040047u, 0x00000026u,
+    0x00000006u, 0x000000a0u, 0x00040048u, 0x00000027u, 0x00000000u, 0x00000018u, 0x00050048u, 0x00000027u,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u, 0x00000027u, 0x00000002u, 0x00040047u, 0x00000029u,
+    0x00000022u, 0x00000000u, 0x00040047u, 0x00000029u, 0x00000021u, 0x00000000u, 0x00050048u, 0x00000030u,
+    0x00000000u, 0x0000000bu, 0x00000000u, 0x00050048u, 0x00000030u, 0x00000001u, 0x0000000bu, 0x00000001u,
+    0x00050048u, 0x00000030u, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u, 0x00000030u, 0x00000003u,
+    0x0000000bu, 0x00000004u, 0x00030047u, 0x00000030u, 0x00000002u, 0x00040047u, 0x0000003au, 0x0000001eu,
+    0x00000000u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00040015u, 0x00000006u,
+    0x00000020u, 0x00000000u, 0x00040020u, 0x00000007u, 0x00000007u, 0x00000006u, 0x0003001du, 0x00000009u,
+    0x00000006u, 0x0003001eu, 0x0000000au, 0x00000009u, 0x00040020u, 0x0000000bu, 0x0000000cu, 0x0000000au,
+    0x0004003bu, 0x0000000bu, 0x0000000cu, 0x0000000cu, 0x00040015u, 0x0000000du, 0x00000020u, 0x00000001u,
+    0x0004002bu, 0x0000000du, 0x0000000eu, 0x00000000u, 0x00030016u, 0x0000000fu, 0x00000020u, 0x00040017u,
+    0x00000010u, 0x0000000fu, 0x00000004u, 0x00040018u, 0x00000011u, 0x00000010u, 0x00000004u, 0x00040017u,
+    0x00000012u, 0x00000006u, 0x00000004u, 0x0004001eu, 0x00000013u, 0x00000011u, 0x00000012u, 0x00040020u,
+    0x00000014u, 0x00000009u, 0x00000013u, 0x0004003bu, 0x00000014u, 0x00000015u, 0x00000009u, 0x0004002bu,
+    0x0000000du, 0x00000016u, 0x00000001u, 0x0004002bu, 0x00000006u, 0x00000017u, 0x00000000u, 0x00040020u,
+    0x00000018u, 0x00000009u, 0x00000006u, 0x00040020u, 0x0000001bu, 0x00000001u, 0x0000000du, 0x0004003bu,
+    0x0000001bu, 0x0000001cu, 0x00000001u, 0x00040020u, 0x00000020u, 0x0000000cu, 0x00000006u, 0x00040020u,
+    0x00000023u, 0x00000007u, 0x00000011u, 0x0006001eu, 0x00000025u, 0x00000011u, 0x00000011u, 0x00000010u,
+    0x00000012u, 0x0003001du, 0x00000026u, 0x00000025u, 0x0003001eu, 0x00000027u, 0x00000026u, 0x00040020u,
+    0x00000028u, 0x0000000cu, 0x00000027u, 0x0004003bu, 0x00000028u, 0x00000029u, 0x0000000cu, 0x00040020u,
+    0x0000002bu, 0x0000000cu, 0x00000011u, 0x0004002bu, 0x00000006u, 0x0000002eu, 0x00000001u, 0x0004001cu,
+    0x0000002fu, 0x0000000fu, 0x0000002eu, 0x0006001eu, 0x00000030u, 0x00000010u, 0x0000000fu, 0x0000002fu,
+    0x0000002fu, 0x00040020u, 0x00000031u, 0x00000003u, 0x00000030u, 0x0004003bu, 0x00000031u, 0x00000032u,
+    0x00000003u, 0x00040020u, 0x00000033u, 0x00000009u, 0x00000011u, 0x00040017u, 0x00000038u, 0x0000000fu,
+    0x00000003u, 0x00040020u, 0x00000039u, 0x00000001u, 0x00000038u, 0x0004003bu, 0x00000039u, 0x0000003au,
+    0x00000001u, 0x0004002bu, 0x0000000fu, 0x0000003cu, 0x3f800000u, 0x00040020u, 0x00000042u, 0x00000003u,
+    0x00000010u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u,
+    0x0004003bu, 0x00000007u, 0x00000008u, 0x00000007u, 0x0004003bu, 0x00000023u, 0x00000024u, 0x00000007u,
+    0x00060041u, 0x00000018u, 0x00000019u, 0x00000015u, 0x00000016u, 0x00000017u, 0x0004003du, 0x00000006u,
+    0x0000001au, 0x00000019u, 0x0004003du, 0x0000000du, 0x0000001du, 0x0000001cu, 0x0004007cu, 0x00000006u,
+    0x0000001eu, 0x0000001du, 0x00050080u, 0x00000006u, 0x0000001fu, 0x0000001au, 0x0000001eu, 0x00060041u,
+    0x00000020u, 0x00000021u, 0x0000000cu, 0x0000000eu, 0x0000001fu, 0x0004003du, 0x00000006u, 0x00000022u,
+    0x00000021u, 0x0003003eu, 0x00000008u, 0x00000022u, 0x0004003du, 0x00000006u, 0x0000002au, 0x00000008u,
+    0x00070041u, 0x0000002bu, 0x0000002cu, 0x00000029u, 0x0000000eu, 0x0000002au, 0x0000000eu, 0x0004003du,
+    0x00000011u, 0x0000002du, 0x0000002cu, 0x0003003eu, 0x00000024u, 0x0000002du, 0x00050041u, 0x00000033u,
+    0x00000034u, 0x00000015u, 0x0000000eu, 0x0004003du, 0x00000011u, 0x00000035u, 0x00000034u, 0x0004003du,
+    0x00000011u, 0x00000036u, 0x00000024u, 0x00050092u, 0x00000011u, 0x00000037u, 0x00000035u, 0x00000036u,
+    0x0004003du, 0x00000038u, 0x0000003bu, 0x0000003au, 0x00050051u, 0x0000000fu, 0x0000003du, 0x0000003bu,
+    0x00000000u, 0x00050051u, 0x0000000fu, 0x0000003eu, 0x0000003bu, 0x00000001u, 0x00050051u, 0x0000000fu,
+    0x0000003fu, 0x0000003bu, 0x00000002u, 0x00070050u, 0x00000010u, 0x00000040u, 0x0000003du, 0x0000003eu,
+    0x0000003fu, 0x0000003cu, 0x00050091u, 0x00000010u, 0x00000041u, 0x00000037u, 0x00000040u, 0x00050041u,
+    0x00000042u, 0x00000043u, 0x00000032u, 0x0000000eu, 0x0003003eu, 0x00000043u, 0x00000041u, 0x000100fdu,
+    0x00010038u,
+};
+static const size_t scene_shadow_depth_instanced_vert_spirv_words = 601;
+
+// ---- scene/shadow_depth_instanced.vert (Metal Shading Language 2.1 variant) ----
+static const char scene_shadow_depth_instanced_vert_msl[] =
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct GpuVisibleIndices\n"
+    "{\n"
+    "    uint indices[1];\n"
+    "};\n"
+    "\n"
+    "struct PushConstants\n"
+    "{\n"
+    "    float4x4 u_shadow_vp;\n"
+    "    uint4 u_batch_params;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstance\n"
+    "{\n"
+    "    float4x4 model;\n"
+    "    float4x4 normal_matrix;\n"
+    "    float4 bounds_sphere;\n"
+    "    uint4 meta;\n"
+    "};\n"
+    "\n"
+    "struct GpuInstances\n"
+    "{\n"
+    "    GpuInstance instances[1];\n"
+    "};\n"
+    "\n"
+    "struct main0_out\n"
+    "{\n"
+    "    float4 gl_Position [[position]];\n"
+    "};\n"
+    "\n"
+    "struct main0_in\n"
+    "{\n"
+    "    float3 a_position [[attribute(0)]];\n"
+    "};\n"
+    "\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], const device GpuInstances& gpu_instances [[buffer(0)]], const device GpuVisibleIndices& gpu_visible [[buffer(1)]], constant PushConstants& _21 [[buffer(24)]], uint gl_InstanceIndex [[instance_id]])\n"
+    "{\n"
+    "    main0_out out = {};\n"
+    "    uint inst_id = gpu_visible.indices[_21.u_batch_params.x + uint(int(gl_InstanceIndex))];\n"
+    "    float4x4 inst_model = gpu_instances.instances[inst_id].model;\n"
+    "    out.gl_Position = (_21.u_shadow_vp * inst_model) * float4(in.a_position, 1.0);\n"
+    "    out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t scene_shadow_depth_instanced_vert_msl_size = 1105;
+
+// ---- scene/shadow_depth_instanced.vert (WGSL, Dawn / Emscripten) ----
+static const char scene_shadow_depth_instanced_vert_wgsl[] =
+    "struct GpuInstance {\n"
+    "    model: mat4x4<f32>,\n"
+    "    normal_matrix: mat4x4<f32>,\n"
+    "    bounds_sphere: vec4<f32>,\n"
+    "    inst_meta: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "struct GpuInstances {\n"
+    "    instances: array<GpuInstance>,\n"
+    "}\n"
+    "\n"
+    "struct GpuVisibleIndices {\n"
+    "    indices: array<u32>,\n"
+    "}\n"
+    "\n"
+    "struct PushConstants {\n"
+    "    u_shadow_vp: mat4x4<f32>,\n"
+    "    u_batch_params: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "@group(0) @binding(0) var<storage, read> gpu_instances: GpuInstances;\n"
+    "@group(0) @binding(1) var<storage, read> gpu_visible: GpuVisibleIndices;\n"
+    "@group(3) @binding(0) var<uniform> push_constants: PushConstants;\n"
+    "\n"
+    "@vertex\n"
+    "fn main(\n"
+    "    @builtin(instance_index) instance_index: u32,\n"
+    "    @location(0) a_position: vec3<f32>,\n"
+    ") -> @builtin(position) vec4<f32> {\n"
+    "    let inst_id: u32 = gpu_visible.indices[push_constants.u_batch_params.x + instance_index];\n"
+    "    let inst: GpuInstance = gpu_instances.instances[inst_id];\n"
+    "    let clip: vec4<f32> = push_constants.u_shadow_vp * (inst.model * vec4<f32>(a_position, 1.0));\n"
+    "    return vec4<f32>(clip.x, -clip.y, clip.z, clip.w);\n"
+    "}\n"
+    "";
+static const size_t scene_shadow_depth_instanced_vert_wgsl_size = 1002;
+
 static const ShaderBinary k_shaders[] = {
     ShaderBinary{"anim/vertex_anim.comp", anim_vertex_anim_comp_glsl, anim_vertex_anim_comp_glsl_size, anim_vertex_anim_comp_spirv, anim_vertex_anim_comp_spirv_words, anim_vertex_anim_comp_msl, anim_vertex_anim_comp_msl_size, anim_vertex_anim_comp_wgsl, anim_vertex_anim_comp_wgsl_size},
     ShaderBinary{"common/fullscreen.vert", common_fullscreen_vert_glsl, common_fullscreen_vert_glsl_size, common_fullscreen_vert_spirv, common_fullscreen_vert_spirv_words, common_fullscreen_vert_msl, common_fullscreen_vert_msl_size, common_fullscreen_vert_wgsl, common_fullscreen_vert_wgsl_size},
@@ -28215,6 +30145,9 @@ static const ShaderBinary k_shaders[] = {
     ShaderBinary{"scene/pbr_mesh.vert", scene_pbr_mesh_vert_glsl, scene_pbr_mesh_vert_glsl_size, scene_pbr_mesh_vert_spirv, scene_pbr_mesh_vert_spirv_words, scene_pbr_mesh_vert_msl, scene_pbr_mesh_vert_msl_size, scene_pbr_mesh_vert_wgsl, scene_pbr_mesh_vert_wgsl_size},
     ShaderBinary{"scene/shadow_depth.frag", scene_shadow_depth_frag_glsl, scene_shadow_depth_frag_glsl_size, scene_shadow_depth_frag_spirv, scene_shadow_depth_frag_spirv_words, scene_shadow_depth_frag_msl, scene_shadow_depth_frag_msl_size, scene_shadow_depth_frag_wgsl, scene_shadow_depth_frag_wgsl_size},
     ShaderBinary{"scene/shadow_depth.vert", scene_shadow_depth_vert_glsl, scene_shadow_depth_vert_glsl_size, scene_shadow_depth_vert_spirv, scene_shadow_depth_vert_spirv_words, scene_shadow_depth_vert_msl, scene_shadow_depth_vert_msl_size, scene_shadow_depth_vert_wgsl, scene_shadow_depth_vert_wgsl_size},
+    ShaderBinary{"scene/gpu_cull.comp", scene_gpu_cull_comp_glsl, scene_gpu_cull_comp_glsl_size, scene_gpu_cull_comp_spirv, scene_gpu_cull_comp_spirv_words, scene_gpu_cull_comp_msl, scene_gpu_cull_comp_msl_size, scene_gpu_cull_comp_wgsl, scene_gpu_cull_comp_wgsl_size},
+    ShaderBinary{"scene/pbr_mesh_instanced.vert", scene_pbr_mesh_instanced_vert_glsl, scene_pbr_mesh_instanced_vert_glsl_size, scene_pbr_mesh_instanced_vert_spirv, scene_pbr_mesh_instanced_vert_spirv_words, scene_pbr_mesh_instanced_vert_msl, scene_pbr_mesh_instanced_vert_msl_size, scene_pbr_mesh_instanced_vert_wgsl, scene_pbr_mesh_instanced_vert_wgsl_size},
+    ShaderBinary{"scene/shadow_depth_instanced.vert", scene_shadow_depth_instanced_vert_glsl, scene_shadow_depth_instanced_vert_glsl_size, scene_shadow_depth_instanced_vert_spirv, scene_shadow_depth_instanced_vert_spirv_words, scene_shadow_depth_instanced_vert_msl, scene_shadow_depth_instanced_vert_msl_size, scene_shadow_depth_instanced_vert_wgsl, scene_shadow_depth_instanced_vert_wgsl_size},
     ShaderBinary{"scene/skybox.frag", scene_skybox_frag_glsl, scene_skybox_frag_glsl_size, scene_skybox_frag_spirv, scene_skybox_frag_spirv_words, scene_skybox_frag_msl, scene_skybox_frag_msl_size, scene_skybox_frag_wgsl, scene_skybox_frag_wgsl_size},
     ShaderBinary{"ui/batch.frag", ui_batch_frag_glsl, ui_batch_frag_glsl_size, ui_batch_frag_spirv, ui_batch_frag_spirv_words, ui_batch_frag_msl, ui_batch_frag_msl_size, ui_batch_frag_wgsl, ui_batch_frag_wgsl_size},
     ShaderBinary{"ui/batch.vert", ui_batch_vert_glsl, ui_batch_vert_glsl_size, ui_batch_vert_spirv, ui_batch_vert_spirv_words, ui_batch_vert_msl, ui_batch_vert_msl_size, ui_batch_vert_wgsl, ui_batch_vert_wgsl_size},

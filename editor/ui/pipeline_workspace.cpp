@@ -358,6 +358,45 @@ namespace Genesis::Editor
             ImGui::TextDisabled("History:%u", rstats.taa_history_frames);
             if (p13_changed) undo_redo_.markExplicitDirty();
         }
+        if (ImGui::CollapsingHeader("GPU Driven / Indirect Culling", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto &rstats = engine_.render().stats();
+            bool p15_changed = false;
+            if (ImGui::Checkbox("GPU Driven", &rsettings.gpu_driven_enabled))
+                p15_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("GPU Frustum Cull", &rsettings.gpu_cull_enabled))
+                p15_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Freeze Cull Frustum", &rsettings.gpu_cull_freeze_camera))
+            {
+                if (!rsettings.gpu_cull_freeze_camera) engine_.render().resetFrozenCullFrustum();
+                p15_changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.f);
+            if (ImGui::DragFloat("Max Dist", &rsettings.gpu_cull_max_distance, 1.0f, 0.0f, 500.0f,
+                                 rsettings.gpu_cull_max_distance <= 0.0f ? "Off" : "%.0fm"))
+                p15_changed = true;
+            ImGui::SameLine();
+            int min_batch = (int)std::clamp(rsettings.gpu_driven_min_batch, 1u, 64u);
+            ImGui::SetNextItemWidth(66.f);
+            if (ImGui::SliderInt("Min Batch", &min_batch, 1, 16))
+            {
+                rsettings.gpu_driven_min_batch = (uint32_t)min_batch;
+                p15_changed = true;
+            }
+            ImGui::TextDisabled("Path:%s  Batches:%u  Submitted:%u  Visible:%u  Culled:%u  IndirectDraws:%u (+Shadow:%u)  TotalDraws:%u",
+                                rstats.gpu_driven_path ? rstats.gpu_driven_path : "off",
+                                rstats.gpu_driven_batches,
+                                rstats.gpu_driven_submitted_instances,
+                                rstats.gpu_driven_visible_instances,
+                                rstats.gpu_driven_culled_instances,
+                                rstats.gpu_driven_indirect_draws,
+                                rstats.gpu_driven_shadow_indirect_draws,
+                                rstats.draw_calls);
+            if (p15_changed) undo_redo_.markExplicitDirty();
+        }
         if (pg_show_passes_ || path != 2)
         {
             if (pg_output_node_)

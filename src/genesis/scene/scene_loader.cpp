@@ -276,15 +276,34 @@ namespace Genesis
                 return k;
             }
 
-            Reflect::MeshAssetPtr makeMesh(Render::RenderSystem &render, const Json &mesh)
+            Reflect::MeshAssetPtr makeMesh(Render::RenderSystem &render, const Json &mesh,
+                                           std::unordered_map<std::string, Reflect::MeshAssetPtr> &mesh_cache)
             {
                 (void)render;
-                if (mesh.is_string()) return Reflect::createMeshAsset(canonicalMeshKind(mesh.get<std::string>()), 1.0f, 32);
-                if (!mesh.is_object()) return nullptr;
-                const std::string kind = canonicalMeshKind(s(mesh, "kind", "box"));
-                const float size = f(mesh, "size", 1.0f);
-                const int detail = (int)f(mesh, "detail", 32);
-                return Reflect::createMeshAsset(kind, size, detail);
+                std::string kind;
+                float size = 1.0f;
+                int detail = 32;
+                if (mesh.is_string())
+                {
+                    kind = canonicalMeshKind(mesh.get<std::string>());
+                }
+                else if (mesh.is_object())
+                {
+                    kind = canonicalMeshKind(s(mesh, "kind", "box"));
+                    size = f(mesh, "size", 1.0f);
+                    detail = (int)f(mesh, "detail", 32);
+                }
+                else
+                {
+                    return nullptr;
+                }
+                char key_buf[128];
+                std::snprintf(key_buf, sizeof(key_buf), "proc:%s:%.5f:%d", kind.c_str(), size, detail);
+                auto it = mesh_cache.find(key_buf);
+                if (it != mesh_cache.end()) return it->second;
+                Reflect::MeshAssetPtr created = Reflect::createMeshAsset(kind, size, detail);
+                if (created) mesh_cache.emplace(key_buf, created);
+                return created;
             }
 
             Particles::ParticlePreset particlePresetFrom(const std::string &name)
@@ -312,7 +331,9 @@ namespace Genesis
 
             // Applies the common transform / mesh / material / component data.
             ECS::Entity buildEntity(Engine &engine, const Json &node, const std::string &root,
-                                    std::unordered_map<std::string, ECS::Entity> &by_name, LoadResult &result)
+                                    std::unordered_map<std::string, ECS::Entity> &by_name,
+                                    std::unordered_map<std::string, Reflect::MeshAssetPtr> &mesh_cache,
+                                    LoadResult &result)
             {
                 ECS::World &world = engine.world();
                 Render::RenderScene &scene = engine.render().scene();
@@ -357,7 +378,17 @@ namespace Genesis
                             relative_model_path = fallback;
                         }
                         const std::string path = resolve(root, relative_model_path);
-                        mesh = Reflect::loadMeshAsset(path);
+                        const std::string model_key = "model:" + path;
+                        auto mit = mesh_cache.find(model_key);
+                        if (mit != mesh_cache.end())
+                        {
+                            mesh = mit->second;
+                        }
+                        else
+                        {
+                            mesh = Reflect::loadMeshAsset(path);
+                            if (mesh) mesh_cache.emplace(model_key, mesh);
+                        }
                         loaded_external_model = (mesh != nullptr);
                         if (!mesh) GEN_LOG_WARN("[Scene] cannot load model '%s'", path.c_str());
                         if (mesh && mesh->model && mesh->model->bounds.valid)
@@ -388,7 +419,7 @@ namespace Genesis
                     }
                     else
                     {
-                        mesh = makeMesh(engine.render(), *mesh_spec);
+                        mesh = makeMesh(engine.render(), *mesh_spec, mesh_cache);
                     }
                 }
                 transform.local_dirty = true;
@@ -930,6 +961,12 @@ namespace Genesis
                 settings.taa_blend = defaults.taa_blend;
                 settings.taa_variance_gamma = defaults.taa_variance_gamma;
                 settings.taa_sharpen = defaults.taa_sharpen;
+                settings.gpu_driven_enabled = defaults.gpu_driven_enabled;
+                settings.gpu_cull_enabled = defaults.gpu_cull_enabled;
+                settings.gpu_cull_freeze_camera = defaults.gpu_cull_freeze_camera;
+                settings.gpu_cull_max_distance = defaults.gpu_cull_max_distance;
+                settings.gpu_driven_min_batch = defaults.gpu_driven_min_batch;
+                render.resetFrozenCullFrustum();
             }
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
@@ -973,6 +1010,12 @@ namespace Genesis
                 settings.taa_blend = std::clamp(f(j, "taa_blend", settings.taa_blend), 0.0f, 0.96f);
                 settings.taa_variance_gamma = std::clamp(f(j, "taa_variance_gamma", settings.taa_variance_gamma), 0.5f, 3.0f);
                 settings.taa_sharpen = std::clamp(f(j, "taa_sharpen", settings.taa_sharpen), 0.0f, 0.5f);
+                settings.gpu_driven_enabled = b(j, "gpu_driven", settings.gpu_driven_enabled);
+                settings.gpu_cull_enabled = b(j, "gpu_cull", settings.gpu_cull_enabled);
+                settings.gpu_cull_freeze_camera = b(j, "gpu_cull_freeze_camera", settings.gpu_cull_freeze_camera);
+                settings.gpu_cull_max_distance = std::max(0.0f, f(j, "gpu_cull_max_distance", settings.gpu_cull_max_distance));
+                settings.gpu_driven_min_batch = (uint32_t)std::clamp(
+                    mediaInteger<int>(j, "gpu_driven_min_batch", (int)settings.gpu_driven_min_batch), 1, 64);
                 settings.fg_ssao = b(j, "ssao", settings.fg_ssao);
                 settings.ssao_intensity = f(j, "ssao_intensity", settings.ssao_intensity);
                 settings.ssao_radius = f(j, "ssao_radius", settings.ssao_radius);
@@ -1137,6 +1180,7 @@ namespace Genesis
 
             // ---- entities -----------------------------------------------
             std::unordered_map<std::string, ECS::Entity> by_name;
+            std::unordered_map<std::string, Reflect::MeshAssetPtr> mesh_cache;
             std::vector<std::pair<std::string, ECS::Entity>> parent_links;
             if (document.contains("entities") && document["entities"].is_array())
             {
@@ -1191,7 +1235,7 @@ namespace Genesis
                         continue;
                     }
 
-                    ECS::Entity entity = buildEntity(engine, j, root, by_name, result);
+                    ECS::Entity entity = buildEntity(engine, j, root, by_name, mesh_cache, result);
                     const std::string parent = s(j, "parent");
                     if (!parent.empty()) parent_links.push_back({parent, entity});
                     if (j.contains("hinge_other") && j["hinge_other"].is_number())
@@ -1356,6 +1400,11 @@ namespace Genesis
             rj["taa_blend"] = rs.taa_blend;
             rj["taa_variance_gamma"] = rs.taa_variance_gamma;
             rj["taa_sharpen"] = rs.taa_sharpen;
+            rj["gpu_driven"] = rs.gpu_driven_enabled;
+            rj["gpu_cull"] = rs.gpu_cull_enabled;
+            rj["gpu_cull_freeze_camera"] = rs.gpu_cull_freeze_camera;
+            rj["gpu_cull_max_distance"] = rs.gpu_cull_max_distance;
+            rj["gpu_driven_min_batch"] = rs.gpu_driven_min_batch;
             rj["ssao"] = rs.fg_ssao;
             rj["ssao_intensity"] = rs.ssao_intensity;
             rj["ssao_radius"] = rs.ssao_radius;
