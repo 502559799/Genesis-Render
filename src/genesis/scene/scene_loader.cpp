@@ -912,9 +912,25 @@ namespace Genesis
                     if (!node.asset.empty()) node.asset = resolve(root, node.asset);
             }
             render.pipelineGraph() = std::move(graph);
+            render.resetTaaHistory();
             settings.pipeline_mode = Render::PipelineMode::Forward;
             settings.use_pipeline_graph = false;
             settings.framegraph = Render::RenderSettings{}.framegraph;
+            {
+                const Render::RenderSettings defaults{};
+                settings.shadow_map_size = defaults.shadow_map_size;
+                settings.shadow_cascades = defaults.shadow_cascades;
+                settings.shadow_max_distance = defaults.shadow_max_distance;
+                settings.shadow_cascade_lambda = defaults.shadow_cascade_lambda;
+                settings.shadow_debug_cascades = defaults.shadow_debug_cascades;
+                settings.forward_plus_enabled = defaults.forward_plus_enabled;
+                settings.forward_plus_tile_size = defaults.forward_plus_tile_size;
+                settings.forward_plus_debug_heatmap = defaults.forward_plus_debug_heatmap;
+                settings.taa_enabled = defaults.taa_enabled;
+                settings.taa_blend = defaults.taa_blend;
+                settings.taa_variance_gamma = defaults.taa_variance_gamma;
+                settings.taa_sharpen = defaults.taa_sharpen;
+            }
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
             {
@@ -945,6 +961,18 @@ namespace Genesis
                 settings.shadows_enabled = b(j, "shadows", settings.shadows_enabled);
                 settings.fg_shadows = b(j, "fg_shadows", settings.shadows_enabled || settings.fg_shadows);
                 settings.shadow_strength = f(j, "shadow_strength", settings.shadow_strength);
+                settings.shadow_map_size = (uint32_t)std::clamp(mediaInteger<int>(j, "shadow_map_size", (int)settings.shadow_map_size), 256, 4096);
+                settings.shadow_cascades = (uint32_t)std::clamp(mediaInteger<int>(j, "shadow_cascades", (int)settings.shadow_cascades), 1, 4);
+                settings.shadow_max_distance = std::max(5.0f, f(j, "shadow_max_distance", settings.shadow_max_distance));
+                settings.shadow_cascade_lambda = std::clamp(f(j, "shadow_cascade_lambda", settings.shadow_cascade_lambda), 0.0f, 1.0f);
+                settings.shadow_debug_cascades = b(j, "shadow_debug_cascades", settings.shadow_debug_cascades);
+                settings.forward_plus_enabled = b(j, "forward_plus", settings.forward_plus_enabled);
+                settings.forward_plus_tile_size = (uint32_t)std::clamp(mediaInteger<int>(j, "forward_plus_tile_size", (int)settings.forward_plus_tile_size), 8, 64);
+                settings.forward_plus_debug_heatmap = b(j, "forward_plus_heatmap", settings.forward_plus_debug_heatmap);
+                settings.taa_enabled = b(j, "taa", settings.taa_enabled);
+                settings.taa_blend = std::clamp(f(j, "taa_blend", settings.taa_blend), 0.0f, 0.96f);
+                settings.taa_variance_gamma = std::clamp(f(j, "taa_variance_gamma", settings.taa_variance_gamma), 0.5f, 3.0f);
+                settings.taa_sharpen = std::clamp(f(j, "taa_sharpen", settings.taa_sharpen), 0.0f, 0.5f);
                 settings.fg_ssao = b(j, "ssao", settings.fg_ssao);
                 settings.ssao_intensity = f(j, "ssao_intensity", settings.ssao_intensity);
                 settings.ssao_radius = f(j, "ssao_radius", settings.ssao_radius);
@@ -1316,6 +1344,18 @@ namespace Genesis
             }
             rj["shadows"] = rs.shadows_enabled;
             rj["shadow_strength"] = rs.shadow_strength;
+            rj["shadow_map_size"] = rs.shadow_map_size;
+            rj["shadow_cascades"] = rs.shadow_cascades;
+            rj["shadow_max_distance"] = rs.shadow_max_distance;
+            rj["shadow_cascade_lambda"] = rs.shadow_cascade_lambda;
+            rj["shadow_debug_cascades"] = rs.shadow_debug_cascades;
+            rj["forward_plus"] = rs.forward_plus_enabled;
+            rj["forward_plus_tile_size"] = rs.forward_plus_tile_size;
+            rj["forward_plus_heatmap"] = rs.forward_plus_debug_heatmap;
+            rj["taa"] = rs.taa_enabled;
+            rj["taa_blend"] = rs.taa_blend;
+            rj["taa_variance_gamma"] = rs.taa_variance_gamma;
+            rj["taa_sharpen"] = rs.taa_sharpen;
             rj["ssao"] = rs.fg_ssao;
             rj["ssao_intensity"] = rs.ssao_intensity;
             rj["ssao_radius"] = rs.ssao_radius;

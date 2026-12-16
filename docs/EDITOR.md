@@ -67,6 +67,8 @@
 
 `Scene Geometry` 支持 PBR、Blinn-Phong、Unlit 及场景图层选择。`Post Effect` 可选引擎内置全屏效果。`Camera Event`、`Custom Buffers` 和 `Screen Text` 可编排脚本绘制与 HUD。`Gaussian Splats` 读取 PLY 资产。`Ray Tracing` 使用 RayTracingAPI 管理的球体场景；`Hybrid Ray Query` 使用当前场景可见的索引三角网格及基础颜色、金属度和粗糙度，可查看 GBuffer、光线查询和降噪结果。接入新的自定义 GPU 算法时，需要为其注册节点并提供可显示的输出附件。
 
+顶部折叠栏 **TAA / CSM Shadows / Forward+** 在各渲染路径下提供实时开关、调试视图和统计：可配置 CSM 级联数（1..4）、最大阴影距离与级联染色，控制 Forward+ 分块剔除、瓦片尺寸（8/16/32/64px）与瓦片密度热力图（实时显示光源数、网格尺寸与每瓦片最大/平均光数），以及开关 TAA、调整历史混合/方差裁剪/锐化与重置历史；Visual graph 还支持 `+ Pass` 添加 `Temporal AA (TAA)` 节点并在 `Directional Shadow` 节点覆写级联数。详见 [TAA、级联阴影与 Forward+ 验收说明](P13_RENDERING.md)。
+
 `3D` 的编辑相机每帧独立绘制一次，图中没有 Scene Pass 时也能继续编辑。切换到 `Game` 查看实际运行画面和 HUD。
 
 - 保存 Visual graph 场景时，Editor 会校验退出 Solo 后的图并将其写入 `render.pipeline_graph`。需要保留启用的 Viewport Output。通过 `Graph file` 单独保存的 `.graph.json` 也会退出 Solo。

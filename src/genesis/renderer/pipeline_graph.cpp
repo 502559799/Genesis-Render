@@ -165,7 +165,13 @@ namespace Genesis
                      {{"Background", GraphPinType::ColorImage, true}}, {{"Image", GraphPinType::ColorImage}}},
                     {GraphNodeKind::ScreenText, "screen_text", "Screen Text", "Compositing & Output",
                      "Draws screen-space ECS labels at this point in the frame.", {0.2f,0.55f,0.6f,1},
-                     {{"Image", GraphPinType::ColorImage, true}}, {{"Result", GraphPinType::ColorImage}}}
+                     {{"Image", GraphPinType::ColorImage, true}}, {{"Result", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::TAA, "taa", "Temporal AA (TAA)", "HDR Lighting & Tonemap",
+                     "Halton subpixel jitter with depth-dilated reprojection and YCoCg variance clipping.",
+                     {0.26f, 0.58f, 0.82f, 1.0f},
+                     {{"HDR Color", GraphPinType::HdrColor, false},
+                      {"Scene Depth", GraphPinType::DepthBuffer, true}},
+                     {{"Resolved HDR", GraphPinType::HdrColor, false}}}
                 };
                 return kSpecs;
             }
@@ -311,6 +317,10 @@ namespace Genesis
             case GraphNodeKind::ViewportOutput:
                 // x = gamma
                 n.params = Math::Vec4(2.2f, 1.0f, 0.0f, 0.0f);
+                break;
+            case GraphNodeKind::TAA:
+                // x = blend, y = variance_gamma, z = sharpen, w = unused
+                n.params = Math::Vec4(0.88f, 1.25f, 0.15f, 0.0f);
                 break;
             default:
                 break;

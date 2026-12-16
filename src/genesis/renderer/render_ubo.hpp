@@ -19,7 +19,7 @@ namespace Genesis
 {
     namespace Render
     {
-        static constexpr uint32_t kMaxLights = 8; // == GS_MAX_LIGHTS
+        static constexpr uint32_t kMaxLights = 128; // == GS_MAX_LIGHTS
 
         // Matches GLSL mat4 / vec4 in std140.
         struct alignas(16) GpuMat4
@@ -76,13 +76,16 @@ namespace Genesis
         struct LightsUBO
         {
             GpuLight lights[kMaxLights];
-            GpuVec4 light_count_params; // x = count
-            GpuVec4 ambient_color;      // rgb, w = intensity
-            GpuMat4 shadow_matrix;      // world -> light clip
-            GpuVec4 shadow_params;     // enabled, texel size, depth bias, normal bias
-            GpuVec4 shadow_options;    // pcf radius, strength, reserved, reserved
+            GpuVec4 light_count_params;    // x = total count, y = directional count, z = forward+ enabled, w = fp debug heatmap
+            GpuVec4 ambient_color;         // rgb, w = intensity
+            GpuMat4 shadow_matrices[4];    // world -> light clip for cascades 0..3
+            GpuVec4 shadow_splits;         // view-space far split distances [c0, c1, c2, c3]
+            GpuVec4 shadow_cascade_scales; // per-cascade radius scale relative to cascade 0
+            GpuVec4 shadow_params;         // enabled, 1/atlas_size, depth bias, normal bias
+            GpuVec4 shadow_options;        // pcf radius, strength, cascade count (1..4), debug cascades (0/1)
+            GpuVec4 fp_grid_params;        // tile_size, tiles_x, tiles_y, max_lights_per_tile
         };
-        static_assert(sizeof(LightsUBO) == 640, "LightsUBO must match the GLSL layout");
+        static_assert(sizeof(LightsUBO) == 8560, "LightsUBO must match the GLSL layout");
 
         //==================================================================
         // set 0 / binding 2 (dynamic, one slice per frame)

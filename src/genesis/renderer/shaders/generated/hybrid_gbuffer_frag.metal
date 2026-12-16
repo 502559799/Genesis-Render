@@ -52,3 +52,4 @@ fragment main0_out main0(main0_in in [[stage_in]], constant PushConstants& push_
     out.out_material = float4(surface.xy, 0.0, 1.0);
     return out;
 }
+

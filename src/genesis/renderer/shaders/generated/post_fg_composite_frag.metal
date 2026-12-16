@@ -75,11 +75,11 @@ fragment main0_out main0(main0_in in [[stage_in]], constant FgParams& _50 [[buff
     if (vignette > 0.001000000047497451305389404296875)
     {
         float2 q = in.v_uv * (float2(1.0) - in.v_uv.yx);
-        float v = pow(fast::clamp((q.x * q.y) * 16.0, 0.0, 1.0), 0.25);
+        float v = powr(fast::clamp((q.x * q.y) * 16.0, 0.0, 1.0), 0.25);
         color *= mix(1.0, v, vignette);
     }
     float gamma = fast::max(_50.u_fg2.w, 0.100000001490116119384765625);
-    color = pow(fast::max(color, float3(0.0)), float3(1.0 / gamma));
+    color = powr(fast::max(color, float3(0.0)), float3(1.0 / gamma));
     out.out_color = float4(color, 1.0);
     return out;
 }

@@ -62,7 +62,7 @@ namespace Genesis
             {
                 return {ubo(0, 0, "PerFrame"), ubo(0, 1, "Lights"), ubo(0, 2, "Environment"),
                         tex(0, 3, "u_irradiance_map"), tex(0, 4, "u_prefilter_map"), tex(0, 5, "u_brdf_lut"),
-                        tex(0, 7, "u_shadow_map")};
+                        tex(0, 6, "u_light_grid"), tex(0, 7, "u_shadow_map")};
             }
         } // namespace
 
@@ -122,6 +122,17 @@ namespace Genesis
                 const uint32_t pixel = 0xFFFFFFFFu;
                 if (white_) device_->writeTexture(white_, &pixel, 4, 1, 1, 0, 0, 1);
 
+                RHI::TextureDesc lgt;
+                lgt.format = RHI::PixelFormat::RGBA8_UNORM;
+                lgt.width = kForwardPlusTexelsPerTile;
+                lgt.height = 1;
+                lgt.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+                lgt.name = "fp.default_light_grid";
+                default_light_grid_ = device_->createTexture(lgt);
+                const uint8_t zeros[kForwardPlusTexelsPerTile * 4] = {};
+                if (default_light_grid_)
+                    device_->writeTexture(default_light_grid_, zeros, sizeof(zeros), kForwardPlusTexelsPerTile, 1, 0, 0, 1);
+
                 RHI::TextureDesc spt;
                 spt.format = RHI::PixelFormat::RGBA8_UNORM;
                 spt.width = spt.height = 64;
@@ -160,7 +171,7 @@ namespace Genesis
                 sd.min_filter = sd.mag_filter = RHI::FilterMode::Nearest;
                 sd.name = "nearest-clamp";
                 nearest_clamp_ = device_->createSampler(sd);
-                if (!quad_vb_ || !white_ || !ibl_sampler_ || !linear_clamp_ || !nearest_clamp_) return false;
+                if (!quad_vb_ || !white_ || !default_light_grid_ || !ibl_sampler_ || !linear_clamp_ || !nearest_clamp_) return false;
             }
 
             scene_ = std::make_unique<RenderScene>(device_, mesh_layout_, &frames_);
@@ -250,6 +261,13 @@ namespace Genesis
             pipelines_.shutdown();
             if (quad_vb_) { device_->destroyBuffer(quad_vb_); quad_vb_ = nullptr; }
             if (white_) { device_->destroyTexture(white_); white_ = nullptr; }
+            if (default_light_grid_) { device_->destroyTexture(default_light_grid_); default_light_grid_ = nullptr; }
+            if (light_grid_tex_) { device_->destroyTexture(light_grid_tex_); light_grid_tex_ = nullptr; }
+            if (editor_light_grid_tex_) { device_->destroyTexture(editor_light_grid_tex_); editor_light_grid_tex_ = nullptr; }
+            light_grid_w_ = light_grid_h_ = 0;
+            editor_light_grid_w_ = editor_light_grid_h_ = 0;
+            light_grid_last_bytes_.clear();
+            editor_light_grid_last_bytes_.clear();
             if (soft_particle_) { device_->destroyTexture(soft_particle_); soft_particle_ = nullptr; }
             if (ibl_sampler_) { device_->destroySampler(ibl_sampler_); ibl_sampler_ = nullptr; }
             if (linear_clamp_) { device_->destroySampler(linear_clamp_); linear_clamp_ = nullptr; }
@@ -257,11 +275,15 @@ namespace Genesis
 
             shadow_rt_.reset();
             editor_shadow_rt_.reset();
+            taa_history_[0].reset();
+            taa_history_[1].reset();
+            taa_w_ = taa_h_ = 0;
+            resetTaaHistory();
             fg_ssao_raw_.reset(); fg_temp_a_.reset(); fg_ao_final_.reset();
             fg_bright_.reset(); fg_bloom_final_.reset();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
-                                               &fg_nearest_layout_, &fg_composite_layout_})
+                                               &fg_nearest_layout_, &fg_composite_layout_, &fg_taa_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
                 *l = nullptr;
@@ -344,9 +366,16 @@ namespace Genesis
                             tex(0, 3, "u_bloom_texture")};
             fg_composite_layout_ = device_->createResourceLayout(fgc);
 
+            RHI::ResourceLayoutDesc fgt;
+            fgt.name = "fg.taa";
+            fgt.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_hdr_color"), tex(0, 2, "u_taa_history"),
+                            tex(0, 3, "u_scene_depth")};
+            fgt.bindings.back().unfilterable_float = true;
+            fg_taa_layout_ = device_->createResourceLayout(fgt);
+
             if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
                 !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
-                !fg_nearest_layout_ || !fg_composite_layout_)
+                !fg_nearest_layout_ || !fg_composite_layout_ || !fg_taa_layout_)
             {
                 GEN_LOG_ERROR("[Render] failed to create the resource layouts");
                 return false;
@@ -357,11 +386,13 @@ namespace Genesis
         void RenderSystem::writeSceneDescriptorSet()
         {
             // IBL changes affect both views, but their shadow bindings are independent.
-            writeSceneDescriptorSet(scene_set_, shadowMapTexture());
-            writeSceneDescriptorSet(editor_scene_set_, editor_shadow_rt_ ? editor_shadow_rt_->color() : nullptr);
+            writeSceneDescriptorSet(scene_set_, shadowMapTexture(), light_grid_tex_);
+            writeSceneDescriptorSet(editor_scene_set_, editor_shadow_rt_ ? editor_shadow_rt_->color() : nullptr,
+                                    editor_light_grid_tex_);
         }
 
-        void RenderSystem::writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex)
+        void RenderSystem::writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex,
+                                                   RHI::RHITexture *light_grid_tex)
         {
             if (!set) return;
             TextureCache &tc = scene_->textures();
@@ -373,26 +404,29 @@ namespace Genesis
             };
             const GpuTexture &cube = tc.blackCube();
             const GpuTexture &black = tc.black();
-            // Binding 7: the dynamic shadow colour-depth map.  Before a shadow
+            // Binding 6: Forward+ tiled light index grid (8 RGBA8 texels per tile).
+            // Binding 7: the dynamic CSM shadow colour-depth atlas.  Before a shadow
             // pass exists the engine's 1x1 white texture acts as "depth=1",
             // which yields no shadowing (the shader also gates on params.x).
-            RHI::DescriptorImageInfo images[4] = {
+            RHI::DescriptorImageInfo images[5] = {
                 {ibl_ready_ ? irradiance_cubemap_ : cube.texture, ibl_ready_ ? ibl_sampler_ : cube.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
                 {ibl_ready_ ? prefiltered_cubemap_ : cube.texture, ibl_ready_ ? ibl_sampler_ : cube.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
                 {ibl_ready_ ? brdf_lut_ : black.texture, ibl_ready_ ? linear_clamp_ : black.sampler,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {light_grid_tex ? light_grid_tex : default_light_grid_, nearest_clamp_,
+                 RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
                 {shadow_tex ? shadow_tex : white_, linear_clamp_,
                  RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
             };
-            RHI::WriteDescriptorSet writes[7];
+            RHI::WriteDescriptorSet writes[8];
             for (uint32_t i = 0; i < 3; ++i)
                 writes[i] = RHI::WriteDescriptorSet{i, 0, 1, RHI::ResourceType::UniformBufferDynamic, &buffers[i], nullptr};
-            for (uint32_t i = 0; i < 4; ++i)
-                writes[3 + i] = RHI::WriteDescriptorSet{(uint32_t)(i == 3 ? 7 : 3 + i), 0, 1,
+            for (uint32_t i = 0; i < 5; ++i)
+                writes[3 + i] = RHI::WriteDescriptorSet{3u + i, 0, 1,
                                                         RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
-            set->write(writes, 7);
+            set->write(writes, 8);
         }
 
         void RenderSystem::writeSkyboxDescriptorSet()
@@ -535,26 +569,120 @@ namespace Genesis
             else
                 shadow_rt_->resize(size, size);
             shadow_rt_size_ = size;
-            writeSceneDescriptorSet(scene_set_, shadowMapTexture());
+            writeSceneDescriptorSet(scene_set_, shadowMapTexture(), light_grid_tex_);
         }
 
-        bool RenderSystem::ensureEditorSceneSet(bool needs_shadow)
+        bool RenderSystem::ensureEditorSceneSet(bool needs_shadow, uint32_t grid_w, uint32_t grid_h)
         {
             const uint32_t size = std::max(256u, settings_.shadow_map_size);
             const bool resize = needs_shadow && (!editor_shadow_rt_ || !editor_shadow_rt_->valid() ||
                                                  editor_shadow_rt_->width() != size);
-            if (!resize && editor_scene_set_) return true;
+            const bool resize_grid = (grid_w > 0 && grid_h > 0) &&
+                                     (!editor_light_grid_tex_ || editor_light_grid_w_ != grid_w || editor_light_grid_h_ != grid_h);
+            if (!resize && !resize_grid && editor_scene_set_) return true;
 
             // Never rewrite a set referenced by an in-flight or already recorded pass.
             auto rt = resize ? createRenderTexture("editor.shadow", size, size, true, true) : editor_shadow_rt_;
             if (needs_shadow && !rt) return false;
+            RHI::RHITexture *new_grid = editor_light_grid_tex_;
+            if (resize_grid)
+            {
+                RHI::TextureDesc td;
+                td.format = RHI::PixelFormat::RGBA8_UNORM;
+                td.width = grid_w;
+                td.height = grid_h;
+                td.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+                td.name = "editor.fp_light_grid";
+                new_grid = device_->createTexture(td);
+                if (!new_grid) return false;
+                editor_light_grid_last_bytes_.clear();
+            }
             auto *set = device_->createDescriptorSet(mesh_layout_, 0);
-            if (!set) return false;
-            writeSceneDescriptorSet(set, rt ? rt->color() : nullptr);
+            if (!set)
+            {
+                if (resize_grid && new_grid) device_->destroyTexture(new_grid);
+                return false;
+            }
+            writeSceneDescriptorSet(set, rt ? rt->color() : nullptr, new_grid);
             frames_.release(editor_scene_set_);
             editor_scene_set_ = set;
             editor_shadow_rt_ = std::move(rt);
+            if (resize_grid)
+            {
+                if (editor_light_grid_tex_) frames_.release(editor_light_grid_tex_);
+                editor_light_grid_tex_ = new_grid;
+                editor_light_grid_w_ = grid_w;
+                editor_light_grid_h_ = grid_h;
+            }
             return true;
+        }
+
+        bool RenderSystem::uploadLightGrid(bool editor, uint32_t grid_w, uint32_t grid_h,
+                                           const std::vector<uint8_t> &rgba)
+        {
+            if (!device_ || grid_w == 0 || grid_h == 0 || rgba.empty()) return false;
+            if (editor)
+            {
+                if (!ensureEditorSceneSet(false, grid_w, grid_h) || !editor_light_grid_tex_) return false;
+                if (editor_light_grid_last_bytes_ == rgba) return true;
+                device_->writeTexture(editor_light_grid_tex_, rgba.data(), rgba.size(), grid_w, grid_h, 0, 0, 1);
+                editor_light_grid_last_bytes_ = rgba;
+                return true;
+            }
+            if (!light_grid_tex_ || light_grid_w_ != grid_w || light_grid_h_ != grid_h)
+            {
+                device_->waitIdle();
+                if (light_grid_tex_)
+                {
+                    device_->destroyTexture(light_grid_tex_);
+                    light_grid_tex_ = nullptr;
+                }
+                RHI::TextureDesc td;
+                td.format = RHI::PixelFormat::RGBA8_UNORM;
+                td.width = grid_w;
+                td.height = grid_h;
+                td.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
+                td.name = "fp.light_grid";
+                light_grid_tex_ = device_->createTexture(td);
+                if (!light_grid_tex_) return false;
+                light_grid_w_ = grid_w;
+                light_grid_h_ = grid_h;
+                light_grid_last_bytes_.clear();
+                writeSceneDescriptorSet(scene_set_, shadowMapTexture(), light_grid_tex_);
+            }
+            if (light_grid_last_bytes_ == rgba) return true;
+            device_->writeTexture(light_grid_tex_, rgba.data(), rgba.size(), grid_w, grid_h, 0, 0, 1);
+            light_grid_last_bytes_ = rgba;
+            return true;
+        }
+
+        void RenderSystem::resetTaaHistory()
+        {
+            taa_history_valid_ = false;
+            taa_history_frames_ = 0;
+            taa_sample_index_ = 0;
+            taa_prev_jitter_uv_ = Math::Vec2(0.0f);
+        }
+
+        bool RenderSystem::ensureTaaTargets(uint32_t w, uint32_t h)
+        {
+            w = std::max(1u, w);
+            h = std::max(1u, h);
+            if (taa_w_ == w && taa_h_ == h && taa_history_[0] && taa_history_[1] &&
+                taa_history_[0]->valid() && taa_history_[1]->valid())
+                return true;
+            device_->waitIdle();
+            for (int i = 0; i < 2; ++i)
+            {
+                if (!taa_history_[i])
+                    taa_history_[i] = createRenderTexture(i == 0 ? "taa.history0" : "taa.history1", w, h, true, false);
+                else
+                    taa_history_[i]->resize(w, h);
+            }
+            taa_w_ = w;
+            taa_h_ = h;
+            resetTaaHistory();
+            return taa_history_[0] && taa_history_[0]->valid() && taa_history_[1] && taa_history_[1]->valid();
         }
 
         void RenderSystem::destroyEffectChain()
@@ -634,7 +762,7 @@ namespace Genesis
             RHI::RHITexture *t1 = ao ? ao : white_;
             RHI::RHITexture *t2 = bloom ? bloom : white_;
             uint64_t key = 1469598103934665603ull;
-            for (uintptr_t p : {(uintptr_t)hdr, (uintptr_t)t1, (uintptr_t)t2})
+            for (uintptr_t p : {(uintptr_t)fg_composite_layout_, (uintptr_t)hdr, (uintptr_t)t1, (uintptr_t)t2})
             {
                 key ^= (uint64_t)p;
                 key *= 1099511628211ull;
@@ -657,6 +785,38 @@ namespace Genesis
                                                         nullptr, &imgs[i]};
             set->write(writes, 4);
             fg_sets_[key] = FgSetEntry{set, {hdr, t1, t2}};
+            return set;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::fgTaaSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
+                                                      RHI::RHITexture *depth)
+        {
+            if (!fg_taa_layout_ || !hdr || !depth) return nullptr;
+            RHI::RHITexture *hist = history ? history : hdr;
+            uint64_t key = 1469598103934665603ull;
+            for (uintptr_t p : {(uintptr_t)fg_taa_layout_, (uintptr_t)hdr, (uintptr_t)hist, (uintptr_t)depth})
+            {
+                key ^= (uint64_t)p;
+                key *= 1099511628211ull;
+            }
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+
+            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(fg_taa_layout_, 0);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, sizeof(FgParamsUBO)};
+            RHI::DescriptorImageInfo imgs[3] = {
+                {hdr, linear_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {hist, linear_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+                {depth, nearest_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1},
+            };
+            RHI::WriteDescriptorSet writes[4];
+            writes[0] = RHI::WriteDescriptorSet{0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &ubo_info, nullptr};
+            for (uint32_t i = 0; i < 3; ++i)
+                writes[i + 1] = RHI::WriteDescriptorSet{i + 1, 0, 1, RHI::ResourceType::CombinedImageSampler,
+                                                        nullptr, &imgs[i]};
+            set->write(writes, 4);
+            fg_sets_[key] = FgSetEntry{set, {hdr, hist, depth}};
             return set;
         }
 
@@ -727,6 +887,10 @@ namespace Genesis
             graph_rt_pool_.clear();
             graph_node_textures_.clear();
             fg_chain_w_ = fg_chain_h_ = 0;
+            taa_history_[0].reset();
+            taa_history_[1].reset();
+            taa_w_ = taa_h_ = 0;
+            resetTaaHistory();
             if (fg_) fg_->flushRetired();
             frames_.flushReleases();
             settings_.hdr_width = width;

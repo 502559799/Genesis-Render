@@ -142,3 +142,4 @@ kernel void main0(constant HybridDenoiseParams& params [[buffer(0)]], const devi
     uint _345 = packRGBA(param_1);
     output_image.data[index] = _345;
 }
+

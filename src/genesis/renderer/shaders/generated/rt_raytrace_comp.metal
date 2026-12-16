@@ -5,6 +5,13 @@
 
 using namespace metal;
 
+// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
+template<typename Tx, typename Ty>
+inline Tx mod(Tx x, Ty y)
+{
+    return x - y * floor(x / y);
+}
+
 struct Hit
 {
     float t;
@@ -34,17 +41,10 @@ struct RtOutput
 
 constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);
 
-// Implementation of the GLSL mod() function, which is slightly different than Metal fmod()
-template<typename Tx, typename Ty>
-inline Tx mod(Tx x, Ty y)
-{
-    return x - y * floor(x / y);
-}
-
 static inline __attribute__((always_inline))
 float hash12(thread const float2& p)
 {
-    float3 p3 = fract(float3(p.xyx) * 0.103100001811981201171875);
+    float3 p3 = fract(p.xyx * 0.103100001811981201171875);
     p3 += float3(dot(p3, p3.yzx + float3(33.3300018310546875)));
     return fract((p3.x + p3.y) * p3.z);
 }
@@ -99,7 +99,7 @@ Hit traceScene(thread const float3& ro, thread const float3& rd, thread const bo
         if (_170)
         {
             hit.t = t;
-            hit.normal = normalize((ro + (rd * t)) - sphere.xyz);
+            hit.normal = fast::normalize((ro + (rd * t)) - sphere.xyz);
             float4 mat = scene_data.scene[(i * 2u) + 1u];
             hit.albedo = mat.xyz;
             hit.metallic = mat.w;
@@ -153,7 +153,7 @@ float3 shadeDirect(thread const Hit& hit, thread const float3& p, thread const f
         shadow = 0.1500000059604644775390625;
     }
     float3 color = hit.albedo * (0.180000007152557373046875 + ((0.819999992847442626953125 * ndl) * shadow));
-    color += ((float3(0.3499999940395355224609375, 0.449999988079071044921875, 0.60000002384185791015625) * pow(fast::max(0.0, dot(reflect(-sun, hit.normal), -rd)), 32.0)) * 0.25);
+    color += ((float3(0.3499999940395355224609375, 0.449999988079071044921875, 0.60000002384185791015625) * powr(fast::max(0.0, dot(reflect(-sun, hit.normal), -rd)), 32.0)) * 0.25);
     return color;
 }
 
@@ -181,20 +181,20 @@ float3 shade(thread const float3& ro, thread const float3& rd, thread const bool
         float3 param_8 = r;
         bool param_9 = false;
         Hit reflected_hit = traceScene(param_7, param_8, param_9, rt_params, scene_data);
-        float3 _433;
+        float3 _429;
         if (reflected_hit.t >= 100000001504746621987668885504.0)
         {
             float3 param_10 = r;
-            _433 = sky(param_10);
+            _429 = sky(param_10);
         }
         else
         {
             Hit param_11 = reflected_hit;
             float3 param_12 = (p + (hit.normal * 0.00200000009499490261077880859375)) + (r * reflected_hit.t);
             float3 param_13 = r;
-            _433 = shadeDirect(param_11, param_12, param_13, rt_params, scene_data);
+            _429 = shadeDirect(param_11, param_12, param_13, rt_params, scene_data);
         }
-        float3 reflected = _433;
+        float3 reflected = _429;
         color = mix(color, (reflected * hit.albedo) * 1.39999997615814208984375, float3(0.64999997615814208984375));
     }
     return color;
@@ -232,7 +232,7 @@ kernel void main0(const device SceneBuffer& scene_data [[buffer(0)]], const devi
         float2 jitter = float2(hash12(param), hash12(param_1)) - float2(0.5);
         float2 uv = ((((float2(float(x), float(y)) + float2(0.5)) + jitter) / float2(float(width), float(height))) * 2.0) - float2(1.0);
         uv.y = -uv.y;
-        float3 dir = normalize((forward + (right * ((uv.x * tan_half_fov) * aspect))) + (up * (uv.y * tan_half_fov)));
+        float3 dir = fast::normalize((forward + (right * ((uv.x * tan_half_fov) * aspect))) + (up * (uv.y * tan_half_fov)));
         float3 param_2 = origin;
         float3 param_3 = dir;
         bool param_4 = true;

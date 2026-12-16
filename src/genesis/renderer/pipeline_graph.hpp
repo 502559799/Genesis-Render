@@ -41,6 +41,7 @@ namespace Genesis
             HybridTrace,
             GaussianSplats,
             ScreenText,
+            TAA,
             Count
         };
 

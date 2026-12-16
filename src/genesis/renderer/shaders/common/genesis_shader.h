@@ -31,6 +31,8 @@
  *     binding 3 : cube  u_irradiance_map  -> GL unit 3
  *     binding 4 : cube  u_prefilter_map   -> GL unit 4
  *     binding 5 : 2D    u_brdf_lut        -> GL unit 5
+ *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)
+ *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)
  *   set 1 (material, bound per draw)
  *     binding 0 : UBO   Material          -> GL block 9
  *     binding 1 : 2D    u_base_color      -> GL unit 9
@@ -99,7 +101,7 @@
 //----------------------------------------------------------------------
 // Shared constants (mirrored in C++: renderer/render_ubo.hpp)
 //----------------------------------------------------------------------
-#define GS_MAX_LIGHTS 8
+#define GS_MAX_LIGHTS 128
 #define GS_LIGHT_DIRECTIONAL 0
 #define GS_LIGHT_POINT 1
 #define GS_LIGHT_SPOT 2

@@ -44,14 +44,19 @@ struct GpuLight
 GS_UBO(0, 1, Lights)
 {
     GpuLight u_lights[GS_MAX_LIGHTS];
-    vec4 u_light_count_params;  // x = number of active lights, yzw = unused
-    vec4 u_ambient_color;       // rgb = linear ambient, w = ambient intensity
-    // Dynamic directional shadow (single sun cascade).  The matrix maps
-    // world position to light clip space with the backend depth convention.
-    mat4 u_shadow_matrix;
-    vec4 u_shadow_params;       // x = enabled (0/1), y = 1/shadow-map-size,
-                                // z = depth bias, w = normal bias
-    vec4 u_shadow_options;      // x = PCF radius (texels), y = strength, zw = reserved
+    vec4 u_light_count_params;    // x = total active lights, y = directional light count,
+                                  // z = forward+ enabled (0/1), w = forward+ heatmap debug (0/1)
+    vec4 u_ambient_color;         // rgb = linear ambient, w = ambient intensity
+    // Cascaded directional shadow maps (1..4 cascades packed into a 2x2 atlas).
+    mat4 u_shadow_matrices[4];
+    vec4 u_shadow_splits;         // view-space far split distances [c0, c1, c2, c3]
+    vec4 u_shadow_cascade_scales; // per-cascade texel/radius scale relative to cascade 0
+    vec4 u_shadow_params;         // x = enabled (0/1), y = 1/atlas_size,
+                                  // z = depth bias, w = normal bias
+    vec4 u_shadow_options;        // x = PCF radius (texels), y = strength,
+                                  // z = cascade count (1..4), w = debug cascade tint (0/1)
+    vec4 u_fp_grid_params;        // x = tile size (px), y = tiles_x, z = tiles_y,
+                                  // w = max lights per tile
 };
 
 //----------------------------------------------------------------------

@@ -30,6 +30,7 @@ GS_OUT(0, vec4, out_color);
 GS_TEXCUBE(0, 3, u_irradiance_map);
 GS_TEXCUBE(0, 4, u_prefilter_map);
 GS_TEX2D(0, 5, u_brdf_lut);
+GS_TEX2D(0, 6, u_light_grid);
 GS_TEX2D(0, 7, u_shadow_map);
 GS_TEX2D(1, 1, u_base_color);
 GS_TEX2D(1, 2, u_metallic_roughness);
@@ -47,57 +48,169 @@ vec3 gsProceduralSky(vec3 dir)
 }
 
 //----------------------------------------------------------------------
-// Dynamic directional shadows.  The shadow map stores the light-space
-// gl_FragCoord.z in its red channel (RGBA16F colour target), so no depth
-// texture sampler type / compare-op differences are required across the
-// four backends.  Returns 1.0 when shadows are disabled or out of frustum.
+// Cascaded directional shadows (CSM, 1..4 cascades packed in a 2x2 atlas).
+// The shadow map stores light-space gl_FragCoord.z in its red channel
+// (RGBA16F colour target), avoiding depth-compare sampler differences across
+// OpenGL, Vulkan, Metal and WebGPU.  Uses 16-tap rotated Vogel Disk PCF
+// with cascade-scaled normal/slope bias and smooth inter-cascade blending.
 //----------------------------------------------------------------------
-float gsShadowFactor(vec3 world_pos, vec3 N)
+mat4 gsShadowMatrix(int c)
 {
-    if (u_shadow_params.x < 0.5)
-        return 1.0;
+    if (c == 0) return u_shadow_matrices[0];
+    if (c == 1) return u_shadow_matrices[1];
+    if (c == 2) return u_shadow_matrices[2];
+    return u_shadow_matrices[3];
+}
 
-    float normal_bias = u_shadow_params.w;
+float gsShadowSplit(int c)
+{
+    if (c == 0) return u_shadow_splits.x;
+    if (c == 1) return u_shadow_splits.y;
+    if (c == 2) return u_shadow_splits.z;
+    return u_shadow_splits.w;
+}
+
+float gsShadowScale(int c)
+{
+    if (c == 0) return u_shadow_cascade_scales.x;
+    if (c == 1) return u_shadow_cascade_scales.y;
+    if (c == 2) return u_shadow_cascade_scales.z;
+    return u_shadow_cascade_scales.w;
+}
+
+float gsSampleCascadeShadow(int c, int cascade_count, vec3 world_pos, vec3 N, vec3 L)
+{
+    float scale = max(gsShadowScale(c), 1.0);
+    float NoL = clamp(dot(N, L), 0.0, 1.0);
+    float normal_bias = u_shadow_params.w * scale * (1.0 - 0.45 * NoL);
+    float slope_bias = u_shadow_params.z * mix(2.5, 1.0, NoL) * sqrt(scale);
+
     vec3 biased_pos = world_pos + N * normal_bias;
-    vec4 lp = u_shadow_matrix * vec4(biased_pos, 1.0);
+    vec4 lp = gsShadowMatrix(c) * vec4(biased_pos, 1.0);
     if (abs(lp.w) < 1e-6)
         return 1.0;
     vec3 proj = lp.xyz / lp.w;
 
     // u_backend_params.y = 1 when depth clip range is [0,1] (VK/Metal/WebGPU),
-    // 0 for OpenGL's [-1,1] which must be remapped to the [0,1] depth buffer.
+    // 0 for OpenGL's [-1,1] which must be remapped to [0,1].
     float current_depth = (u_backend_params.y > 0.5) ? proj.z : proj.z * 0.5 + 0.5;
-    vec2 uv = proj.xy * 0.5 + 0.5;
+    vec2 tile_uv = proj.xy * 0.5 + 0.5;
 
-    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 ||
+    if (tile_uv.x <= 0.0 || tile_uv.x >= 1.0 || tile_uv.y <= 0.0 || tile_uv.y >= 1.0 ||
         current_depth <= 0.0 || current_depth >= 1.0)
         return 1.0;
 
-    float bias = u_shadow_params.z;
-    float texel = u_shadow_params.y;
-    float radius = max(u_shadow_options.x, 0.0);
-    float lit_sum = 0.0;
-    const int GS_SHADOW_TAPS = 9;
-    // 3x3 PCF with a configurable pixel radius.
-    for (int x = -1; x <= 1; ++x)
+    vec2 tile_origin = vec2(0.0);
+    float tile_scale = 1.0;
+    if (cascade_count > 1)
     {
-        for (int y = -1; y <= 1; ++y)
+        float col = (c == 1 || c == 3) ? 1.0 : 0.0;
+        float row = (c >= 2) ? 1.0 : 0.0;
+        tile_origin = vec2(col, row) * 0.5;
+        tile_scale = 0.5;
+    }
+
+    float atlas_texel = u_shadow_params.y;
+    vec2 atlas_uv = tile_origin + tile_uv * tile_scale;
+    vec2 uv_min = tile_origin + vec2(atlas_texel * 1.5);
+    vec2 uv_max = tile_origin + vec2(tile_scale) - vec2(atlas_texel * 1.5);
+
+    // 16-tap rotated Vogel Disk PCF (Interleaved Gradient Noise per screen pixel).
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float angle0 = ign * 6.28318530718;
+    float radius = max(u_shadow_options.x, 0.0) * atlas_texel;
+
+    float lit_sum = 0.0;
+    for (int tap = 0; tap < 16; ++tap)
+    {
+        float r = sqrt((float(tap) + 0.5) / 16.0);
+        float theta = float(tap) * 2.3999632297 + angle0;
+        vec2 offset = vec2(cos(theta), sin(theta)) * (r * radius);
+        vec2 sample_uv = clamp(atlas_uv + offset, uv_min, uv_max);
+        float map_depth = textureLod(u_shadow_map, sample_uv, 0.0).r;
+        lit_sum += (current_depth - slope_bias <= map_depth) ? 1.0 : 0.0;
+    }
+    return lit_sum * (1.0 / 16.0);
+}
+
+float gsShadowFactor(vec3 world_pos, vec3 N, vec3 L, out int out_cascade)
+{
+    out_cascade = -1;
+    if (u_shadow_params.x < 0.5)
+        return 1.0;
+
+    int cascade_count = clamp(int(u_shadow_options.z + 0.5), 1, 4);
+    float view_z = -(u_view * vec4(world_pos, 1.0)).z;
+    float max_dist = gsShadowSplit(cascade_count - 1);
+    if (view_z <= 0.0 || view_z > max_dist)
+        return 1.0;
+
+    int c = cascade_count - 1;
+    if (view_z <= u_shadow_splits.x) c = 0;
+    else if (cascade_count > 1 && view_z <= u_shadow_splits.y) c = 1;
+    else if (cascade_count > 2 && view_z <= u_shadow_splits.z) c = 2;
+    out_cascade = c;
+
+    float shadow = gsSampleCascadeShadow(c, cascade_count, world_pos, N, L);
+
+    // Smooth 12% cascade transition band to hide seams between adjacent splits.
+    if (c + 1 < cascade_count)
+    {
+        float split_far = gsShadowSplit(c);
+        float split_near = (c == 0) ? 0.0 : gsShadowSplit(c - 1);
+        float blend_band = max((split_far - split_near) * 0.12, 0.25);
+        if (view_z > split_far - blend_band)
         {
-            vec2 offset = vec2(float(x), float(y)) * texel * radius;
-            // Explicit LOD (textureSampleLevel in WGSL): this sample sits after
-            // per-fragment bounds/epsilon early-outs (non-uniform control flow),
-            // where implicit-derivative textureSample is rejected by Dawn/Tint.
-            // The shadow colour target has no mip chain; LOD 0 is intended.
-            float map_depth = textureLod(u_shadow_map, uv + offset, 0.0).r;
-            lit_sum += (current_depth - bias <= map_depth) ? 1.0 : 0.0;
+            float t = clamp((view_z - (split_far - blend_band)) / blend_band, 0.0, 1.0);
+            float next_shadow = gsSampleCascadeShadow(c + 1, cascade_count, world_pos, N, L);
+            shadow = mix(shadow, next_shadow, t);
         }
     }
-    float shadow = lit_sum / 9.0;
-    // Fade out at the far edge of the frustum to avoid a hard cut.
-    float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
-    float fade = 1.0 - smoothstep(0.85, 1.0, edge);
+
+    float dist_fade = 1.0 - smoothstep(max_dist * 0.88, max_dist, view_z);
     float strength = clamp(u_shadow_options.y, 0.0, 1.0);
-    return mix(1.0, mix(1.0, shadow, strength), fade);
+    return mix(1.0, mix(1.0, shadow, strength), dist_fade);
+}
+
+vec3 gsEvaluateLocalLight(int idx, PbrSurface surface, vec3 world_pos)
+{
+    int safe_idx = clamp(idx, 0, GS_MAX_LIGHTS - 1);
+    GpuLight light = u_lights[safe_idx];
+    if (light.type_params.w < 0.5)
+        return vec3(0.0);
+
+    int type = int(light.type_params.x + 0.5);
+    if (type == GS_LIGHT_DIRECTIONAL)
+        return vec3(0.0);
+
+    vec3 delta = light.position_range.xyz - world_pos;
+    float dist = max(length(delta), 1e-4);
+    float range = light.position_range.w;
+    if (range > 0.0 && dist >= range)
+        return vec3(0.0);
+
+    vec3 L = delta / dist;
+    float attenuation = gsDistanceAttenuation(dist, range);
+    if (type == GS_LIGHT_SPOT)
+    {
+        attenuation *= gsSpotAttenuation(light.direction_cone.xyz, delta,
+                                         light.type_params.y, light.type_params.z);
+    }
+    vec3 radiance = light.color_intensity.rgb * light.color_intensity.a * attenuation;
+    return gsEvaluateDirectLight(surface, L, radiance, u_material_extra, u_material_color2);
+}
+
+vec3 gsHeatmapColor(float t)
+{
+    vec3 c0 = vec3(0.08, 0.14, 0.55);
+    vec3 c1 = vec3(0.05, 0.72, 0.88);
+    vec3 c2 = vec3(0.18, 0.88, 0.30);
+    vec3 c3 = vec3(0.98, 0.82, 0.12);
+    vec3 c4 = vec3(0.95, 0.18, 0.14);
+    if (t < 0.25) return mix(c0, c1, t * 4.0);
+    if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
+    if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
+    return mix(c3, c4, clamp((t - 0.75) * 4.0, 0.0, 1.0));
 }
 
 void main()
@@ -165,61 +278,96 @@ void main()
                                        occlusion, emissive, shading_model);
 
     vec3 color = vec3(0.0);
+    int debug_cascade = -1;
+    int tile_local_count = 0;
+    vec2 fp_tile_fract = vec2(0.5);
 
     //------------------------------------------------------------------
-    // Direct lights
+    // Direct lights: directional lights (u_lights[0..dir_count-1])
     //------------------------------------------------------------------
-    int light_count = int(u_light_count_params.x + 0.5);
+    int total_lights = clamp(int(u_light_count_params.x + 0.5), 0, GS_MAX_LIGHTS);
+    int dir_lights = clamp(int(u_light_count_params.y + 0.5), 0, total_lights);
+    bool use_fp = (u_light_count_params.z > 0.5) && (u_fp_grid_params.y > 0.5) && (u_fp_grid_params.z > 0.5);
+
     for (int i = 0; i < GS_MAX_LIGHTS; ++i)
     {
-        if (i >= light_count)
+        if (i >= dir_lights)
             break;
-        // Index the array through constant-index branches.  Dynamically
-        // indexing a struct array inside a uniform block is legal GLSL, but it
-        // is a known weak spot of software rasterisers (lavapipe returned zero
-        // for every field), and the switch costs nothing after unrolling.
-        GpuLight light = u_lights[0];
-        if (i == 1) light = u_lights[1];
-        else if (i == 2) light = u_lights[2];
-        else if (i == 3) light = u_lights[3];
-        else if (i == 4) light = u_lights[4];
-        else if (i == 5) light = u_lights[5];
-        else if (i == 6) light = u_lights[6];
-        else if (i == 7) light = u_lights[7];
+        GpuLight light = u_lights[i];
         if (light.type_params.w < 0.5)
             continue;
 
-        int type = int(light.type_params.x + 0.5);
-        vec3 L;
+        vec3 light_dir = light.direction_cone.xyz;
+        if (dot(light_dir, light_dir) < 1e-8)
+            light_dir = vec3(0.0, -1.0, 0.0);
+        vec3 L = -normalize(light_dir);
         vec3 radiance = light.color_intensity.rgb * light.color_intensity.a;
         float shadow_factor = 1.0;
-
-        if (type == GS_LIGHT_DIRECTIONAL)
+        if (i == 0)
         {
-            // Guard against a zero/garbage direction: normalize(vec3(0)) yields
-            // NaN which would poison the whole fragment.
-            vec3 light_dir = light.direction_cone.xyz;
-            if (dot(light_dir, light_dir) < 1e-8)
-                light_dir = vec3(0.0, -1.0, 0.0);
-            L = -normalize(light_dir);
-            shadow_factor = gsShadowFactor(v_world_position, N);
+            int cascade_idx = -1;
+            shadow_factor = gsShadowFactor(v_world_position, N, L, cascade_idx);
+            debug_cascade = cascade_idx;
+        }
+        color += gsEvaluateDirectLight(surface, L, radiance * shadow_factor, u_material_extra, u_material_color2);
+    }
+
+    //------------------------------------------------------------------
+    // Direct lights: local point & spot lights (Forward+ tiled or fallback)
+    //------------------------------------------------------------------
+    if (total_lights > dir_lights)
+    {
+        if (use_fp)
+        {
+            vec4 fp_clip = u_view_projection * vec4(v_world_position, 1.0);
+            vec2 fp_uv = clamp((fp_clip.xy / max(abs(fp_clip.w), 1e-5)) * 0.5 + 0.5, vec2(0.0), vec2(0.99999));
+            float tile_size = max(u_fp_grid_params.x, 1.0);
+            float tiles_x = max(u_fp_grid_params.y, 1.0);
+            float tiles_y = max(u_fp_grid_params.z, 1.0);
+            vec2 tile_f = fp_uv * u_viewport_params.xy / tile_size;
+            fp_tile_fract = fract(tile_f);
+            int tx = clamp(int(floor(tile_f.x)), 0, int(tiles_x) - 1);
+            int ty = clamp(int(floor(tile_f.y)), 0, int(tiles_y) - 1);
+            float grid_w = tiles_x * 8.0;
+            float v_coord = (float(ty) + 0.5) / tiles_y;
+            float base_x = float(tx * 8);
+
+            vec4 header = textureLod(u_light_grid, vec2((base_x + 0.5) / grid_w, v_coord), 0.0);
+            tile_local_count = clamp(int(header.r * 255.0 + 0.5), 0, 31);
+
+            for (int k = 0; k < 8; ++k)
+            {
+                int slot_base = k * 4;
+                if (slot_base > tile_local_count)
+                    break;
+                vec4 pack = (k == 0)
+                                ? header
+                                : textureLod(u_light_grid, vec2((base_x + float(k) + 0.5) / grid_w, v_coord), 0.0);
+                int idx0 = int(pack.r * 255.0 + 0.5);
+                int idx1 = int(pack.g * 255.0 + 0.5);
+                int idx2 = int(pack.b * 255.0 + 0.5);
+                int idx3 = int(pack.a * 255.0 + 0.5);
+                if (k > 0 && slot_base <= tile_local_count)
+                    color += gsEvaluateLocalLight(idx0, surface, v_world_position);
+                if (slot_base + 1 <= tile_local_count)
+                    color += gsEvaluateLocalLight(idx1, surface, v_world_position);
+                if (slot_base + 2 <= tile_local_count)
+                    color += gsEvaluateLocalLight(idx2, surface, v_world_position);
+                if (slot_base + 3 <= tile_local_count)
+                    color += gsEvaluateLocalLight(idx3, surface, v_world_position);
+            }
         }
         else
         {
-            vec3 delta = light.position_range.xyz - v_world_position;
-            float distance = max(length(delta), 1e-4);
-            L = delta / distance;
-            float attenuation = gsDistanceAttenuation(distance, light.position_range.w);
-            if (type == GS_LIGHT_SPOT)
+            for (int i = 0; i < GS_MAX_LIGHTS; ++i)
             {
-                attenuation *= gsSpotAttenuation(light.direction_cone.xyz, delta,
-                                                 light.type_params.y, light.type_params.z);
+                int idx = dir_lights + i;
+                if (idx >= total_lights)
+                    break;
+                color += gsEvaluateLocalLight(idx, surface, v_world_position);
             }
-            radiance *= attenuation;
+            tile_local_count = total_lights - dir_lights;
         }
-
-        radiance *= shadow_factor;
-        color += gsEvaluateDirectLight(surface, L, radiance, u_material_extra, u_material_color2);
     }
 
     //------------------------------------------------------------------
@@ -263,6 +411,27 @@ void main()
     // Emissive
     //------------------------------------------------------------------
     color += surface.emissive;
+
+    //------------------------------------------------------------------
+    // Optional debug visualizations (CSM cascades / Forward+ tile heatmap)
+    //------------------------------------------------------------------
+    if (u_shadow_options.w > 0.5 && u_shadow_params.x > 0.5)
+    {
+        vec3 cascade_tint = vec3(0.35, 0.45, 0.65);
+        if (debug_cascade == 0) cascade_tint = vec3(0.15, 0.95, 0.35);
+        else if (debug_cascade == 1) cascade_tint = vec3(0.98, 0.85, 0.15);
+        else if (debug_cascade == 2) cascade_tint = vec3(1.00, 0.45, 0.12);
+        else if (debug_cascade == 3) cascade_tint = vec3(0.90, 0.20, 0.88);
+        color = mix(color, cascade_tint * max(gsLuminance(color) + 0.35, 0.4), 0.42);
+    }
+
+    if (u_light_count_params.w > 0.5)
+    {
+        float heat = clamp(float(tile_local_count) / 10.0, 0.0, 1.0);
+        vec3 heat_col = gsHeatmapColor(heat);
+        float edge = (fp_tile_fract.x < 0.05 || fp_tile_fract.y < 0.05) ? 0.18 : 0.0;
+        color = mix(color, heat_col * 1.15 + vec3(edge), 0.58);
+    }
 
     out_color = vec4(max(color, vec3(0.0)), alpha);
 }

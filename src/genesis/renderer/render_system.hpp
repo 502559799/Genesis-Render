@@ -26,11 +26,14 @@
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
 #include "renderer/gaussian_splat.hpp"
+#include "renderer/forward_plus.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
 #include "renderer/render_texture.hpp"
 #include "renderer/render_ubo.hpp"
+#include "renderer/shadow_csm.hpp"
+#include "renderer/taa.hpp"
 #include "rhi/rhi.hpp"
 #include "rhi/capabilities.hpp"
 #include "text/font.hpp"
@@ -115,6 +118,21 @@ namespace Genesis
             float shadow_normal_bias = 0.02f;
             float shadow_strength = 0.85f;
             float shadow_pcf_radius = 1.6f;
+            uint32_t shadow_cascades = 4;        // 1..4 CSM cascades in 2x2 atlas
+            float shadow_max_distance = 80.0f;   // max shadow range along view -Z
+            float shadow_cascade_lambda = 0.65f; // PSSM log/linear split factor
+            bool shadow_debug_cascades = false;  // tint surfaces by cascade index
+
+            // Forward+ tiled dynamic light culling (up to kMaxLights = 128)
+            bool forward_plus_enabled = true;
+            uint32_t forward_plus_tile_size = 16; // screen tile size in pixels (8..64)
+            bool forward_plus_debug_heatmap = false;
+
+            // Temporal Anti-Aliasing (TAA)
+            bool taa_enabled = false;         // opt-in so deterministic single-frame tests stay unjittered
+            float taa_blend = 0.88f;          // history accumulation weight [0..0.96]
+            float taa_variance_gamma = 1.25f; // YCoCg 3x3 variance box scale [0.5..3.0]
+            float taa_sharpen = 0.15f;        // mild post-resolve contrast sharpen [0..0.5]
 
             // SSAO
             float ssao_radius = 0.35f;
@@ -186,6 +204,14 @@ namespace Genesis
             uint32_t feedback_skips = 0; // draws skipped because they sampled the target being rendered
             uint32_t particles = 0;
             uint32_t particle_batches = 0;
+            uint32_t shadow_cascades = 0;
+            uint32_t fp_tiles_x = 0;
+            uint32_t fp_tiles_y = 0;
+            uint32_t fp_local_lights = 0;
+            uint32_t fp_max_lights_per_tile = 0;
+            float fp_avg_lights_per_tile = 0.0f;
+            bool taa_active = false;
+            uint32_t taa_history_frames = 0;
             double scene_ms = 0.0;
             double present_ms = 0.0;
             uint64_t uniform_bytes = 0;
@@ -286,6 +312,11 @@ namespace Genesis
 
             // Dynamic shadow map colour-depth texture (null until enabled).
             RHI::RHITexture *shadowMapTexture() const;
+            // Forward+ tiled light grid texture (8 RGBA8 texels per tile).
+            RHI::RHITexture *lightGridTexture() const { return light_grid_tex_; }
+            const ForwardPlusCuller &forwardPlusCuller() const { return fp_culler_; }
+            const CascadeShadowData &shadowCascades() const { return shadow_csm_; }
+            void resetTaaHistory();
             bool iblReady() const { return ibl_ready_; }
             ECS::World *currentWorld() const { return world_; }
 
@@ -419,7 +450,8 @@ namespace Genesis
             RHI::RHITexture *createCubeTexture(uint32_t size, uint32_t mips, const std::string &name,
                                                RHI::PixelFormat &format_inout);
             void writeSceneDescriptorSet();
-            void writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex);
+            void writeSceneDescriptorSet(RHI::RHIDescriptorSet *set, RHI::RHITexture *shadow_tex,
+                                         RHI::RHITexture *light_grid_tex);
             void writeSkyboxDescriptorSet();
             void executeFrame(RHI::RHICommandBuffer *cmd, ECS::World &world, float delta_time, const TargetRef &present,
                               bool run_ui);
@@ -496,6 +528,14 @@ namespace Genesis
             // The game and graph may consume their own shadow map in the same frame.
             RenderTexturePtr editor_shadow_rt_;
             RHI::RHIDescriptorSet *editor_scene_set_ = nullptr;
+            RHI::RHITexture *default_light_grid_ = nullptr; // 8x1 zero-count fallback grid
+            RHI::RHITexture *light_grid_tex_ = nullptr;
+            uint32_t light_grid_w_ = 0, light_grid_h_ = 0;
+            std::vector<uint8_t> light_grid_last_bytes_;
+            RHI::RHITexture *editor_light_grid_tex_ = nullptr;
+            uint32_t editor_light_grid_w_ = 0, editor_light_grid_h_ = 0;
+            std::vector<uint8_t> editor_light_grid_last_bytes_;
+            ForwardPlusCuller fp_culler_;
             RenderTexturePtr game_view_target_;
             std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)
@@ -508,7 +548,19 @@ namespace Genesis
             // Persistent square directional shadow map (RGBA16F depth + depth).
             RenderTexturePtr shadow_rt_;
             uint32_t shadow_rt_size_ = 0;
-            Math::Mat4 shadow_matrix_;
+            CascadeShadowData shadow_csm_;
+            bool shadow_active_ = false;
+            // Ping-pong HDR history buffers for Temporal Anti-Aliasing (TAA).
+            RenderTexturePtr taa_history_[2];
+            uint32_t taa_w_ = 0, taa_h_ = 0;
+            uint32_t taa_write_index_ = 0;
+            bool taa_history_valid_ = false;
+            uint32_t taa_history_frames_ = 0;
+            uint64_t taa_sample_index_ = 0;
+            Math::Mat4 taa_prev_vp_ = Math::Mat4::identity();
+            Math::Vec3 taa_prev_cam_pos_ = Math::Vec3(0.0f);
+            Math::Vec3 taa_prev_cam_fwd_ = Math::Vec3(0.0f, 0.0f, -1.0f);
+            Math::Vec2 taa_prev_jitter_uv_ = Math::Vec2(0.0f);
             // Half-resolution SSAO / bloom targets (created on demand).
             RenderTexturePtr fg_ssao_raw_;
             RenderTexturePtr fg_temp_a_;
@@ -519,6 +571,7 @@ namespace Genesis
             RHI::RHIResourceLayout *fg_single_layout_ = nullptr;    // FgParams + 1 filterable texture
             RHI::RHIResourceLayout *fg_nearest_layout_ = nullptr;     // FgParams + 1 nearest-only texture
             RHI::RHIResourceLayout *fg_composite_layout_ = nullptr; // FgParams + hdr/ao/bloom
+            RHI::RHIResourceLayout *fg_taa_layout_ = nullptr;       // FgParams + hdr/history/depth(unfilterable)
             struct FgSetEntry
             {
                 RHI::RHIDescriptorSet *set = nullptr;
@@ -532,7 +585,9 @@ namespace Genesis
 
             RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h);
             void ensureShadowMap();
-            bool ensureEditorSceneSet(bool needs_shadow);
+            bool ensureEditorSceneSet(bool needs_shadow, uint32_t grid_w = 0, uint32_t grid_h = 0);
+            bool uploadLightGrid(bool editor, uint32_t grid_w, uint32_t grid_h, const std::vector<uint8_t> &rgba);
+            bool ensureTaaTargets(uint32_t w, uint32_t h);
             void ensureEffectChain(uint32_t full_w, uint32_t full_h);
             void destroyEffectChain();
             // Descriptor set for a single-source FG effect (dynamic FgParams
@@ -541,6 +596,9 @@ namespace Genesis
             // Three-source composite set (bindings 1 hdr, 2 ao, 3 bloom).
             RHI::RHIDescriptorSet *fgCompositeSet(RHI::RHITexture *hdr, RHI::RHITexture *ao,
                                                   RHI::RHITexture *bloom);
+            // Three-source TAA set (bindings 1 hdr, 2 history, 3 unfilterable depth).
+            RHI::RHIDescriptorSet *fgTaaSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
+                                            RHI::RHITexture *depth);
 
             // Fullscreen quad
             RHI::RHIBuffer *quad_vb_ = nullptr;

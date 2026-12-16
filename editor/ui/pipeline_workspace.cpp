@@ -99,6 +99,7 @@ namespace Genesis::Editor
             static const char *effect[] = {"Strength", "Radius / levels", nullptr};
             static const char *splat[] = {"Size", "Opacity", "Max radius", nullptr};
             static const char *gamma[] = {"Gamma", nullptr};
+            static const char *taa[] = {"History blend", "Variance gamma", "Sharpen", nullptr};
             switch (kind)
             {
             case K::DirectionalShadow: return shadow;
@@ -110,6 +111,7 @@ namespace Genesis::Editor
             case K::TwoWayBlend: return blend;
             case K::GaussianSplats: return splat;
             case K::ViewportOutput: return gamma;
+            case K::TAA: return taa;
             case K::PostProcess: case K::GaussianBlur: case K::SobelEdge:
             case K::ChromaticAberration: case K::StylizedFX: return effect;
             default: return nullptr;
@@ -280,6 +282,82 @@ namespace Genesis::Editor
                 }
             }
         }
+        if (ImGui::CollapsingHeader("TAA / CSM Shadows / Forward+", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto &rstats = engine_.render().stats();
+            bool p13_changed = false;
+            // CSM Shadows
+            bool sh_en = rsettings.shadows_enabled;
+            if (ImGui::Checkbox("CSM Shadows", &sh_en))
+            {
+                rsettings.shadows_enabled = sh_en;
+                if (sh_en) rsettings.fg_shadows = true;
+                p13_changed = true;
+            }
+            ImGui::SameLine();
+            int cascades = (int)std::clamp(rsettings.shadow_cascades, 1u, 4u);
+            ImGui::SetNextItemWidth(74.f);
+            if (ImGui::SliderInt("Cascades", &cascades, 1, 4))
+            {
+                rsettings.shadow_cascades = (uint32_t)cascades;
+                p13_changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(78.f);
+            if (ImGui::DragFloat("Max dist", &rsettings.shadow_max_distance, 1.0f, 10.0f, 300.0f, "%.0fm"))
+                p13_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Cascade tint", &rsettings.shadow_debug_cascades))
+                p13_changed = true;
+
+            // Forward+ Tiled Lighting
+            if (ImGui::Checkbox("Forward+", &rsettings.forward_plus_enabled))
+                p13_changed = true;
+            ImGui::SameLine();
+            static constexpr uint32_t kTileSizes[] = {8, 16, 32, 64};
+            int tile_idx = 1;
+            for (int ti = 0; ti < 4; ++ti)
+                if (rsettings.forward_plus_tile_size == kTileSizes[ti]) tile_idx = ti;
+            ImGui::SetNextItemWidth(74.f);
+            if (ImGui::Combo("Tile", &tile_idx, "8px\0 16px\0 32px\0 64px\0"))
+            {
+                rsettings.forward_plus_tile_size = kTileSizes[tile_idx];
+                p13_changed = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Tile heatmap", &rsettings.forward_plus_debug_heatmap))
+                p13_changed = true;
+            ImGui::SameLine();
+            ImGui::TextDisabled("Lights:%u (local:%u) Grid:%ux%u Max/tile:%u Avg:%.1f",
+                                rstats.active_lights, rstats.fp_local_lights,
+                                rstats.fp_tiles_x, rstats.fp_tiles_y,
+                                rstats.fp_max_lights_per_tile, rstats.fp_avg_lights_per_tile);
+
+            // Temporal AA
+            if (ImGui::Checkbox("TAA", &rsettings.taa_enabled))
+            {
+                engine_.render().resetTaaHistory();
+                p13_changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(74.f);
+            if (ImGui::SliderFloat("Blend", &rsettings.taa_blend, 0.0f, 0.96f, "%.2f"))
+                p13_changed = true;
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(74.f);
+            if (ImGui::SliderFloat("Clamp", &rsettings.taa_variance_gamma, 0.5f, 3.0f, "%.2f"))
+                p13_changed = true;
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(74.f);
+            if (ImGui::SliderFloat("Sharpen", &rsettings.taa_sharpen, 0.0f, 0.5f, "%.2f"))
+                p13_changed = true;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset TAA"))
+                engine_.render().resetTaaHistory();
+            ImGui::SameLine();
+            ImGui::TextDisabled("History:%u", rstats.taa_history_frames);
+            if (p13_changed) undo_redo_.markExplicitDirty();
+        }
         if (pg_show_passes_ || path != 2)
         {
             if (pg_output_node_)
@@ -416,6 +494,16 @@ namespace Genesis::Editor
                 {
                     ImGui::SetNextItemWidth(160);
                     if (ImGui::Combo("Shading", &selected->mode, "Cook-Torrance PBR\0Blinn-Phong\0Unlit\0")) pg.markDirty();
+                }
+                else if (selected->kind == GraphNodeKind::DirectionalShadow)
+                {
+                    int c_mode = std::clamp(selected->mode, 0, 4);
+                    ImGui::SetNextItemWidth(160);
+                    if (ImGui::Combo("Cascades", &c_mode, "Use Global Setting\0 1 Cascade\0 2 Cascades\0 3 Cascades\0 4 Cascades\0"))
+                    {
+                        selected->mode = c_mode;
+                        pg.markDirty();
+                    }
                 }
                 else if (selected->kind == GraphNodeKind::PostProcess)
                 {

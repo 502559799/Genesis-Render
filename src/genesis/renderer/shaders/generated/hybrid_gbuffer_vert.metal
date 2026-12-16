@@ -61,3 +61,4 @@ vertex main0_out main0(main0_in in [[stage_in]], constant HybridFrame& frame [[b
     out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal
     return out;
 }
+

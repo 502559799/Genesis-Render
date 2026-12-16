@@ -1,0 +1,3850 @@
+{
+  "version": 2,
+  "name": "Solar Colonnade (P1-3 TAA / CSM / Forward+ Showcase)",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 1.12,
+    "gamma": 2.2,
+    "saturation": 1.08,
+    "vignette": 0.08,
+    "ambient": [
+      0.025,
+      0.032,
+      0.048,
+      1.0
+    ],
+    "ambient_intensity": 0.75,
+    "env_intensity": 0.45,
+    "env_rotation": 20.0,
+    "skybox": true,
+    "ibl": true,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 2048,
+    "shadow_cascades": 4,
+    "shadow_max_distance": 85.0,
+    "shadow_cascade_lambda": 0.65,
+    "shadow_strength": 0.9,
+    "shadow_debug_cascades": false,
+    "forward_plus": true,
+    "forward_plus_tile_size": 16,
+    "forward_plus_heatmap": false,
+    "taa": true,
+    "taa_blend": 0.88,
+    "taa_variance_gamma": 1.25,
+    "taa_sharpen": 0.15,
+    "ssao": true,
+    "ssao_intensity": 1.15,
+    "ssao_radius": 0.45,
+    "bloom": true,
+    "bloom_threshold": 1.15,
+    "bloom_intensity": 0.45
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 0.45,
+    "skybox": true,
+    "ibl": true,
+    "rotation": 20.0
+  },
+  "materials": [
+    {
+      "name": "PlazaStone",
+      "base_color": [
+        0.34,
+        0.36,
+        0.4,
+        1.0
+      ],
+      "metallic": 0.12,
+      "roughness": 0.62,
+      "normal_scale": 0.55,
+      "occlusion_strength": 1.0,
+      "uv_scale": [
+        18.0,
+        18.0
+      ],
+      "shading": "cook_torrance",
+      "textures": {
+        "base_color": "textures/checker_albedo.png",
+        "metallic_roughness": "textures/checker_metallic_roughness.png",
+        "normal": "textures/panel_normal.png",
+        "occlusion": "textures/tile_ao.png"
+      }
+    },
+    {
+      "name": "WalkwayMarble",
+      "base_color": [
+        0.58,
+        0.56,
+        0.52,
+        1.0
+      ],
+      "metallic": 0.05,
+      "roughness": 0.4,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "LimestoneColumn",
+      "base_color": [
+        0.76,
+        0.72,
+        0.65,
+        1.0
+      ],
+      "metallic": 0.02,
+      "roughness": 0.72,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "BrushedBronze",
+      "base_color": [
+        0.78,
+        0.56,
+        0.32,
+        1.0
+      ],
+      "metallic": 0.92,
+      "roughness": 0.26,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "TrellisChrome",
+      "base_color": [
+        0.88,
+        0.92,
+        0.96,
+        1.0
+      ],
+      "metallic": 0.98,
+      "roughness": 0.12,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "ObsidianPlinth",
+      "base_color": [
+        0.16,
+        0.18,
+        0.23,
+        1.0
+      ],
+      "metallic": 0.35,
+      "roughness": 0.3,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "TerracottaArch",
+      "base_color": [
+        0.72,
+        0.34,
+        0.24,
+        1.0
+      ],
+      "metallic": 0.05,
+      "roughness": 0.58,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "OrbAmber",
+      "base_color": [
+        1.0,
+        0.56,
+        0.18,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.56,
+        0.18,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "name": "OrbCyan",
+      "base_color": [
+        0.16,
+        0.86,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.16,
+        0.86,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "name": "OrbCoral",
+      "base_color": [
+        1.0,
+        0.24,
+        0.42,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.24,
+        0.42,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "name": "OrbEmerald",
+      "base_color": [
+        0.18,
+        0.95,
+        0.48,
+        1.0
+      ],
+      "emissive": [
+        0.18,
+        0.95,
+        0.48,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "name": "OrbViolet",
+      "base_color": [
+        0.64,
+        0.32,
+        1.0,
+        1.0
+      ],
+      "emissive": [
+        0.64,
+        0.32,
+        1.0,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    },
+    {
+      "name": "OrbGold",
+      "base_color": [
+        1.0,
+        0.84,
+        0.26,
+        1.0
+      ],
+      "emissive": [
+        1.0,
+        0.84,
+        0.26,
+        1.0
+      ],
+      "emissive_strength": 3.5,
+      "metallic": 0.0,
+      "roughness": 0.2,
+      "shading": "unlit"
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0.0,
+          5.2,
+          16.5
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 48.0,
+          "near": 0.1,
+          "far": 220.0
+        },
+        "controller": {
+          "mode": "orbit",
+          "target": [
+            0.0,
+            2.2,
+            -16.0
+          ],
+          "distance": 32.8,
+          "yaw": 0.0,
+          "pitch": 6.0
+        }
+      }
+    },
+    {
+      "name": "Sun",
+      "transform": {
+        "euler": [
+          -38.0,
+          32.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "intensity": 2.4,
+          "color": [
+            1.0,
+            0.95,
+            0.88,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "PlazaGround",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          -24.0
+        ]
+      },
+      "mesh": {
+        "kind": "plane",
+        "size": 140.0
+      },
+      "material": "PlazaStone"
+    },
+    {
+      "name": "CenterWalkway",
+      "transform": {
+        "position": [
+          0.0,
+          0.06,
+          -24.0
+        ],
+        "scale": [
+          5.6,
+          0.12,
+          86.0
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "WalkwayMarble"
+    },
+    {
+      "name": "Pillar_01_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          6.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_01_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          6.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_01_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          6.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_01_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          6.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_01",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          6.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "TrellisFin_01_-36",
+      "transform": {
+        "position": [
+          -3.6,
+          6.55,
+          2.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_01_-18",
+      "transform": {
+        "position": [
+          -1.8,
+          6.55,
+          2.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_01_0",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          2.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_01_18",
+      "transform": {
+        "position": [
+          1.8,
+          6.55,
+          2.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_01_36",
+      "transform": {
+        "position": [
+          3.6,
+          6.55,
+          2.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Pillar_02_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -2.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_02_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -2.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_02_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -2.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_02_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -2.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_02",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -2.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "BrushedBronze"
+    },
+    {
+      "name": "TrellisFin_02_-36",
+      "transform": {
+        "position": [
+          -3.6,
+          6.55,
+          -6.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_02_-18",
+      "transform": {
+        "position": [
+          -1.8,
+          6.55,
+          -6.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_02_0",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -6.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_02_18",
+      "transform": {
+        "position": [
+          1.8,
+          6.55,
+          -6.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_02_36",
+      "transform": {
+        "position": [
+          3.6,
+          6.55,
+          -6.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Pillar_03_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -10.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_03_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -10.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_03_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -10.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_03_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -10.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_03",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -10.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "TrellisFin_03_-36",
+      "transform": {
+        "position": [
+          -3.6,
+          6.55,
+          -14.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_03_-18",
+      "transform": {
+        "position": [
+          -1.8,
+          6.55,
+          -14.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_03_0",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -14.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_03_18",
+      "transform": {
+        "position": [
+          1.8,
+          6.55,
+          -14.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_03_36",
+      "transform": {
+        "position": [
+          3.6,
+          6.55,
+          -14.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Pillar_04_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -18.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_04_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -18.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_04_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -18.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_04_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -18.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_04",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -18.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "BrushedBronze"
+    },
+    {
+      "name": "TrellisFin_04_-36",
+      "transform": {
+        "position": [
+          -3.6,
+          6.55,
+          -22.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_04_-18",
+      "transform": {
+        "position": [
+          -1.8,
+          6.55,
+          -22.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_04_0",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -22.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_04_18",
+      "transform": {
+        "position": [
+          1.8,
+          6.55,
+          -22.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_04_36",
+      "transform": {
+        "position": [
+          3.6,
+          6.55,
+          -22.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          -18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Pillar_05_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -26.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_05_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -26.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_05_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -26.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_05_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -26.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_05",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -26.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "TrellisFin_05_-36",
+      "transform": {
+        "position": [
+          -3.6,
+          6.55,
+          -30.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_05_-18",
+      "transform": {
+        "position": [
+          -1.8,
+          6.55,
+          -30.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_05_0",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -30.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_05_18",
+      "transform": {
+        "position": [
+          1.8,
+          6.55,
+          -30.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "TrellisFin_05_36",
+      "transform": {
+        "position": [
+          3.6,
+          6.55,
+          -30.0
+        ],
+        "euler": [
+          0.0,
+          0.0,
+          18.0
+        ],
+        "scale": [
+          0.07,
+          0.42,
+          7.6
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Pillar_06_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -34.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_06_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -34.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_06_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -34.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_06_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -34.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_06",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -34.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "BrushedBronze"
+    },
+    {
+      "name": "Pillar_07_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -42.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_07_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -42.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_07_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -42.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_07_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -42.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_07",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -42.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "Pillar_08_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -50.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_08_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -50.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_08_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -50.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_08_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -50.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_08",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -50.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "BrushedBronze"
+    },
+    {
+      "name": "Pillar_09_L",
+      "transform": {
+        "position": [
+          -7.2,
+          3.2,
+          -58.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_09_L",
+      "transform": {
+        "position": [
+          -7.2,
+          0.35,
+          -58.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Pillar_09_R",
+      "transform": {
+        "position": [
+          7.2,
+          3.2,
+          -58.0
+        ],
+        "scale": [
+          1.1,
+          6.4,
+          1.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "LimestoneColumn"
+    },
+    {
+      "name": "Plinth_09_R",
+      "transform": {
+        "position": [
+          7.2,
+          0.35,
+          -58.0
+        ],
+        "scale": [
+          1.65,
+          0.7,
+          1.65
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "ArchBeam_09",
+      "transform": {
+        "position": [
+          0.0,
+          6.55,
+          -58.0
+        ],
+        "scale": [
+          16.2,
+          0.55,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "Podium_01",
+      "transform": {
+        "position": [
+          0.0,
+          0.45,
+          2.0
+        ],
+        "scale": [
+          2.2,
+          0.9,
+          2.2
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Sculpture_01",
+      "transform": {
+        "position": [
+          0.0,
+          1.9,
+          2.0
+        ],
+        "euler": [
+          24.0,
+          0.0,
+          15.0
+        ]
+      },
+      "mesh": {
+        "kind": "torus",
+        "size": 1.45,
+        "detail": 40
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "Podium_02",
+      "transform": {
+        "position": [
+          0.0,
+          0.45,
+          -14.0
+        ],
+        "scale": [
+          2.2,
+          0.9,
+          2.2
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Sculpture_02",
+      "transform": {
+        "position": [
+          0.0,
+          1.9,
+          -14.0
+        ],
+        "euler": [
+          24.0,
+          35.0,
+          15.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.45,
+        "detail": 40
+      },
+      "material": "BrushedBronze"
+    },
+    {
+      "name": "Podium_03",
+      "transform": {
+        "position": [
+          0.0,
+          0.45,
+          -30.0
+        ],
+        "scale": [
+          2.2,
+          0.9,
+          2.2
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Sculpture_03",
+      "transform": {
+        "position": [
+          0.0,
+          1.9,
+          -30.0
+        ],
+        "euler": [
+          24.0,
+          70.0,
+          15.0
+        ]
+      },
+      "mesh": {
+        "kind": "torus",
+        "size": 1.45,
+        "detail": 40
+      },
+      "material": "TerracottaArch"
+    },
+    {
+      "name": "Podium_04",
+      "transform": {
+        "position": [
+          0.0,
+          0.45,
+          -46.0
+        ],
+        "scale": [
+          2.2,
+          0.9,
+          2.2
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "ObsidianPlinth"
+    },
+    {
+      "name": "Sculpture_04",
+      "transform": {
+        "position": [
+          0.0,
+          1.9,
+          -46.0
+        ],
+        "euler": [
+          24.0,
+          105.0,
+          15.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.45,
+        "detail": 40
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_01",
+      "transform": {
+        "position": [
+          3.5,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_02",
+      "transform": {
+        "position": [
+          3.7800000000000002,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_03",
+      "transform": {
+        "position": [
+          4.0600000000000005,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_04",
+      "transform": {
+        "position": [
+          4.34,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_05",
+      "transform": {
+        "position": [
+          4.62,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_06",
+      "transform": {
+        "position": [
+          4.9,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_07",
+      "transform": {
+        "position": [
+          5.18,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_08",
+      "transform": {
+        "position": [
+          5.46,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_09",
+      "transform": {
+        "position": [
+          5.74,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "FineRib_10",
+      "transform": {
+        "position": [
+          6.0200000000000005,
+          1.4,
+          7.8
+        ],
+        "euler": [
+          0.0,
+          12.0,
+          8.0
+        ],
+        "scale": [
+          0.045,
+          2.8,
+          0.045
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1.0
+      },
+      "material": "TrellisChrome"
+    },
+    {
+      "name": "DynLight_01",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          6.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_01",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          6.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_02",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          6.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.16,
+            0.86,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_02",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          6.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCyan"
+    },
+    {
+      "name": "DynLight_03",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -2.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_03",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -2.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_04",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -2.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.18,
+            0.95,
+            0.48,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_04",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -2.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbEmerald"
+    },
+    {
+      "name": "DynLight_05",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -10.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_05",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -10.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "DynLight_06",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -10.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.84,
+            0.26,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_06",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -10.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbGold"
+    },
+    {
+      "name": "DynLight_07",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -18.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_07",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -18.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_08",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -18.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.16,
+            0.86,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_08",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -18.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCyan"
+    },
+    {
+      "name": "DynLight_09",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -26.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_09",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -26.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_10",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -26.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.18,
+            0.95,
+            0.48,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_10",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -26.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbEmerald"
+    },
+    {
+      "name": "DynLight_11",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -34.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_11",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -34.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "DynLight_12",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -34.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.84,
+            0.26,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_12",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -34.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbGold"
+    },
+    {
+      "name": "DynLight_13",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -42.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_13",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -42.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_14",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -42.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.16,
+            0.86,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_14",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -42.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCyan"
+    },
+    {
+      "name": "DynLight_15",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -50.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_15",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -50.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_16",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -50.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.18,
+            0.95,
+            0.48,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_16",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -50.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbEmerald"
+    },
+    {
+      "name": "DynLight_17",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -58.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_17",
+      "transform": {
+        "position": [
+          -4.8,
+          2.25,
+          -58.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "DynLight_18",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -58.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.84,
+            0.26,
+            1.0
+          ],
+          "intensity": 14.0,
+          "range": 11.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_18",
+      "transform": {
+        "position": [
+          4.8,
+          2.25,
+          -58.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.26,
+        "detail": 16
+      },
+      "material": "OrbGold"
+    },
+    {
+      "name": "DynLight_19",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          4.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_19",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          4.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_20",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -4.199999999999999
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.18,
+            0.95,
+            0.48,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_20",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -4.199999999999999
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbEmerald"
+    },
+    {
+      "name": "DynLight_21",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -12.399999999999999
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_21",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -12.399999999999999
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "DynLight_22",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -20.599999999999998
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.84,
+            0.26,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_22",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -20.599999999999998
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbGold"
+    },
+    {
+      "name": "DynLight_23",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -28.799999999999997
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_23",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -28.799999999999997
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_24",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -37.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.16,
+            0.86,
+            1.0,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_24",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -37.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbCyan"
+    },
+    {
+      "name": "DynLight_25",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -45.199999999999996
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_25",
+      "transform": {
+        "position": [
+          -1.9,
+          1.35,
+          -45.199999999999996
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_26",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -53.39999999999999
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.18,
+            0.95,
+            0.48,
+            1.0
+          ],
+          "intensity": 11.0,
+          "range": 9.5
+        }
+      }
+    },
+    {
+      "name": "LightOrb_26",
+      "transform": {
+        "position": [
+          1.9,
+          1.35,
+          -53.39999999999999
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.2,
+        "detail": 16
+      },
+      "material": "OrbEmerald"
+    },
+    {
+      "name": "DynLight_27",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          2.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_27",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          2.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_28",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          -8.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_28",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          -8.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_29",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          -14.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_29",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          -14.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "DynLight_30",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          -24.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            1.0,
+            0.56,
+            0.18,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_30",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          -24.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbAmber"
+    },
+    {
+      "name": "DynLight_31",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          -30.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            1.0,
+            0.24,
+            0.42,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_31",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          -30.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbCoral"
+    },
+    {
+      "name": "DynLight_32",
+      "transform": {
+        "position": [
+          0.0,
+          5.9,
+          -46.0
+        ],
+        "euler": [
+          -90.0,
+          0.0,
+          0.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "spot",
+          "color": [
+            0.64,
+            0.32,
+            1.0,
+            1.0
+          ],
+          "intensity": 28.0,
+          "range": 14.0,
+          "inner_angle": 18.0,
+          "outer_angle": 36.0
+        }
+      }
+    },
+    {
+      "name": "LightOrb_32",
+      "transform": {
+        "position": [
+          0.0,
+          5.95,
+          -46.0
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 0.18,
+        "detail": 14
+      },
+      "material": "OrbViolet"
+    },
+    {
+      "name": "P13HudRoot",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            14.0,
+            14.0
+          ],
+          "size": [
+            780.0,
+            86.0
+          ],
+          "padding": [
+            12.0,
+            8.0
+          ],
+          "spacing": 6.0,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.05,
+            0.075,
+            0.12,
+            0.84
+          ],
+          "border_color": [
+            0.22,
+            0.42,
+            0.68,
+            0.9
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p13_lighting_showcase.lua"
+        }
+      }
+    },
+    {
+      "name": "P13StatsLabel",
+      "parent": "P13HudRoot",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            24.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "p13_stats",
+          "text": "P1-3 Solar Colonnade  |  Loading stats...",
+          "font_size": 14.0,
+          "text_color": [
+            0.92,
+            0.96,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "P13ControlsRow",
+      "parent": "P13HudRoot",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            34.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 8.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "BtnCsm",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p13_csm_btn",
+          "text": "CSM: 4x",
+          "font_size": 13.0,
+          "bg_color": [
+            0.16,
+            0.34,
+            0.56,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.44,
+            0.72,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChkCsmTint",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            132.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "p13_csm_tint_toggle",
+          "text": "Cascade Tint",
+          "font_size": 13.0,
+          "checked": false,
+          "text_color": [
+            0.9,
+            0.94,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChkForwardPlus",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            112.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "p13_fp_toggle",
+          "text": "Forward+",
+          "font_size": 13.0,
+          "checked": true,
+          "text_color": [
+            0.9,
+            0.94,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChkHeatmap",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            130.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "p13_heat_toggle",
+          "text": "Tile Heatmap",
+          "font_size": 13.0,
+          "checked": false,
+          "text_color": [
+            0.9,
+            0.94,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChkTaa",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            86.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "p13_taa_toggle",
+          "text": "TAA",
+          "font_size": 13.0,
+          "checked": true,
+          "text_color": [
+            0.9,
+            0.94,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChkOrbit",
+      "parent": "P13ControlsRow",
+      "components": {
+        "ui_layout": {
+          "size": [
+            96.0,
+            30.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "p13_orbit_toggle",
+          "text": "Orbit",
+          "font_size": 13.0,
+          "checked": false,
+          "text_color": [
+            0.9,
+            0.94,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}
