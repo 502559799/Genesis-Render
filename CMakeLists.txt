@@ -425,9 +425,8 @@ endif()
 
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 
-# The native Vulkan RT translation unit is only selected after VkDeviceRHI has
-# enabled the exact extension/feature/VMA contract. Other translation units use
-# the conservative default and the portable implementation.
+# Compile the native Vulkan RT provider. The logical device negotiates AS,
+# inline query and TraceRays at runtime before initializing this provider.
 if(GENESIS_BACKEND_VULKAN)
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/vulkan/vk_raytracing.cpp

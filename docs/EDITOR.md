@@ -192,11 +192,27 @@ build/bin/genesis_editor --backend metal --workspace rhi --scene assets/scenes/r
 | Engine missing | 缺少引擎实现。即使 Metal 提供对象与网格阶段，Genesis 仍需实现网格绘制管线。稀疏纹理也只是虚拟纹理的一种可选基础。 |
 | API limit | 当前 API 或所选标准版本没有对应接口。例如 Metal 内联求交可用，但没有 KHR 风格的 TraceRays 管线。 |
 | Driver limit | 当前驱动、转译层或所选队列没有暴露所需特性。查看展开项中的扩展、特性位和队列标志。不能据此判定芯片能力。 |
-| Not enabled | 物理设备暴露了能力，但当前逻辑设备或提供方未启用。Vulkan 仍要求整组 RT 管线条件成立后才启用内联查询。 |
+| MoltenVK limit | Vulkan 确认当前驱动为 MoltenVK，并且缺少所需扩展。展开查看具体扩展名。原生 Metal 的能力需要单独探测。 |
+| Not enabled | 物理设备暴露了能力，但当前逻辑设备或提供方未启用。已知依赖缺失或初始化失败会单独归因。 |
 | Scene input / Runtime error | 场景输入不足，或初始化、创建资源、绑定及执行阶段出错。先检查当帧节点，再核对设备预判。 |
 | Hardware limit / Unknown | 只有直接证据能确认硬件缺失。探测证据不足时保留未知。 |
 
 Metal 通过系统版本、GPU family、光栅化速率图和稀疏页能力做预判。Vulkan 在独立的查询链上读取可用扩展和物理设备特性，不将探测项加入逻辑设备创建链。OpenGL 检查上下文版本和相关扩展。WebGPU 报告 Genesis 使用的核心 API 范围，不推断底层 Metal 或 Vulkan 设备的全部能力。
+
+#### Vulkan 运行环境
+
+**Driver** 显示所选物理设备返回的驱动名称与版本信息。macOS 上的 **Loaded image** 显示当前进程加载的 MoltenVK 动态库路径，无法唯一确定时显示 `unknown`。路径取自运行中的进程，安装新的 SDK 或 Homebrew 软件包后可在这里核实切换是否生效。诊断信息在设备初始化时采集。
+
+| Vulkan API 字段 | 读法 |
+|---|---|
+| Loader | Vulkan Loader 支持的实例 API 版本 |
+| Requested | 引擎创建实例时请求的版本，目前最高为 1.2 |
+| Device (instance) | 当前实例中物理设备报告的版本。MoltenVK 可能根据请求版本限制返回值，不能据此推断驱动能支持的最高版本 |
+| Effective | 本次引擎协商采用的版本，取请求与设备报告中的较低值。可选扩展仍需逐一探测 |
+
+**Copy JSON**、`--rhi-report` 和 `--profile-report` 的 `vulkan_runtime` 包含同一份运行环境快照。无法确认的路径在 JSON 中留空。为兼容已有工具，MoltenVK 缺失扩展时仍保留 `cause=driver_limited`，另外标记 `translation_limited=true`。仅特性位为假、队列能力不足或驱动身份未知时，不推断转译层限制。引擎尚未接入的路径还需查看原因列。
+
+**Logical device** 行分别显示 Ray Query、TraceRays 和 Indirect 是否在逻辑设备上启用。**RT prerequisites** 显示共享依赖的探测结果。复制 JSON 后，依次查看 `features[].probe` 的物理设备证据、`vulkan_rt.dependencies` 和 `vulkan_rt.enabled`、`primary_rt` 的可用能力，最后核对 `frame.routes` 的实际路径。`vulkan_rt.init_failed` 按能力记录设备协商或原生模块初始化失败。即使 TraceRays 关闭，具备原生内联查询的设备仍应显示 `inline_query`。仅有 TraceRays 时混合节点仍走 `compute_bvh`。切换到 **Profiler** 可核对同一场景的逐帧路径。
 
 在示例里隐藏 Sphere，混合光追节点应显示缺少可见索引网格，设备能力保持不变。恢复可见性后错误应消失。取消勾选 **RHI**，打开 **Pass inspector**，选中光追节点输出即可对照路径与附件画面。RHI 面板独立记录路径，关闭附件预览，不发起诊断用像素回读。图编译失败回退到 Forward 时，面板显示失败原因。编辑视口跳过主管线会显示 `editor_only`。
 

@@ -40,12 +40,39 @@
 | 路径 | 查询与输出 | 本地验收覆盖 |
 |---|---|---|
 | macOS OpenGL 4.1 | 片元着色器通过 `glTexBuffer` 直接读取共享 VB/IB、节点和图元顺序，第二次全屏绘制完成降噪 | Apple M4 Max，离屏和窗口呈现 |
-| Vulkan | 满足原生 KHR RT 合约并启用 `VK_KHR_ray_query` 时使用原生 AS 与内联查询。其他设备走计算着色器遍历 BVH | 本机 MoltenVK 的计算路径，离屏和窗口呈现 |
+| Vulkan | 启用原生 AS 和 `VK_KHR_ray_query` 时使用内联查询，无需 TraceRays。其余支持 Compute 的设备走计算着色器遍历 BVH | 本机 MoltenVK 的计算路径，离屏和窗口呈现 |
 | Metal | `supportsRaytracing` 与系统版本满足时，使用 `MTLAccelerationStructure`、MSL 2.4 内联相交及计算降噪。其余支持计算的设备可使用软件 BVH | M4 Max 原生路径、AS 构建/压缩/更新、离屏和窗口呈现 |
 | WebGPU native | wgpu-native 计算着色器遍历 BVH，GPU 内处理行距，macOS 使用 Metal surface | 三个场景的离屏和窗口呈现通过。窗口被遮挡时暂停提交，恢复可见后重试获取 drawable |
 | WebGPU 浏览器 | WASM、emdawnwebgpu 和 WGSL。先绘制到持久的 GPU 纹理，在提交阶段获取 canvas 纹理并拷贝，避免 Asyncify 让 canvas 纹理提前失效 | Chrome 实际 canvas、两个包的输入前后截图、五个效果的独立开关 |
 
-原生 Vulkan 另提供 KHR RT PSO、shader group、SBT 池、`TraceRay` 与有条件的间接派发。M4 Max 上的 MoltenVK 无法验收这些扩展。Metal 使用内联相交。软件 BVH 的异步构建、压缩和 refit 实现由 CPU 与 GPU 资源测试覆盖。
+Metal 使用内联相交。软件 BVH 的异步构建、压缩和 refit 实现由 CPU 与 GPU 资源测试覆盖。
+
+### Vulkan Ray Query 独立协商
+
+引擎优先选择同时支持图形和计算的队列族。如果设备只有分离的图形和计算队列，当前单队列调度无法使用原生光追。原生路径还要求加速结构、缓冲区设备地址和 deferred host operations。Vulkan 1.1 通过扩展启用 BDA、描述符索引、SPIR-V 1.4 和着色器浮点控制，1.2 使用已纳入核心的功能。内联查询内核生成 SPIR-V 1.4，查询与管线只请求各自所需的特性位。
+
+| 设备启用且原生模块可用 | Hybrid 路径 | 独立 TraceRays |
+|---|---|---|
+| 仅 Ray Query | `inline_query`，计算着色器读取原生 TLAS | 关闭，不加载 SBT 和派发入口 |
+| 仅 TraceRays | `compute_bvh` | 可用 |
+| 两者均可用 | `inline_query` | 可用 |
+| 均不可用，支持 Compute | `compute_bvh` | 关闭 |
+
+遇到可恢复的设备创建失败，优先去掉间接派发，再尝试仅查询、仅管线，最后回退到基础设备。每次只尝试物理设备声明支持的组合。内存耗尽或设备丢失时直接返回错误。原生模块独立校验 AS 入口、TraceRays 限制和间接派发入口，保留仍可用的能力。间接派发要求管线、对应特性位和入口全部可用。
+
+`genesis_tests --filter vulkan_rt_negotiation` 模拟创建设备和加载入口，检查扩展、特性链和同步阶段。用 `python3 tools/test_rhi_matrix.py --out /tmp/genesis-rhi` 核对真实后端。M4 Max 上的 MoltenVK 仅能验证 Vulkan 的计算回退。原生查询的 GPU 构建、压缩和更新测试需要支持对应能力的驱动。
+
+#### 仅启用 Ray Query 的实机验收
+
+编译 `genesis_editor` 和 `genesis_tests` 后，在支持 Vulkan Ray Query 的机器上执行
+
+```sh
+python3 tools/test_rhi_matrix.py --require-vulkan-query-only --out /tmp/genesis-query-only
+```
+
+脚本为子进程设置 `GENESIS_VK_QUERY_ONLY=1`。即使显卡同时支持两条路径，逻辑设备也不请求 TraceRays 和间接派发。物理探测结果保持原样。RHI 报告的 `vulkan_rt.query_only_requested` 标记该模式，主动关闭的可用能力显示为 `not_enabled`。
+
+严格验收要求 Profiler 的 12 帧全部执行 `inline_query`，并运行 Vulkan Hybrid GPU 测试，检查实际像素、加速结构压缩与更新，以及管线专用入口的拒绝行为。缺少扩展、回退到计算 BVH 或跳过原生测试都会返回非零退出码。常规四后端验证仍然接受正确的回退。
 
 ## 当前能力边界
 

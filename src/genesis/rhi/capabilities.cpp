@@ -89,6 +89,23 @@ namespace Genesis::RHI
             return {id, label, Support::Unavailable, "none", reason, Implementation::None, cause, probe};
         }
 
+        // Preserve the adapter's individual bit for inspection even when a
+        // shared prerequisite prevents enabling it on the logical device.
+        bool blocked(const DeviceProbes &p, Probe bit)
+        {
+            return bit.state == ProbeState::Exposed && p.rt_dependencies.state != ProbeState::Unknown &&
+                   p.rt_dependencies.state != ProbeState::Exposed;
+        }
+
+        Feature rayFlag(const DeviceProbes &p, const char *id, const char *label, bool available,
+                        Probe bit, const char *reason, bool failed = false)
+        {
+            if (!available && blocked(p, bit))
+                return {id, label, Support::Unavailable, "none", p.rt_dependencies.evidence,
+                        Implementation::None, limitation(p.rt_dependencies), bit};
+            return flag(id, label, available, bit, reason, p.rt_init_failed || failed);
+        }
+
         Feature optionalStage(const char *id, const char *label, bool enabled, Probe probe, const char *missing)
         {
             if (!enabled && probe.state == ProbeState::Exposed)
@@ -97,6 +114,16 @@ namespace Genesis::RHI
             return flag(id, label, enabled, probe, probe.state == ProbeState::Unknown ?
                 "Prerequisite not verified. No engine path." : "Required feature not exposed. No engine path.");
         }
+    }
+
+    bool translationLimited(const DeviceInfo &info, const Feature &f)
+    {
+        if (info.backend != BackendType::Vulkan || !info.vulkan.moltenvk ||
+            f.cause != Cause::DriverLimited) return false;
+        // Missing extensions identify the Vulkan interface boundary. A false
+        // feature bit or a queue restriction alone cannot identify its source.
+        return f.prerequisite.missing_extension ||
+               (blocked(info.probes, f.prerequisite) && info.probes.rt_dependencies.missing_extension);
     }
 
     HybridDecision selectHybrid(const DeviceInfo &info, const RayTracingCapabilities *primary,
@@ -111,14 +138,17 @@ namespace Genesis::RHI
             return {HybridPath::NativeInline, {id, label, Support::Full, "inline_query", "",
                     Implementation::Native, Cause::None, query}};
 
+        const auto query_cause = blocked(p, query) ? limitation(p.rt_dependencies) :
+                                 limitation(query, p.rt_init_failed || p.query_init_failed);
         if (!portable || !portable->acceleration_structures || !portable->software_fallback)
             return {HybridPath::Unavailable, {id, label, Support::Unavailable, "none",
                     "No usable native inline query or portable BVH provider.", Implementation::None,
-                    limitation(query, p.rt_init_failed), query}};
+                    query_cause, query}};
         if (info.supports_compute && portable->portable_compute_dispatch)
         {
-            const auto cause = limitation(query, p.rt_init_failed);
-            const auto *why = cause == Cause::RuntimeFailure ? "Native RT initialization failed. Using compute BVH." :
+            const auto cause = query_cause;
+            const auto *why = cause == Cause::RuntimeFailure ? "Inline query initialization failed. Using compute BVH." :
+                              blocked(p, query) ? p.rt_dependencies.evidence :
                               cause == Cause::NotEnabled ? "Inline query advertised but not enabled. Using compute BVH." :
                               "Native inline query unavailable. Compute shader traverses the portable BVH.";
             return {HybridPath::ComputeBVH, {id, label, Support::Degraded, "compute_bvh", why,
@@ -159,8 +189,8 @@ namespace Genesis::RHI
         const auto &rt = primary ? *primary : missing;
         const bool native_as = rt.acceleration_structures && rt.hardware_ray_tracing;
         const bool bvh = cpu && cpu->software_fallback && cpu->acceleration_structures;
-        auto structures = flag("acceleration_structures", "BLAS / TLAS", native_as, p.acceleration,
-                               "No acceleration provider.", p.rt_init_failed);
+        auto structures = rayFlag(p, "acceleration_structures", "BLAS / TLAS", native_as, p.acceleration,
+                               "No acceleration provider.");
         if (native_as) structures.path = "hardware";
         else if (bvh)
         {
@@ -171,10 +201,21 @@ namespace Genesis::RHI
         }
         auto cpu_query = flag("cpu_query", "CPU ray query", bvh && cpu->ray_query, {}, "No portable CPU query provider.");
         if (cpu_query.support == Support::Full) cpu_query.implementation = Implementation::Portable;
-        auto inline_query = flag("inline_query", "Native inline query", native_as && rt.inline_ray_query, p.inline_query,
-                                 "The active provider has no native inline triangle queries.", p.rt_init_failed);
-        if (inline_query.cause == Cause::NotEnabled && info.backend == BackendType::Vulkan && !rt.trace_rays)
-            inline_query.reason = "Genesis currently enables rayQuery only with the full Vulkan RT pipeline.";
+        auto inline_query = rayFlag(p, "inline_query", "Native inline query", native_as && rt.inline_ray_query,
+                                    p.inline_query, "No native inline triangle queries.", p.query_init_failed);
+        if (inline_query.cause == Cause::RuntimeFailure && rt.trace_rays)
+            inline_query.reason = "Inline query initialization failed. TraceRays remains available.";
+        auto pipelineFlag = [&](const char *id, const char *label, bool available, Probe bit,
+                                const char *reason, bool failed) {
+            if (p.vulkan_query_only && bit.state == ProbeState::Exposed && !available)
+                return Feature{id, label, Support::Unavailable, "none", "Disabled by GENESIS_VK_QUERY_ONLY.",
+                               Implementation::None, Cause::NotEnabled, bit};
+            return rayFlag(p, id, label, available, bit, reason, failed);
+        };
+        auto trace = pipelineFlag("trace_rays", "TraceRays pipeline", rt.trace_rays, p.trace_rays,
+                                  "No RT pipeline dispatch. Inline queries are separate.", p.pipeline_init_failed);
+        if (trace.cause == Cause::RuntimeFailure && rt.inline_ray_query)
+            trace.reason = "TraceRays initialization failed. Inline queries remain available.";
         auto textures = optionalStage("virtual_textures", "Virtual textures", info.supports_virtual_textures,
                                       p.sparse_2d, "Sparse backing only. No page cache or streaming.");
         // Sparse residency is optional. A software atlas would also be possible.
@@ -189,10 +230,9 @@ namespace Genesis::RHI
             flag("compute", "Compute shaders", info.supports_compute, p.compute, "Compute dispatch unavailable."),
             structures,
             inline_query,
-            flag("trace_rays", "TraceRays pipeline", rt.trace_rays, p.trace_rays,
-                 "No RT pipeline dispatch. Inline queries are separate.", p.rt_init_failed),
-            flag("ray_queue", "Indirect ray dispatch", rt.ray_queue, p.indirect_rays,
-                 "Indirect RT commands unavailable.", p.rt_init_failed),
+            trace,
+            pipelineFlag("ray_queue", "Indirect ray dispatch", rt.ray_queue, p.indirect_rays,
+                         "Indirect RT commands unavailable.", p.indirect_init_failed || p.pipeline_init_failed),
             cpu_query,
             {"hybrid_queues", "Hybrid queue overlap", Support::Degraded, "serial_replay",
              "Scheduler replays all passes on one physical queue.", Implementation::Fallback, Cause::EngineMissing},

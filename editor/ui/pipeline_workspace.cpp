@@ -18,8 +18,9 @@ namespace Genesis::Editor
             ImGui::TextColored(Theme::vec4(color), "%s", RHI::supportName(level));
         }
 
-        const char *diagnosis(const RHI::Feature &feature)
+        const char *diagnosis(const RHI::DeviceInfo &device, const RHI::Feature &feature)
         {
+            if (RHI::translationLimited(device, feature)) return "MoltenVK limit";
             switch (feature.cause)
             {
             case RHI::Cause::None: return RHI::implementationName(feature.implementation);
@@ -35,7 +36,7 @@ namespace Genesis::Editor
             return "Unknown";
         }
 
-        void routeRow(const RHI::Feature &feature, const char *reason, uint32_t node = 0)
+        void routeRow(const RHI::DeviceInfo &device, const RHI::Feature &feature, const char *reason, uint32_t node = 0)
         {
             ImGui::PushID(feature.id);
             ImGui::PushID(int(node));
@@ -48,7 +49,9 @@ namespace Genesis::Editor
             ImGui::TableNextColumn();
             supportLabel(feature.support);
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", diagnosis(feature));
+            ImGui::TextWrapped("%s", diagnosis(device, feature));
+            if (ImGui::IsItemHovered() && RHI::translationLimited(device, feature))
+                ImGui::SetTooltip("This MoltenVK driver does not expose the required Vulkan extension.\nNative Metal support may differ.");
             ImGui::TableNextColumn();
             if (feature.implementation == RHI::Implementation::None) ImGui::TextDisabled("-");
             else ImGui::TextWrapped("%s", feature.path);
@@ -124,10 +127,33 @@ namespace Genesis::Editor
         if (ImGui::Button("Copy JSON")) ImGui::SetClipboardText(rhiReport(engine_, rhi_features_).dump(2).c_str());
         ImGui::BeginChild("##rhi_details");
         ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s   /   %s", RHI::backendTypeName(d.backend), d.device_name.c_str());
-        ImGui::TextWrapped("%s   |   %s   |   Frames in flight %u   |   Max texture %u",
-                           d.api_version.c_str(), RHI::pixelFormatName(d.depth_format), d.frames_in_flight, d.max_texture_size);
+        if (d.backend == RHI::BackendType::Vulkan)
+        {
+            const auto &vk = d.vulkan;
+            auto known = [](const std::string &s) { return s.empty() ? "unknown" : s.c_str(); };
+            ImGui::TextWrapped("Driver   %s  %s", known(vk.driver_name), vk.driver_info.c_str());
+            if (vk.moltenvk)
+                ImGui::TextWrapped("Loaded image   %s", known(vk.driver_path));
+            ImGui::TextWrapped("Vulkan API   |   Loader %s   |   Requested %s   |   Device (instance) %s   |   Effective %s",
+                               known(vk.loader_api), known(vk.requested_api), known(d.api_version), known(vk.effective_api));
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Device API is reported for this instance. The requested API can limit the reported version.");
+            const auto &p = d.probes;
+            const auto mode = p.vulkan_enabled;
+            if (p.vulkan_query_only) ImGui::TextDisabled("Diagnostic mode: TraceRays and indirect dispatch disabled");
+            ImGui::TextWrapped("Logical device   |   Ray Query %s   |   TraceRays %s   |   Indirect %s",
+                               mode.query ? "on" : "off", mode.pipeline ? "on" : "off", mode.indirect ? "on" : "off");
+            ImGui::TextWrapped("RT prerequisites   |   %s   |   %s",
+                               vk.moltenvk && p.rt_dependencies.missing_extension ? "MoltenVK limit" : RHI::probeName(p.rt_dependencies.state),
+                               p.rt_dependencies.evidence);
+        }
+        else ImGui::TextWrapped("%s   |   %s   |   Frames in flight %u   |   Max texture %u",
+                                d.api_version.c_str(), RHI::pixelFormatName(d.depth_format), d.frames_in_flight, d.max_texture_size);
         if (ImGui::TreeNode("Device limits and flags"))
         {
+            if (d.backend == RHI::BackendType::Vulkan)
+                ImGui::TextWrapped("%s   |   Frames in flight %u   |   Max texture %u   |   Raw driver version %u",
+                                   RHI::pixelFormatName(d.depth_format), d.frames_in_flight, d.max_texture_size, d.vulkan.driver_version_raw);
             ImGui::TextWrapped("Texture units %u   |   Uniform bindings %u   |   UBO range %llu B   |   Alignment %llu B   |   Push %u B",
                 d.max_texture_image_units, d.max_uniform_buffer_bindings, (unsigned long long)d.max_uniform_buffer_range,
                 (unsigned long long)d.min_uniform_buffer_offset_alignment, d.max_push_constant_size);
@@ -153,7 +179,7 @@ namespace Genesis::Editor
         {
             for (const auto &r : rs.passRoutes())
                 if (!rhi_issues_only_ || r.feature.support != RHI::Support::Full)
-                    routeRow(r.feature, r.reason(), r.node);
+                    routeRow(d, r.feature, r.reason(), r.node);
             ImGui::EndTable();
         }
         ImGui::Spacing();
@@ -164,7 +190,7 @@ namespace Genesis::Editor
         {
             for (const auto &feature : rhi_features_)
                 if (!rhi_issues_only_ || feature.support != RHI::Support::Full)
-                    routeRow(feature, feature.reason);
+                    routeRow(d, feature, feature.reason);
             ImGui::EndTable();
         }
         ImGui::EndChild();
@@ -293,7 +319,7 @@ namespace Genesis::Editor
                     if (route.node != item.node) continue;
                     supportLabel(route.feature.support);
                     ImGui::SameLine();
-                    ImGui::Text("%s  |  %s", diagnosis(route.feature), route.feature.path);
+                    ImGui::Text("%s  |  %s", diagnosis(engine_.device()->info(), route.feature), route.feature.path);
                     if (*route.reason()) ImGui::TextWrapped("%s", route.reason());
                 }
                 ImGui::TextDisabled("%s  %u x %u", item.attachment.c_str(), item.width, item.height);

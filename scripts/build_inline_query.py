@@ -1,4 +1,4 @@
-"""Bake the optional Vulkan 1.2 / Metal 2.4 inline-ray-query kernel."""
+"""Bake the optional Vulkan 1.1 + SPIR-V 1.4 / Metal 2.4 inline-ray-query kernel."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / "inline.comp"
     spirv = Path(tmp) / "inline.spv"
     source.write_text("#version 460\n#define GENESIS_VK 1\n#define GENESIS_INLINE_QUERY 1\n" + body)
-    subprocess.run([sys.argv[1] if len(sys.argv) > 1 else "glslangValidator", "-V", "--target-env", "vulkan1.2", "-Os",
+    subprocess.run([sys.argv[1] if len(sys.argv) > 1 else "glslangValidator", "-V", "--target-env", "vulkan1.1",
+                    "--target-env", "spirv1.4", "-Os",
                     str(source), "-o", str(spirv)], check=True)
     msl = subprocess.check_output([sys.argv[2] if len(sys.argv) > 2 else "spirv-cross", str(spirv), "--msl", "--msl-version", "20400",
                                    "--msl-decoration-binding"], text=True)

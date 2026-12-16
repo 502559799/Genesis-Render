@@ -311,6 +311,15 @@ namespace Genesis
             std::string app_name = "Genesis";
         };
 
+        // Snapshot from this instance and selected adapter. No driver queries during frame rendering.
+        struct VulkanRuntimeInfo
+        {
+            std::string loader_api, requested_api, effective_api;
+            std::string driver_name, driver_info, driver_path;
+            uint32_t driver_version_raw = 0;
+            bool moltenvk = false;
+        };
+
         struct DeviceInfo
         {
             BackendType backend = BackendType::OpenGL;
@@ -349,6 +358,7 @@ namespace Genesis
             bool present_row0_top = false;
             PixelFormat depth_format = PixelFormat::D24_UNORM_S8_UINT;
             uint32_t frames_in_flight = 1;
+            VulkanRuntimeInfo vulkan;
         };
 
         //------------------------------------------------------------------

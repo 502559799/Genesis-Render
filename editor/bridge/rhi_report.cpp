@@ -10,10 +10,11 @@ namespace Genesis::Editor
         const auto &d = device.info();
         const auto &rs = engine.render();
         const auto &frame = rs.stats();
-        auto feature = [](const RHI::Feature &f) -> Json {
+        auto feature = [&d](const RHI::Feature &f) -> Json {
             return {{"id", f.id}, {"label", f.label}, {"status", RHI::supportName(f.support)},
                     {"path", f.path}, {"reason", f.reason}, {"implementation", RHI::implementationName(f.implementation)},
-                    {"cause", RHI::causeName(f.cause)}, {"probe", {{"state", RHI::probeName(f.prerequisite.state)},
+                    {"cause", RHI::causeName(f.cause)}, {"translation_limited", RHI::translationLimited(d, f)},
+                    {"probe", {{"state", RHI::probeName(f.prerequisite.state)},
                                                                   {"evidence", f.prerequisite.evidence}}}};
         };
         auto provider = [](RHI::IRHIRayTracing *rt) -> Json {
@@ -21,7 +22,7 @@ namespace Genesis::Editor
             const auto &c = rt->capabilities();
             return {{"hardware", c.hardware_ray_tracing}, {"software", c.software_fallback},
                     {"acceleration_structures", c.acceleration_structures}, {"ray_query", c.ray_query},
-                    {"inline_ray_query", c.inline_ray_query}, {"trace_rays", c.trace_rays},
+                    {"inline_ray_query", c.inline_ray_query}, {"trace_rays", c.trace_rays}, {"ray_queue", c.ray_queue},
                     {"portable_compute_dispatch", c.portable_compute_dispatch}, {"async_build", c.async_build},
                     {"compaction", c.compaction}, {"incremental_update", c.incremental_update},
                     {"max_recursion_depth", c.max_recursion_depth}, {"dedicated_compute_queue", c.dedicated_compute_queue}};
@@ -45,6 +46,27 @@ namespace Genesis::Editor
                        {"source_error", rs.pipelineSourceError()}, {"routes", Json::array()},
                        {"preview_count", rs.passPreviews().size()}}}
         };
+        if (d.backend == RHI::BackendType::Vulkan)
+        {
+            const auto &vk = d.vulkan;
+            doc["vulkan_runtime"] = {
+                {"loader_api", vk.loader_api}, {"requested_api", vk.requested_api},
+                {"device_api", d.api_version}, {"effective_api", vk.effective_api},
+                {"driver_name", vk.driver_name}, {"driver_info", vk.driver_info},
+                {"driver_version_raw", vk.driver_version_raw}, {"driver_path", vk.driver_path},
+                {"moltenvk", vk.moltenvk}
+            };
+            const auto &p = d.probes;
+            const auto mode = p.vulkan_enabled;
+            doc["vulkan_rt"] = {
+                {"query_only_requested", p.vulkan_query_only},
+                {"dependencies", {{"state", RHI::probeName(p.rt_dependencies.state)},
+                                  {"evidence", p.rt_dependencies.evidence}}},
+                {"enabled", {{"inline_query", mode.query}, {"trace_rays", mode.pipeline}, {"ray_queue", mode.indirect}}},
+                {"init_failed", {{"inline_query", p.query_init_failed}, {"trace_rays", p.pipeline_init_failed},
+                                 {"ray_queue", p.indirect_init_failed}}}
+            };
+        }
         for (const auto &f : matrix) doc["features"].push_back(feature(f));
         for (const auto &route : rs.passRoutes())
         {

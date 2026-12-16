@@ -17,12 +17,25 @@ namespace Genesis::RHI
     {
         ProbeState state = ProbeState::Unknown;
         const char *evidence = "";
+        bool missing_extension = false;
     };
+    // Logical enablement is distinct from physical probes and from a
+    // provider that has finished loading entry points and validating limits.
+    struct VulkanRayFeatures
+    {
+        bool query = false, pipeline = false, indirect = false;
+        bool acceleration() const { return query || pipeline; }
+    };
+
     struct DeviceProbes
     {
         Probe compute, acceleration, inline_query, trace_rays, indirect_rays;
         Probe mesh, task, rate_map, sparse_2d;
         bool rt_init_failed = false;
+        Probe rt_dependencies;
+        VulkanRayFeatures vulkan_enabled;
+        bool vulkan_query_only = false; // Diagnostic restriction, never changes physical probes.
+        bool query_init_failed = false, pipeline_init_failed = false, indirect_init_failed = false;
     };
 
     enum class Implementation { None, Native, Portable, Emulated, Fallback, External };
@@ -45,6 +58,8 @@ namespace Genesis::RHI
         Cause cause = Cause::Unknown;
         Probe prerequisite{};
     };
+
+    bool translationLimited(const DeviceInfo &, const Feature &);
 
     enum class HybridPath { NativeInline, ComputeBVH, FragmentBVH, Unavailable };
     struct HybridDecision

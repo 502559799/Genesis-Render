@@ -104,7 +104,7 @@ TEST(hybrid_rhi, distinguish_device_probes_from_enabled_routes)
     info.probes.inline_query = {ProbeState::Exposed, "rayQuery"};
     info.probes.trace_rays = {ProbeState::DriverLimited, "pipeline"};
     CHECK(row("inline_query").cause == Cause::NotEnabled);
-    CHECK(std::strstr(row("inline_query").reason, "Vulkan RT pipeline") != nullptr);
+    CHECK(std::strstr(row("inline_query").reason, "not enabled") != nullptr);
     CHECK(row("trace_rays").cause == Cause::DriverLimited);
     CHECK(row("hybrid_trace").implementation == Implementation::Portable);
     CHECK(row("hybrid_trace").cause == Cause::NotEnabled);
@@ -115,6 +115,87 @@ TEST(hybrid_rhi, distinguish_device_probes_from_enabled_routes)
     CHECK(row("acceleration_structures").implementation == Implementation::Emulated);
     CHECK(sphereTrace(false, info.probes.compute).cause == Cause::RuntimeFailure);
     CHECK(sphereTrace(false, {ProbeState::ApiLimited, "GL 4.1"}).cause == Cause::ApiLimited);
+}
+
+TEST(hybrid_rhi, moltenvk_diagnosis_requires_missing_extension_evidence)
+{
+    using namespace RHI;
+    DeviceInfo info;
+    info.backend = BackendType::Vulkan;
+    info.supports_compute = true;
+    RayTracingCapabilities portable;
+    portable.software_fallback = portable.acceleration_structures = portable.portable_compute_dispatch = true;
+    auto route = [&] { return selectHybrid(info, nullptr, &portable).feature; };
+    auto &p = info.probes;
+    p.inline_query = {ProbeState::DriverLimited, "Missing VK_KHR_ray_query", true};
+    CHECK(!translationLimited(info, route()));
+    info.vulkan.moltenvk = true;
+    CHECK(translationLimited(info, route()));
+    CHECK(route().cause == Cause::DriverLimited);
+    p.inline_query = {ProbeState::DriverLimited, "rayQuery feature bit is false"};
+    CHECK(!translationLimited(info, route()));
+    p.inline_query = {ProbeState::Exposed, "rayQuery"};
+    p.rt_dependencies = {ProbeState::DriverLimited, "Missing VK_KHR_acceleration_structure", true};
+    CHECK(translationLimited(info, route()));
+    p.rt_dependencies = {ProbeState::DriverLimited, "queue lacks compute"};
+    CHECK(!translationLimited(info, route()));
+    p.rt_dependencies = {ProbeState::Exposed, "ready"};
+    p.query_init_failed = true;
+    CHECK(!translationLimited(info, route()));
+    p.mesh = {ProbeState::Exposed, "meshShader"};
+    p.sparse_2d = {ProbeState::DriverLimited, "sparse residency unavailable"};
+    for (const auto &f : capabilityMatrix(info, nullptr, &portable))
+        if (f.cause == Cause::EngineMissing) CHECK(!translationLimited(info, f));
+}
+
+TEST(hybrid_rhi, independent_vulkan_query_and_pipeline_routes)
+{
+    using namespace RHI;
+    DeviceInfo info;
+    info.backend = BackendType::Vulkan;
+    info.supports_compute = true;
+    auto &p = info.probes;
+    p.inline_query = p.trace_rays = p.indirect_rays = p.acceleration = {ProbeState::Exposed, "supported"};
+    p.rt_dependencies = {ProbeState::DriverLimited, "Missing BDA"};
+    RayTracingCapabilities rt, portable;
+    portable.software_fallback = portable.acceleration_structures = portable.portable_compute_dispatch = true;
+    auto row = [&](const char *id) {
+        for (const auto &f : capabilityMatrix(info, &rt, &portable))
+            if (!std::strcmp(f.id, id)) return f;
+        CHECK(false);
+        return Feature{};
+    };
+    for (auto id : {"inline_query", "trace_rays", "ray_queue", "hybrid_trace", "acceleration_structures"})
+    {
+        CHECK(row(id).cause == Cause::DriverLimited);
+        CHECK(row(id).prerequisite.state == ProbeState::Exposed);
+    }
+    CHECK(std::strstr(row("inline_query").reason, "Missing BDA") != nullptr);
+    p.rt_dependencies = {ProbeState::Exposed, "AS + BDA"};
+    rt.hardware_ray_tracing = rt.acceleration_structures = rt.inline_ray_query = true;
+    p.pipeline_init_failed = true;
+    CHECK(row("inline_query").support == Support::Full);
+    CHECK(row("trace_rays").cause == Cause::RuntimeFailure);
+    CHECK(row("ray_queue").cause == Cause::RuntimeFailure);
+    CHECK(selectHybrid(info, &rt, &portable).path == HybridPath::NativeInline);
+    p.pipeline_init_failed = false;
+    p.query_init_failed = p.indirect_init_failed = true;
+    rt.inline_ray_query = false;
+    rt.trace_rays = true;
+    CHECK(row("trace_rays").support == Support::Full);
+    CHECK(row("ray_queue").cause == Cause::RuntimeFailure);
+    CHECK(row("inline_query").cause == Cause::RuntimeFailure);
+    CHECK(row("hybrid_trace").cause == Cause::RuntimeFailure);
+    CHECK(selectHybrid(info, &rt, &portable).path == HybridPath::ComputeBVH);
+
+    // A deliberate restriction must stay distinct from a failed query init.
+    p.vulkan_query_only = p.rt_init_failed = true;
+    p.indirect_init_failed = false;
+    rt = {};
+    CHECK(row("trace_rays").cause == Cause::NotEnabled);
+    CHECK(row("ray_queue").cause == Cause::NotEnabled);
+    CHECK(row("inline_query").cause == Cause::RuntimeFailure);
+    CHECK(row("hybrid_trace").cause == Cause::RuntimeFailure);
 }
 
 TEST(hybrid_rhi, cpu_bvh_reference_and_binary_roundtrip)
@@ -430,6 +511,8 @@ TEST_GPU(hybrid_rhi, gbuffer_zero_copy_effects_and_resize)
     Render::HybridRenderSettings full;
     CHECK(pipeline.render(eye, target, 48.0f, full));
     CHECK((pipeline.selectedRoute().support == RHI::Support::Full) == pipeline.stats().hardware_ray_tracing);
+    if (te.engine.device()->info().probes.vulkan_query_only)
+        CHECK(pipeline.stats().hardware_ray_tracing == te.engine.device()->rayTracing()->capabilities().inline_ray_query);
     CHECK(pipeline.stats().ray_dispatches == 1);
     CHECK(pipeline.stats().denoise_dispatches == 1);
     CHECK(pipeline.stats().scheduler_passes == (compute ? 5u : 4u));
@@ -682,10 +765,26 @@ TEST_GPU(hybrid_rhi, native_inline_query_build_compact_and_refit)
     if (!te.init(64, 64, false, false)) { CHECK(false); return; }
     auto *rt = te.engine.device()->rayTracing();
     if (!rt->capabilities().inline_ray_query) SKIP("native inline queries unavailable on this adapter");
+    const auto &device = te.engine.device()->info();
+    const auto &caps = rt->capabilities();
+    if (device.backend == RHI::BackendType::Vulkan && device.probes.vulkan_query_only)
+    {
+        CHECK(device.probes.vulkan_enabled.query && !device.probes.vulkan_enabled.pipeline);
+        CHECK(!caps.trace_rays && !caps.ray_queue && caps.max_recursion_depth == 0);
+        CHECK(rt->CreateRayTracingPipeline({}) == nullptr);
+        CHECK(std::strstr(rt->lastError(), "TraceRays pipeline unavailable") != nullptr);
+        CHECK(rt->CreateShaderBindingTablePool(nullptr, 1) == nullptr);
+        CHECK(std::strstr(rt->lastError(), "TraceRays pipeline unavailable") != nullptr);
+        CHECK(!rt->TraceRay(nullptr, nullptr, nullptr, {}));
+        CHECK(std::strstr(rt->lastError(), "TraceRays pipeline unavailable") != nullptr);
+        CHECK(!rt->RayQueue(nullptr, nullptr, nullptr, {}));
+        CHECK(std::strstr(rt->lastError(), "TraceRays pipeline unavailable") != nullptr);
+    }
     auto &scene = te.engine.render().scene();
     const auto index = scene.uploadHybridMesh(Procedural::makeBox(1, 1, 1), "native_query_box");
     CHECK(scene.buildHybridBLAS(index));
     auto *gpu = scene.mesh(index);
+    CHECK(gpu && gpu->blas && gpu->blas->ready());
     if (!gpu || !gpu->blas) return;
     CHECK(gpu->blas->sharedVertexBuffer() == gpu->vertex_buffer);
     CHECK(rt->CompactAccelStructure(nullptr, gpu->blas));

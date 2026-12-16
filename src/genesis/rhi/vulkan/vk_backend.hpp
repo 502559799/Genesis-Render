@@ -311,8 +311,8 @@ namespace Genesis
             uint64_t frameNumber() const override { return frame_number_; }
             IRHIRayTracing *rayTracing() override { return ray_tracing_; }
             IRHIRayTracing *portableRayTracing() override { return software_ray_tracing_ ? software_ray_tracing_ : ray_tracing_; }
-            bool nativeInlineQueryEnabled() const { return native_inline_query_; }
-            bool nativeRayTracingEnabled() const { return native_rt_enabled_; }
+            const VulkanRayFeatures &enabledRays() const { return info_.probes.vulkan_enabled; }
+            uint32_t apiVersion() const { return api_version_; }
 
             // Native accessors needed by the ImGui Vulkan backend and by the
             // RHI-internal command recording helpers.
@@ -396,8 +396,7 @@ namespace Genesis
             uint64_t frame_number_ = 0;
             IRHIRayTracing *ray_tracing_ = nullptr;
             IRHIRayTracing *software_ray_tracing_ = nullptr;
-            bool native_rt_enabled_ = false;
-            bool native_inline_query_ = false;
+            uint32_t api_version_ = VK_API_VERSION_1_1;
             bool swapchain_valid_ = false;
             bool swapchain_minimized_ = false;
             bool in_frame_ = false;

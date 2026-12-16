@@ -7,6 +7,7 @@
  */
 #include "rhi/vulkan/vk_raytracing.hpp"
 #include "rhi/vulkan/vk_backend.hpp"
+#include "rhi/vulkan/vk_rt_negotiation.hpp"
 
 #include "external/vk_mem_alloc.h"
 
@@ -157,8 +158,6 @@ namespace Genesis
                 PFN_vkGetRayTracingShaderGroupHandlesKHR getRayTracingShaderGroupHandles = nullptr;
                 PFN_vkCmdTraceRaysKHR cmdTraceRays = nullptr;
                 PFN_vkCmdTraceRaysIndirectKHR cmdTraceRaysIndirect = nullptr;
-                PFN_vkCreateDeferredOperationKHR createDeferredOperation = nullptr;
-                PFN_vkDestroyDeferredOperationKHR destroyDeferredOperation = nullptr;
             };
 
             template <typename Function>
@@ -353,6 +352,8 @@ namespace Genesis
                 bool fail(const char *message);
                 bool fail(const char *operation, VkResult result);
                 bool requireHardware();
+                bool requirePipeline();
+                bool loadPipeline();
                 void disable(const std::string &reason);
                 void initialize();
                 [[maybe_unused]] bool loadFunctions();
@@ -466,12 +467,35 @@ namespace Genesis
                                 : disabled_reason_.c_str());
             }
 
+            bool VulkanRayTracing::requirePipeline()
+            {
+                if (!requireHardware()) return false;
+                return capabilities_.trace_rays || fail("TraceRays pipeline unavailable on this Vulkan device");
+            }
+
+            bool VulkanRayTracing::loadPipeline()
+            {
+                if (!rt_properties_.shaderGroupHandleSize ||
+                    !isPowerOfTwo(rt_properties_.shaderGroupHandleAlignment) ||
+                    !isPowerOfTwo(rt_properties_.shaderGroupBaseAlignment) ||
+                    !rt_properties_.maxRayRecursionDepth || !rt_properties_.maxRayDispatchInvocationCount)
+                    return false;
+                const uint64_t alignment = std::max(rt_properties_.shaderGroupHandleAlignment,
+                                                    rt_properties_.shaderGroupBaseAlignment);
+                return checkedAlignUp(rt_properties_.shaderGroupHandleSize, alignment, sbt_record_stride_) &&
+                       sbt_record_stride_ <= rt_properties_.maxShaderGroupStride &&
+                       loadDeviceFunction(native_device_, "vkCreateRayTracingPipelinesKHR", vk_.createRayTracingPipelines) &&
+                       loadDeviceFunction(native_device_, "vkGetRayTracingShaderGroupHandlesKHR", vk_.getRayTracingShaderGroupHandles) &&
+                       loadDeviceFunction(native_device_, "vkCmdTraceRaysKHR", vk_.cmdTraceRays);
+            }
+
             bool VulkanRayTracing::loadFunctions()
             {
                 bool ok = true;
 #define GENESIS_LOAD_VK_RT(member, name) \
                 ok = loadDeviceFunction(native_device_, name, vk_.member) && ok
-                GENESIS_LOAD_VK_RT(getBufferDeviceAddress, "vkGetBufferDeviceAddressKHR");
+                GENESIS_LOAD_VK_RT(getBufferDeviceAddress, device_->apiVersion() >= VK_API_VERSION_1_2 ?
+                                   "vkGetBufferDeviceAddress" : "vkGetBufferDeviceAddressKHR");
                 GENESIS_LOAD_VK_RT(createAccelerationStructure, "vkCreateAccelerationStructureKHR");
                 GENESIS_LOAD_VK_RT(destroyAccelerationStructure, "vkDestroyAccelerationStructureKHR");
                 GENESIS_LOAD_VK_RT(getAccelerationStructureBuildSizes, "vkGetAccelerationStructureBuildSizesKHR");
@@ -479,11 +503,6 @@ namespace Genesis
                 GENESIS_LOAD_VK_RT(getAccelerationStructureDeviceAddress, "vkGetAccelerationStructureDeviceAddressKHR");
                 GENESIS_LOAD_VK_RT(cmdWriteAccelerationStructuresProperties, "vkCmdWriteAccelerationStructuresPropertiesKHR");
                 GENESIS_LOAD_VK_RT(cmdCopyAccelerationStructure, "vkCmdCopyAccelerationStructureKHR");
-                GENESIS_LOAD_VK_RT(createRayTracingPipelines, "vkCreateRayTracingPipelinesKHR");
-                GENESIS_LOAD_VK_RT(getRayTracingShaderGroupHandles, "vkGetRayTracingShaderGroupHandlesKHR");
-                GENESIS_LOAD_VK_RT(cmdTraceRays, "vkCmdTraceRaysKHR");
-                GENESIS_LOAD_VK_RT(createDeferredOperation, "vkCreateDeferredOperationKHR");
-                GENESIS_LOAD_VK_RT(destroyDeferredOperation, "vkDestroyDeferredOperationKHR");
 #undef GENESIS_LOAD_VK_RT
                 return ok;
             }
@@ -511,123 +530,46 @@ namespace Genesis
                         "physical-device support");
                 return;
 #else
-                uint32_t extension_count = 0;
-                VkResult result = vkEnumerateDeviceExtensionProperties(device_->physicalDevice(), nullptr,
-                                                                       &extension_count, nullptr);
-                if (result != VK_SUCCESS)
+                // Only the exact chain accepted by vkCreateDevice authorizes
+                // native operations. Query-only devices have no SBT limits or
+                // TraceRays entry points, even if the adapter advertises them.
+                const auto mode = device_->enabledRays();
+                if (!mode.acceleration())
                 {
-                    fail("vkEnumerateDeviceExtensionProperties(count)", result);
-                    disabled_reason_ = error_;
-                    capabilities_ = RayTracingCapabilities{};
+                    disable("No native AS route enabled on this logical device");
                     return;
                 }
-                std::vector<VkExtensionProperties> extensions(extension_count);
-                if (extension_count)
-                {
-                    result = vkEnumerateDeviceExtensionProperties(device_->physicalDevice(), nullptr,
-                                                                  &extension_count, extensions.data());
-                    if (result != VK_SUCCESS)
-                    {
-                        fail("vkEnumerateDeviceExtensionProperties(list)", result);
-                        disabled_reason_ = error_;
-                        return;
-                    }
-                    extensions.resize(extension_count);
-                }
-                std::unordered_set<std::string> extension_names;
-                for (const auto &extension : extensions) extension_names.insert(extension.extensionName);
-                const char *required_extensions[] = {
-                    VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                    VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
-                    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
-                    VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
-                    VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
-                    VK_KHR_SPIRV_1_4_EXTENSION_NAME,
-                    VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
-                };
-                for (const char *required : required_extensions)
-                {
-                    if (extension_names.find(required) == extension_names.end())
-                    {
-                        disable(std::string("required Vulkan RT device extension is not enabled/available: ") + required);
-                        return;
-                    }
-                }
-
-                VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address_features{};
-                address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
-                VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features{};
-                as_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-                as_features.pNext = &address_features;
-                VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt_features{};
-                rt_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-                rt_features.pNext = &as_features;
-                VkPhysicalDeviceFeatures2 features{};
-                features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-                features.pNext = &rt_features;
-                vkGetPhysicalDeviceFeatures2(device_->physicalDevice(), &features);
-                if (!address_features.bufferDeviceAddress || !as_features.accelerationStructure ||
-                    !rt_features.rayTracingPipeline)
-                {
-                    disable("required bufferDeviceAddress, accelerationStructure or rayTracingPipeline feature is unsupported");
-                    return;
-                }
-
                 as_properties_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
-                rt_properties_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
-                rt_properties_.pNext = &as_properties_;
+                if (mode.pipeline)
+                {
+                    rt_properties_.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
+                    as_properties_.pNext = &rt_properties_;
+                }
                 VkPhysicalDeviceProperties2 properties{};
                 properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-                properties.pNext = &rt_properties_;
+                properties.pNext = &as_properties_;
                 vkGetPhysicalDeviceProperties2(device_->physicalDevice(), &properties);
-                if (!rt_properties_.shaderGroupHandleSize ||
-                    !isPowerOfTwo(rt_properties_.shaderGroupHandleAlignment) ||
-                    !isPowerOfTwo(rt_properties_.shaderGroupBaseAlignment) ||
-                    !isPowerOfTwo(as_properties_.minAccelerationStructureScratchOffsetAlignment) ||
-                    !rt_properties_.maxRayRecursionDepth ||
-                    !rt_properties_.maxRayDispatchInvocationCount)
+                if (!isPowerOfTwo(as_properties_.minAccelerationStructureScratchOffsetAlignment) ||
+                    !as_properties_.maxGeometryCount || !as_properties_.maxPrimitiveCount ||
+                    !as_properties_.maxInstanceCount || !loadFunctions())
                 {
-                    disable("invalid Vulkan RT alignment, recursion or dispatch properties");
+                    disable("Vulkan AS limits or required AS/BDA entry points are unavailable");
                     return;
                 }
-                const uint64_t record_alignment = std::max<uint64_t>(rt_properties_.shaderGroupHandleAlignment,
-                                                                     rt_properties_.shaderGroupBaseAlignment);
-                if (!checkedAlignUp(rt_properties_.shaderGroupHandleSize, record_alignment, sbt_record_stride_) ||
-                    sbt_record_stride_ > rt_properties_.maxShaderGroupStride)
+                const auto ready = VulkanRT::resolveProvider(mode, [this] { return loadPipeline(); }, [this] {
+                    return loadDeviceFunction(native_device_, "vkCmdTraceRaysIndirectKHR", vk_.cmdTraceRaysIndirect);
+                });
+                if (!ready.acceleration())
                 {
-                    disable("Vulkan RT shader group stride overflows or exceeds maxShaderGroupStride");
+                    disable("Invalid TraceRays limits or missing pipeline entry points");
                     return;
-                }
-
-                uint32_t queue_family_count = 0;
-                vkGetPhysicalDeviceQueueFamilyProperties(device_->physicalDevice(), &queue_family_count, nullptr);
-                std::vector<VkQueueFamilyProperties> queue_families(queue_family_count);
-                if (queue_family_count)
-                    vkGetPhysicalDeviceQueueFamilyProperties(device_->physicalDevice(), &queue_family_count,
-                                                             queue_families.data());
-                if (device_->graphicsQueueFamily() >= queue_families.size() ||
-                    !(queue_families[device_->graphicsQueueFamily()].queueFlags & VK_QUEUE_COMPUTE_BIT))
-                {
-                    disable("VkDeviceRHI graphics queue family cannot execute acceleration-structure builds");
-                    return;
-                }
-
-                if (!loadFunctions())
-                {
-                    disable("one or more required Vulkan KHR RT/deferred-host/BDA entry points are not loaded; "
-                            "the extensions/features must be enabled on the logical device");
-                    return;
-                }
-                if (rt_features.rayTracingPipelineTraceRaysIndirect)
-                {
-                    loadDeviceFunction(native_device_, "vkCmdTraceRaysIndirectKHR", vk_.cmdTraceRaysIndirect);
                 }
 
                 VkCommandPoolCreateInfo pool_info{};
                 pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
                 pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
                 pool_info.queueFamilyIndex = device_->graphicsQueueFamily();
-                result = vkCreateCommandPool(native_device_, &pool_info, nullptr, &build_command_pool_);
+                VkResult result = vkCreateCommandPool(native_device_, &pool_info, nullptr, &build_command_pool_);
                 if (result != VK_SUCCESS)
                 {
                     fail("vkCreateCommandPool(Vulkan RT builds)", result);
@@ -638,11 +580,10 @@ namespace Genesis
                 capabilities_.hardware_ray_tracing = true;
                 capabilities_.software_fallback = false;
                 capabilities_.acceleration_structures = true;
-                capabilities_.inline_ray_query = device_->nativeInlineQueryEnabled();
+                capabilities_.inline_ray_query = ready.query;
                 capabilities_.ray_query = capabilities_.inline_ray_query;
-                capabilities_.trace_rays = true;
-                capabilities_.ray_queue = rt_features.rayTracingPipelineTraceRaysIndirect &&
-                                          vk_.cmdTraceRaysIndirect != nullptr;
+                capabilities_.trace_rays = ready.pipeline;
+                capabilities_.ray_queue = ready.indirect;
                 capabilities_.portable_compute_dispatch = false;
                 capabilities_.async_build = true;
                 capabilities_.compaction = true;
@@ -651,11 +592,14 @@ namespace Genesis
                 capabilities_.shader_execution_reordering = false; // deliberately not implemented
                 capabilities_.cluster_acceleration_structures = false;
                 capabilities_.dedicated_compute_queue = false;
-                capabilities_.max_recursion_depth = rt_properties_.maxRayRecursionDepth;
-                capabilities_.shader_group_handle_size = rt_properties_.shaderGroupHandleSize;
-                capabilities_.shader_group_alignment = rt_properties_.shaderGroupBaseAlignment;
                 capabilities_.min_scratch_offset_alignment = as_properties_.minAccelerationStructureScratchOffsetAlignment;
-                max_ray_dispatch_invocation_count_ = rt_properties_.maxRayDispatchInvocationCount;
+                if (ready.pipeline)
+                {
+                    capabilities_.max_recursion_depth = rt_properties_.maxRayRecursionDepth;
+                    capabilities_.shader_group_handle_size = rt_properties_.shaderGroupHandleSize;
+                    capabilities_.shader_group_alignment = rt_properties_.shaderGroupBaseAlignment;
+                    max_ray_dispatch_invocation_count_ = rt_properties_.maxRayDispatchInvocationCount;
+                }
                 disabled_reason_.clear();
                 error_.clear();
 #endif
@@ -1245,8 +1189,7 @@ namespace Genesis
                                                VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR |
                                                VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                                     VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
-                                         VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
+                                     VulkanRT::consumers(device_->enabledRays()),
                                      0, 1, &output_barrier, 0, nullptr, 0, nullptr);
             }
 
@@ -1733,8 +1676,7 @@ namespace Genesis
                     after.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR |
                                           VK_ACCESS_SHADER_READ_BIT;
                     vkCmdPipelineBarrier(native_cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
-                                             VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
+                                         VulkanRT::consumers(device_->enabledRays()),
                                          0, 1, &after, 0, nullptr, 0, nullptr);
                 };
 
@@ -1924,7 +1866,7 @@ namespace Genesis
                 const RayTracingPipelineDesc &desc)
             {
                 error_.clear();
-                if (!requireHardware()) return nullptr;
+                if (!requirePipeline()) return nullptr;
                 if (desc.shader_groups.empty())
                 {
                     fail("native Vulkan RT PSO requires explicit ray-tracing shader groups; fallback_compute is not used");
@@ -2181,7 +2123,7 @@ namespace Genesis
                 RHIRayTracingPipeline *base, uint32_t capacity)
             {
                 error_.clear();
-                if (!requireHardware()) return nullptr;
+                if (!requirePipeline()) return nullptr;
                 auto *pipeline = static_cast<VulkanRayTracingPipeline *>(base);
                 if (!ownsPipeline(pipeline) || !pipeline->handle || !capacity)
                 {
@@ -2360,7 +2302,7 @@ namespace Genesis
                                                const RayDispatchDesc &dispatch, bool indirect)
             {
                 error_.clear();
-                if (!requireHardware()) return false;
+                if (!requirePipeline()) return false;
                 auto *pipeline = static_cast<VulkanRayTracingPipeline *>(base);
                 auto *sbt = static_cast<VulkanShaderBindingTable *>(sbt_base);
                 VkCommandBufferRHI *native_cmd = commandBuffer(cmd);

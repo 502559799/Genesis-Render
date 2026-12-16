@@ -781,7 +781,13 @@ namespace Genesis
                 auto doc = history_.report();
                 doc["backend"] = RHI::backendTypeName(engine_.device()->backend());
                 doc["device"] = engine_.device()->info().device_name;
-                doc["capabilities"] = rhiReport(engine_, rhi_features_)["features"];
+                auto diagnostics = rhiReport(engine_, rhi_features_);
+                doc["capabilities"] = std::move(diagnostics["features"]);
+                if (diagnostics.contains("vulkan_runtime"))
+                {
+                    doc["vulkan_runtime"] = std::move(diagnostics["vulkan_runtime"]);
+                    doc["vulkan_rt"] = std::move(diagnostics["vulkan_rt"]);
+                }
                 std::ofstream out(path);
                 if (!(out << doc.dump(2) << std::endl))
                 {

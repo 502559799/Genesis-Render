@@ -7,9 +7,9 @@
 | P0-1 | Editor 统一编辑命令层与对象级 MCP | 已验收，`4a1041e` |
 | P0-2 | RHI 能力矩阵和实际回退路径 | 已验收，`ac8e05f` |
 | P0-2.1 | 设备探测与不支持原因分类 | 已验收，`1491f17` |
-| P0-3 | [Pipeline 性能分析和慢帧捕获](EDITOR.md#pipeline-profiler) | 已验收 |
-| P0-3.1 | [Editor Profiler 与 Tracy 统一采集](PROFILING.md#shared-frame-capture) | 已验收 |
-| P0-4 | Vulkan Ray Query 独立能力协商 | 待开始 |
+| P0-3 | [Pipeline 性能分析和慢帧捕获](EDITOR.md#pipeline-profiler) | 已验收，`e0d90fb` |
+| P0-3.1 | [Editor Profiler 与 Tracy 统一采集](PROFILING.md#shared-frame-capture) | 已验收，`e0d90fb` |
+| P0-4 | [Vulkan Ray Query 独立能力协商](HYBRID_RHI_ARCHITECTURE.md#vulkan-ray-query-独立协商)与[运行环境诊断](EDITOR.md#vulkan-运行环境) | 已验收 |
 | P1-1 | TileMap、Camera2D、Physics2D | 待开始 |
 | P1-2 | UI 布局、控件、Prefab | 待开始 |
 | P1-3 | TAA、阴影、Forward+ | 待开始 |

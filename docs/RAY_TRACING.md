@@ -46,16 +46,12 @@ rt.trace(camera, settings);
 
 ## 3. Native hardware ray tracing
 
-`hardwareRayTracing()` reports whether a native path is active.  This iteration
-uses the compute path on all three backends, which is a real GPU ray tracer but
-does not use dedicated RT cores.  The extension points are:
-
-- **Vulkan**: add `VK_KHR_ray_query` (or `VK_KHR_ray_tracing_pipeline`) behind
-  the same `trace()` entry point.
-- **Metal**: use `MTLAccelerationStructure` / `intersection_query` where
-  supported.
-
-No changes to the scene/camera API are required for those paths.
+`hardwareRayTracing()` describes the sphere tracer exposed by this API.
+Its GPU path uses compute shaders. The separate [hybrid triangle
+renderer](HYBRID_RHI_ARCHITECTURE.md) uses Metal intersection queries or
+Vulkan inline queries when available. Vulkan negotiates Ray Query and
+TraceRays independently. The Editor RHI panel shows the actual route for
+each node.
 
 ## 4. CPU fallback
 

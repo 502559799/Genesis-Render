@@ -493,11 +493,11 @@ namespace Genesis
                     desc.name = "hybrid.native_inline_query";
                     desc.resource_layout = trace_layout;
                     auto &kernel = desc.shaders.front();
+                    kernel.requires_inline_ray_query = true;
                     if (device->backend() == RHI::BackendType::Metal)
                     {
                         kernel.code = Shaders::InlineQuery::metal;
                         kernel.code_size = sizeof(Shaders::InlineQuery::metal)-1;
-                        kernel.requires_inline_ray_query = true;
                     }
                     else
                     {

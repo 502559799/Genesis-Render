@@ -322,7 +322,12 @@ namespace Genesis
             barrier.size = VK_WHOLE_SIZE;
             VkPipelineStageFlags source_stage = stageMask(before);
             VkPipelineStageFlags destination_stage = stageMask(after);
-            if (device && device->nativeRayTracingEnabled())
+            if (device && device->enabledRays().query)
+            {
+                if (before == BufferAccess::AccelerationStructureRead) source_stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                if (after == BufferAccess::AccelerationStructureRead) destination_stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            }
+            if (device && device->enabledRays().pipeline)
             {
                 source_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
                 destination_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
@@ -413,7 +418,7 @@ namespace Genesis
                 t->setCurrentLayout(b.new_layout);
             }
             if (vk_barriers.empty()) return;
-            if (device && device->nativeRayTracingEnabled())
+            if (device && device->enabledRays().pipeline)
             {
                 src_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
                 dst_stage |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;

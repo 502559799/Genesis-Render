@@ -5,11 +5,16 @@
 #include "rhi/vulkan/vk_backend.hpp"
 #include "rhi/vulkan/vk_convert.hpp"
 #include "rhi/vulkan/vk_raytracing.hpp"
+#include "rhi/vulkan/vk_rt_negotiation.hpp"
 #include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#endif
 
 #define VMA_IMPLEMENTATION
 #include "external/vk_mem_alloc.h"
@@ -309,6 +314,41 @@ namespace Genesis
         //==================================================================
         // Device lifetime
         //==================================================================
+        static std::string apiString(uint32_t version)
+        {
+            return std::to_string(VK_VERSION_MAJOR(version)) + "." +
+                   std::to_string(VK_VERSION_MINOR(version)) + "." + std::to_string(VK_VERSION_PATCH(version));
+        }
+
+#if defined(__APPLE__)
+        static std::string moltenVKImage(VkDevice device)
+        {
+            auto isMoltenVK = [](const char *path) {
+                if (!path) return false;
+                const char *file = std::strrchr(path, '/');
+                file = file ? file + 1 : path;
+                return !std::strcmp(file, "libMoltenVK.dylib") || !std::strcmp(file, "MoltenVK");
+            };
+            // A device-level dispatch address usually belongs to the selected
+            // driver. Validation layers can intercept it, so never report the
+            // layer's image or guess from the SDK installation / ICD manifest.
+            Dl_info image{};
+            auto draw = vkGetDeviceProcAddr(device, "vkCmdDraw");
+            if (draw && dladdr(reinterpret_cast<const void *>(draw), &image) && isMoltenVK(image.dli_fname))
+                return image.dli_fname;
+            std::string match;
+            const uint32_t count = _dyld_image_count();
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const char *path = _dyld_get_image_name(i);
+                if (!isMoltenVK(path)) continue;
+                if (!match.empty()) return {}; // Multiple loaded ICDs, no unique match.
+                match = path;
+            }
+            return match;
+        }
+#endif
+
         VkDeviceRHI::VkDeviceRHI() {}
         VkDeviceRHI::~VkDeviceRHI() { shutdown(); }
 
@@ -329,10 +369,7 @@ namespace Genesis
             vkGetPhysicalDeviceProperties(physical_device_, &props);
             info_.backend = BackendType::Vulkan;
             info_.device_name = props.deviceName;
-            char ver[64];
-            snprintf(ver, sizeof(ver), "%u.%u.%u",
-                     VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion));
-            info_.api_version = ver;
+            info_.api_version = apiString(props.apiVersion);
             info_.max_texture_size = props.limits.maxImageDimension2D;
             timestamp_period_ = props.limits.timestampPeriod;
             info_.max_uniform_buffer_bindings = 32;
@@ -379,17 +416,24 @@ namespace Genesis
             initialized_ = true;
             software_ray_tracing_ = createSoftwareRayTracing(this);
             ray_tracing_ = software_ray_tracing_;
-            if (native_rt_enabled_)
+            if (enabledRays().acceleration())
             {
                 IRHIRayTracing *native_rt = createVulkanRayTracing(this);
                 if (native_rt && native_rt->capabilities().hardware_ray_tracing)
                 {
                     ray_tracing_ = native_rt;
-                    GEN_LOG_INFO("[VK] native KHR ray tracing enabled");
+                    const auto &caps = native_rt->capabilities();
+                    info_.probes.pipeline_init_failed |= enabledRays().pipeline && !caps.trace_rays;
+                    info_.probes.indirect_init_failed |= enabledRays().indirect && !caps.ray_queue;
+                    GEN_LOG_INFO("[VK] native AS enabled, inline query=%d TraceRays=%d indirect=%d",
+                                 int(caps.inline_ray_query), int(caps.trace_rays), int(caps.ray_queue));
                 }
                 else
                 {
                     info_.probes.rt_init_failed = true;
+                    info_.probes.query_init_failed |= enabledRays().query;
+                    info_.probes.pipeline_init_failed |= enabledRays().pipeline;
+                    info_.probes.indirect_init_failed |= enabledRays().indirect;
                     GEN_LOG_WARN("[VK] native RT initialization failed; using portable BVH: %s",
                                  native_rt ? native_rt->lastError() : "allocation failed");
                     delete native_rt;
@@ -406,7 +450,17 @@ namespace Genesis
             app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
             app_info.pEngineName = "Genesis";
             app_info.engineVersion = VK_MAKE_VERSION(2, 0, 0);
-            app_info.apiVersion = VK_API_VERSION_1_1;
+            uint32_t loader = VK_API_VERSION_1_0;
+            auto version = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+                vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
+            info_.vulkan = {};
+            if (!version || version(&loader) == VK_SUCCESS)
+                info_.vulkan.loader_api = apiString(loader);
+            else
+                loader = VK_API_VERSION_1_0;
+            api_version_ = std::min(loader, uint32_t(VK_API_VERSION_1_2));
+            app_info.apiVersion = api_version_;
+            info_.vulkan.requested_api = apiString(app_info.apiVersion);
 
             // Extensions ---------------------------------------------------
             std::vector<const char *> extensions;
@@ -515,10 +569,7 @@ namespace Genesis
                 vkGetPhysicalDeviceQueueFamilyProperties(dev, &qf_count, nullptr);
                 std::vector<VkQueueFamilyProperties> qfs(qf_count);
                 vkGetPhysicalDeviceQueueFamilyProperties(dev, &qf_count, qfs.data());
-                bool has_graphics = false;
-                for (const auto &q : qfs)
-                    if (q.queueFlags & VK_QUEUE_GRAPHICS_BIT) { has_graphics = true; break; }
-                if (!has_graphics) continue;
+                if (VulkanRT::graphicsFamily(qfs) == UINT32_MAX) continue;
 
                 int score = 0;
                 if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 1000;
@@ -543,8 +594,14 @@ namespace Genesis
         // Query the physical adapter independently of the extension bundle used
         // for vkCreateDevice. Never attach the diagnostic chain to device creation.
         static void probeVulkanFeatures(VkPhysicalDevice adapter, const std::unordered_set<std::string> &extensions,
-                                        DeviceProbes &out)
+                                        uint32_t version, DeviceProbes &out)
         {
+            if (version < VK_API_VERSION_1_1)
+            {
+                out.rt_dependencies = out.acceleration = out.inline_query = out.trace_rays = out.indirect_rays =
+                    {ProbeState::ApiLimited, "Vulkan 1.1 required for KHR ray features"};
+                return;
+            }
             VkPhysicalDeviceFeatures2 query{};
             query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
             auto append = [&](const char *extension, auto &features, VkStructureType type) {
@@ -553,6 +610,12 @@ namespace Genesis
                 features.pNext = query.pNext;
                 query.pNext = &features;
             };
+            VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address{};
+            if (version >= VK_API_VERSION_1_2 || extensions.count(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
+            {
+                address.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
+                query.pNext = &address;
+            }
             VkPhysicalDeviceAccelerationStructureFeaturesKHR as{};
             VkPhysicalDeviceRayQueryFeaturesKHR rays{};
             VkPhysicalDeviceRayTracingPipelineFeaturesKHR pipeline{};
@@ -568,31 +631,32 @@ namespace Genesis
             append(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, rate, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR);
 #endif
             vkGetPhysicalDeviceFeatures2(adapter, &query);
-            auto probe = [](bool exposed, const char *evidence) -> Probe {
-                return {exposed ? ProbeState::Exposed : ProbeState::DriverLimited, evidence};
+            auto probe = [](bool exposed, const char *evidence, bool missing = false) -> Probe {
+                return {exposed ? ProbeState::Exposed : ProbeState::DriverLimited, evidence, missing};
             };
             // A zero-initialized bit from a skipped query is not an advertised
             // extension with a false feature bit. Preserve that distinction.
             out.acceleration = probe(as.accelerationStructure, as.sType ?
-                "VK_KHR_acceleration_structure / accelerationStructure" : "Missing VK_KHR_acceleration_structure");
+                "VK_KHR_acceleration_structure / accelerationStructure" : "Missing VK_KHR_acceleration_structure", !as.sType);
+            out.rt_dependencies = VulkanRT::dependencies(extensions, version, out, address.bufferDeviceAddress);
             out.inline_query = probe(rays.rayQuery, rays.sType ?
-                "VK_KHR_ray_query / rayQuery" : "Missing VK_KHR_ray_query");
+                "VK_KHR_ray_query / rayQuery" : "Missing VK_KHR_ray_query", !rays.sType);
             out.trace_rays = probe(pipeline.rayTracingPipeline, pipeline.sType ?
-                "VK_KHR_ray_tracing_pipeline / rayTracingPipeline" : "Missing VK_KHR_ray_tracing_pipeline");
+                "VK_KHR_ray_tracing_pipeline / rayTracingPipeline" : "Missing VK_KHR_ray_tracing_pipeline", !pipeline.sType);
             out.indirect_rays = probe(pipeline.rayTracingPipelineTraceRaysIndirect,
                 pipeline.sType ? "VK_KHR_ray_tracing_pipeline / rayTracingPipelineTraceRaysIndirect" :
-                "Missing VK_KHR_ray_tracing_pipeline");
+                "Missing VK_KHR_ray_tracing_pipeline", !pipeline.sType);
             out.sparse_2d = probe(query.features.sparseBinding && query.features.sparseResidencyImage2D,
                                   "sparseBinding + sparseResidencyImage2D");
 #ifdef VK_EXT_mesh_shader
-            out.mesh = probe(mesh.meshShader, mesh.sType ? "VK_EXT_mesh_shader / meshShader" : "Missing VK_EXT_mesh_shader");
-            out.task = probe(mesh.taskShader, mesh.sType ? "VK_EXT_mesh_shader / taskShader" : "Missing VK_EXT_mesh_shader");
+            out.mesh = probe(mesh.meshShader, mesh.sType ? "VK_EXT_mesh_shader / meshShader" : "Missing VK_EXT_mesh_shader", !mesh.sType);
+            out.task = probe(mesh.taskShader, mesh.sType ? "VK_EXT_mesh_shader / taskShader" : "Missing VK_EXT_mesh_shader", !mesh.sType);
 #endif
 #ifdef VK_KHR_fragment_shading_rate
             out.rate_map = probe(rate.pipelineFragmentShadingRate || rate.primitiveFragmentShadingRate ||
                                  rate.attachmentFragmentShadingRate, rate.sType ?
                                  "VK_KHR_fragment_shading_rate (pipeline, primitive or attachment)" :
-                                 "Missing VK_KHR_fragment_shading_rate");
+                                 "Missing VK_KHR_fragment_shading_rate", !rate.sType);
 #endif
         }
 
@@ -603,17 +667,12 @@ namespace Genesis
             std::vector<VkQueueFamilyProperties> qfs(qf_count);
             vkGetPhysicalDeviceQueueFamilyProperties(physical_device_, &qf_count, qfs.data());
 
-            for (uint32_t i = 0; i < qf_count; ++i)
-            {
-                if (qfs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
-                {
-                    graphics_queue_family_ = i;
-                    break;
-                }
-            }
+            graphics_queue_family_ = VulkanRT::graphicsFamily(qfs);
             if (graphics_queue_family_ == UINT32_MAX) return false;
             timestamp_bits_ = qfs[graphics_queue_family_].timestampValidBits;
             info_.probes = {};
+            const char *query_only = std::getenv("GENESIS_VK_QUERY_ONLY");
+            info_.probes.vulkan_query_only = query_only && std::strcmp(query_only, "1") == 0;
             info_.probes.compute = {(qfs[graphics_queue_family_].queueFlags & VK_QUEUE_COMPUTE_BIT) ?
                 ProbeState::Exposed : ProbeState::DriverLimited, "VK_QUEUE_COMPUTE_BIT on selected graphics queue"};
 
@@ -676,7 +735,9 @@ namespace Genesis
 #if defined(__APPLE__)
             device_extensions.push_back("VK_KHR_portability_subset");
 #endif
-            const size_t base_extension_count = device_extensions.size();
+            VkPhysicalDeviceProperties adapter{};
+            vkGetPhysicalDeviceProperties(physical_device_, &adapter);
+            api_version_ = std::min(api_version_, adapter.apiVersion);
             uint32_t extension_count = 0;
             VkResult enumerated = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, nullptr);
             std::vector<VkExtensionProperties> available_extensions(extension_count);
@@ -684,76 +745,52 @@ namespace Genesis
                 enumerated = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, available_extensions.data());
             std::unordered_set<std::string> extension_names;
             for (const auto &extension : available_extensions) extension_names.insert(extension.extensionName);
-            if (enumerated == VK_SUCCESS) probeVulkanFeatures(physical_device_, extension_names, info_.probes);
-            const char *rt_extensions[] = {
-                VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
-                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
-                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
-                VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
-                VK_KHR_SPIRV_1_4_EXTENSION_NAME,
-                VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
-            };
-            bool rt_supported = true;
-            for (const char *name : rt_extensions)
-                if (!extension_names.count(name)) rt_supported = false;
-
-            VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt_features{};
-            rt_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-            VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features{};
-            as_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-            VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address_features{};
-            address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
-            VkPhysicalDeviceDescriptorIndexingFeatures indexing_features{};
-            indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
-            rt_features.pNext = &as_features;
-            as_features.pNext = &address_features;
-            address_features.pNext = &indexing_features;
-            VkPhysicalDeviceRayQueryFeaturesKHR query_features{};
-            query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-            if (extension_names.count(VK_KHR_RAY_QUERY_EXTENSION_NAME)) indexing_features.pNext = &query_features;
-            if (rt_supported)
+            auto &runtime = info_.vulkan;
+            runtime.effective_api = apiString(api_version_);
+            runtime.driver_version_raw = adapter.driverVersion;
+            if (api_version_ >= VK_API_VERSION_1_2 ||
+                (api_version_ >= VK_API_VERSION_1_1 && enumerated == VK_SUCCESS &&
+                 extension_names.count(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)))
             {
-                VkPhysicalDeviceFeatures2 available_features{};
-                available_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-                available_features.pNext = &rt_features;
-                vkGetPhysicalDeviceFeatures2(physical_device_, &available_features);
-                rt_supported = address_features.bufferDeviceAddress && as_features.accelerationStructure &&
-                               rt_features.rayTracingPipeline;
+                VkPhysicalDeviceDriverProperties driver{};
+                driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+                VkPhysicalDeviceProperties2 properties{};
+                properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                properties.pNext = &driver;
+                vkGetPhysicalDeviceProperties2(physical_device_, &properties);
+                runtime.driver_name = driver.driverName;
+                runtime.driver_info = driver.driverInfo;
+                runtime.moltenvk = driver.driverID == VK_DRIVER_ID_MOLTENVK;
             }
-            native_inline_query_ = rt_supported && query_features.rayQuery;
-            if (native_inline_query_) device_extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
-            else indexing_features.pNext = nullptr;
-            native_rt_enabled_ = rt_supported;
-            if (native_rt_enabled_)
-                for (const char *name : rt_extensions) device_extensions.push_back(name);
+            if (enumerated == VK_SUCCESS)
+                probeVulkanFeatures(physical_device_, extension_names, api_version_, info_.probes);
 
             VkDeviceCreateInfo ci{};
             ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-            ci.pNext = native_rt_enabled_ ? &rt_features : nullptr;
             ci.queueCreateInfoCount = (uint32_t)queue_infos.size();
             ci.pQueueCreateInfos = queue_infos.data();
             ci.pEnabledFeatures = &features;
             ci.enabledExtensionCount = (uint32_t)device_extensions.size();
             ci.ppEnabledExtensionNames = device_extensions.data();
 
-            VkResult res = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
-            if (res != VK_SUCCESS && native_rt_enabled_)
-            {
-                GEN_LOG_WARN("[VK] RT logical-device creation failed (%d); retrying without optional RT extensions", (int)res);
-                info_.probes.rt_init_failed = true;
-                native_inline_query_ = native_rt_enabled_ = false;
-                device_extensions.resize(base_extension_count);
-                ci.pNext = nullptr;
-                ci.enabledExtensionCount = (uint32_t)device_extensions.size();
-                ci.ppEnabledExtensionNames = device_extensions.data();
-                res = vkCreateDevice(physical_device_, &ci, nullptr, &device_);
-            }
+            VkResult res = VulkanRT::createDevice(ci, api_version_, info_.probes,
+                [&](const VkDeviceCreateInfo &request, VulkanRayFeatures mode) {
+                    VkDevice candidate = VK_NULL_HANDLE;
+                    const VkResult result = vkCreateDevice(physical_device_, &request, nullptr, &candidate);
+                    if (result == VK_SUCCESS) device_ = candidate;
+                    else if (mode.acceleration())
+                        GEN_LOG_WARN("[VK] device request query=%d pipeline=%d indirect=%d failed (%d)",
+                                     int(mode.query), int(mode.pipeline), int(mode.indirect), int(result));
+                    return result;
+                });
             if (res != VK_SUCCESS)
             {
                 GEN_LOG_ERROR("[VK] vkCreateDevice failed: %d", (int)res);
                 return false;
             }
+#if defined(__APPLE__)
+            if (runtime.moltenvk) runtime.driver_path = moltenVKImage(device_);
+#endif
             vkGetDeviceQueue(device_, graphics_queue_family_, 0, &graphics_queue_);
             vkGetDeviceQueue(device_, present_queue_family_, 0, &present_queue_);
             return true;
@@ -765,7 +802,8 @@ namespace Genesis
             ci.physicalDevice = physical_device_;
             ci.device = device_;
             ci.instance = instance_;
-            ci.flags = native_rt_enabled_ ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0;
+            ci.vulkanApiVersion = api_version_;
+            ci.flags = enabledRays().acceleration() ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0;
             return vmaCreateAllocator(&ci, reinterpret_cast<VmaAllocator *>(&vma_allocator_)) == VK_SUCCESS;
         }
 
@@ -792,7 +830,7 @@ namespace Genesis
                 {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
                 {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512},
             };
-            if (native_rt_enabled_) sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 256});
+            if (enabledRays().acceleration()) sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 256});
             VkDescriptorPoolCreateInfo ci{};
             ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -1363,15 +1401,15 @@ namespace Genesis
             if (desc.usage & (uint32_t)BufferUsageFlagBits::Indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
             if (desc.usage & (uint32_t)BufferUsageFlagBits::TransferSrc) usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             if (desc.usage & (uint32_t)BufferUsageFlagBits::TransferDst) usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureInput))
+            if (enabledRays().acceleration() && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureInput))
                 usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureStorage))
+            if (enabledRays().acceleration() && (desc.usage & (uint32_t)BufferUsageFlagBits::AccelerationStructureStorage))
                 usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
                          VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::ShaderBindingTable))
+            if (enabledRays().pipeline && (desc.usage & (uint32_t)BufferUsageFlagBits::ShaderBindingTable))
                 usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-            if (native_rt_enabled_ && (desc.usage & (uint32_t)BufferUsageFlagBits::Indirect))
+            if (enabledRays().indirect && (desc.usage & (uint32_t)BufferUsageFlagBits::Indirect))
                 usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             if (usage == 0) usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
             // Always allow staging copies into any buffer we create.
@@ -1582,7 +1620,11 @@ namespace Genesis
         RHIResourceLayout *VkDeviceRHI::createResourceLayout(const ResourceLayoutDesc &desc)
         {
             uint32_t max_set = 0;
-            for (const auto &b : desc.bindings) max_set = std::max(max_set, b.set);
+            for (const auto &b : desc.bindings)
+            {
+                if (b.type == ResourceType::AccelerationStructure && !enabledRays().acceleration()) return nullptr;
+                max_set = std::max(max_set, b.set);
+            }
             uint32_t set_count = desc.bindings.empty() ? 0 : max_set + 1;
 
             VkResourceLayoutRHI *layout = new VkResourceLayoutRHI();
@@ -1744,6 +1786,12 @@ namespace Genesis
         RHIPipeline *VkDeviceRHI::createPipeline(const PipelineDesc &desc)
         {
             GS_PROFILE_SCOPE(Pipeline);
+            if (!enabledRays().acceleration())
+                for (const auto &binding : desc.resource_layout.bindings)
+                    if (binding.type == ResourceType::AccelerationStructure) return nullptr;
+            if (!enabledRays().query)
+                for (const auto &shader : desc.shaders)
+                    if (shader.requires_inline_ray_query) return nullptr;
             VkPipelineRHI *pipeline = new VkPipelineRHI();
             pipeline->desc_ = desc;
             pipeline->compute_ = desc.is_compute;
