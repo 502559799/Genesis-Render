@@ -317,6 +317,13 @@ namespace Genesis
             const ForwardPlusCuller &forwardPlusCuller() const { return fp_culler_; }
             const CascadeShadowData &shadowCascades() const { return shadow_csm_; }
             void resetTaaHistory();
+            // P1-4: GPU memory accounting & safe deferred LRU texture eviction.
+            void collectGpuMemoryStats(Assets::MemoryCategoryStats &out_textures,
+                                       Assets::MemoryCategoryStats &out_meshes,
+                                       Assets::MemoryCategoryStats &out_render_targets,
+                                       Assets::MemoryCategoryStats &out_transient_rings,
+                                       std::vector<Assets::ResidentResourceInfo> *out_items = nullptr) const;
+            Assets::EvictionResult enforceGpuTextureBudget(uint64_t max_bytes, uint64_t min_age_frames = 2);
             bool iblReady() const { return ibl_ready_; }
             ECS::World *currentWorld() const { return world_; }
 

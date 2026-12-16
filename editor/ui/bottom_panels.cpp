@@ -2,6 +2,7 @@
  * Genesis Render Editor - Bottom Dock Panels
  */
 #include "editor/ui/bottom_panels.hpp"
+#include "assets/asset_pipeline.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "editor/ui/editor_theme.hpp"
@@ -179,6 +180,7 @@ namespace Genesis
             drawVfxTimeline(io_simulation_playing, on_restart_sim);
             drawHistoryPanel();
             drawDebuggerPanel();
+            drawResourcesPanel();
             drawAiCopilotPanel();
         }
 
@@ -367,6 +369,211 @@ namespace Genesis
                                  (int)frame_ms_head_,
                                  nullptr, 0.0f, 33.3f, ImVec2(-1.0f, 70.0f));
             }
+            ImGui::End();
+        }
+
+        void BottomPanels::drawResourcesPanel()
+        {
+            if (!ImGui::Begin("Resources"))
+            {
+                ImGui::End();
+                return;
+            }
+            if (!engine_)
+            {
+                ImGui::End();
+                return;
+            }
+
+            const Assets::MemoryBudgetSnapshot snap = Assets::collectEngineMemoryBudget(*engine_, 0);
+            auto statusColor = [](Assets::BudgetStatus st) -> ImVec4 {
+                switch (st)
+                {
+                case Assets::BudgetStatus::Exceeded: return ImVec4(0.95f, 0.30f, 0.30f, 1.0f);
+                case Assets::BudgetStatus::Warning:  return ImVec4(0.95f, 0.72f, 0.22f, 1.0f);
+                default:                             return ImVec4(0.28f, 0.78f, 0.48f, 1.0f);
+                }
+            };
+            auto drawBar = [&](const char *label, const Assets::MemoryCategoryStats &c) {
+                const float ratio = std::clamp(c.usageRatio(), 0.0f, 1.0f);
+                char overlay[160];
+                if (c.budget_bytes > 0)
+                {
+                    std::snprintf(overlay, sizeof(overlay), "%s / %s  (%.0f%%, %zu items, peak %s)",
+                                  Assets::formatBytes(c.used_bytes).c_str(),
+                                  Assets::formatBytes(c.budget_bytes).c_str(),
+                                  c.usageRatio() * 100.0f, c.item_count,
+                                  Assets::formatBytes(c.peak_bytes).c_str());
+                }
+                else
+                {
+                    std::snprintf(overlay, sizeof(overlay), "%s  (%zu items)",
+                                  Assets::formatBytes(c.used_bytes).c_str(), c.item_count);
+                }
+                ImGui::Text("%-18s", label);
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_PlotHistogram, statusColor(c.status));
+                ImGui::ProgressBar(ratio, ImVec2(-1.0f, 18.0f), overlay);
+                ImGui::PopStyleColor();
+            };
+
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            ImGui::BeginChild("##res_mem_left", ImVec2(avail_w * 0.54f, 0.0f), true);
+            uint64_t cold_bytes = 0;
+            size_t cold_count = 0;
+            for (const auto &it : snap.top_consumers)
+                if (!it.pinned) { cold_bytes += it.bytes; ++cold_count; }
+            ImGui::TextColored(statusColor(snap.overall_status), "Memory Budget [%s]",
+                               Assets::budgetStatusName(snap.overall_status));
+            ImGui::SameLine();
+            ImGui::TextDisabled("Cold(evictable): %zu (%s)  |  Evicted: %zu (%s)",
+                                cold_count, Assets::formatBytes(cold_bytes).c_str(),
+                                snap.cpu_total.evicted_items + snap.gpu_total.evicted_items,
+                                Assets::formatBytes(snap.cpu_total.evicted_bytes + snap.gpu_total.evicted_bytes).c_str());
+
+            drawBar("CPU Asset Cache", snap.cpu_total);
+            drawBar("GPU Textures", snap.gpu_textures);
+            drawBar("GPU Meshes", snap.gpu_meshes);
+            drawBar("GPU RenderTargets", snap.gpu_render_targets);
+            drawBar("Total GPU", snap.gpu_total);
+
+            if (engine_->hasAssets())
+            {
+                Assets::MemoryBudgetConfig cfg = engine_->assets().memoryBudget();
+                int cpu_mb = (int)(cfg.cpu_asset_cache_bytes / (1024ull * 1024ull));
+                int gpu_tex_mb = (int)(cfg.gpu_texture_bytes / (1024ull * 1024ull));
+                int gpu_tot_mb = (int)(cfg.total_gpu_bytes / (1024ull * 1024ull));
+                bool changed = false;
+                ImGui::SetNextItemWidth(76.0f);
+                changed |= ImGui::DragInt("CPU MiB", &cpu_mb, 4.0f, 1, 4096);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(76.0f);
+                changed |= ImGui::DragInt("GPU Tex MiB", &gpu_tex_mb, 4.0f, 1, 4096);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(76.0f);
+                changed |= ImGui::DragInt("GPU Tot MiB", &gpu_tot_mb, 8.0f, 16, 8192);
+                ImGui::SameLine();
+                changed |= ImGui::Checkbox("Auto-Evict", &cfg.auto_evict);
+                if (changed)
+                {
+                    cfg.cpu_asset_cache_bytes = (uint64_t)std::max(1, cpu_mb) * 1024ull * 1024ull;
+                    cfg.gpu_texture_bytes = (uint64_t)std::max(1, gpu_tex_mb) * 1024ull * 1024ull;
+                    cfg.total_gpu_bytes = (uint64_t)std::max(16, gpu_tot_mb) * 1024ull * 1024ull;
+                    engine_->assets().setMemoryBudget(cfg);
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Enforce Budget"))
+                {
+                    const auto ev = Assets::enforceEngineMemoryBudget(*engine_);
+                    if (ev.evicted_items > 0)
+                        last_evict_summary_ = "Enforced budget: evicted " + std::to_string(ev.evicted_items) +
+                                              " item(s), reclaimed " + Assets::formatBytes(ev.evicted_bytes);
+                    else
+                        last_evict_summary_ = "Within budget (0 evicted). Lower MiB budget or click 'Purge All Cold'.";
+                    addLog(LogSeverity::Info, "[Resources] " + last_evict_summary_);
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Purge All Cold"))
+                {
+                    const auto ev = Assets::purgeEngineColdCaches(*engine_);
+                    last_evict_summary_ = "Purged " + std::to_string(ev.evicted_items) + " cold item(s), reclaimed " +
+                                          Assets::formatBytes(ev.evicted_bytes);
+                    addLog(LogSeverity::Info, "[Resources] " + last_evict_summary_);
+                }
+                if (!last_evict_summary_.empty())
+                    ImGui::TextDisabled("%s", last_evict_summary_.c_str());
+            }
+
+            if (!snap.top_consumers.empty() &&
+                ImGui::BeginTable("##top_res_table", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, ImVec2(0, 0)))
+            {
+                ImGui::TableSetupColumn("Resource", ImGuiTableColumnFlags_WidthStretch, 46.0f);
+                ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthStretch, 22.0f);
+                ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthStretch, 18.0f);
+                ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthStretch, 14.0f);
+                ImGui::TableHeadersRow();
+                const size_t show_rows = std::min<size_t>(snap.top_consumers.size(), 24);
+                for (size_t ri = 0; ri < show_rows; ++ri)
+                {
+                    const auto &it = snap.top_consumers[ri];
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(it.key.c_str());
+                    ImGui::TableNextColumn(); ImGui::TextDisabled("%s", it.category.c_str());
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(Assets::formatBytes(it.bytes).c_str());
+                    ImGui::TableNextColumn();
+                    if (it.pinned)
+                        ImGui::TextDisabled("Pinned");
+                    else
+                        ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Cold");
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndChild();
+
+            ImGui::SameLine();
+            ImGui::BeginChild("##res_closure_right", ImVec2(0.0f, 0.0f), true);
+            if (ImGui::SmallButton("Audit Live Scene Closure"))
+            {
+                scene_closure_ = Assets::computeLiveSceneClosure(*engine_, "live_scene");
+                has_scene_closure_ = true;
+            }
+            ImGui::SameLine();
+            if (engine_->hasAssets() && ImGui::SmallButton("Find Unused Assets"))
+            {
+                unused_audit_ = engine_->assets().findUnusedAssets();
+                has_unused_audit_ = true;
+            }
+            if (!has_scene_closure_)
+            {
+                scene_closure_ = Assets::computeLiveSceneClosure(*engine_, "live_scene");
+                has_scene_closure_ = true;
+            }
+            ImGui::Text("Scene Closure: %zu assets  |  %zu edges  |  %s",
+                        scene_closure_.nodes.size(), scene_closure_.edges.size(),
+                        scene_closure_.complete ? "COMPLETE" : "INCOMPLETE");
+            ImGui::TextDisabled("Disk: %s  |  Est. CPU: %s  |  Est. GPU: %s",
+                                Assets::formatBytes(scene_closure_.total_disk_bytes).c_str(),
+                                Assets::formatBytes(scene_closure_.total_estimated_cpu_bytes).c_str(),
+                                Assets::formatBytes(scene_closure_.total_estimated_gpu_bytes).c_str());
+            if (!scene_closure_.missing.empty())
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
+                                   "Missing (%zu):", scene_closure_.missing.size());
+                for (const auto &m : scene_closure_.missing)
+                    ImGui::BulletText("[%s] %s <- %s", m.role.c_str(), m.raw_ref.c_str(), m.from_path.c_str());
+            }
+            if (!scene_closure_.cycles.empty())
+            {
+                ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.25f, 1.0f),
+                                   "Cycles (%zu):", scene_closure_.cycles.size());
+                for (const auto &cyc : scene_closure_.cycles)
+                {
+                    std::string s;
+                    for (size_t i = 0; i < cyc.size(); ++i) s += (i ? " -> " : "") + cyc[i];
+                    ImGui::BulletText("%s", s.c_str());
+                }
+            }
+            for (const auto &cat : scene_closure_.categories)
+            {
+                ImGui::BulletText("%s: %zu files  |  Disk %s  |  CPU %s  |  GPU %s",
+                                  cat.category.c_str(), cat.count,
+                                  Assets::formatBytes(cat.disk_bytes).c_str(),
+                                  Assets::formatBytes(cat.estimated_cpu_bytes).c_str(),
+                                  Assets::formatBytes(cat.estimated_gpu_bytes).c_str());
+            }
+            if (has_unused_audit_)
+            {
+                ImGui::Separator();
+                ImGui::Text("Unused Assets: %zu / %zu  (Reclaimable: %s)",
+                            unused_audit_.unused_virtual_paths.size(), unused_audit_.total_indexed_assets,
+                            Assets::formatBytes(unused_audit_.reclaimable_disk_bytes).c_str());
+                const size_t show = std::min<size_t>(unused_audit_.unused_virtual_paths.size(), 12);
+                for (size_t i = 0; i < show; ++i)
+                    ImGui::BulletText("%s", unused_audit_.unused_virtual_paths[i].c_str());
+                if (unused_audit_.unused_virtual_paths.size() > show)
+                    ImGui::TextDisabled("... +%zu more", unused_audit_.unused_virtual_paths.size() - show);
+            }
+            ImGui::EndChild();
             ImGui::End();
         }
 

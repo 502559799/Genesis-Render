@@ -5,6 +5,7 @@
 #define __GENESIS_EDITOR_UI_FILESYSTEM_IMPORT_DOCK_HPP__
 
 #include "editor/bridge/asset_pipeline_bridge.hpp"
+#include "assets/resource_closure.hpp"
 #include "engine/engine.hpp"
 
 #include <functional>
@@ -45,6 +46,10 @@ namespace Genesis
             Assets::ImportResourceType import_type_ = Assets::ImportResourceType::Keep;
             nlohmann::json import_params_ = nlohmann::json::object();
             bool import_loaded_ = false;
+            std::string closure_cached_vpath_;
+            uint64_t closure_cached_rev_ = 0;
+            Assets::DependencyClosureReport cached_closure_;
+            std::vector<std::string> cached_reverse_deps_;
         };
 
     } // namespace Editor

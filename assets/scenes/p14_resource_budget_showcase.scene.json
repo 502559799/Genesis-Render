@@ -1,0 +1,281 @@
+{
+  "version": 2,
+  "name": "Resource Closure & Memory Budget Studio (P1-4)",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 1.15,
+    "gamma": 2.2,
+    "env_intensity": 0.95,
+    "skybox": true,
+    "ibl": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 1024,
+    "shadow_cascades": 4,
+    "forward_plus": true,
+    "ssao": true,
+    "bloom": true,
+    "taa": false
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 0.95,
+    "skybox": true,
+    "ibl": true
+  },
+  "materials": [
+    {
+      "name": "StudioFloor",
+      "base_color": [0.36, 0.38, 0.44, 1.0],
+      "metallic": 0.25,
+      "roughness": 0.52,
+      "uv_scale": [8.0, 8.0],
+      "textures": {
+        "base_color": "textures/checker_albedo.png",
+        "metallic_roughness": "textures/checker_metallic_roughness.png",
+        "normal": "textures/panel_normal.png",
+        "occlusion": "textures/tile_ao.png"
+      }
+    },
+    {
+      "name": "TorusAccent",
+      "base_color": [0.95, 0.68, 0.24, 1.0],
+      "metallic": 0.92,
+      "roughness": 0.18
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {"position": [0.0, 3.2, 8.8]},
+      "components": {
+        "camera": {"fov": 46.0, "near": 0.1, "far": 180.0},
+        "controller": {
+          "mode": "orbit",
+          "target": [0.0, 1.2, 0.0],
+          "distance": 9.2,
+          "yaw": 0.0,
+          "pitch": 14.0
+        }
+      }
+    },
+    {
+      "name": "SunLight",
+      "transform": {"euler": [-42.0, 36.0, 0.0]},
+      "components": {
+        "light": {
+          "type": "directional",
+          "intensity": 2.8,
+          "color": [1.0, 0.96, 0.90, 1.0]
+        }
+      }
+    },
+    {
+      "name": "FillLightCyan",
+      "transform": {"position": [-4.0, 2.8, 3.0]},
+      "components": {
+        "light": {
+          "type": "point",
+          "intensity": 16.0,
+          "range": 14.0,
+          "color": [0.22, 0.80, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "FillLightWarm",
+      "transform": {"position": [4.0, 2.8, 3.0]},
+      "components": {
+        "light": {
+          "type": "point",
+          "intensity": 16.0,
+          "range": 14.0,
+          "color": [1.0, 0.56, 0.24, 1.0]
+        }
+      }
+    },
+    {
+      "name": "StudioFloor",
+      "transform": {"position": [0.0, 0.0, 0.0]},
+      "mesh": {"kind": "plane", "size": 36.0},
+      "material": "StudioFloor"
+    },
+    {
+      "name": "HeroHelmet",
+      "transform": {"position": [0.0, 1.65, 0.0], "scale": [1.25, 1.25, 1.25]},
+      "mesh": {"model": "models/DamagedHelmet.glb"}
+    },
+    {
+      "name": "ExternalGltfCube",
+      "transform": {"position": [-3.0, 1.0, -1.6], "euler": [0.0, 28.0, 0.0]},
+      "mesh": {"model": "models/genesis_cube_textured.gltf"}
+    },
+    {
+      "name": "ExternalGltfTorus",
+      "transform": {"position": [3.0, 1.1, -1.6], "euler": [20.0, -24.0, 0.0]},
+      "mesh": {"model": "models/genesis_torus.gltf"},
+      "material": "TorusAccent"
+    },
+    {
+      "name": "PrefabPodLeft",
+      "transform": {"position": [-4.4, 0.0, 1.4]},
+      "prefab": {
+        "source": "prefabs/p14_prop_pod.prefab.json",
+        "overrides": {}
+      }
+    },
+    {
+      "name": "PrefabPodRight",
+      "transform": {"position": [4.4, 0.0, 1.4]},
+      "prefab": {
+        "source": "prefabs/p14_prop_pod.prefab.json",
+        "overrides": {}
+      }
+    },
+    {
+      "name": "UiBlipAudio",
+      "transform": {"position": [0.0, 1.0, 0.0]},
+      "components": {
+        "audio_player": {
+          "stream": "audio/ui_blip.wav",
+          "autoplay": false,
+          "volume_db": -6.0
+        }
+      }
+    },
+    {
+      "name": "P14HudRoot",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [0.0, 0.0],
+          "anchor_max": [0.0, 0.0],
+          "offset": [14.0, 14.0],
+          "size": [860.0, 108.0],
+          "padding": [12.0, 8.0],
+          "spacing": 5.0,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.055, 0.082, 0.13, 0.86],
+          "border_color": [0.24, 0.50, 0.78, 0.92],
+          "border_width": 1.2
+        },
+        "script": {"path": "scripts/p14_resource_budget_showcase.lua"}
+      }
+    },
+    {
+      "name": "P14ClosureLabel",
+      "parent": "P14HudRoot",
+      "components": {
+        "ui_layout": {"size": [0.0, 22.0], "padding": [0.0, 0.0]},
+        "ui_widget": {
+          "kind": "label",
+          "id": "p14_closure_lbl",
+          "text": "Closure: scanning...",
+          "font_size": 13.5,
+          "text_color": [0.78, 0.94, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "P14BudgetLabel",
+      "parent": "P14HudRoot",
+      "components": {
+        "ui_layout": {"size": [0.0, 22.0], "padding": [0.0, 0.0]},
+        "ui_widget": {
+          "kind": "label",
+          "id": "p14_budget_lbl",
+          "text": "Budget: collecting...",
+          "font_size": 13.5,
+          "text_color": [0.96, 0.92, 0.72, 1.0]
+        }
+      }
+    },
+    {
+      "name": "P14BtnRow",
+      "parent": "P14HudRoot",
+      "components": {
+        "ui_layout": {
+          "size": [0.0, 34.0],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [0.0, 0.0],
+          "spacing": 8.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.0, 0.0, 0.0, 0.0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "BtnWarmTex",
+      "parent": "P14BtnRow",
+      "components": {
+        "ui_layout": {"size": [172.0, 30.0]},
+        "ui_widget": {
+          "kind": "button",
+          "id": "p14_warm_btn",
+          "text": "Warm Cold Textures",
+          "font_size": 13.0,
+          "bg_color": [0.16, 0.36, 0.56, 0.95],
+          "hover_color": [0.22, 0.46, 0.72, 1.0],
+          "text_color": [1.0, 1.0, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "BtnBudgetMode",
+      "parent": "P14BtnRow",
+      "components": {
+        "ui_layout": {"size": [210.0, 30.0]},
+        "ui_widget": {
+          "kind": "button",
+          "id": "p14_budget_mode_btn",
+          "text": "Budget: NORMAL (256 MiB)",
+          "font_size": 13.0,
+          "bg_color": [0.42, 0.30, 0.14, 0.95],
+          "hover_color": [0.56, 0.40, 0.18, 1.0],
+          "text_color": [1.0, 1.0, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "BtnEvictNow",
+      "parent": "P14BtnRow",
+      "components": {
+        "ui_layout": {"size": [148.0, 30.0]},
+        "ui_widget": {
+          "kind": "button",
+          "id": "p14_evict_btn",
+          "text": "Trim / Evict Now",
+          "font_size": 13.0,
+          "bg_color": [0.52, 0.18, 0.22, 0.95],
+          "hover_color": [0.68, 0.24, 0.28, 1.0],
+          "text_color": [1.0, 1.0, 1.0, 1.0]
+        }
+      }
+    },
+    {
+      "name": "BtnReaudit",
+      "parent": "P14BtnRow",
+      "components": {
+        "ui_layout": {"size": [148.0, 30.0]},
+        "ui_widget": {
+          "kind": "button",
+          "id": "p14_audit_btn",
+          "text": "Re-Audit Closure",
+          "font_size": 13.0,
+          "bg_color": [0.16, 0.44, 0.32, 0.95],
+          "hover_color": [0.22, 0.58, 0.42, 1.0],
+          "text_color": [1.0, 1.0, 1.0, 1.0]
+        }
+      }
+    }
+  ]
+}

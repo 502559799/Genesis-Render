@@ -2,6 +2,7 @@
  * Genesis Render - Asset Pipeline importers implementation
  */
 #include "assets/asset_importers.hpp"
+#include "assets/resource_closure.hpp"
 
 #include "audio/audio_stream.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -315,84 +316,12 @@ namespace Genesis
         {
             std::vector<std::string> deps;
             std::unordered_set<std::string> seen;
-            const std::string ext = ResourceIO::pathExtension(source_path);
-            const std::string dir = ResourceIO::pathDirectory(source_path);
-
-            if (ext == "gltf")
+            for (const DirectAssetRef &ref : scanAssetDirectRefs(source_path, asset_root))
             {
-                std::string text;
-                if (ResourceIO::readFileTextDirect(source_path, text))
-                {
-                    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-                    if (j.is_object())
-                    {
-                        auto scanUriArray = [&](const char *field)
-                        {
-                            if (!j.contains(field) || !j[field].is_array()) return;
-                            for (const auto &item : j[field])
-                            {
-                                if (!item.is_object() || !item.contains("uri") || !item["uri"].is_string()) continue;
-                                const std::string uri = item["uri"].get<std::string>();
-                                if (uri.empty() || isDataUri(uri)) continue;
-                                addDepIfValid(ResourceIO::joinPath(dir, uri), deps, seen);
-                            }
-                        };
-                        scanUriArray("buffers");
-                        scanUriArray("images");
-                    }
-                }
+                if (!ref.exists || ref.canonical_path.empty()) continue;
+                if (seen.insert(ref.canonical_path).second)
+                    deps.push_back(ref.canonical_path);
             }
-            else if (ext == "obj")
-            {
-                std::string text;
-                if (ResourceIO::readFileTextDirect(source_path, text))
-                {
-                    std::istringstream ss(text);
-                    std::string line;
-                    while (std::getline(ss, line))
-                    {
-                        std::string t = trimWhitespace(line);
-                        if (t.rfind("mtllib ", 0) == 0)
-                        {
-                            const std::string mtl_rel = trimWhitespace(t.substr(7));
-                            const std::string mtl_path = ResourceIO::joinPath(dir, mtl_rel);
-                            addDepIfValid(mtl_path, deps, seen);
-
-                            std::string mtl_text;
-                            if (ResourceIO::fileExists(mtl_path) && ResourceIO::readFileTextDirect(mtl_path, mtl_text))
-                            {
-                                const std::string mtl_dir = ResourceIO::pathDirectory(mtl_path);
-                                std::istringstream mss(mtl_text);
-                                std::string mline;
-                                while (std::getline(mss, mline))
-                                {
-                                    std::string mt = trimWhitespace(mline);
-                                    if (mt.rfind("map_", 0) == 0 || mt.rfind("bump ", 0) == 0 || mt.rfind("norm ", 0) == 0)
-                                    {
-                                        const size_t sp = mt.find_last_of(" \t");
-                                        if (sp != std::string::npos && sp + 1 < mt.size())
-                                            addDepIfValid(ResourceIO::joinPath(mtl_dir, mt.substr(sp + 1)), deps, seen);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            else if (ext == "json")
-            {
-                std::string text;
-                if (ResourceIO::readFileTextDirect(source_path, text))
-                {
-                    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-                    if (!j.is_discarded())
-                        collectJsonAssetPaths(j, dir, asset_root, deps, seen);
-                }
-            }
-
-            // Never record self as dependency
-            const std::string self_canon = ResourceIO::canonicalPathIdentity(source_path);
-            deps.erase(std::remove(deps.begin(), deps.end(), self_canon), deps.end());
             return deps;
         }
 

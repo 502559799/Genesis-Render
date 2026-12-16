@@ -28,6 +28,8 @@ namespace Genesis
             bool keep_staging_dir = false;
             EditorCameraPersistState view_state;
             std::string source_scene;           // Only the project entry scene inherits game settings
+            bool emit_closure_manifest = true;  // Writes config/dependency_closure.json into the .gpkg
+            uint64_t max_package_bytes = 0;     // 0 = unlimited; >0 enforces hard archive byte budget
         };
 
         struct PackageExportResult
@@ -39,6 +41,11 @@ namespace Genesis
             uint64_t package_bytes = 0;
             size_t entity_count = 0;
             size_t material_count = 0;
+            size_t closure_node_count = 0;
+            size_t closure_missing_count = 0;
+            size_t closure_cycle_count = 0;
+            uint64_t estimated_cpu_bytes = 0;
+            uint64_t estimated_gpu_bytes = 0;
             std::string error;
         };
 

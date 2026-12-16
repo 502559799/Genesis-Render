@@ -3501,6 +3501,7 @@ namespace Genesis
             once_.clear();
             debug_vertices_.clear();
             ++stats_.frame_index;
+            if (scene_) scene_->textures().setFrameStamp(stats_.frame_index);
         }
 
         TargetRef RenderSystem::swapchainTarget()

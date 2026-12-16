@@ -523,6 +523,106 @@ namespace Genesis
                               std::clamp(glyph_pixels, 12.0f, 160.0f));
         }
 
+        namespace
+        {
+            uint64_t rtBytes(const RenderTexturePtr &rt)
+            {
+                if (!rt || !rt->valid()) return 0;
+                uint64_t b = 0;
+                if (rt->color())
+                    b += (uint64_t)rt->width() * rt->height() * RHI::pixelFormatBytesPerPixel(rt->colorFormat());
+                if (rt->depth())
+                    b += (uint64_t)rt->width() * rt->height() * RHI::pixelFormatBytesPerPixel(rt->depth()->format());
+                return b;
+            }
+        } // namespace
+
+        void RenderSystem::collectGpuMemoryStats(Assets::MemoryCategoryStats &out_textures,
+                                                 Assets::MemoryCategoryStats &out_meshes,
+                                                 Assets::MemoryCategoryStats &out_render_targets,
+                                                 Assets::MemoryCategoryStats &out_transient_rings,
+                                                 std::vector<Assets::ResidentResourceInfo> *out_items) const
+        {
+            if (scene_)
+            {
+                const auto pinned = scene_->pinnedTextures(exec_serial_);
+                scene_->textures().collectMemoryStats(out_textures, &pinned, out_items);
+                scene_->collectMeshMemoryStats(out_meshes, out_items);
+            }
+            else
+            {
+                out_textures.name = "GPU Textures";
+                out_meshes.name = "GPU Meshes";
+            }
+
+            auto addTex = [&](RHI::RHITexture *t, const char *label, uint32_t layers, bool mips) {
+                if (!t) return;
+                uint64_t b = (uint64_t)t->width() * t->height() * RHI::pixelFormatBytesPerPixel(t->format()) * layers;
+                if (mips) b += b / 3ull;
+                out_textures.used_bytes += b;
+                out_textures.item_count += 1;
+                if (out_items)
+                    out_items->push_back({label, "GPU Texture", b, exec_serial_, true});
+            };
+            if (ibl_ready_)
+            {
+                addTex(env_cubemap_, "ibl.env_cubemap", 6, true);
+                addTex(irradiance_cubemap_, "ibl.irradiance", 6, false);
+                addTex(prefiltered_cubemap_, "ibl.prefiltered", 6, true);
+                addTex(brdf_lut_, "ibl.brdf_lut", 1, false);
+            }
+            if (font_.ready())
+            {
+                for (uint32_t p = 0; p < font_.pageCount(); ++p)
+                    addTex(font_.atlas(p), "font.sdf_atlas", 1, false);
+            }
+            if (light_grid_tex_) addTex(light_grid_tex_, "fp.light_grid", 1, false);
+            if (editor_light_grid_tex_) addTex(editor_light_grid_tex_, "editor.fp_light_grid", 1, false);
+            if (out_textures.used_bytes > out_textures.peak_bytes) out_textures.peak_bytes = out_textures.used_bytes;
+
+            out_render_targets.name = "GPU Render Targets";
+            out_render_targets.used_bytes = 0;
+            out_render_targets.item_count = 0;
+            auto addRt = [&](const RenderTexturePtr &rt, const char *label) {
+                const uint64_t b = rtBytes(rt);
+                if (!b) return;
+                out_render_targets.used_bytes += b;
+                out_render_targets.item_count += 1;
+                if (out_items)
+                    out_items->push_back({label, "Render Target", b, exec_serial_, true});
+            };
+            addRt(hdr_target_, "rt.camera_hdr");
+            addRt(capture_target_, "rt.capture");
+            addRt(game_view_target_, "rt.game_view");
+            addRt(shadow_rt_, "rt.csm_shadow");
+            addRt(editor_shadow_rt_, "rt.editor_shadow");
+            addRt(taa_history_[0], "rt.taa_history_0");
+            addRt(taa_history_[1], "rt.taa_history_1");
+            addRt(fg_ssao_raw_, "rt.fg_ssao_raw");
+            addRt(fg_temp_a_, "rt.fg_temp_a");
+            addRt(fg_ao_final_, "rt.fg_ao_final");
+            addRt(fg_bright_, "rt.fg_bright");
+            addRt(fg_bloom_final_, "rt.fg_bloom_final");
+            for (const auto &rt : graph_rt_pool_) addRt(rt, "rt.graph_pool");
+            for (const auto &rt : graph_scene_targets_) addRt(rt, "rt.graph_scene");
+            for (const auto &rt : scratch_targets_) addRt(rt, "rt.blit_scratch");
+            for (const auto &pv : pass_previews_) addRt(pv.thumbnail, "rt.pass_preview");
+            out_render_targets.peak_bytes = out_render_targets.used_bytes;
+
+            out_transient_rings.name = "GPU Transient Rings";
+            const uint64_t ring_bytes = (kUniformRingPerFrame + kVertexRingPerFrame) * std::max(1u, frames_.slotCount());
+            out_transient_rings.used_bytes = ring_bytes;
+            out_transient_rings.peak_bytes = ring_bytes;
+            out_transient_rings.item_count = std::max(1u, frames_.slotCount()) * 2u;
+        }
+
+        Assets::EvictionResult RenderSystem::enforceGpuTextureBudget(uint64_t max_bytes, uint64_t min_age_frames)
+        {
+            if (!scene_) return {};
+            return scene_->evictUnusedTextures(max_bytes, exec_serial_, min_age_frames,
+                                               [this](RHI::RHITexture *tex) { forgetTexture(tex); });
+        }
+
         //==================================================================
         // FrameGraph effect resources (shadow map + half-res chain)
         //==================================================================

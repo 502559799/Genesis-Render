@@ -77,6 +77,8 @@
 
 桌面版 FileSystem 显示最近一次扫描的目录快照。自动扫描在后台检查文件和依赖，主线程应用变化并发送热重载通知。点击 `Scan` 可立即刷新目录。
 
+底部 **Resources** 面板提供实时的 CPU/GPU 内存预算进度条、预算滑条（`CPU MiB`、`GPU Tex MiB`、`GPU Tot MiB`、`Auto-Evict`）、手动 `Trim / Evict Now` 回收、大资源占用排行，以及当前场景的传递依赖闭包与未使用资产体检；在 **Import** 面板选中任意资产时也会展示其传递闭包、缺失/循环依赖告警与反向引用（`Used By`）。CLI 支持 `--resource-report <file.json>` 导出完整 JSON 报告。详见 [资源依赖闭包与内存预算验收说明](P14_RESOURCE_BUDGET.md)。
+
 ---
 
 ## 三、命令行参数与快捷键速查

@@ -347,6 +347,59 @@ namespace Genesis
                     ImGui::BulletText("%s", dep.c_str());
             }
 
+            const uint64_t rev = engine_->assets().indexRevision();
+            if (closure_cached_vpath_ != selected_vpath_ || closure_cached_rev_ != rev)
+            {
+                cached_closure_ = engine_->assets().computeDependencyClosure({selected_vpath_});
+                cached_reverse_deps_ = engine_->assets().computeReverseDependents(selected_vpath_);
+                closure_cached_vpath_ = selected_vpath_;
+                closure_cached_rev_ = rev;
+            }
+
+            ImGui::Separator();
+            if (ImGui::CollapsingHeader("Dependency Closure & Impact", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::Text("Transitive Closure: %zu assets  |  Edges: %zu",
+                            cached_closure_.nodes.size(), cached_closure_.edges.size());
+                ImGui::TextDisabled("Disk: %s  |  Est. CPU: %s  |  Est. GPU: %s",
+                                    Assets::formatBytes(cached_closure_.total_disk_bytes).c_str(),
+                                    Assets::formatBytes(cached_closure_.total_estimated_cpu_bytes).c_str(),
+                                    Assets::formatBytes(cached_closure_.total_estimated_gpu_bytes).c_str());
+                if (!cached_closure_.missing.empty())
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.38f, 1.0f),
+                                       "Missing References (%zu):", cached_closure_.missing.size());
+                    for (const auto &m : cached_closure_.missing)
+                        ImGui::BulletText("[%s] %s (from %s)", m.role.c_str(), m.raw_ref.c_str(), m.from_path.c_str());
+                }
+                if (!cached_closure_.cycles.empty())
+                {
+                    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.25f, 1.0f),
+                                       "Cycles Detected (%zu):", cached_closure_.cycles.size());
+                    for (const auto &cyc : cached_closure_.cycles)
+                    {
+                        std::string chain;
+                        for (size_t i = 0; i < cyc.size(); ++i)
+                            chain += (i ? " -> " : "") + cyc[i];
+                        ImGui::BulletText("%s", chain.c_str());
+                    }
+                }
+                if (cached_closure_.nodes.size() > 1 && ImGui::TreeNode("Closure Nodes"))
+                {
+                    for (const auto &n : cached_closure_.nodes)
+                        ImGui::BulletText("[d=%u] %s (%s)", n.depth, n.virtual_path.c_str(),
+                                          Assets::formatBytes(n.disk_bytes).c_str());
+                    ImGui::TreePop();
+                }
+                ImGui::TextDisabled("Used By (Reverse Impact): %zu asset(s)", cached_reverse_deps_.size());
+                if (!cached_reverse_deps_.empty() && ImGui::TreeNode("Referencing Assets"))
+                {
+                    for (const auto &parent : cached_reverse_deps_)
+                        ImGui::BulletText("%s", parent.c_str());
+                    ImGui::TreePop();
+                }
+            }
+
             ImGui::End();
         }
 

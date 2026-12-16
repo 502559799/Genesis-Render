@@ -1314,6 +1314,45 @@ int main()
         ED_CHECK(particles.fixed_steps == 3);
     }
 
+    // 13. P1-4: PackageExporter embeds config/dependency_closure.json & enforces max_package_bytes
+    {
+        SceneTemplates::resetSceneClean(engine, uids);
+        const std::string p14_scene = (fs::path(asset_root) / "scenes/p14_resource_budget_showcase.scene.json").string();
+        std::string load_err;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, p14_scene, asset_root, uids, nullptr, nullptr, &load_err));
+
+        const std::string gpkg_ok = (fs::temp_directory_path() / "genesis_p14_closure_ok.gpkg").string();
+        PackageExportOptions ok_opts;
+        ok_opts.package_path = gpkg_ok;
+        ok_opts.package_name = "P14ClosureCheck";
+        ok_opts.asset_root = asset_root;
+        ok_opts.emit_closure_manifest = true;
+        const auto ok_res = PackageExporter::exportSceneToGpkg(engine, ok_opts);
+        ED_CHECK(ok_res.ok);
+        ED_CHECK(ok_res.closure_node_count >= 14u);
+        ED_CHECK(ok_res.closure_missing_count == 0u);
+        ED_CHECK(ok_res.closure_cycle_count == 0u);
+        ED_CHECK(ok_res.estimated_gpu_bytes > 0u);
+
+        AssetPackage pkg;
+        ED_CHECK(pkg.loadFromFile(gpkg_ok));
+        std::string closure_json;
+        ED_CHECK(pkg.readText("config/dependency_closure.json", closure_json));
+        const auto cdoc = nlohmann::json::parse(closure_json, nullptr, false);
+        ED_CHECK(cdoc.is_object() && cdoc.value("complete", false));
+
+        // Enforcing a tiny max_package_bytes budget rejects oversized packages cleanly.
+        const std::string gpkg_over = (fs::temp_directory_path() / "genesis_p14_over_budget.gpkg").string();
+        PackageExportOptions tight_opts = ok_opts;
+        tight_opts.package_path = gpkg_over;
+        tight_opts.max_package_bytes = 1024;
+        const auto over_res = PackageExporter::exportSceneToGpkg(engine, tight_opts);
+        ED_CHECK(!over_res.ok);
+        ED_CHECK(!fs::exists(gpkg_over));
+        std::error_code rm_ec;
+        fs::remove(gpkg_ok, rm_ec);
+    }
+
     vfs.unbind();
     engine.shutdown();
 

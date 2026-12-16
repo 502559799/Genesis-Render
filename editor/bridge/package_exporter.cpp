@@ -4,6 +4,7 @@
 #include "editor/bridge/package_exporter.hpp"
 
 #include "assets/asset_pipeline.hpp"
+#include "assets/resource_closure.hpp"
 #include "game/project_manifest.hpp"
 #include "json.hpp"
 #include "scene/scene_loader.hpp"
@@ -1015,9 +1016,30 @@ namespace Genesis
             };
             if (!writeStaged("config/package_info.json", pkg_info.dump(2) + "\n")) return res;
 
+            // P1-4: Compute and embed transitive dependency closure & footprint manifest.
+            const Assets::DependencyClosureReport closure = Assets::computeLiveSceneClosure(engine, slug);
+            res.closure_node_count = closure.nodes.size();
+            res.closure_missing_count = closure.missing.size();
+            res.closure_cycle_count = closure.cycles.size();
+            res.estimated_cpu_bytes = closure.total_estimated_cpu_bytes;
+            res.estimated_gpu_bytes = closure.total_estimated_gpu_bytes;
+            if (opts.emit_closure_manifest)
+            {
+                if (!writeStaged("config/dependency_closure.json", closure.toJson().dump(2) + "\n")) return res;
+            }
+
             if (!buildGpkgFromDirectory(stage_dir.string(), res.package_path,
                                         &res.file_count, &res.package_bytes, &res.error))
                 return res;
+
+            if (opts.max_package_bytes > 0 && res.package_bytes > opts.max_package_bytes)
+            {
+                std::error_code rm_ec;
+                fs::remove(res.package_path, rm_ec);
+                res.error = "Package size " + Assets::formatBytes(res.package_bytes) +
+                            " exceeds configured budget " + Assets::formatBytes(opts.max_package_bytes);
+                return res;
+            }
 
             if (!cleanup.temporary) res.staging_dir = stage_dir.string();
             if (engine.hasAssets()) engine.assets().scan();

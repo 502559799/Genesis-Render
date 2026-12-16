@@ -18,6 +18,8 @@
 #include "assets/asset_formats.hpp"
 #include "assets/asset_importers.hpp"
 #include "assets/asset_types.hpp"
+#include "assets/memory_budget.hpp"
+#include "assets/resource_closure.hpp"
 #include "audio/audio_stream.hpp"
 
 #include <cstdint>
@@ -203,6 +205,22 @@ namespace Genesis
                                                    Engine *live_engine = nullptr);
             std::vector<SceneCoverageReport> auditAllScenes(bool verify_imports = false);
 
+            //------------------------------------------------------------------
+            // P1-4: Resource Dependency Closure & CPU Cache Memory Budget
+            //------------------------------------------------------------------
+            DependencyClosureReport computeDependencyClosure(const std::vector<std::string> &root_paths) const;
+            std::vector<std::string> computeReverseDependents(const std::string &target_path) const;
+            UnusedAssetReport findUnusedAssets(const std::vector<std::string> &root_scenes = {}) const;
+
+            const MemoryBudgetConfig &memoryBudget() const { return memory_budget_; }
+            void setMemoryBudget(const MemoryBudgetConfig &cfg);
+            uint64_t cpuTextureCacheBytes() const;
+            uint64_t cpuModelCacheBytes() const;
+            void collectCpuCacheStats(MemoryCategoryStats &out_textures,
+                                      MemoryCategoryStats &out_models,
+                                      std::vector<ResidentResourceInfo> *out_items = nullptr) const;
+            EvictionResult trimCpuCaches(uint64_t max_total_bytes);
+
         private:
             AssetRecord *findRecordMutableLocked(const std::string &path);
             const AssetRecord *findRecordLocked(const std::string &path) const;
@@ -269,6 +287,19 @@ namespace Genesis
             // Hot runtime decoded caches (evicted automatically on reimport/dirty)
             std::unordered_map<std::string, std::shared_ptr<GtexContainer>> gtex_cache_;
             std::unordered_map<std::string, std::shared_ptr<ModelData>> model_cache_;
+            mutable std::unordered_map<std::string, uint64_t> gtex_lru_;
+            mutable std::unordered_map<std::string, uint64_t> model_lru_;
+            mutable uint64_t cache_lru_clock_ = 0;
+            MemoryBudgetConfig memory_budget_;
+            uint64_t cpu_tex_peak_bytes_ = 0;
+            uint64_t cpu_model_peak_bytes_ = 0;
+            size_t cpu_tex_evicted_items_ = 0;
+            uint64_t cpu_tex_evicted_bytes_ = 0;
+            size_t cpu_model_evicted_items_ = 0;
+            uint64_t cpu_model_evicted_bytes_ = 0;
+            void touchGtexCacheLocked(const std::string &uid);
+            void touchModelCacheLocked(const std::string &uid);
+            void autoTrimCpuCachesLocked();
 
             struct ListenerEntry
             {

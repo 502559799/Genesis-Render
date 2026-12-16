@@ -458,6 +458,11 @@ namespace Genesis
             GS_PROFILE_SCOPE(Render);
             graph_ray_sources_->releaseUnused();
             render_->renderFrame(*world_, simulation_delta_, !config_.headless);
+            if (assets_ && assets_->memoryBudget().auto_evict && assets_->memoryBudget().gpu_texture_bytes > 0)
+            {
+                if (render_->scene().textures().gpuBytes() > assets_->memoryBudget().gpu_texture_bytes)
+                    render_->enforceGpuTextureBudget(assets_->memoryBudget().gpu_texture_bytes, 2);
+            }
         }
         {
             GS_PROFILE_SCOPE(Submit);

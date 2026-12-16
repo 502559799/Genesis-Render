@@ -1,0 +1,37 @@
+{
+  "prefab_version": 1,
+  "name": "P14PropPod",
+  "materials": [
+    {
+      "name": "PodEmissiveShell",
+      "base_color": [0.20, 0.72, 0.96, 1.0],
+      "emissive": [0.16, 0.76, 1.0, 1.0],
+      "emissive_strength": 1.6,
+      "metallic": 0.45,
+      "roughness": 0.25,
+      "textures": {
+        "emissive": "textures/grid_emissive.png"
+      }
+    }
+  ],
+  "entities": [
+    {
+      "name": "PodRoot",
+      "transform": {"position": [0.0, 0.0, 0.0]}
+    },
+    {
+      "name": "PodPedestal",
+      "parent": "PodRoot",
+      "transform": {"position": [0.0, 0.45, 0.0], "scale": [1.5, 0.9, 1.5]},
+      "mesh": {"kind": "box", "size": 1.0},
+      "material": "PodEmissiveShell"
+    },
+    {
+      "name": "PodOrb",
+      "parent": "PodRoot",
+      "transform": {"position": [0.0, 1.65, 0.0], "scale": [0.72, 0.72, 0.72]},
+      "mesh": {"model": "models/genesis_sphere.gltf"},
+      "material": "PodEmissiveShell"
+    }
+  ]
+}

@@ -120,6 +120,8 @@ namespace Genesis
             for (auto &kv : cache_)
                 if (kv.second.texture) device_->destroyTexture(kv.second.texture);
             cache_.clear();
+            bytes_by_key_.clear();
+            last_used_by_key_.clear();
             path_lookup_.clear();
             embedded_sources_.clear();
             white_ = black_ = normal_ = grey_ = black_cube_ = GpuTexture();
@@ -156,6 +158,8 @@ namespace Genesis
                     {
                         retired.push_back(it->second.texture);
                     }
+                    bytes_by_key_.erase(it->first);
+                    last_used_by_key_.erase(it->first);
                     it = cache_.erase(it);
                 }
                 else
@@ -216,6 +220,7 @@ namespace Genesis
             auto it = cache_.find(key);
             if (it != cache_.end())
             {
+                last_used_by_key_[key] = current_frame_;
                 GpuTexture ret = it->second;
                 ret.key = source_key;
                 return ret;
@@ -255,6 +260,10 @@ namespace Genesis
             }
             out.sampler = samplerFor(eff_mipmap, eff_address, eff_filter);
             cache_[key] = out;
+            const uint64_t base_bytes = (uint64_t)desc.width * desc.height * 4ull;
+            bytes_by_key_[key] = (desc.mip_levels > 1) ? (base_bytes + base_bytes / 3ull) : base_bytes;
+            last_used_by_key_[key] = current_frame_;
+            updatePeakBytes();
             return out;
         }
 
@@ -292,6 +301,7 @@ namespace Genesis
                     auto cit = cache_.find(lit->second);
                     if (cit != cache_.end())
                     {
+                        last_used_by_key_[lit->second] = current_frame_;
                         GpuTexture ret = cit->second;
                         ret.key = ref.path;
                         return ret;
@@ -307,7 +317,11 @@ namespace Genesis
                 char suffix[64];
                 std::snprintf(suffix, sizeof(suffix), "%s:mips:f0:w0", srgb ? ":srgb" : ":linear");
                 auto it = cache_.find(key + suffix);
-                if (it != cache_.end()) return it->second;
+                if (it != cache_.end())
+                {
+                    last_used_by_key_[key + suffix] = current_frame_;
+                    return it->second;
+                }
             }
             if (!image)
             {
@@ -392,7 +406,112 @@ namespace Genesis
             black_cube_.key = desc.name;
             black_cube_.width = black_cube_.height = 1;
             cache_[desc.name] = black_cube_;
+            bytes_by_key_[desc.name] = 6ull * 4ull;
+            last_used_by_key_[desc.name] = current_frame_;
             return black_cube_;
+        }
+
+        void TextureCache::updatePeakBytes()
+        {
+            const uint64_t cur = gpuBytes();
+            if (cur > peak_bytes_) peak_bytes_ = cur;
+        }
+
+        uint64_t TextureCache::gpuBytes() const
+        {
+            uint64_t total = 0;
+            for (const auto &kv : bytes_by_key_) total += kv.second;
+            return total;
+        }
+
+        void TextureCache::collectMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                              const std::unordered_set<RHI::RHITexture *> *pinned,
+                                              std::vector<Assets::ResidentResourceInfo> *out_items) const
+        {
+            out_stats.name = "GPU Textures";
+            out_stats.used_bytes = 0;
+            out_stats.item_count = 0;
+            out_stats.peak_bytes = peak_bytes_;
+            out_stats.evicted_items = evicted_items_;
+            out_stats.evicted_bytes = evicted_bytes_;
+
+            for (const auto &kv : cache_)
+            {
+                if (kv.first.rfind("__default", 0) == 0) continue;
+                auto bit = bytes_by_key_.find(kv.first);
+                const uint64_t b = (bit != bytes_by_key_.end()) ? bit->second : ((uint64_t)kv.second.width * kv.second.height * 4ull);
+                out_stats.used_bytes += b;
+                out_stats.item_count += 1;
+                if (out_items)
+                {
+                    Assets::ResidentResourceInfo info;
+                    info.key = kv.second.key.empty() ? kv.first : kv.second.key;
+                    info.category = "GPU Texture";
+                    info.bytes = b;
+                    auto lit = last_used_by_key_.find(kv.first);
+                    info.last_used = (lit != last_used_by_key_.end()) ? lit->second : 0;
+                    info.pinned = pinned && kv.second.texture && (pinned->count(kv.second.texture) > 0);
+                    out_items->push_back(std::move(info));
+                }
+            }
+            if (out_stats.used_bytes > out_stats.peak_bytes) out_stats.peak_bytes = out_stats.used_bytes;
+        }
+
+        std::vector<RHI::RHITexture *> TextureCache::evictUnusedToBudget(
+            uint64_t max_bytes,
+            const std::unordered_set<RHI::RHITexture *> &pinned,
+            uint64_t min_age_frames,
+            Assets::EvictionResult *out_result)
+        {
+            std::vector<RHI::RHITexture *> retired;
+            Assets::EvictionResult res;
+            struct Cand { std::string key; RHI::RHITexture *tex; uint64_t bytes; uint64_t lru; };
+            std::vector<Cand> cands;
+            uint64_t total = 0;
+            for (const auto &kv : cache_)
+            {
+                if (kv.first.rfind("__default", 0) == 0) continue;
+                auto bit = bytes_by_key_.find(kv.first);
+                const uint64_t b = (bit != bytes_by_key_.end()) ? bit->second : ((uint64_t)kv.second.width * kv.second.height * 4ull);
+                total += b;
+                if (kv.second.texture && pinned.count(kv.second.texture) > 0) continue;
+                auto lit = last_used_by_key_.find(kv.first);
+                const uint64_t lru = (lit != last_used_by_key_.end()) ? lit->second : 0;
+                if (min_age_frames > 0 && current_frame_ >= lru && (current_frame_ - lru) < min_age_frames) continue;
+                cands.push_back({kv.first, kv.second.texture, b, lru});
+            }
+            if (total <= max_bytes)
+            {
+                if (out_result) *out_result = res;
+                return retired;
+            }
+            std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.lru < b.lru; });
+            for (const auto &c : cands)
+            {
+                if (total <= max_bytes) break;
+                for (auto pit = path_lookup_.begin(); pit != path_lookup_.end();)
+                {
+                    if (pit->second == c.key) pit = path_lookup_.erase(pit);
+                    else ++pit;
+                }
+                auto cit = cache_.find(c.key);
+                if (cit != cache_.end())
+                {
+                    embedded_sources_.erase(cit->second.key);
+                    cache_.erase(cit);
+                }
+                bytes_by_key_.erase(c.key);
+                last_used_by_key_.erase(c.key);
+                if (c.tex && std::find(retired.begin(), retired.end(), c.tex) == retired.end())
+                    retired.push_back(c.tex);
+                total = (total > c.bytes) ? (total - c.bytes) : 0;
+                res.evicted_items += 1;
+                res.evicted_bytes += c.bytes;
+                evicted_items_ += 1;
+                evicted_bytes_ += c.bytes;
+            }
+            if (out_result) *out_result = res;
+            return retired;
         }
 
         //==================================================================
@@ -640,6 +759,17 @@ namespace Genesis
             }
             if (m.descriptor_set && m.bound_revision == m.texture_revision) return true;
             if (!mesh_layout_ || !frames_ || !frames_->uniformBuffer()) return false;
+            // Re-acquire any slot whose cached texture was previously evicted under budget pressure.
+            for (size_t i = 0; i < (size_t)TextureSlot::Count; ++i)
+            {
+                Material::Slot &slot = m.slots[i];
+                if (slot.enabled && !slot.render_texture && !slot.texture.valid() &&
+                    !slot.source.empty() && slot.source.rfind("rt:", 0) != 0 && slot.source.rfind("embedded:", 0) != 0)
+                {
+                    const bool srgb = (i == (size_t)TextureSlot::BaseColor || i == (size_t)TextureSlot::Emissive);
+                    slot.texture = texture_cache_.acquirePath(slot.source, srgb);
+                }
+            }
 
             RHI::RHIDescriptorSet *set = device_->createDescriptorSet(mesh_layout_, 1);
             if (!set) return false;
@@ -784,6 +914,101 @@ namespace Genesis
                 mesh_indices.push_back(idx);
             }
             return mesh_indices;
+        }
+
+        void RenderScene::collectMeshMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                                 std::vector<Assets::ResidentResourceInfo> *out_items) const
+        {
+            out_stats.name = "GPU Meshes";
+            out_stats.used_bytes = 0;
+            out_stats.item_count = 0;
+            out_stats.peak_bytes = mesh_peak_bytes_;
+            for (const auto &m : meshes_)
+            {
+                if (!m) continue;
+                uint64_t bytes = (uint64_t)m->vertex_count * sizeof(Vertex);
+                bytes += (uint64_t)m->index_count * (m->index_type == RHI::IndexType::UInt32 ? 4ull : 2ull);
+                if (m->animated_vertex_buffer && m->animated_vertex_buffer != m->vertex_buffer)
+                    bytes += (uint64_t)m->vertex_count * sizeof(Vertex);
+                if (m->blas) bytes += (uint64_t)m->index_count * 16ull;
+                out_stats.used_bytes += bytes;
+                out_stats.item_count += 1;
+                if (out_items)
+                {
+                    Assets::ResidentResourceInfo info;
+                    info.key = m->name.empty() ? "mesh" : m->name;
+                    info.category = "GPU Mesh";
+                    info.bytes = bytes;
+                    info.pinned = true;
+                    out_items->push_back(std::move(info));
+                }
+            }
+            if (out_stats.used_bytes > mesh_peak_bytes_) mesh_peak_bytes_ = out_stats.used_bytes;
+            out_stats.peak_bytes = mesh_peak_bytes_;
+        }
+
+        std::unordered_set<RHI::RHITexture *> RenderScene::pinnedTextures(uint64_t current_exec_serial) const
+        {
+            std::unordered_set<RHI::RHITexture *> pinned;
+            for (size_t i = 0; i < materials_.size(); ++i)
+            {
+                const auto &m = materials_[i];
+                if (!m) continue;
+                const bool active_scope = (i >= material_scope_begin_);
+                const bool recently_drawn = (m->ubo_frame != ~0ull && m->ubo_frame + 2 >= current_exec_serial);
+                if (!active_scope && !recently_drawn) continue;
+                for (const auto &slot : m->slots)
+                    if (slot.enabled && slot.texture.texture) pinned.insert(slot.texture.texture);
+            }
+            return pinned;
+        }
+
+        Assets::EvictionResult RenderScene::evictUnusedTextures(
+            uint64_t max_bytes,
+            uint64_t current_exec_serial,
+            uint64_t min_age_frames,
+            const std::function<void(RHI::RHITexture *)> &before_release)
+        {
+            Assets::EvictionResult res;
+            const auto pinned = pinnedTextures(current_exec_serial);
+            const auto retired = texture_cache_.evictUnusedToBudget(max_bytes, pinned, min_age_frames, &res);
+            if (retired.empty()) return res;
+
+            std::unordered_set<RHI::RHITexture *> retired_set(retired.begin(), retired.end());
+            for (size_t i = 0; i < materials_.size(); ++i)
+            {
+                auto &m = materials_[i];
+                if (!m) continue;
+                bool touched = false;
+                for (auto &slot : m->slots)
+                {
+                    if (slot.texture.texture && retired_set.count(slot.texture.texture) > 0)
+                    {
+                        slot.texture = GpuTexture{};
+                        touched = true;
+                    }
+                }
+                if (touched)
+                {
+                    if (m->descriptor_set)
+                    {
+                        if (frames_) frames_->release(m->descriptor_set);
+                        else if (device_) device_->destroyDescriptorSet(m->descriptor_set);
+                        m->descriptor_set = nullptr;
+                    }
+                    m->bound_revision = 0;
+                    ++m->texture_revision;
+                }
+            }
+
+            for (RHI::RHITexture *tex : retired)
+            {
+                if (!tex) continue;
+                if (before_release) before_release(tex);
+                if (frames_) frames_->release(tex);
+                else if (device_) device_->destroyTexture(tex);
+            }
+            return res;
         }
 
     } // namespace Render

@@ -5,6 +5,11 @@
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
+#include "assets/asset_pipeline.hpp"
+#include "assets/memory_budget.hpp"
+#include "assets/resource_closure.hpp"
+#include "audio/audio_server.hpp"
+#include "engine/engine.hpp"
 #include "script/lua_reflection.hpp"
 #include "engine/engine.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -549,6 +554,148 @@ namespace Genesis
                     return 2;
                 }
                 lua_pushinteger(L, (lua_Integer)pr.root.id);
+                return 1;
+            }
+
+            int lua_memory_budget_snapshot(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng) return pushError(L, "memory_budget_snapshot requires an active engine");
+                const auto snap = Assets::collectEngineMemoryBudget(*eng, 16);
+                lua_newtable(L);
+                auto setNum = [&](const char *k, double v) { lua_pushnumber(L, v); lua_setfield(L, -2, k); };
+                auto setStr = [&](const char *k, const char *v) { lua_pushstring(L, v); lua_setfield(L, -2, k); };
+                setNum("cpu_used", (double)snap.cpu_total.used_bytes);
+                setNum("cpu_budget", (double)snap.cpu_total.budget_bytes);
+                setNum("cpu_tex_used", (double)snap.cpu_textures.used_bytes);
+                setNum("cpu_model_used", (double)snap.cpu_models.used_bytes);
+                setNum("cpu_audio_used", (double)snap.cpu_audio.used_bytes);
+                setNum("cpu_items", (double)snap.cpu_total.item_count);
+                setStr("cpu_status", Assets::budgetStatusName(snap.cpu_total.status));
+                setNum("gpu_tex_used", (double)snap.gpu_textures.used_bytes);
+                setNum("gpu_tex_budget", (double)snap.gpu_textures.budget_bytes);
+                setNum("gpu_tex_items", (double)snap.gpu_textures.item_count);
+                setNum("gpu_mesh_used", (double)snap.gpu_meshes.used_bytes);
+                setNum("gpu_rt_used", (double)snap.gpu_render_targets.used_bytes);
+                setNum("gpu_total_used", (double)snap.gpu_total.used_bytes);
+                setNum("gpu_total_budget", (double)snap.gpu_total.budget_bytes);
+                setStr("gpu_status", Assets::budgetStatusName(snap.gpu_total.status));
+                setStr("overall_status", Assets::budgetStatusName(snap.overall_status));
+                setNum("evicted_items", (double)(snap.cpu_total.evicted_items + snap.gpu_total.evicted_items));
+                setNum("evicted_bytes", (double)(snap.cpu_total.evicted_bytes + snap.gpu_total.evicted_bytes));
+                lua_pushboolean(L, snap.config.auto_evict ? 1 : 0);
+                lua_setfield(L, -2, "auto_evict");
+                return 1;
+            }
+
+            int lua_set_memory_budget(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAssets()) return pushError(L, "set_memory_budget requires an active AssetPipeline");
+                auto cfg = eng->assets().memoryBudget();
+                if (lua_isnumber(L, 1))
+                    cfg.cpu_asset_cache_bytes = (uint64_t)std::max(0.0, lua_tonumber(L, 1)) * 1024ull * 1024ull;
+                if (lua_isnumber(L, 2))
+                    cfg.gpu_texture_bytes = (uint64_t)std::max(0.0, lua_tonumber(L, 2)) * 1024ull * 1024ull;
+                if (lua_isnumber(L, 3))
+                    cfg.total_gpu_bytes = (uint64_t)std::max(0.0, lua_tonumber(L, 3)) * 1024ull * 1024ull;
+                if (lua_isboolean(L, 4))
+                    cfg.auto_evict = lua_toboolean(L, 4) != 0;
+                eng->assets().setMemoryBudget(cfg);
+                return 0;
+            }
+
+            int lua_enforce_memory_budget(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng) return pushError(L, "enforce_memory_budget requires an active engine");
+                const bool purge_all_cold = lua_isboolean(L, 1) && lua_toboolean(L, 1) != 0;
+                const auto res = purge_all_cold ? Assets::purgeEngineColdCaches(*eng)
+                                                : Assets::enforceEngineMemoryBudget(*eng);
+                lua_pushinteger(L, (lua_Integer)res.evicted_items);
+                lua_pushnumber(L, (double)res.evicted_bytes);
+                return 2;
+            }
+
+            int lua_scene_closure_summary(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng) return pushError(L, "scene_closure_summary requires an active engine");
+                const auto report = Assets::computeLiveSceneClosure(*eng, "live_scene");
+                lua_newtable(L);
+                lua_pushinteger(L, (lua_Integer)report.nodes.size()); lua_setfield(L, -2, "nodes");
+                lua_pushinteger(L, (lua_Integer)report.edges.size()); lua_setfield(L, -2, "edges");
+                lua_pushinteger(L, (lua_Integer)report.missing.size()); lua_setfield(L, -2, "missing");
+                lua_pushinteger(L, (lua_Integer)report.cycles.size()); lua_setfield(L, -2, "cycles");
+                lua_pushnumber(L, (double)report.total_disk_bytes); lua_setfield(L, -2, "disk_bytes");
+                lua_pushnumber(L, (double)report.total_estimated_cpu_bytes); lua_setfield(L, -2, "est_cpu_bytes");
+                lua_pushnumber(L, (double)report.total_estimated_gpu_bytes); lua_setfield(L, -2, "est_gpu_bytes");
+                lua_pushboolean(L, report.complete ? 1 : 0); lua_setfield(L, -2, "complete");
+                return 1;
+            }
+
+            int lua_preload_texture(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng) return pushError(L, "preload_texture requires an active engine");
+                const std::string ref = luaL_checkstring(L, 1);
+                const std::string root = !eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir;
+                std::string phys = ref;
+                if (eng->hasAssets()) phys = eng->assets().resolvePhysicalPath(ref);
+                if (!ResourceIO::fileExists(phys) && !root.empty())
+                    phys = ResourceIO::joinPath(root, ref.rfind("res://", 0) == 0 ? ref.substr(6) : ref);
+                if (!ResourceIO::fileExists(phys))
+                {
+                    lua_pushboolean(L, 0);
+                    return 1;
+                }
+                if (eng->hasAssets())
+                {
+                    Assets::GtexContainer gtex;
+                    eng->assets().loadGtexContainer(phys, gtex);
+                }
+                const auto tex = eng->render().scene().textures().acquirePath(phys, true);
+                lua_pushboolean(L, tex.valid() ? 1 : 0);
+                return 1;
+            }
+
+            int lua_preload_cold_stress(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng) return pushError(L, "preload_cold_stress requires an active engine");
+                const int count = std::clamp((int)luaL_optinteger(L, 1, 3), 1, 8);
+                const uint32_t dim = (uint32_t)std::clamp((int)luaL_optinteger(L, 2, 2048), 256, 2048);
+                int created = 0;
+                for (int i = 0; i < count; ++i)
+                {
+                    ImageData img;
+                    img.width = dim;
+                    img.height = dim;
+                    img.channels = 4;
+                    img.pixels.assign((size_t)dim * dim * 4, uint8_t((i * 53 + 64) & 0xFF));
+                    const std::string key = "cold_stress_tex_" + std::to_string(dim) + "_" + std::to_string(i + 1);
+                    const auto gt = eng->render().scene().textures().createFromImage(img, key, true, true);
+                    if (gt.valid()) ++created;
+                }
+                lua_pushinteger(L, created);
+                return 1;
+            }
+
+            int lua_preload_audio(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio())
+                {
+                    lua_pushboolean(L, 0);
+                    return 1;
+                }
+                const std::string ref = luaL_checkstring(L, 1);
+                const std::string root = !eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir;
+                std::string phys = eng->hasAssets() ? eng->assets().resolvePhysicalPath(ref) : ref;
+                if (!ResourceIO::fileExists(phys) && !root.empty())
+                    phys = ResourceIO::joinPath(root, ref.rfind("res://", 0) == 0 ? ref.substr(6) : ref);
+                const auto stream = ResourceIO::fileExists(phys) ? eng->audio().loadStream(phys, true) : nullptr;
+                lua_pushboolean(L, stream != nullptr ? 1 : 0);
                 return 1;
             }
 
@@ -1151,6 +1298,13 @@ namespace Genesis
                 {"ui_rect", lua_ui_rect},
                 {"spawn_prefab", lua_spawn_prefab},
                 {"prefab_child", lua_prefab_child},
+                {"memory_budget_snapshot", lua_memory_budget_snapshot},
+                {"set_memory_budget", lua_set_memory_budget},
+                {"enforce_memory_budget", lua_enforce_memory_budget},
+                {"scene_closure_summary", lua_scene_closure_summary},
+                {"preload_texture", lua_preload_texture},
+                {"preload_cold_stress", lua_preload_cold_stress},
+                {"preload_audio", lua_preload_audio},
                 {"input_key_pressed", lua_input_key_pressed},
                 {"input_mouse", lua_input_mouse},
                 {"input_mouse_pos", lua_input_mouse_pos},

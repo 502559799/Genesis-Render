@@ -1541,6 +1541,9 @@ namespace Genesis
 
             if (exec.gtex) gtex_cache_[rec.uid] = std::move(exec.gtex);
             if (exec.model) model_cache_[rec.uid] = std::move(exec.model);
+            if (gtex_cache_.count(rec.uid)) touchGtexCacheLocked(rec.uid);
+            if (model_cache_.count(rec.uid)) touchModelCacheLocked(rec.uid);
+            autoTrimCpuCachesLocked();
 
             if (rec.has_custom_sidecar)
             {
@@ -1793,6 +1796,7 @@ namespace Genesis
             auto cit = gtex_cache_.find(rec->uid);
             if (cit != gtex_cache_.end() && cit->second && rec->state != ImportState::Dirty)
             {
+                gtex_lru_[rec->uid] = ++cache_lru_clock_;
                 out = *cit->second;
                 return true;
             }
@@ -1804,6 +1808,8 @@ namespace Genesis
                 if (readGtexFile(rec->artifact_path, *loaded))
                 {
                     gtex_cache_[rec->uid] = loaded;
+                    touchGtexCacheLocked(rec->uid);
+                    autoTrimCpuCachesLocked();
                     out = *loaded;
                     return true;
                 }
@@ -1889,7 +1895,10 @@ namespace Genesis
 
             auto mit = model_cache_.find(rec->uid);
             if (mit != model_cache_.end() && mit->second && rec->state != ImportState::Dirty)
+            {
+                model_lru_[rec->uid] = ++cache_lru_clock_;
                 return mit->second;
+            }
 
             const bool has_type_override = (type_defaults_.find((uint32_t)rec->import_type) != type_defaults_.end());
             if (!rec->has_custom_sidecar && !has_type_override &&
@@ -1897,7 +1906,12 @@ namespace Genesis
                 rec->state == ImportState::Unimported)
             {
                 auto raw = ResourceIO::loadModelSource(rec->source_path);
-                if (raw) model_cache_[rec->uid] = raw;
+                if (raw)
+                {
+                    model_cache_[rec->uid] = raw;
+                    touchModelCacheLocked(rec->uid);
+                    autoTrimCpuCachesLocked();
+                }
                 return raw;
             }
 
@@ -1905,6 +1919,8 @@ namespace Genesis
             if (built)
             {
                 model_cache_[rec->uid] = built;
+                touchModelCacheLocked(rec->uid);
+                autoTrimCpuCachesLocked();
                 return built;
             }
             return nullptr;
@@ -2294,6 +2310,231 @@ namespace Genesis
             for (const auto &id : builtInSceneIds())
                 out.push_back(auditSceneCoverage(id, verify_imports, nullptr));
             return out;
+        }
+
+        namespace
+        {
+            uint64_t gtexMemoryBytes(const GtexContainer &g)
+            {
+                uint64_t b = sizeof(GtexContainer);
+                b += (uint64_t)g.rgba8_slices.size();
+                b += (uint64_t)g.hdr_slices.size() * sizeof(float);
+                b += (uint64_t)g.bitmap.bits.size();
+                return b;
+            }
+
+            uint64_t modelMemoryBytes(const ModelData &m)
+            {
+                uint64_t b = sizeof(ModelData);
+                for (const auto &mesh : m.meshes)
+                {
+                    b += (uint64_t)mesh.vertices.size() * sizeof(Vertex);
+                    b += (uint64_t)mesh.indices.size() * sizeof(uint32_t);
+                }
+                for (const auto &img : m.images)
+                {
+                    if (!img) continue;
+                    b += (uint64_t)img->pixels.size();
+                    b += (uint64_t)img->hdr.size() * sizeof(float);
+                }
+                b += (uint64_t)m.nodes.size() * sizeof(decltype(m.nodes)::value_type);
+                for (const auto &sk : m.skins)
+                    b += (uint64_t)sk.joints.size() * (sizeof(int32_t) + sizeof(Math::Mat4));
+                return b;
+            }
+        } // namespace
+
+        DependencyClosureReport AssetPipeline::computeDependencyClosure(const std::vector<std::string> &root_paths) const
+        {
+            return Assets::computeDependencyClosure(this, root_paths, asset_root_);
+        }
+
+        std::vector<std::string> AssetPipeline::computeReverseDependents(const std::string &target_path) const
+        {
+            return Assets::computeReverseDependents(*this, target_path);
+        }
+
+        UnusedAssetReport AssetPipeline::findUnusedAssets(const std::vector<std::string> &root_scenes) const
+        {
+            return Assets::findUnusedAssets(*this, root_scenes);
+        }
+
+        void AssetPipeline::setMemoryBudget(const MemoryBudgetConfig &cfg)
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            memory_budget_ = cfg;
+            if (memory_budget_.auto_evict) autoTrimCpuCachesLocked();
+        }
+
+        void AssetPipeline::touchGtexCacheLocked(const std::string &uid)
+        {
+            gtex_lru_[uid] = ++cache_lru_clock_;
+            uint64_t total = 0;
+            for (const auto &kv : gtex_cache_)
+                if (kv.second) total += gtexMemoryBytes(*kv.second);
+            if (total > cpu_tex_peak_bytes_) cpu_tex_peak_bytes_ = total;
+        }
+
+        void AssetPipeline::touchModelCacheLocked(const std::string &uid)
+        {
+            model_lru_[uid] = ++cache_lru_clock_;
+            uint64_t total = 0;
+            for (const auto &kv : model_cache_)
+                if (kv.second) total += modelMemoryBytes(*kv.second);
+            if (total > cpu_model_peak_bytes_) cpu_model_peak_bytes_ = total;
+        }
+
+        uint64_t AssetPipeline::cpuTextureCacheBytes() const
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            uint64_t total = 0;
+            for (const auto &kv : gtex_cache_)
+                if (kv.second) total += gtexMemoryBytes(*kv.second);
+            return total;
+        }
+
+        uint64_t AssetPipeline::cpuModelCacheBytes() const
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            uint64_t total = 0;
+            for (const auto &kv : model_cache_)
+                if (kv.second) total += modelMemoryBytes(*kv.second);
+            return total;
+        }
+
+        void AssetPipeline::collectCpuCacheStats(MemoryCategoryStats &out_textures,
+                                                 MemoryCategoryStats &out_models,
+                                                 std::vector<ResidentResourceInfo> *out_items) const
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            out_textures.name = "CPU Decoded Textures";
+            out_textures.used_bytes = 0;
+            out_textures.item_count = 0;
+            out_textures.peak_bytes = cpu_tex_peak_bytes_;
+            out_textures.evicted_items = cpu_tex_evicted_items_;
+            out_textures.evicted_bytes = cpu_tex_evicted_bytes_;
+
+            for (const auto &kv : gtex_cache_)
+            {
+                if (!kv.second) continue;
+                const uint64_t bytes = gtexMemoryBytes(*kv.second);
+                out_textures.used_bytes += bytes;
+                out_textures.item_count += 1;
+                if (out_items)
+                {
+                    auto rit = records_.find(kv.first);
+                    auto lit = gtex_lru_.find(kv.first);
+                    ResidentResourceInfo info;
+                    info.key = (rit != records_.end()) ? rit->second.virtual_path : kv.first;
+                    info.category = "CPU Texture";
+                    info.bytes = bytes;
+                    info.last_used = (lit != gtex_lru_.end()) ? lit->second : 0;
+                    info.pinned = (kv.second.use_count() > 1);
+                    out_items->push_back(std::move(info));
+                }
+            }
+            if (out_textures.used_bytes > out_textures.peak_bytes) out_textures.peak_bytes = out_textures.used_bytes;
+
+            out_models.name = "CPU Decoded Models";
+            out_models.used_bytes = 0;
+            out_models.item_count = 0;
+            out_models.peak_bytes = cpu_model_peak_bytes_;
+            out_models.evicted_items = cpu_model_evicted_items_;
+            out_models.evicted_bytes = cpu_model_evicted_bytes_;
+
+            for (const auto &kv : model_cache_)
+            {
+                if (!kv.second) continue;
+                const uint64_t bytes = modelMemoryBytes(*kv.second);
+                out_models.used_bytes += bytes;
+                out_models.item_count += 1;
+                if (out_items)
+                {
+                    auto rit = records_.find(kv.first);
+                    auto lit = model_lru_.find(kv.first);
+                    ResidentResourceInfo info;
+                    info.key = (rit != records_.end()) ? rit->second.virtual_path : kv.first;
+                    info.category = "CPU Model";
+                    info.bytes = bytes;
+                    info.last_used = (lit != model_lru_.end()) ? lit->second : 0;
+                    info.pinned = (kv.second.use_count() > 1);
+                    out_items->push_back(std::move(info));
+                }
+            }
+            if (out_models.used_bytes > out_models.peak_bytes) out_models.peak_bytes = out_models.used_bytes;
+        }
+
+        EvictionResult AssetPipeline::trimCpuCaches(uint64_t max_total_bytes)
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            EvictionResult res;
+            struct Entry
+            {
+                bool is_model = false;
+                std::string uid;
+                uint64_t bytes = 0;
+                uint64_t lru = 0;
+                bool external_ref = false;
+            };
+            std::vector<Entry> entries;
+            uint64_t total = 0;
+            for (const auto &kv : gtex_cache_)
+            {
+                if (!kv.second) continue;
+                const uint64_t b = gtexMemoryBytes(*kv.second);
+                total += b;
+                auto lit = gtex_lru_.find(kv.first);
+                entries.push_back({false, kv.first, b, lit != gtex_lru_.end() ? lit->second : 0, kv.second.use_count() > 1});
+            }
+            for (const auto &kv : model_cache_)
+            {
+                if (!kv.second) continue;
+                const uint64_t b = modelMemoryBytes(*kv.second);
+                total += b;
+                auto lit = model_lru_.find(kv.first);
+                entries.push_back({true, kv.first, b, lit != model_lru_.end() ? lit->second : 0, kv.second.use_count() > 1});
+            }
+            if (total <= max_total_bytes) return res;
+
+            std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+                if (a.external_ref != b.external_ref) return !a.external_ref;
+                return a.lru < b.lru;
+            });
+            for (const auto &e : entries)
+            {
+                if (total <= max_total_bytes) break;
+                if (e.is_model && e.external_ref) continue;
+                if (e.is_model)
+                {
+                    model_cache_.erase(e.uid);
+                    model_lru_.erase(e.uid);
+                    cpu_model_evicted_items_ += 1;
+                    cpu_model_evicted_bytes_ += e.bytes;
+                }
+                else
+                {
+                    gtex_cache_.erase(e.uid);
+                    gtex_lru_.erase(e.uid);
+                    cpu_tex_evicted_items_ += 1;
+                    cpu_tex_evicted_bytes_ += e.bytes;
+                }
+                total = (total > e.bytes) ? (total - e.bytes) : 0;
+                res.evicted_items += 1;
+                res.evicted_bytes += e.bytes;
+            }
+            return res;
+        }
+
+        void AssetPipeline::autoTrimCpuCachesLocked()
+        {
+            if (!memory_budget_.auto_evict || memory_budget_.cpu_asset_cache_bytes == 0) return;
+            uint64_t total = 0;
+            for (const auto &kv : gtex_cache_)
+                if (kv.second) total += gtexMemoryBytes(*kv.second);
+            for (const auto &kv : model_cache_)
+                if (kv.second) total += modelMemoryBytes(*kv.second);
+            if (total > memory_budget_.cpu_asset_cache_bytes)
+                trimCpuCaches(memory_budget_.cpu_asset_cache_bytes);
         }
 
     } // namespace Assets

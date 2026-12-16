@@ -76,6 +76,7 @@ namespace Genesis
             bool show_profiler = false;
             std::string profile_report;
             float slow_ms = 33.3f;
+            std::string resource_report;      // `--resource-report <out.json>` (closure + memory budget)
             std::string new_game_dir, game_template, game_prompt;
             std::string import_package_path;  // `--import-package <path.gpkg>`
             std::string export_package_path;  // `--export-package <out.gpkg>`

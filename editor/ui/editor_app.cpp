@@ -9,6 +9,8 @@
 #include "editor/core/scene_templates.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
+#include "assets/memory_budget.hpp"
+#include "assets/resource_closure.hpp"
 #include "game/game_storage.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
@@ -843,6 +845,22 @@ namespace Genesis
                     return 7;
                 }
             }
+            if (!options.resource_report.empty())
+            {
+                nlohmann::json rep;
+                rep["scene"] = current_scene_path_;
+                rep["closure"] = Assets::computeLiveSceneClosure(engine_, current_scene_path_.empty() ? "live_scene" : current_scene_path_).toJson();
+                rep["memory_budget"] = Assets::collectEngineMemoryBudget(engine_, 32).toJson();
+                if (engine_.hasAssets())
+                    rep["unused_assets"] = engine_.assets().findUnusedAssets().toJson();
+                std::ofstream output(options.resource_report);
+                if (!(output << rep.dump(2) << std::endl))
+                {
+                    std::fprintf(stderr, "[Editor] Cannot write resource report: %s\n", options.resource_report.c_str());
+                    shutdown();
+                    return 7;
+                }
+            }
             if (samples.size() != options.benchmark_frames)
             {
                 std::fprintf(stderr, "[Benchmark] Incomplete run: %zu/%u measured frames.\n",
@@ -951,6 +969,7 @@ namespace Genesis
             ImGui::DockBuilderDockWindow("History", dock_bottom);
             ImGui::DockBuilderDockWindow("AI Copilot", dock_bottom);
             ImGui::DockBuilderDockWindow("Debugger", dock_bottom);
+            ImGui::DockBuilderDockWindow("Resources", dock_bottom);
 
             ImGui::DockBuilderFinish(dockspace_id);
         }

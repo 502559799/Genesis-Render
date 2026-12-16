@@ -10,6 +10,7 @@
 #define __GENESIS_RENDER_SCENE_HPP__
 
 #include "ecs/components.hpp"
+#include "assets/memory_budget.hpp"
 #include "renderer/material.hpp"
 #include "renderer/render_ubo.hpp"
 #include "resource/resource_types.hpp"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Genesis
@@ -117,6 +119,15 @@ namespace Genesis
             size_t count() const { return cache_.size(); }
             // Loaded file / embedded textures (defaults excluded), for editors.
             std::vector<GpuTexture> list() const;
+            void setFrameStamp(uint64_t frame) { current_frame_ = frame; }
+            uint64_t gpuBytes() const;
+            void collectMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                    const std::unordered_set<RHI::RHITexture *> *pinned = nullptr,
+                                    std::vector<Assets::ResidentResourceInfo> *out_items = nullptr) const;
+            std::vector<RHI::RHITexture *> evictUnusedToBudget(uint64_t max_bytes,
+                                                               const std::unordered_set<RHI::RHITexture *> &pinned,
+                                                               uint64_t min_age_frames,
+                                                               Assets::EvictionResult *out_result = nullptr);
             // Evicts any cached texture matching `path` (canonical/inode aware) and returns
             // the displaced RHITexture handles so callers can defer-release them safely.
             std::vector<RHI::RHITexture *> invalidatePath(const std::string &path);
@@ -125,9 +136,16 @@ namespace Genesis
         private:
             RHI::RHISampler *samplerFor(bool mipmap, RHI::AddressMode address,
                                         RHI::FilterMode filter = RHI::FilterMode::Linear);
+            void updatePeakBytes();
 
             RHI::RHIDevice *device_ = nullptr;
             std::unordered_map<std::string, GpuTexture> cache_;
+            std::unordered_map<std::string, uint64_t> bytes_by_key_;
+            mutable std::unordered_map<std::string, uint64_t> last_used_by_key_;
+            mutable uint64_t current_frame_ = 1;
+            uint64_t peak_bytes_ = 0;
+            size_t evicted_items_ = 0;
+            uint64_t evicted_bytes_ = 0;
             // Canonical path + caller srgb -> active cache_ key for fast dedup across aliases.
             std::unordered_map<std::string, std::string> path_lookup_;
             // Embedded cache keys contain an address; retain the source so a
@@ -211,6 +229,15 @@ namespace Genesis
             size_t reloadImportedTexture(const std::string &path,
                                          const std::function<void(RHI::RHITexture *)> &before_release = nullptr);
 
+            // P1-4: GPU memory accounting & safe deferred LRU texture eviction.
+            void collectMeshMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                        std::vector<Assets::ResidentResourceInfo> *out_items = nullptr) const;
+            std::unordered_set<RHI::RHITexture *> pinnedTextures(uint64_t current_exec_serial) const;
+            Assets::EvictionResult evictUnusedTextures(uint64_t max_bytes,
+                                                       uint64_t current_exec_serial,
+                                                       uint64_t min_age_frames,
+                                                       const std::function<void(RHI::RHITexture *)> &before_release = nullptr);
+
             void releaseAll();
 
         private:
@@ -222,6 +249,7 @@ namespace Genesis
             std::vector<MaterialPtr> materials_;
             size_t material_scope_begin_ = 0;
             int32_t default_material_index_ = -1;
+            mutable uint64_t mesh_peak_bytes_ = 0;
         };
 
     } // namespace Render

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <numeric>
+#include <unordered_set>
 
 namespace Genesis
 {
@@ -133,6 +134,7 @@ namespace Genesis
             voices_.clear();
             buses_.clear();
             stream_cache_.clear();
+            stream_lru_.clear();
             remap_callbacks_.clear();
             initialized_ = false;
         }
@@ -195,10 +197,19 @@ namespace Genesis
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (cache)
                 {
-                    auto it = stream_cache_.find(canon.empty() ? path : canon);
-                    if (it != stream_cache_.end() && it->second) return it->second;
+                    const std::string k = canon.empty() ? path : canon;
+                    auto it = stream_cache_.find(k);
+                    if (it != stream_cache_.end() && it->second)
+                    {
+                        stream_lru_[k] = ++stream_lru_clock_;
+                        return it->second;
+                    }
                     auto it2 = stream_cache_.find(path);
-                    if (it2 != stream_cache_.end() && it2->second) return it2->second;
+                    if (it2 != stream_cache_.end() && it2->second)
+                    {
+                        stream_lru_[path] = ++stream_lru_clock_;
+                        return it2->second;
+                    }
                 }
                 hook = stream_load_hook_;
             }
@@ -210,7 +221,14 @@ namespace Genesis
             if (stream && cache)
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                stream_cache_[canon.empty() ? path : canon] = stream;
+                const std::string k = canon.empty() ? path : canon;
+                stream_cache_[k] = stream;
+                stream_lru_[k] = ++stream_lru_clock_;
+                uint64_t total = 0;
+                for (const auto &kv : stream_cache_)
+                    if (kv.second && !kv.second->isProcedural())
+                        total += kv.second->frameCount() * sizeof(StereoFrame);
+                if (total > stream_peak_bytes_) stream_peak_bytes_ = total;
             }
             return stream;
         }
@@ -222,7 +240,10 @@ namespace Genesis
             for (auto it = stream_cache_.begin(); it != stream_cache_.end();)
             {
                 if (it->first == path || ResourceIO::samePhysicalFile(it->first, path))
+                {
+                    stream_lru_.erase(it->first);
                     it = stream_cache_.erase(it);
+                }
                 else
                     ++it;
             }
@@ -232,6 +253,91 @@ namespace Genesis
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stream_cache_.clear();
+            stream_lru_.clear();
+        }
+
+        uint64_t AudioServer::streamCacheBytes() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            uint64_t total = 0;
+            for (const auto &kv : stream_cache_)
+                if (kv.second && !kv.second->isProcedural())
+                    total += kv.second->frameCount() * sizeof(StereoFrame);
+            return total;
+        }
+
+        void AudioServer::collectStreamMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                                   std::vector<Assets::ResidentResourceInfo> *out_items) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            out_stats.name = "CPU Audio Streams";
+            out_stats.used_bytes = 0;
+            out_stats.item_count = 0;
+            out_stats.peak_bytes = stream_peak_bytes_;
+            out_stats.evicted_items = stream_evicted_items_;
+            out_stats.evicted_bytes = stream_evicted_bytes_;
+
+            std::unordered_set<const AudioStream *> active_streams;
+            for (const auto &v : voices_)
+                if (v.id != kInvalidVoiceId && v.stream) active_streams.insert(v.stream.get());
+
+            for (const auto &kv : stream_cache_)
+            {
+                if (!kv.second || kv.second->isProcedural()) continue;
+                const uint64_t bytes = kv.second->frameCount() * sizeof(StereoFrame);
+                out_stats.used_bytes += bytes;
+                out_stats.item_count += 1;
+                if (out_items)
+                {
+                    Assets::ResidentResourceInfo info;
+                    info.key = kv.first;
+                    info.category = "Audio Stream";
+                    info.bytes = bytes;
+                    auto lit = stream_lru_.find(kv.first);
+                    info.last_used = (lit != stream_lru_.end()) ? lit->second : 0;
+                    info.pinned = (active_streams.count(kv.second.get()) > 0 || kv.second.use_count() > 1);
+                    out_items->push_back(std::move(info));
+                }
+            }
+            if (out_stats.used_bytes > out_stats.peak_bytes) out_stats.peak_bytes = out_stats.used_bytes;
+        }
+
+        Assets::EvictionResult AudioServer::trimStreamCache(uint64_t max_bytes)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            Assets::EvictionResult res;
+            std::unordered_set<const AudioStream *> active_streams;
+            for (const auto &v : voices_)
+                if (v.id != kInvalidVoiceId && v.stream) active_streams.insert(v.stream.get());
+
+            struct Cand { std::string key; uint64_t bytes; uint64_t lru; };
+            std::vector<Cand> cands;
+            uint64_t total = 0;
+            for (const auto &kv : stream_cache_)
+            {
+                if (!kv.second || kv.second->isProcedural()) continue;
+                const uint64_t b = kv.second->frameCount() * sizeof(StereoFrame);
+                total += b;
+                if (active_streams.count(kv.second.get()) == 0 && kv.second.use_count() == 1)
+                {
+                    auto lit = stream_lru_.find(kv.first);
+                    cands.push_back({kv.first, b, lit != stream_lru_.end() ? lit->second : 0});
+                }
+            }
+            if (total <= max_bytes) return res;
+            std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.lru < b.lru; });
+            for (const auto &c : cands)
+            {
+                if (total <= max_bytes) break;
+                stream_cache_.erase(c.key);
+                stream_lru_.erase(c.key);
+                total = (total > c.bytes) ? (total - c.bytes) : 0;
+                res.evicted_items += 1;
+                res.evicted_bytes += c.bytes;
+                stream_evicted_items_ += 1;
+                stream_evicted_bytes_ += c.bytes;
+            }
+            return res;
         }
 
         //======================================================================

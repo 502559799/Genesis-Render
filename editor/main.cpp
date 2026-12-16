@@ -33,6 +33,7 @@ namespace
             "  --profile-report <file.json>         Write bounded frame history (requires --frames)\n"
             "  --slow-ms <ms>                       Slow wall-frame threshold, 0.1 to 10000 (default 33.3)\n"
             "  --rhi-report <file.json>             Write desktop capabilities and final frame routes (requires --frames)\n"
+            "  --resource-report <file.json>        Write P1-4 dependency closure & memory budget JSON\n"
             "  --frames <N>                         Auto-exit after N rendered frames\n"
             "  --benchmark <N>                      Time N frames after warmup (fixed 60 Hz simulation)\n"
             "  --benchmark-profile                  Enable capture during --benchmark for A/B comparison\n"
@@ -195,6 +196,10 @@ int main(int argc, char **argv)
         else if (arg == "--rhi-report")
         {
             if (!nextArg(opts.rhi_report) || opts.rhi_report.empty()) return 2;
+        }
+        else if (arg == "--resource-report")
+        {
+            if (!nextArg(opts.resource_report) || opts.resource_report.empty()) return 2;
         }
         else if (arg == "--select-emitter")
         {

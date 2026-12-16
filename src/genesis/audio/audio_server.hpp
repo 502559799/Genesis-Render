@@ -16,6 +16,7 @@
 #include "audio/audio_effect.hpp"
 #include "audio/audio_stream.hpp"
 #include "audio/audio_types.hpp"
+#include "assets/memory_budget.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -144,6 +145,10 @@ namespace Genesis
             AudioStreamPtr loadStream(const std::string &path, bool cache = true, std::string *error = nullptr);
             void invalidateStream(const std::string &path);
             void clearStreamCache();
+            uint64_t streamCacheBytes() const;
+            void collectStreamMemoryStats(Assets::MemoryCategoryStats &out_stats,
+                                          std::vector<Assets::ResidentResourceInfo> *out_items = nullptr) const;
+            Assets::EvictionResult trimStreamCache(uint64_t max_bytes);
 
             //------------------------------------------------------------------
             // Bus Graph Management (index 0 is always "Master")
@@ -342,6 +347,11 @@ namespace Genesis
             Listener3DState listener_3d_{};
 
             std::unordered_map<std::string, AudioStreamPtr> stream_cache_;
+            mutable std::unordered_map<std::string, uint64_t> stream_lru_;
+            mutable uint64_t stream_lru_clock_ = 0;
+            uint64_t stream_peak_bytes_ = 0;
+            size_t stream_evicted_items_ = 0;
+            uint64_t stream_evicted_bytes_ = 0;
             StreamLoadHook stream_load_hook_;
             std::vector<BusRemapCallback> remap_callbacks_;
 

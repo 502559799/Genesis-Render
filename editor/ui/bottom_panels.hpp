@@ -6,6 +6,8 @@
 
 #include "ai/ai_scene_generator.hpp"
 #include "ai/external_3d_provider.hpp"
+#include "assets/memory_budget.hpp"
+#include "assets/resource_closure.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "engine/engine.hpp"
@@ -52,7 +54,7 @@ namespace Genesis
             void applyParametricMotionsAt(float t_seconds);
 
             float timelineTime() const { return timeline_time_; }
-            void resetTimeline() { timeline_time_ = 0.0f; }
+            void resetTimeline() { timeline_time_ = 0.0f; has_scene_closure_ = false; has_unused_audit_ = false; }
 
             std::function<void(const std::string &scene_json_text)> onApplyAiScene;
             std::function<void(const std::string &model_rel_path, const std::string &node_name, bool replace_selected)> onSpawnAiModel;
@@ -62,6 +64,7 @@ namespace Genesis
             void drawHistoryPanel();
             void drawVfxTimeline(bool &io_playing, std::function<void()> on_restart_sim);
             void drawDebuggerPanel();
+            void drawResourcesPanel();
             void drawAiCopilotPanel();
             void startExternal3DAssetJob(const std::string &prompt, bool auto_rig, bool replace_selected);
 
@@ -101,6 +104,12 @@ namespace Genesis
             std::string ext3d_rel_path_;
             std::string ext3d_node_name_;
             bool ext3d_replace_sel_ = false;
+
+            bool has_scene_closure_ = false;
+            Assets::DependencyClosureReport scene_closure_;
+            bool has_unused_audit_ = false;
+            Assets::UnusedAssetReport unused_audit_;
+            std::string last_evict_summary_;
         };
 
     } // namespace Editor
