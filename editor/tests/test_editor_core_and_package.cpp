@@ -26,6 +26,7 @@
 #include "editor/ui/editor_app.hpp"
 #include "debug/profiler.hpp"
 #include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
@@ -741,6 +742,33 @@ int main()
             ED_CHECK(mat == activeEntityMaterial(engine, custom));
         }
         engine.assets().mountRoot(asset_root);
+    }
+
+    // Mesh snapshots restore authored skeleton settings, not cached poses.
+    {
+        const std::string scene = R"({"entities":[{"name":"Rig","mesh":{"model":"models/genesis_humanoid.glb"},
+            "components":{"skeleton":{"gpu_skinning":true,"animation_lod":true,"lod_near":5,"lod_far":15,
+            "ik":{"enabled":true,"tip":9,"weight":0.7,"target":[0.8,1.9,0.2]}}}}]})";
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, scene, asset_root, uids));
+        auto &world = engine.world();
+        const auto e = world.findEntity("Rig");
+        const auto *desc = findComponentDescriptor("mesh");
+        const auto saved = desc->capture_json(engine, e);
+        ED_CHECK(saved.contains("skeleton"));
+        const auto snap = SceneIoBridge::serializeEntitySubtree(engine, e, asset_root);
+        const auto copy = SceneIoBridge::instantiateEntitySubtree(engine, snap, asset_root, uids, false);
+        const auto *clone = world.getComponent<ECS::SkeletonComponent>(copy);
+        ED_CHECK(clone && clone->ik.enabled && clone->ik.tip == 9 && clone->gpu_skinning && clone->animation_lod);
+        ED_CHECK(setEntityPrimitiveMesh(engine, e, "box", 1.f, 16));
+        ED_CHECK(!world.hasComponent<ECS::SkeletonComponent>(e));
+        ED_CHECK(!world.hasComponent<ECS::AnimationPlayerComponent>(e));
+        desc->restore_json(engine, e, saved);
+        const auto restored = desc->capture_json(engine, e);
+        ED_CHECK(saved.contains("skeleton") && restored.contains("skeleton") &&
+                 saved.at("skeleton") == restored.at("skeleton"));
+        ED_CHECK(world.hasComponent<ECS::AnimationPlayerComponent>(e));
+        removeEntityMesh(engine, e);
+        ED_CHECK(!world.hasComponent<ECS::SkeletonComponent>(e) && world.hasComponent<ECS::SkeletonComponent>(copy));
     }
 
     // 3. 6 Primitives (incl. Cylinder & Capsule) + Unique Material + 5 Tex Slots

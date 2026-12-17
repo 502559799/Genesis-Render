@@ -245,6 +245,7 @@ namespace Genesis
             face_framebuffers_.clear();
 
             font_.release();
+            skinning_.shutdown(device_, frames_);
             meshlet_.shutdown();
             gpu_driven_.shutdown();
             if (scene_) scene_->releaseAll();

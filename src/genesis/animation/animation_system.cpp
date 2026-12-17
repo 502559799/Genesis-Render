@@ -226,8 +226,35 @@ namespace Genesis
                 if (!component.library) return;
                 component.player.setLibrary(component.library.get());
                 AnimationPose pose;
+                ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
+                auto *ragdoll = world.getComponent<ECS::RagdollComponent>(entity);
+                bool sample = true;
                 ECS::AnimationTreeComponent *tree_component = world.getComponent<ECS::AnimationTreeComponent>(entity);
-                if (tree_component && tree_component->enabled && tree_component->tree.active && tree_component->tree.root)
+                const bool use_tree = tree_component && tree_component->enabled &&
+                                      tree_component->tree.active && tree_component->tree.root;
+                if (skeleton && skeleton->initialized)
+                {
+                    auto &sk = *skeleton;
+                    uint32_t stride = 1;
+                    const auto *transform = world.getComponent<ECS::TransformComponent>(entity);
+                    if (sk.animation_lod && render_ && transform && !use_tree && component.player.canHoldPose() &&
+                        !(ragdoll && (ragdoll->active || ragdoll->recovery_remaining > 0)))
+                    {
+                        // Previous completed world/camera transforms are stable before TransformSystem.
+                        const float distance = Math::length(render_->camera().position - transform->world_matrix.translation());
+                        const float near = std::max(.01f, sk.lod_near), far = std::max(near, sk.lod_far);
+                        const float to_mid = near * (sk.lod_stride >= 2 ? .95f : 1.f);
+                        const float to_far = far * (sk.lod_stride >= 4 ? .95f : 1.f);
+                        stride = distance >= to_far ? 4 : distance >= to_mid ? 2 : 1;
+                    }
+                    if (sk.lod_stride != stride || sk.lod_generation != component.player.generation())
+                        sk.lod_phase = 0;
+                    sk.lod_stride = stride;
+                    sk.lod_generation = component.player.generation();
+                    sample = sk.lod_phase == 0;
+                    sk.lod_phase = (sk.lod_phase + 1) % stride;
+                }
+                if (use_tree)
                 {
                     tree_component->tree.setLibrary(component.library.get());
                     if (AnimationStateMachine *machine = stateMachine(world, entity))
@@ -242,10 +269,22 @@ namespace Genesis
                     }
                     pose = tree_component->tree.advance(dt);
                 }
-                else pose = component.player.advance(dt);
+                else
+                {
+                    const auto token = component.player.generation();
+                    pose = component.player.advance(dt, sample);
+                    sample = sample || token != component.player.generation() || component.player.isFinished();
+                }
 
-                ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
-                if (skeleton && skeleton->initialized) skeleton->local_poses = skeleton->rest_poses;
+                if (skeleton && skeleton->initialized)
+                {
+                    if (sample)
+                    {
+                        ++skeleton->sampled_frames;
+                        skeleton->local_poses = skeleton->rest_poses;
+                    }
+                    else ++skeleton->held_frames;
+                }
                 const RootMotionSettings &root_settings = component.player.rootMotionSettings();
                 for (const auto &entry : pose.nodes)
                 {
@@ -273,7 +312,6 @@ namespace Genesis
                 for (const AnimationEvent &event : pose.events) applyEvent(world, entity, event);
 
                 const RootMotionDelta root_delta = component.player.consumeRootMotion();
-                ECS::RagdollComponent *ragdoll = world.getComponent<ECS::RagdollComponent>(entity);
                 if (component.apply_root_motion && (!ragdoll || !ragdoll->active))
                 {
                     if (ECS::TransformComponent *transform = world.getComponent<ECS::TransformComponent>(entity))

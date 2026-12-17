@@ -1,0 +1,44 @@
+// Linear blend skinning. Same packed 22-float stream as Genesis::Vertex.
+#include "common/genesis_shader.h"
+layout(local_size_x = 64) in;
+GS_SSBO_RO(0, 0, BindPose) { float data[]; } src;
+GS_SSBO_WO(0, 1, Skinned) { float data[]; } dst;
+GS_SSBO_RO(0, 2, Palette) { uvec4 counts; mat4 transforms[]; } skin;
+
+vec3 unitVector(vec3 v)
+{
+    float len = length(v);
+    return len > 1e-6 ? v / len : vec3(0);
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= skin.counts.x) return;
+    uint base = i * 22u;
+    for (uint k = 0u; k < 22u; ++k) dst.data[base+k] = src.data[base+k];
+    mat4 pos = mat4(0);
+    mat4 normal = mat4(0);
+    float sum = 0.0;
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        float w = src.data[base+18u+k];
+        float j = round(src.data[base+14u+k]);
+        if (!(w > 0.0 && !isinf(w) && j >= 0.0 && j < float(skin.counts.y))) continue;
+        uint joint = uint(j)*2u;
+        pos += skin.transforms[joint] * w;
+        normal += skin.transforms[joint+1u] * w;
+        sum += w;
+    }
+    if (sum <= 1e-6) return;
+    vec3 p = (pos * vec4(src.data[base],src.data[base+1u],src.data[base+2u],1)).xyz / sum;
+    vec3 n = unitVector(mat3(normal) * vec3(src.data[base+3u],src.data[base+4u],src.data[base+5u]) / sum);
+    vec3 t = unitVector(mat3(normal) * vec3(src.data[base+6u],src.data[base+7u],src.data[base+8u]) / sum);
+    if (any(isnan(p)) || any(isinf(p)) || any(isnan(n)) || any(isinf(n))) return;
+    for (uint k = 0u; k < 3u; ++k)
+    {
+        dst.data[base+k] = p[k];
+        dst.data[base+3u+k] = n[k];
+        dst.data[base+6u+k] = t[k];
+    }
+}

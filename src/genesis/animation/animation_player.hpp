@@ -72,7 +72,8 @@ namespace Genesis
 
             // advance updates all outgoing fades and returns an evaluated pose.
             // Nested advance from a callback is ignored to protect runtime state.
-            AnimationPose advance(float delta_seconds);
+            AnimationPose advance(float delta_seconds, bool sample_pose = true);
+            bool canHoldPose() const;
             AnimationPose evaluate() const;
             AnimationPose sample(const std::string &clip_name, float time) const;
 

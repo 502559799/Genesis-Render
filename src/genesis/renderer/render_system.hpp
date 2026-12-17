@@ -28,6 +28,7 @@
 #include "renderer/gaussian_splat.hpp"
 #include "renderer/forward_plus.hpp"
 #include "renderer/gpu_driven.hpp"
+#include "renderer/gpu_skinning.hpp"
 #include "renderer/meshlet.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
@@ -247,6 +248,8 @@ namespace Genesis
             const char *resolution_source = "fixed";
             double resolution_ms = 0;
             CullQueueStats cull_queue;
+            uint32_t skin_gpu = 0, skin_cpu = 0, skin_dispatches = 0;
+            uint32_t ik_solved = 0, lod_characters = 0;
             uint32_t gpu_driven_batches = 0;
             uint32_t gpu_driven_submitted_instances = 0;
             uint32_t gpu_driven_visible_instances = 0;
@@ -325,6 +328,7 @@ namespace Genesis
             FrameAllocator &frames() { return frames_; }
             PipelineCache &pipelines() { return pipelines_; }
             Text::Font *font() { return font_.ready() ? &font_ : nullptr; }
+            const GpuSkinning &skinning() const { return skinning_; }
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
             // Compiled FrameGraph of the last FG-mode frame (may be null).
             FrameGraph::FrameGraph *frameGraph() const { return fg_.get(); }
@@ -611,6 +615,7 @@ namespace Genesis
             std::vector<uint8_t> editor_light_grid_last_bytes_;
             ForwardPlusCuller fp_culler_;
             GpuDrivenRenderer gpu_driven_;
+            GpuSkinning skinning_;
             MeshletRenderer meshlet_;
             bool gpu_cull_frozen_valid_ = false;
             Math::Mat4 gpu_cull_frozen_vp_ = Math::Mat4::identity();

@@ -6,6 +6,7 @@
 
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
+#include "scene/skeleton_json.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "scene/world_2d_json.hpp"
@@ -220,6 +221,34 @@ namespace Genesis
             return created;
         }
 
+        // Detach model-owned data only after a successful replacement. Keep
+        // independent clips and do not mutate another player's shared library.
+        static void detachModelRig(ECS::World &world, ECS::Entity e, const ModelData *replacement)
+        {
+            auto *sk = world.getComponent<ECS::SkeletonComponent>(e);
+            if (!sk || !sk->model || sk->model.get() == replacement) return;
+            auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(e);
+            if (ap && ap->library)
+            {
+                auto remaining = std::make_shared<Animation::AnimationLibrary>(*ap->library);
+                for (const auto &clip : sk->model->animations)
+                    if (clip && remaining->find(clip->name) == clip) remaining->remove(clip->name);
+                if (auto *tree = world.getComponent<ECS::AnimationTreeComponent>(e))
+                    tree->tree.setLibrary(remaining->size() ? remaining.get() : nullptr);
+                if (!remaining->size()) world.removeComponent<ECS::AnimationPlayerComponent>(e);
+                else
+                {
+                    ap->library = std::move(remaining);
+                    ap->player.setLibrary(ap->library.get());
+                    if (!ap->library->contains(ap->player.currentClip())) ap->player.stop();
+                    if (!ap->library->contains(ap->initial_clip)) ap->initial_clip.clear();
+                    ap->player.setRestPose({});
+                    ap->initialized = false;
+                }
+            }
+            world.removeComponent<ECS::SkeletonComponent>(e);
+        }
+
         bool setEntityPrimitiveMesh(Engine &engine, ECS::Entity e, const std::string &kind, float size, int detail)
         {
             if (!e.valid() || !engine.world().isAlive(e)) return false;
@@ -247,6 +276,7 @@ namespace Genesis
             Reflect::MeshAssetPtr asset = Reflect::createMeshAsset(kind, size, detail);
             if (!asset) return false;
             if (!Reflect::attachMesh(e, asset, mat)) return false;
+            detachModelRig(engine.world(), e, asset->model.get());
             if (auto *mc = engine.world().getComponent<ECS::MeshComponent>(e))
             {
                 mc->visible = was_visible;
@@ -269,6 +299,7 @@ namespace Genesis
             // A null override preserves the complete imported PBR material,
             // including embedded maps and alpha mode, on every submesh.
             if (!Reflect::attachMesh(e, asset, prev_mat)) return false;
+            detachModelRig(engine.world(), e, asset->model.get());
             if (asset->model && (!asset->model->skins.empty() || !asset->model->animations.empty()))
             {
                 Animation::SkeletonSystem::initializeSkeleton(engine.world(), e);
@@ -290,6 +321,7 @@ namespace Genesis
             Render::RenderSystem::EntityMeshBinding empty_binding;
             empty_binding.entity = e;
             engine.render().bindEntityMeshes(empty_binding);
+            detachModelRig(engine.world(), e, nullptr);
             engine.world().removeComponent<ECS::MeshComponent>(e);
         }
 
@@ -439,6 +471,8 @@ namespace Genesis
                         j["source_path"] = mc->source_path;
                         j["size"] = mc->procedural_size;
                         j["detail"] = mc->procedural_detail;
+                        if (const auto *sk = eng.world().getComponent<ECS::SkeletonComponent>(e))
+                            if (sk->initialized && sk->model == mc->model) j["skeleton"] = Scene::skeletonSettings(*sk);
                         j["cast_shadow"] = mc->cast_shadow;
                         j["receive_shadow"] = mc->receive_shadow;
                         j["wireframe"] = mc->wireframe;
@@ -457,6 +491,9 @@ namespace Genesis
                         else
                             setEntityPrimitiveMesh(eng, e, kind, j.value("size", 1.0f), j.value("detail", 32));
 
+                        if (j.contains("skeleton"))
+                            if (auto *sk = eng.world().getComponent<ECS::SkeletonComponent>(e))
+                                Scene::applySkeletonSettings(*sk, j["skeleton"]);
                         if (auto *mc = eng.world().getComponent<ECS::MeshComponent>(e))
                         {
                             mc->cast_shadow = j.value("cast_shadow", true);

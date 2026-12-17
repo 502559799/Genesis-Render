@@ -1,0 +1,779 @@
+{
+  "version": 2,
+  "name": "Motion Lab | GPU skinning, two-bone IK and animation LOD",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 1.0,
+    "gamma": 2.2,
+    "saturation": 1.06,
+    "vignette": 0.06,
+    "ambient": [
+      0.03,
+      0.036,
+      0.05,
+      1.0
+    ],
+    "ambient_intensity": 0.8,
+    "env_intensity": 0.65,
+    "env_rotation": 18.0,
+    "skybox": true,
+    "ibl": true,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 1024,
+    "shadow_cascades": 4,
+    "shadow_max_distance": 25,
+    "shadow_cascade_lambda": 0.65,
+    "shadow_strength": 0.85,
+    "forward_plus": true,
+    "forward_plus_tile_size": 16,
+    "taa": false,
+    "gpu_driven": true,
+    "gpu_cull": true,
+    "ssao": true,
+    "ssao_intensity": 1.0,
+    "ssao_radius": 0.4,
+    "bloom": true,
+    "bloom_threshold": 1.25,
+    "bloom_intensity": 0.24
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 0.65,
+    "skybox": true,
+    "ibl": true,
+    "rotation": 18.0
+  },
+  "materials": [
+    {
+      "name": "Ocean",
+      "base_color": [
+        0.02,
+        0.35,
+        0.68,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Amber",
+      "base_color": [
+        1,
+        0.32,
+        0.04,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Mint",
+      "base_color": [
+        0.04,
+        0.63,
+        0.38,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Slate",
+      "base_color": [
+        0.035,
+        0.054,
+        0.095,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Deck",
+      "base_color": [
+        0.09,
+        0.14,
+        0.2,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Beacon",
+      "base_color": [
+        1,
+        0.05,
+        0.11,
+        1
+      ],
+      "metallic": 0.22,
+      "roughness": 0.38,
+      "shading": "cook_torrance",
+      "emissive": [
+        2,
+        0.03,
+        0.03,
+        1
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          2.15,
+          6.1
+        ],
+        "euler": [
+          -6,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 48,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "SunLight",
+      "transform": {
+        "position": [
+          16.0,
+          22.0,
+          14.0
+        ],
+        "euler": [
+          -46.0,
+          36.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "color": [
+            1.0,
+            0.95,
+            0.88,
+            1.0
+          ],
+          "intensity": 3.2,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "Stage",
+      "transform": {
+        "position": [
+          0,
+          -0.17,
+          0
+        ],
+        "scale": [
+          80,
+          1,
+          80
+        ]
+      },
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Slate"
+    },
+    {
+      "name": "Wall",
+      "transform": {
+        "position": [
+          0,
+          4,
+          -5
+        ],
+        "scale": [
+          45,
+          10,
+          0.5
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Slate"
+    },
+    {
+      "name": "WalkPlatform",
+      "transform": {
+        "position": [
+          -2.55,
+          -0.092,
+          0
+        ],
+        "scale": [
+          2.05,
+          0.17,
+          2.05
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Deck"
+    },
+    {
+      "name": "WalkTrim",
+      "transform": {
+        "position": [
+          -2.55,
+          -0.088,
+          0
+        ],
+        "scale": [
+          2.07,
+          0.055,
+          2.07
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Ocean"
+    },
+    {
+      "name": "Walk",
+      "transform": {
+        "position": [
+          -2.55,
+          0,
+          0
+        ]
+      },
+      "mesh": {
+        "model": "models/genesis_humanoid.glb"
+      },
+      "material": "Ocean",
+      "components": {
+        "skeleton": {
+          "gpu_skinning": true,
+          "animation_lod": false,
+          "lod_near": 7.5,
+          "lod_far": 8
+        }
+      }
+    },
+    {
+      "name": "ReachPlatform",
+      "transform": {
+        "position": [
+          0,
+          -0.092,
+          0
+        ],
+        "scale": [
+          2.05,
+          0.17,
+          2.05
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Deck"
+    },
+    {
+      "name": "ReachTrim",
+      "transform": {
+        "position": [
+          0,
+          -0.088,
+          0
+        ],
+        "scale": [
+          2.07,
+          0.055,
+          2.07
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Amber"
+    },
+    {
+      "name": "Reach",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "mesh": {
+        "model": "models/genesis_humanoid.glb"
+      },
+      "material": "Amber",
+      "components": {
+        "skeleton": {
+          "gpu_skinning": true,
+          "animation_lod": false,
+          "lod_near": 7.5,
+          "lod_far": 8,
+          "ik": {
+            "enabled": true,
+            "tip": 9,
+            "target": [
+              0.82,
+              2,
+              0.24
+            ],
+            "pole": [
+              0.7,
+              0.4,
+              0.7
+            ],
+            "weight": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "RunnerPlatform",
+      "transform": {
+        "position": [
+          2.52,
+          -0.092,
+          -1.6
+        ],
+        "scale": [
+          2.05,
+          0.17,
+          2.05
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Deck"
+    },
+    {
+      "name": "RunnerTrim",
+      "transform": {
+        "position": [
+          2.52,
+          -0.088,
+          -1.6
+        ],
+        "scale": [
+          2.07,
+          0.055,
+          2.07
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Mint"
+    },
+    {
+      "name": "Runner",
+      "transform": {
+        "position": [
+          2.52,
+          0,
+          -1.6
+        ]
+      },
+      "mesh": {
+        "model": "models/genesis_humanoid.glb"
+      },
+      "material": "Mint",
+      "components": {
+        "skeleton": {
+          "gpu_skinning": true,
+          "animation_lod": true,
+          "lod_near": 7.5,
+          "lod_far": 8
+        }
+      }
+    },
+    {
+      "name": "Target",
+      "transform": {
+        "position": [
+          0.82,
+          2,
+          0.24
+        ],
+        "scale": [
+          0.22,
+          0.22,
+          0.22
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 40
+      },
+      "material": "Beacon"
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            12.0,
+            12.0
+          ],
+          "size": [
+            616,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.045,
+            0.062,
+            0.105,
+            0.88
+          ],
+          "border_color": [
+            0.3,
+            0.62,
+            0.88,
+            0.92
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p21_motion.lua"
+        }
+      }
+    },
+    {
+      "name": "Dimensions",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "motion_stats",
+          "text": "Motion Lab",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "RateMap",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "motion_guide",
+          "text": "Motion Lab",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Control_GPU",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "motion_skin",
+          "text": "GPU",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Control_IK",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            92,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "motion_ik",
+          "text": "IK",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Control_LOD",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            103,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "motion_lod",
+          "text": "LOD",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Control_Target",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            116,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "motion_target",
+          "text": "Target",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Control_Runner",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            133,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "motion_distance",
+          "text": "Runner",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -726,18 +726,22 @@ namespace Genesis
                         item.cpu_mesh = &mc.model->meshes[(size_t)pm.mesh_index];
 
                     const ECS::SkeletonComponent *skeleton = world_->getComponent<ECS::SkeletonComponent>(e);
-                    if (skeleton && skeleton->initialized && pm.node_index >= 0 &&
+                    if (skeleton && skeleton->initialized && skeleton->model == mc.model && pm.node_index >= 0 &&
                         (size_t)pm.node_index < skeleton->global_poses.size())
                     {
                         const ECS::SkinnedMeshData *skinned = skeleton->findMesh(pm.node_index, pm.mesh_index);
-                        if (skinned && skinned->skinned && !skinned->vertices.empty())
+                        if (skinned && skinned->skinned)
                         {
                             // glTF skinning already includes every joint's node
                             // transform.  Applying the mesh node again would
                             // translate/rotate the character twice.
                             item.model = model;
-                            item.cpu_vertices = skinned->vertices.data();
-                            item.cpu_vertex_count = skinned->vertices.size();
+                            item.vertex_buffer_override = rs_.skinning_.output(*skinned);
+                            if (!item.vertex_buffer_override)
+                            {
+                                item.cpu_vertices = skinned->vertices.data();
+                                item.cpu_vertex_count = skinned->vertices.size();
+                            }
                             item.world_bounds = skinned->bounds.transformed(model);
                         }
                         else
@@ -746,7 +750,7 @@ namespace Genesis
                             item.world_bounds = gpu->bounds.transformed(item.model);
                         }
                     }
-                    if (slot < binding.animated_vertex_buffers.size() && binding.animated_vertex_buffers[slot])
+                    if (!item.vertex_buffer_override && slot < binding.animated_vertex_buffers.size() && binding.animated_vertex_buffers[slot])
                         item.vertex_buffer_override = binding.animated_vertex_buffers[slot];
 
                     item.normal_matrix = item.model.normalMatrix();
@@ -3905,6 +3909,38 @@ namespace Genesis
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
             prepareResolution(cmd, game_view_target_ && game_view_target_->valid() ? game_view_target_->target() : present);
+            skinning_.beginFrame();
+            world.each<ECS::SkeletonComponent>([&](ECS::Entity entity, ECS::SkeletonComponent &s)
+            {
+                auto *mc = world.getComponent<ECS::MeshComponent>(entity);
+                auto *bound = binding(entity);
+                if (!mc || !mc->visible || !bound || !s.initialized || !s.model || s.model != mc->model) return;
+                if (s.ik_solved) ++stats_.ik_solved;
+                if (s.lod_stride > 1) ++stats_.lod_characters;
+                for (auto &out : s.skinned_meshes)
+                {
+                    const size_t index = size_t(out.mesh_index);
+                    if (index >= bound->mesh_indices.size() || index >= s.model->meshes.size()) continue;
+                    if (!mc->mesh_indices.empty() && std::find(mc->mesh_indices.begin(), mc->mesh_indices.end(),
+                        out.mesh_index) == mc->mesh_indices.end()) continue;
+                    auto *mesh = scene_->mesh(bound->mesh_indices[index]);
+                    if (!mesh) continue;
+                    bool dispatched = false;
+                    if (s.gpu_skinning && s.model->meshes[index].has_skin &&
+                        skinning_.prepare(device_, frames_, cmd, mesh->vertex_buffer, mesh->vertex_count,
+                                          out, s.pose_revision, dispatched))
+                    {
+                        ++stats_.skin_gpu;
+                        if (dispatched) ++stats_.skin_dispatches;
+                    }
+                    else
+                    {
+                        Animation::ensureCpuSkin(s, out);
+                        ++stats_.skin_cpu;
+                    }
+                }
+            });
+            skinning_.endFrame(frames_);
             gpu_driven_.beginFrame(frames_.slot(), settings_.async_compute);
             meshlet_.beginFrame(frames_.slot());
             stats_.gpu_driven_path = (settings_.gpu_driven_enabled && gpu_driven_.ready()) ? gpu_driven_.pathName() : "off";

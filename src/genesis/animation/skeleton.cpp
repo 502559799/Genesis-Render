@@ -1,14 +1,22 @@
 #include "animation/skeleton.hpp"
+#include "animation/ragdoll.hpp"
 
 #include "foundation_layer/genesis_log.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
 
 namespace Genesis
 {
+    ECS::SkinnedMeshData::StreamId::StreamId()
+    {
+        static std::atomic<uint64_t> next{1};
+        value = next.fetch_add(1, std::memory_order_relaxed);
+    }
+
     namespace Animation
     {
         namespace
@@ -174,11 +182,98 @@ namespace Genesis
             return true;
         }
 
+        bool solveTwoBoneIK(ECS::SkeletonComponent &s, const ECS::TwoBoneIK &ik)
+        {
+            using namespace Math;
+            auto &g = s.global_poses;
+            if (!ik.enabled || !(ik.weight > 0) || !std::isfinite(ik.weight) ||
+                size_t(ik.tip) >= g.size() || g.size() != s.resolved_parents.size()) return false;
+            const int mid = s.resolved_parents[ik.tip];
+            if (size_t(mid) >= g.size()) return false;
+            const int root = s.resolved_parents[mid];
+            if (size_t(root) >= g.size()) return false;
+            const Vec3 a = g[root].translation(), b = g[mid].translation(), c = g[ik.tip].translation();
+            const float l1 = length(b - a), l2 = length(c - b), d = length(ik.target - a);
+            if (!(l1 > EPSILON && l2 > EPSILON) || !std::isfinite(l1 + l2 + d + length(ik.pole))) return false;
+            const Vec3 axis = d > EPSILON ? (ik.target - a) / d : normalize(b - a);
+            const float reach = std::clamp(d, std::max(EPSILON, std::abs(l1 - l2)), l1 + l2);
+            const float along = (l1*l1 - l2*l2 + reach*reach) / (2 * reach);
+            Vec3 bend = ik.pole - a;
+            bend -= axis * dot(axis, bend);
+            if (length(bend) < EPSILON) bend = (b - a) - axis * dot(axis, b - a);
+            auto perpendicular = [](const Vec3 &v) {
+                return cross(v, std::abs(v.y) < .9f ? Vec3(0,1,0) : Vec3(1,0,0));
+            };
+            if (length(bend) < EPSILON) bend = perpendicular(axis);
+            const Vec3 elbow = a + axis * along + normalize(bend) * std::sqrt(std::max(0.f, l1*l1 - along*along));
+            auto rotation = [&](Vec3 u, Vec3 v) {
+                u = normalize(u);
+                v = normalize(v);
+                Vec3 n = cross(u, v);
+                const float w = 1.f + dot(u, v);
+                if (w < 1e-6f) return Quat::fromAxisAngle(perpendicular(u), 3.14159265f);
+                return Quat(n.x, n.y, n.z, w).normalized();
+            };
+            const Quat upper = rotation(b - a, elbow - a);
+            const Quat lower = rotation(upper.rotate(c - b), a + axis * reach - elbow);
+            const float weight = std::min(ik.weight, 1.f);
+            auto around = [&](Vec3 pivot, Quat q) {
+                return Mat4::translate(pivot) * Mat4::fromQuat(Quat::slerp(Quat::identity(), q, weight))
+                       * Mat4::translate(-pivot);
+            };
+            const Mat4 first = around(a, upper);
+            const Mat4 second = around(first.transformPoint(b), lower);
+            // Recompose descendants from the corrected parent in topology order.
+            for (int i : s.eval_order)
+            {
+                const int parent = s.resolved_parents[i];
+                if (parent >= 0) g[i] = g[parent] * s.local_poses[i].toMatrix();
+                if (i == root) g[i] = first * g[i];
+                if (i == mid) g[i] = second * g[i];
+            }
+            return true;
+        }
+
+        void ensureCpuSkin(ECS::SkeletonComponent &s, ECS::SkinnedMeshData &out)
+        {
+            if (out.cpu_revision == s.pose_revision) return;
+            const auto &mesh = s.model->meshes[out.mesh_index];
+            if (!skinMesh(mesh, out.palette, out.vertices, &out.bounds)) out.bounds = mesh.bounds;
+            out.cpu_revision = s.pose_revision;
+        }
+
+        // Positive normalized weights are convex combinations. The union of
+        // transformed influence boxes encloses the result without GPU readback.
+        static void skinBounds(const MeshData &mesh, ECS::SkinnedMeshData &out)
+        {
+            if (out.joint_bounds.size() != out.palette.size())
+            {
+                out.joint_bounds.assign(out.palette.size(), {});
+                out.unweighted = {};
+                for (const auto &v : mesh.vertices)
+                {
+                    float sum = 0;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const float j = std::round(v.joints[k]), w = v.weights[k];
+                        if (!(w > 0 && std::isfinite(w) && j >= 0 && j < out.palette.size())) continue;
+                        out.joint_bounds[size_t(j)].expand(Math::Vec3(v.position));
+                        sum += w;
+                    }
+                    if (sum <= Math::EPSILON) out.unweighted.expand(Math::Vec3(v.position));
+                }
+            }
+            out.bounds = out.unweighted;
+            for (size_t i = 0; i < out.palette.size(); ++i)
+                if (out.joint_bounds[i].valid) out.bounds.expand(out.joint_bounds[i].transformed(out.palette[i]));
+        }
+
         bool SkeletonSystem::initializeSkeleton(ECS::World &world, ECS::Entity entity)
         {
             ECS::MeshComponent *mesh = world.getComponent<ECS::MeshComponent>(entity);
             if (!mesh || !mesh->model || mesh->model->nodes.empty()) return false;
-            ECS::SkeletonComponent &skeleton = world.addComponent<ECS::SkeletonComponent>(entity);
+            auto *existing = world.getComponent<ECS::SkeletonComponent>(entity);
+            ECS::SkeletonComponent &skeleton = existing ? *existing : world.addComponent<ECS::SkeletonComponent>(entity);
             if (skeleton.initialized && skeleton.model == mesh->model) return true;
             skeleton.model = mesh->model;
             const ModelData &model = *mesh->model;
@@ -207,13 +302,16 @@ namespace Genesis
                 ECS::SkinnedMeshData data;
                 data.node_index = placed.node_index;
                 data.mesh_index = placed.mesh_index;
-                data.vertices = model.meshes[(size_t)placed.mesh_index].vertices;
                 data.bounds = model.meshes[(size_t)placed.mesh_index].bounds;
                 data.skinned = true;
                 skeleton.skinned_meshes.push_back(std::move(data));
             }
             skeleton.initialized = true;
             skeleton.skin_dirty = true;
+            skeleton.lod_stride = 1;
+            skeleton.lod_phase = 0;
+            skeleton.sampled_frames = skeleton.held_frames = 0;
+            skeleton.ik_solved = false;
             skeleton.pose_revision = 1;
             return true;
         }
@@ -245,20 +343,28 @@ namespace Genesis
                 if (!skeleton.initialized) initializeSkeleton(world, entity);
                 if (!skeleton.initialized || !skeleton.model) return;
 
+                auto ik = skeleton.ik;
+                auto *ragdoll = world.getComponent<ECS::RagdollComponent>(entity);
+                if (ragdoll && (ragdoll->active || ragdoll->recovery_remaining > 0)) ik.enabled = false;
                 if (!skeleton.skin_dirty && skeleton.pose_revision > 0 &&
+                    ik == skeleton.cached_ik && skeleton.cached_gpu == skeleton.gpu_skinning &&
                     posesIdentical(skeleton.local_poses, skeleton.cached_local_poses))
                 {
                     return;
                 }
 
                 evaluateGlobals(skeleton);
+                skeleton.ik_solved = solveTwoBoneIK(skeleton, ik);
+                skeleton.cached_ik = ik;
+                skeleton.cached_gpu = skeleton.gpu_skinning;
+                ++skeleton.pose_revision;
                 for (ECS::SkinnedMeshData &output : skeleton.skinned_meshes)
                 {
                     if (output.mesh_index < 0 || (size_t)output.mesh_index >= skeleton.model->meshes.size()) continue;
                     const NodeData &node = skeleton.model->nodes[(size_t)output.node_index];
                     if (node.skin_index < 0 || (size_t)node.skin_index >= skeleton.model->skins.size()) continue;
                     const SkinData &skin = skeleton.model->skins[(size_t)node.skin_index];
-                    skeleton.palette_scratch.resize(skin.joints.size());
+                    output.palette.resize(skin.joints.size());
                     bool valid = true;
                     for (size_t j = 0; j < skin.joints.size(); ++j)
                     {
@@ -271,15 +377,15 @@ namespace Genesis
                         const Math::Mat4 inverse_bind = j < skin.inverse_bind_matrices.size()
                             ? skin.inverse_bind_matrices[j]
                             : skeleton.rest_global_poses[(size_t)node_index].inversed();
-                        skeleton.palette_scratch[j] = skeleton.global_poses[(size_t)node_index] * inverse_bind;
+                        output.palette[j] = skeleton.global_poses[(size_t)node_index] * inverse_bind;
                     }
-                    if (valid)
-                        skinMesh(skeleton.model->meshes[(size_t)output.mesh_index],
-                                 skeleton.palette_scratch, output.vertices, &output.bounds);
+                    if (!valid) output.palette.clear();
+                    const auto &mesh = skeleton.model->meshes[output.mesh_index];
+                    if (skeleton.gpu_skinning && mesh.has_skin && !output.palette.empty()) skinBounds(mesh, output);
+                    else ensureCpuSkin(skeleton, output);
                 }
                 skeleton.cached_local_poses = skeleton.local_poses;
                 skeleton.skin_dirty = false;
-                ++skeleton.pose_revision;
             });
         }
     } // namespace Animation

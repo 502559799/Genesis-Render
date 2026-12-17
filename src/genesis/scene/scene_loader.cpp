@@ -8,6 +8,7 @@
 
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
+#include "scene/skeleton_json.hpp"
 #include "engine/engine.hpp"
 #include "audio/audio.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -457,6 +458,9 @@ namespace Genesis
                 if (node.contains("components") && node["components"].is_object())
                 {
                     const Json &c = node["components"];
+                    if (c.contains("skeleton"))
+                        if (auto *skeleton = world.getComponent<ECS::SkeletonComponent>(entity))
+                            applySkeletonSettings(*skeleton, c["skeleton"]);
                     if (c.contains("tilemap"))
                     {
                         auto &map = world.addComponent<ECS::TileMapComponent>(entity);
@@ -1643,6 +1647,9 @@ namespace Genesis
                 }
 
                 Json comps = Json::object();
+                if (const auto *sk = world.getComponent<ECS::SkeletonComponent>(e))
+                    if (const auto *mesh = world.getComponent<ECS::MeshComponent>(e))
+                        if (sk->initialized && sk->model == mesh->model) comps["skeleton"] = skeletonSettings(*sk);
                 if (const auto *cam = world.getComponent<ECS::CameraComponent>(e))
                 {
                     comps["camera"] = Json{{"fov", cam->fov_degrees},

@@ -182,7 +182,16 @@ namespace Genesis
             }
         }
 
-        AnimationPose AnimationPlayer::advance(float delta_seconds)
+        bool AnimationPlayer::canHoldPose() const
+        {
+            if (!isPlaying() || !outgoing_.empty() || root_settings_.enabled) return false;
+            for (const auto &track : current_.clip->tracks)
+                if (track.node_index < 0 || track.channel == Channel::Value || track.channel == Channel::Method)
+                    return false;
+            return true;
+        }
+
+        AnimationPose AnimationPlayer::advance(float delta_seconds, bool sample_pose)
         {
             if (in_advance_) return evaluate();
             in_advance_ = true;
@@ -237,6 +246,12 @@ namespace Genesis
                 }
             }
             in_advance_ = false;
+            if (!sample_pose && token == generation_ && !finished_)
+            {
+                AnimationPose held;
+                held.events = pending_events_;
+                return held;
+            }
             return evaluate();
         }
 

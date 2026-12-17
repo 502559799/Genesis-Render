@@ -10,6 +10,7 @@
 #include "scene/world_2d_json.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/prefab.hpp"
+#include "scene/skeleton_json.hpp"
 
 #include "imgui.h"
 
@@ -1230,6 +1231,66 @@ namespace Genesis
                 if (setEntityModelMesh(*engine_, entity, path, mc->source_kind == "model"))
                     recordMeshChange("Assign Model Mesh", before);
             };
+
+            auto *sk = world.getComponent<ECS::SkeletonComponent>(entity);
+            if (sk && sk->initialized && sk->model == mc->model && !sk->skinned_meshes.empty() &&
+                ImGui::TreeNodeEx("Skeleton / IK / LOD", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                // Snapshot settings only. Undoing a target drag must not reload
+                // the mesh, its materials or the current animation clip.
+                const auto uid = uidOf(world, entity);
+                auto control = [&](auto &field, auto widget) {
+                    auto value = field;
+                    const bool changed = widget(value);
+                    if (ImGui::IsItemActivated())
+                    {
+                        active_edit_uid_ = uid;
+                        active_comp_id_ = "skeleton";
+                        active_before_json_ = Scene::skeletonSettings(*sk).dump();
+                    }
+                    if (changed) field = value;
+                    if (ImGui::IsItemDeactivatedAfterEdit() && active_comp_id_ == "skeleton" &&
+                        active_edit_uid_ == uid && !active_before_json_.empty() && undo_redo_)
+                    {
+                        auto before = nlohmann::json::parse(active_before_json_);
+                        auto after = Scene::skeletonSettings(*sk);
+                        auto restore = [eng = engine_, uid](const nlohmann::json &settings) {
+                            auto e = findEntityByUid(eng->world(), uid);
+                            if (auto *s = eng->world().getComponent<ECS::SkeletonComponent>(e))
+                                Scene::applySkeletonSettings(*s, settings);
+                        };
+                        if (before != after)
+                            undo_redo_->push("Edit skeleton", [restore,before] { restore(before); },
+                                                           [restore,after] { restore(after); });
+                        active_before_json_.clear();
+                    }
+                };
+                control(sk->gpu_skinning, [](bool &v) { return ImGui::Checkbox("GPU skinning", &v); });
+                const auto &st = engine_->render().stats();
+                ImGui::TextDisabled("Frame: GPU %u  CPU %u  Dispatches %u", st.skin_gpu, st.skin_cpu, st.skin_dispatches);
+                control(sk->animation_lod, [](bool &v) { return ImGui::Checkbox("Animation LOD", &v); });
+                if (sk->animation_lod)
+                {
+                    control(sk->lod_near, [&](float &v) { return ImGui::DragFloat("Half rate", &v, .1f, .01f, sk->lod_far, "%.2f", ImGuiSliderFlags_AlwaysClamp); });
+                    control(sk->lod_far, [&](float &v) { return ImGui::DragFloat("Quarter rate", &v, .1f, sk->lod_near, 10000.f, "%.2f", ImGuiSliderFlags_AlwaysClamp); });
+                    ImGui::TextDisabled("Sample every %u frame(s)", sk->lod_stride);
+                }
+                control(sk->ik.enabled, [](bool &v) { return ImGui::Checkbox("Two-bone IK", &v); });
+                if (sk->ik.enabled)
+                {
+                    const auto &nodes = sk->model->nodes;
+                    control(sk->ik.tip, [&](int &v) {
+                        return ImGui::SliderInt("Tip node", &v, 0, int(nodes.size()) - 1, "%d", ImGuiSliderFlags_AlwaysClamp);
+                    });
+                    if (size_t(sk->ik.tip) < nodes.size())
+                        ImGui::TextDisabled("%s / %s", nodes[sk->ik.tip].name.c_str(), sk->ik_solved ? "solved" : "inactive");
+                    ImGui::TextDisabled("Target and pole in model space");
+                    control(sk->ik.target, [](auto &v) { return ImGui::DragFloat3("Target", &v.x, .01f); });
+                    control(sk->ik.pole, [](auto &v) { return ImGui::DragFloat3("Pole", &v.x, .01f); });
+                    control(sk->ik.weight, [](float &v) { return ImGui::SliderFloat("IK weight", &v, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp); });
+                }
+                ImGui::TreePop();
+            }
 
             // ---- 6 Primitives + External Model Drop -------------------------
             const char *prims[] = {"box", "sphere", "cylinder", "capsule", "plane", "torus"};

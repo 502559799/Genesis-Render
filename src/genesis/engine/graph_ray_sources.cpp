@@ -56,7 +56,7 @@ namespace Genesis
                 if (!mc.visible || !mc.model || !binding) return;
                 const auto *tc = world.getComponent<ECS::TransformComponent>(e);
                 const auto root = tc ? tc->world_matrix : Math::Mat4::identity();
-                const auto *skeleton = world.getComponent<ECS::SkeletonComponent>(e);
+                auto *skeleton = world.getComponent<ECS::SkeletonComponent>(e);
                 for (const auto &placed : mc.model->flattenedNodes())
                 {
                     const size_t i = size_t(placed.mesh_index);
@@ -75,9 +75,18 @@ namespace Genesis
                     if (!mat) mat = renderer.scene().defaultMaterial();
                     auto transform = root * placed.transform;
                     const ECS::SkinnedMeshData *skin = nullptr;
-                    if (skeleton && skeleton->initialized && size_t(placed.node_index) < skeleton->global_poses.size())
+                    if (skeleton && skeleton->initialized && skeleton->model == mc.model &&
+                        size_t(placed.node_index) < skeleton->global_poses.size())
                     {
-                        skin = skeleton->findMesh(placed.node_index, placed.mesh_index);
+                        // Ray scene construction consumes CPU triangles even
+                        // when rasterization uses a compute-generated stream.
+                        for (auto &output : skeleton->skinned_meshes)
+                            if (output.node_index == placed.node_index && output.mesh_index == placed.mesh_index)
+                            {
+                                Animation::ensureCpuSkin(*skeleton, output);
+                                skin = &output;
+                                break;
+                            }
                         if (!skin || !skin->skinned || skin->vertices.size() != mc.model->meshes[i].vertices.size())
                             skin = nullptr;
                         transform = skin ? root : root * skeleton->global_poses[placed.node_index];
