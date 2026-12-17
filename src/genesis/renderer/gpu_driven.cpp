@@ -418,6 +418,7 @@ namespace Genesis
             dropSet(s.cull_set);
             dropSet(s.mesh_draw_set);
             dropSet(s.shadow_draw_set);
+            dropBuf(s.params_buf);
             dropBuf(s.instance_buf);
             dropBuf(s.batch_buf);
             dropBuf(s.indirect_buf);
@@ -454,34 +455,55 @@ namespace Genesis
             active_slot_ = 0;
             next_view_slot_ = 0;
             gl_indirect_cursor_ = 0;
-            needs_barrier_ = false;
+            pending_count_ = flushed_views_ = 0;
+            queue_stats_ = {};
         }
 
-        void GpuDrivenRenderer::beginFrame(uint32_t slot)
+        void GpuDrivenRenderer::beginFrame(uint32_t slot, bool request_async)
         {
             if (slots_.empty()) return;
+            request_async_ = request_async;
             active_slot_ = slot % (uint32_t)slots_.size();
             next_view_slot_ = 0;
             gl_indirect_cursor_ = 0;
-            needs_barrier_ = false;
+            pending_count_ = flushed_views_ = 0;
+            queue_stats_ = {};
         }
 
         bool GpuDrivenRenderer::ensureComputeCapacity(FlightSlot &s, uint32_t instances, uint32_t batches)
         {
             if (s.instance_capacity >= instances && s.batch_capacity >= batches &&
-                s.instance_buf && s.batch_buf && s.indirect_buf && s.visible_buf &&
+                s.params_buf && s.instance_buf && s.batch_buf && s.indirect_buf && s.visible_buf &&
                 s.cull_set && s.mesh_draw_set && s.shadow_draw_set)
                 return true;
 
             const uint32_t new_inst_cap = nextPow2(instances, std::max(256u, s.instance_capacity));
-            const uint32_t new_batch_cap = nextPow2(batches, std::max(32u, s.batch_capacity));
+            // Editor and game views may overlap in flight. A non-coherent
+            // flush of the next view must not touch the previous view's atom.
+            const auto &info = device_->info();
+            const auto atom = info.non_coherent_atom_size;
+            // An indirect command is five words, and Vulkan atom sizes are powers of two.
+            const uint32_t min_batch_cap = std::max(32u, uint32_t(atom / sizeof(uint32_t)));
+            const uint32_t new_batch_cap = nextPow2(batches, std::max(min_batch_cap, s.batch_capacity));
             releaseSlot(s, true);
+
+            // Keep the general-purpose frame uniform ring graphics-exclusive.
+            s.params_stride = uint32_t(RHI::alignUp(sizeof(GpuCullParamsUBO),
+                std::max(info.min_uniform_buffer_offset_alignment, atom)));
+            RHI::BufferDesc params;
+            params.name = "gpu_driven.cull_params";
+            params.size = uint64_t(s.params_stride) * kGpuDrivenMaxViewsPerFrame;
+            params.usage = uint32_t(RHI::BufferUsageFlagBits::Uniform) | uint32_t(RHI::BufferUsageFlagBits::TransferDst);
+            params.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            params.allow_async_compute = true;
+            s.params_buf = device_->createBuffer(params);
 
             RHI::BufferDesc inst_d;
             inst_d.size = (uint64_t)new_inst_cap * sizeof(GpuInstanceData);
             inst_d.usage = (uint32_t)RHI::BufferUsageFlagBits::Storage |
                            (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             inst_d.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            inst_d.allow_async_compute = true;
             inst_d.name = "gpu_driven.instances";
             s.instance_buf = device_->createBuffer(inst_d);
 
@@ -490,6 +512,7 @@ namespace Genesis
             batch_d.usage = (uint32_t)RHI::BufferUsageFlagBits::Storage |
                             (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             batch_d.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            batch_d.allow_async_compute = true;
             batch_d.name = "gpu_driven.batches";
             s.batch_buf = device_->createBuffer(batch_d);
 
@@ -500,6 +523,7 @@ namespace Genesis
                           (uint32_t)RHI::BufferUsageFlagBits::TransferDst |
                           (uint32_t)RHI::BufferUsageFlagBits::TransferSrc;
             ind_d.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            ind_d.allow_async_compute = true;
             ind_d.name = "gpu_driven.indirect";
             s.indirect_buf = device_->createBuffer(ind_d);
 
@@ -509,6 +533,7 @@ namespace Genesis
                           (uint32_t)RHI::BufferUsageFlagBits::TransferDst |
                           (uint32_t)RHI::BufferUsageFlagBits::TransferSrc;
             vis_d.memory_usage = RHI::MemoryUsage::GpuOnly;
+            vis_d.allow_async_compute = true;
             vis_d.name = "gpu_driven.visible";
             s.visible_buf = device_->createBuffer(vis_d);
 
@@ -516,14 +541,14 @@ namespace Genesis
             s.mesh_draw_set = device_->createDescriptorSet(mesh_instanced_layout_, 2);
             s.shadow_draw_set = device_->createDescriptorSet(shadow_instanced_layout_, 0);
 
-            if (!s.instance_buf || !s.batch_buf || !s.indirect_buf || !s.visible_buf ||
+            if (!s.params_buf || !s.instance_buf || !s.batch_buf || !s.indirect_buf || !s.visible_buf ||
                 !s.cull_set || !s.mesh_draw_set || !s.shadow_draw_set)
             {
                 releaseSlot(s, true);
                 return false;
             }
 
-            RHI::DescriptorBufferInfo bi_params{frames_->uniformBuffer(), 0, sizeof(GpuCullParamsUBO)};
+            RHI::DescriptorBufferInfo bi_params{s.params_buf, 0, sizeof(GpuCullParamsUBO)};
             RHI::DescriptorBufferInfo bi_inst{s.instance_buf, 0, s.instance_buf->size()};
             RHI::DescriptorBufferInfo bi_batch{s.batch_buf, 0, s.batch_buf->size()};
             RHI::DescriptorBufferInfo bi_ind{s.indirect_buf, 0, s.indirect_buf->size()};
@@ -642,13 +667,15 @@ namespace Genesis
                 params.offsets[0] = vis_base;
                 params.camera_max_dist = GpuVec4(camera_pos.x, camera_pos.y, camera_pos.z,
                                                  cull_enabled ? max_distance : 0.0f);
-                const uint32_t params_offset = frames_->pushUniform(params);
+                const uint32_t params_offset = view_slot * s.params_stride;
+                device_->writeBuffer(s.params_buf, &params, sizeof(params), params_offset);
 
-                cmd->bindPipeline(cull_pipeline_);
-                cmd->bindDescriptorSets(cull_pipeline_, &s.cull_set, 1, &params_offset, 1);
-                const uint32_t groups = (inst_count + 63u) / 64u;
-                cmd->dispatch(std::max(1u, groups), 1, 1);
-                needs_barrier_ = true;
+                const Dispatch dispatch{params_offset, (inst_count + 63u) / 64u};
+                if (request_async_ && device_->info().supports_async_compute)
+                    pending_[pending_count_++] = dispatch;
+                else
+                    recordCull(cmd, dispatch);
+                ++queue_stats_.dispatches;
 
                 // Mirror visibility stats on CPU (non-stalling; GPU render uses atomic results).
                 uint32_t visible = 0;
@@ -757,17 +784,57 @@ namespace Genesis
             return res;
         }
 
+        void GpuDrivenRenderer::recordCull(RHI::RHICommandBuffer *cmd, const Dispatch &dispatch)
+        {
+            cmd->bindPipeline(cull_pipeline_);
+            cmd->bindDescriptorSets(cull_pipeline_, &slots_[active_slot_].cull_set, 1, &dispatch.offset, 1);
+            cmd->dispatch(dispatch.groups, 1, 1);
+        }
+
         void GpuDrivenRenderer::insertPostCullBarriers(RHI::RHICommandBuffer *cmd)
         {
-            if (!initialized_ || !compute_path_ || !needs_barrier_ || !cmd || slots_.empty()) return;
+            if (!initialized_ || !cmd || slots_.empty() || next_view_slot_ == flushed_views_) return;
+            flushed_views_ = next_view_slot_;
+            auto &q = queue_stats_;
+            if (!compute_path_)
+            {
+                q.cpu_views = flushed_views_;
+                q.path = "cpu_cull";
+                q.reason = "Compute unavailable. CPU prepares indirect draws.";
+                return;
+            }
+            const auto route = RHI::computeQueues(device_->info());
+            // All views read the same immutable instance table and write disjoint
+            // slices. Submit once after the last template/parameter upload.
+            if (pending_count_)
+            {
+                const bool submitted = cmd->trySubmitIndependentCompute(
+                    [](RHI::RHICommandBuffer *producer, void *context) {
+                        auto &self = *static_cast<GpuDrivenRenderer *>(context);
+                        for (uint32_t i = 0; i < self.pending_count_; ++i)
+                            self.recordCull(producer, self.pending_[i]);
+                        return true;
+                    }, this, RHI::RHICommandBuffer::ComputeConsumer::IndirectAndVertex);
+                if (submitted)
+                {
+                    ++q.submissions;
+                    q.async_dispatches += pending_count_;
+                    pending_count_ = 0;
+                    q.path = q.async_dispatches == q.dispatches ? route.path : "mixed";
+                    q.reason = q.async_dispatches == q.dispatches ? "GPU waits before reading indirect commands and visible indices." :
+                        "Some view batches ran inline.";
+                    return;
+                }
+                // No queue work accepted. Replay exactly once on graphics.
+                for (uint32_t i = 0; i < pending_count_; ++i) recordCull(cmd, pending_[i]);
+                pending_count_ = 0;
+            }
+            q.path = q.submissions ? "mixed" : "graphics";
+            q.reason = !request_async_ ? "Async compute disabled." :
+                !device_->info().supports_async_compute ? route.reason : "Queue submission unavailable. Recorded inline.";
             FlightSlot &s = slots_[active_slot_];
-            if (s.indirect_buf)
-                cmd->bufferBarrier(s.indirect_buf, RHI::BufferAccess::ShaderWrite,
-                                   RHI::BufferAccess::IndirectCommandRead);
-            if (s.visible_buf)
-                cmd->bufferBarrier(s.visible_buf, RHI::BufferAccess::ShaderWrite,
-                                   RHI::BufferAccess::ShaderRead);
-            needs_barrier_ = false;
+            cmd->bufferBarrier(s.indirect_buf, RHI::BufferAccess::ShaderWrite, RHI::BufferAccess::IndirectCommandRead);
+            cmd->bufferBarrier(s.visible_buf, RHI::BufferAccess::ShaderWrite, RHI::BufferAccess::ShaderRead);
         }
 
         uint32_t GpuDrivenRenderer::drawOpaqueBatches(RHI::RHICommandBuffer *cmd, const GpuDrivenPlan &plan,
@@ -945,6 +1012,7 @@ namespace Genesis
             uint64_t total = 0;
             for (const FlightSlot &s : slots_)
             {
+                if (s.params_buf) total += s.params_buf->size();
                 if (s.instance_buf) total += s.instance_buf->size();
                 if (s.batch_buf) total += s.batch_buf->size();
                 if (s.indirect_buf) total += s.indirect_buf->size();

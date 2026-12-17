@@ -1,10 +1,9 @@
 /*
  * Genesis Render - platform-independent hybrid pass scheduling
  *
- * Passes may be recorded independently on CPU worker threads.  Execution is a
- * deterministic playback into one real RHI command buffer.  RHIQueueClass is
- * scheduling metadata only: this is a serial physical-queue fallback, not an
- * asynchronous multi-queue implementation.
+ * Passes may be recorded independently on CPU worker threads. Explicitly
+ * independent, buffer-only compute producers may use a second queue. All
+ * dependent or unsupported work retains deterministic serial playback.
  */
 #ifndef __GENESIS_HYBRID_SCHEDULER_HPP__
 #define __GENESIS_HYBRID_SCHEDULER_HPP__
@@ -76,6 +75,11 @@ namespace Genesis
             std::vector<PassTextureWrite> write_textures;
             std::vector<PassBufferRead> read_buffers;
             std::vector<PassBufferWrite> write_buffers;
+
+            // Caller guarantees complete declarations, immutable inputs and
+            // flight-local outputs independent of external GPU work. The
+            // scheduler additionally checks history, dependencies and commands.
+            bool independent_compute = false;
         };
 
         //------------------------------------------------------------------
@@ -181,7 +185,11 @@ namespace Genesis
         private:
             using DeferredCommand = std::function<bool(RHICommandBuffer *)>;
 
-            bool append(DeferredCommand command);
+            friend class HybridScheduler;
+            bool append(DeferredCommand command, bool compute_compatible = false);
+            bool compute_only_ = true;
+            bool bound_compute_ = false;
+            uint32_t dispatches_ = 0;
             bool fail(const std::string &message);
             bool failPlayback(const std::string &message);
             bool canRecord();
@@ -217,7 +225,9 @@ namespace Genesis
             uint32_t pipeline_barrier_call_count = 0;
             uint64_t successful_execution_count = 0; // cumulative until clear()
 
-            // Always true: queue switches are labels on serial playback only.
+            // Queue switches above are logical. Count only accepted submissions here.
+            uint32_t async_submissions = 0;
+            uint32_t async_dispatches = 0;
             bool serial_physical_queue_fallback = true;
         };
 
@@ -242,7 +252,7 @@ namespace Genesis
             // and WAW resource hazards add dependencies without reordering this sort.
             bool compile();
 
-            // Serially inserts automatic resource barriers and plays back each pass
+            // Inserts automatic resource barriers and plays back each pass
             // in dependency order.  The caller owns begin/end and submission of cmd.
             // Access history is retained across execute calls; external untracked
             // GPU writes/layout changes still require explicit synchronization.
@@ -252,7 +262,7 @@ namespace Genesis
             const char *lastError() const { return error_.c_str(); }
             const HybridSchedulerStats &stats() const { return stats_; }
             const std::vector<std::string> &executionOrder() const { return execution_order_; }
-            bool serialPhysicalQueueFallback() const { return true; }
+            bool serialPhysicalQueueFallback() const { return stats_.serial_physical_queue_fallback; }
 
         private:
             struct BufferUse

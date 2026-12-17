@@ -90,6 +90,98 @@ namespace Genesis
         }
 
         //==================================================================
+        VkCommandBufferRHI::~VkCommandBufferRHI()
+        {
+            // A discarded recording may already have submitted producers. Only
+            // this error/cancellation path needs a host wait.
+            if (!waits_.empty()) vkQueueWaitIdle(device->compute_queue_);
+            for (auto &p : producers_)
+            {
+                vkDestroySemaphore(device->device_, p.done, nullptr);
+                vkFreeCommandBuffers(device->device_, device->compute_pool_, 1, &p.cmd);
+            }
+        }
+
+        bool VkCommandBufferRHI::trySubmitIndependentCompute(ComputeRecord record, void *context,
+                                                             ComputeConsumer consumer)
+        {
+            // Wrappers passed to submitImmediate have no owning graphics pool.
+            if (!record || !pool || !device || !device->compute_pool_ || inside_pass) return false;
+            const auto gpu = device->device_;
+            if (waits_.size() == producers_.size())
+            {
+                Producer p;
+                VkCommandBufferAllocateInfo ai{};
+                ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                ai.commandPool = device->compute_pool_;
+                ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                ai.commandBufferCount = 1;
+                if (vkAllocateCommandBuffers(gpu, &ai, &p.cmd) != VK_SUCCESS) return false;
+                VkSemaphoreCreateInfo sci{};
+                sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+                if (vkCreateSemaphore(gpu, &sci, nullptr, &p.done) != VK_SUCCESS)
+                {
+                    vkFreeCommandBuffers(gpu, ai.commandPool, 1, &p.cmd);
+                    return false;
+                }
+                producers_.push_back(p);
+            }
+            const Producer &p = producers_[waits_.size()];
+            VkCommandBufferRHI producer;
+            producer.device = device;
+            producer.cmd = p.cmd;
+            VkCommandBufferBeginInfo begin{};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            // The pool allows implicit reset on begin. The parent frame fence
+            // covers both the previous wait and its producer signal.
+            if (vkBeginCommandBuffer(p.cmd, &begin) != VK_SUCCESS) return false;
+            const bool ok = record(&producer, context);
+            if (vkEndCommandBuffer(p.cmd) != VK_SUCCESS || !ok) return false;
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &p.cmd;
+            si.signalSemaphoreCount = 1;
+            si.pSignalSemaphores = &p.done;
+            if (vkQueueSubmit(device->compute_queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) return false;
+            waits_.push_back(p.done);
+            wait_stages_.push_back(consumer == ComputeConsumer::IndirectAndVertex ?
+                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT :
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+            return true;
+        }
+
+        VkResult VkCommandBufferRHI::submitGraphics(VkFence fence, VkSemaphore acquired, VkSemaphore finished)
+        {
+            if (acquired)
+            {
+                waits_.push_back(acquired);
+                wait_stages_.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            }
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.waitSemaphoreCount = uint32_t(waits_.size());
+            si.pWaitSemaphores = waits_.data();
+            si.pWaitDstStageMask = wait_stages_.data();
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cmd;
+            si.signalSemaphoreCount = finished ? 1u : 0u;
+            si.pSignalSemaphores = &finished;
+            const auto result = vkQueueSubmit(device->graphicsQueue(), 1, &si, fence);
+            if (acquired)
+            {
+                waits_.pop_back();
+                wait_stages_.pop_back();
+            }
+            if (result == VK_SUCCESS)
+            {
+                waits_.clear();
+                wait_stages_.clear();
+            }
+            return result;
+        }
+
         void VkCommandBufferRHI::begin(CommandBufferUsage usage)
         {
             VkCommandBufferBeginInfo bi{};

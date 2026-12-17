@@ -168,6 +168,23 @@ namespace Genesis::RHI
         return selectHybrid(device.info(), caps(device.rayTracing()), caps(device.portableRayTracing()));
     }
 
+    Feature computeQueues(const DeviceInfo &info)
+    {
+        constexpr auto id = "hybrid_queues"; // stable Editor / MCP identifier
+        constexpr auto label = "Asynchronous compute queues";
+        const Probe probe = info.probes.async_compute;
+        if (info.supports_compute && info.supports_async_compute)
+            return {id, label, Support::Full,
+                    info.backend == BackendType::Metal ? "metal_event" :
+                    info.dedicated_compute_family ? "vk_compute_family" : "vk_second_queue",
+                    "Independent buffer dispatches can signal graphics on GPU. Overlap depends on scheduling.",
+                    Implementation::Native, Cause::None, probe};
+        return {id, label, Support::Degraded, "serial_replay",
+                probe.state == ProbeState::Exposed ? "Extra queue or synchronization setup failed. Using graphics." :
+                *probe.evidence ? probe.evidence : "No independent compute queue. Using serial playback.",
+                Implementation::Fallback, limitation(probe, true), probe};
+    }
+
     Feature gpuDriven(const DeviceInfo &info)
     {
         constexpr auto id = "gpu_driven";
@@ -289,8 +306,7 @@ namespace Genesis::RHI
             pipelineFlag("ray_queue", "Indirect ray dispatch", rt.ray_queue, p.indirect_rays,
                          "Indirect RT commands unavailable.", p.indirect_init_failed || p.pipeline_init_failed),
             cpu_query,
-            {"hybrid_queues", "Hybrid queue overlap", Support::Degraded, "serial_replay",
-             "Scheduler replays all passes on one physical queue.", Implementation::Fallback, Cause::EngineMissing},
+            computeQueues(info),
             optionalStage("mesh_shader", "Mesh shaders", info.supports_mesh_shader, p.mesh,
                           "Mesh stage exposed. Genesis uses vertex draws."),
             optionalStage("task_shader", "Task shaders", info.supports_task_shader, p.task,

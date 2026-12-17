@@ -70,9 +70,10 @@ namespace Genesis
             return error_.empty();
         }
 
-        bool DeferredRHICommandBuffer::append(DeferredCommand command)
+        bool DeferredRHICommandBuffer::append(DeferredCommand command, bool compute_compatible)
         {
             if (!canRecord()) return false;
+            compute_only_ &= compute_compatible;
             commands_.emplace_back(std::move(command));
             return true;
         }
@@ -86,6 +87,9 @@ namespace Genesis
                 return;
             }
             commands_.clear();
+            compute_only_ = true;
+            bound_compute_ = false;
+            dispatches_ = 0;
             error_.clear();
             playback_error_.clear();
             inside_render_pass_ = false;
@@ -152,11 +156,16 @@ namespace Genesis
                 fail("bindPipeline requires a pipeline");
                 return;
             }
+            const auto &layout = pipeline->resourceLayout();
+            bound_compute_ = pipeline->isCompute() &&
+                (!layout.push_constant_size || layout.push_constant_stages == uint32_t(ShaderStageFlagBits::Compute)) &&
+                std::all_of(layout.bindings.begin(), layout.bindings.end(),
+                            [](const ResourceBinding &b) { return resourceTypeIsBuffer(b.type); });
             append([pipeline](RHICommandBuffer *cmd)
                    {
                        cmd->bindPipeline(pipeline);
                        return true;
-                   });
+                   }, bound_compute_);
         }
 
         void DeferredRHICommandBuffer::bindVertexBuffer(RHIBuffer *buffer, uint64_t offset)
@@ -214,7 +223,7 @@ namespace Genesis
                                                sets.empty() ? nullptr : sets.data(), copied_set_count,
                                                offsets.empty() ? nullptr : offsets.data(), copied_offset_count);
                        return true;
-                   });
+                   }, pipeline->isCompute());
         }
 
         void DeferredRHICommandBuffer::setPushConstants(const void *data, uint32_t size)
@@ -229,7 +238,7 @@ namespace Genesis
                    {
                        cmd->setPushConstants(bytes.empty() ? nullptr : bytes.data(), size);
                        return true;
-                   });
+                   }, bound_compute_);
         }
 
         void DeferredRHICommandBuffer::setViewport(const Viewport &vp)
@@ -330,11 +339,12 @@ namespace Genesis
 
         void DeferredRHICommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
+            ++dispatches_;
             append([group_x, group_y, group_z](RHICommandBuffer *cmd)
                    {
                        cmd->dispatch(group_x, group_y, group_z);
                        return true;
-                   });
+                   }, bound_compute_);
         }
 
         void DeferredRHICommandBuffer::bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after)
@@ -929,8 +939,17 @@ namespace Genesis
                 previous_queue = pass.desc.queue;
                 has_previous_queue = true;
 
+                auto &recording = *pass.command_buffer;
+                bool independent = pass.desc.independent_compute && pass.desc.queue == RHIQueueClass::Compute &&
+                    pass.desc.dependencies.empty() && pass.textures.empty() && !pass.desc.write_buffers.empty() &&
+                    recording.compute_only_ && recording.dispatches_ != 0;
                 for (const BufferUse &use : pass.buffers)
                 {
+                    // Require fresh buffers. In particular, never hoist a RAW,
+                    // WAR or WAW dependency, including across execute() calls.
+                    if (independent && (buffer_states.count(use.buffer) || !use.buffer->allowsAsyncCompute() ||
+                        (use.read_accesses & ~accessBit(BufferAccess::ShaderRead)) ||
+                        (use.write_accesses & ~accessBit(BufferAccess::ShaderWrite)))) independent = false;
                     BufferState &state = buffer_states[use.buffer];
                     const bool read_after_write = state.write_accesses && use.read_accesses;
                     const bool write_hazard = use.write_accesses &&
@@ -1016,7 +1035,17 @@ namespace Genesis
                 }
 
                 const size_t command_count = pass.command_buffer->commandCount();
-                if (!pass.command_buffer->playback(cmd))
+                const bool submitted = independent && cmd->trySubmitIndependentCompute(
+                    [](RHICommandBuffer *producer, void *user) {
+                        return static_cast<DeferredRHICommandBuffer *>(user)->playback(producer);
+                    }, &recording, RHICommandBuffer::ComputeConsumer::All);
+                if (submitted)
+                {
+                    ++stats_.async_submissions;
+                    stats_.async_dispatches += recording.dispatches_;
+                    stats_.serial_physical_queue_fallback = false;
+                }
+                else if (!recording.playback(cmd))
                 {
                     // The backend may have executed a prefix of this pass.  Retain
                     // all declared accesses conservatively so a retry is synchronized.

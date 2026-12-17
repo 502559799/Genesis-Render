@@ -6,6 +6,7 @@
 #include "rhi/vulkan/vk_convert.hpp"
 #include "rhi/vulkan/vk_raytracing.hpp"
 #include "rhi/vulkan/vk_rt_negotiation.hpp"
+#include "rhi/vulkan/vk_compute_queue.hpp"
 #include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -355,6 +356,7 @@ namespace Genesis
         bool VkDeviceRHI::initialize(const DeviceDesc &d)
         {
             desc_ = d;
+            submit_failed_ = false;
             if (!createInstance()) return false;
             if (desc_.enable_validation && !setupDebugMessenger())
                 GEN_LOG_WARN("[VK] validation layers requested but unavailable");
@@ -376,6 +378,7 @@ namespace Genesis
             info_.max_texture_image_units = props.limits.maxPerStageDescriptorSampledImages;
             info_.max_uniform_buffer_range = props.limits.maxUniformBufferRange;
             info_.min_uniform_buffer_offset_alignment = props.limits.minUniformBufferOffsetAlignment;
+            info_.non_coherent_atom_size = props.limits.nonCoherentAtomSize;
             info_.max_push_constant_size = props.limits.maxPushConstantsSize;
             VkPhysicalDeviceFeatures device_features{};
             vkGetPhysicalDeviceFeatures(physical_device_, &device_features);
@@ -697,18 +700,27 @@ namespace Genesis
                 }
             }
 
-            std::set<uint32_t> unique_families = {graphics_queue_family_, present_queue_family_};
-            float priority = 1.0f;
-            std::vector<VkDeviceQueueCreateInfo> queue_infos;
-            for (uint32_t family : unique_families)
-            {
-                VkDeviceQueueCreateInfo qci{};
-                qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-                qci.queueFamilyIndex = family;
-                qci.queueCount = 1;
-                qci.pQueuePriorities = &priority;
-                queue_infos.push_back(qci);
-            }
+            auto async = selectComputeQueue(qfs, graphics_queue_family_, present_queue_family_);
+            info_.probes.async_compute = async.available() ?
+                Probe{ProbeState::Exposed, async.dedicated ? "Compute-only VkQueue family" : "Second compute-capable VkQueue"} :
+                Probe{ProbeState::DriverLimited, "No second usable compute queue exposed by this Vulkan driver."};
+            const float priorities[] = {1.0f, 1.0f};
+            auto queueRequests = [&](VulkanComputeQueue extra) {
+                std::set<uint32_t> families = {graphics_queue_family_, present_queue_family_};
+                if (extra.available()) families.insert(extra.family);
+                std::vector<VkDeviceQueueCreateInfo> requests;
+                for (uint32_t family : families)
+                {
+                    VkDeviceQueueCreateInfo qci{};
+                    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+                    qci.queueFamilyIndex = family;
+                    qci.queueCount = family == extra.family ? extra.index + 1 : 1;
+                    qci.pQueuePriorities = priorities;
+                    requests.push_back(qci);
+                }
+                return requests;
+            };
+            auto queue_infos = queueRequests(async);
 
             // Request features conditionally: only the ones the physical
             // device actually advertises.  MoltenVK (macOS) does not expose
@@ -801,7 +813,17 @@ namespace Genesis
             VkResult res = VulkanRT::createDevice(ci, api_version_, info_.probes,
                 [&](const VkDeviceCreateInfo &request, VulkanRayFeatures mode) {
                     VkDevice candidate = VK_NULL_HANDLE;
-                    const VkResult result = vkCreateDevice(physical_device_, &request, nullptr, &candidate);
+                    VkResult result = vkCreateDevice(physical_device_, &request, nullptr, &candidate);
+                    // A rejected extra queue must not cost an otherwise valid RT configuration.
+                    if (async.available() && result == VK_ERROR_INITIALIZATION_FAILED)
+                    {
+                        auto single = queueRequests({});
+                        auto retry = request;
+                        retry.queueCreateInfoCount = uint32_t(single.size());
+                        retry.pQueueCreateInfos = single.data();
+                        result = vkCreateDevice(physical_device_, &retry, nullptr, &candidate);
+                        if (result == VK_SUCCESS) async = {};
+                    }
                     if (result == VK_SUCCESS) device_ = candidate;
                     else if (mode.acceleration())
                         GEN_LOG_WARN("[VK] device request query=%d pipeline=%d indirect=%d failed (%d)",
@@ -832,6 +854,12 @@ namespace Genesis
 #endif
             vkGetDeviceQueue(device_, graphics_queue_family_, 0, &graphics_queue_);
             vkGetDeviceQueue(device_, present_queue_family_, 0, &present_queue_);
+            if (async.available())
+            {
+                vkGetDeviceQueue(device_, async.family, async.index, &compute_queue_);
+                compute_family_ = async.family;
+                info_.dedicated_compute_family = async.dedicated;
+            }
             return true;
         }
 
@@ -854,6 +882,11 @@ namespace Genesis
             ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
             if (vkCreateCommandPool(device_, &ci, nullptr, &command_pool_) != VK_SUCCESS) return false;
             if (vkCreateCommandPool(device_, &ci, nullptr, &transient_pool_) != VK_SUCCESS) return false;
+            if (compute_queue_ && compute_queue_ != graphics_queue_)
+            {
+                ci.queueFamilyIndex = compute_family_;
+                info_.supports_async_compute = vkCreateCommandPool(device_, &ci, nullptr, &compute_pool_) == VK_SUCCESS;
+            }
             return true;
         }
 
@@ -894,6 +927,11 @@ namespace Genesis
             {
                 if (vkCreateSemaphore(device_, &sci, nullptr, &image_available_[i]) != VK_SUCCESS) return false;
                 if (vkCreateFence(device_, &fci, nullptr, &in_flight_fences_[i]) != VK_SUCCESS) return false;
+                // A flight slot owns its graphics stream and optional producers
+                // even on headless devices with no swapchain.
+                auto *cb = static_cast<VkCommandBufferRHI *>(createCommandBuffer(CommandBufferUsage::RenderFrame));
+                if (!cb) return false;
+                frame_command_buffers_.push_back(cb);
             }
             return true;
         }
@@ -924,14 +962,6 @@ namespace Genesis
             swapchain_valid_ = true;
             initialized_ = true;
 
-            if (frame_command_buffers_.empty())
-            {
-                for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i)
-                {
-                    VkCommandBufferRHI *cb = static_cast<VkCommandBufferRHI *>(createCommandBuffer(CommandBufferUsage::RenderFrame));
-                    frame_command_buffers_.push_back(cb);
-                }
-            }
             return true;
         }
 
@@ -1227,6 +1257,7 @@ namespace Genesis
 
         bool VkDeviceRHI::beginFrame()
         {
+            if (submit_failed_ || in_frame_) return false;
             if (desc_.headless)
             {
                 VkResult res = Profile::measure(GS_PROFILE_SITE(Fence), [&] { return vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX); });
@@ -1297,43 +1328,26 @@ namespace Genesis
             }
             cb->end();
 
-            if (desc_.headless)
+            VkSemaphore finished = desc_.headless ? VK_NULL_HANDLE : render_finished_[image_index_];
+            VkSemaphore acquired = desc_.headless ? VK_NULL_HANDLE : image_available_[current_frame_];
+            if (cb->submitGraphics(in_flight_fences_[current_frame_], acquired, finished) != VK_SUCCESS)
             {
-                VkSubmitInfo si{};
-                si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                si.commandBufferCount = 1;
-                si.pCommandBuffers = &cb->cmd;
-                if (vkQueueSubmit(graphics_queue_, 1, &si, in_flight_fences_[current_frame_]) != VK_SUCCESS)
-                    GEN_LOG_ERROR("[VK] queue submit failed");
-                current_frame_ = (current_frame_ + 1) % VK_MAX_FRAMES_IN_FLIGHT;
+                // This frame fence will never signal. Do not block the next
+                // acquisition or reuse its pending binary semaphores.
+                submit_failed_ = true;
+                GEN_LOG_ERROR("[VK] queue submit failed");
                 return;
             }
-
-            VkCommandBuffer raw = cb->cmd;
-            VkSemaphore wait_semaphores[] = {image_available_[current_frame_]};
-            VkPipelineStageFlags wait_stages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-            VkSemaphore signal_semaphores[] = {render_finished_[image_index_]};
-
-            VkSubmitInfo si{};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.waitSemaphoreCount = 1;
-            si.pWaitSemaphores = wait_semaphores;
-            si.pWaitDstStageMask = wait_stages;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &raw;
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores = signal_semaphores;
-
-            if (vkQueueSubmit(graphics_queue_, 1, &si, in_flight_fences_[current_frame_]) != VK_SUCCESS)
+            if (desc_.headless)
             {
-                GEN_LOG_ERROR("[VK] queue submit failed");
+                current_frame_ = (current_frame_ + 1) % VK_MAX_FRAMES_IN_FLIGHT;
                 return;
             }
 
             VkPresentInfoKHR pi{};
             pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
             pi.waitSemaphoreCount = 1;
-            pi.pWaitSemaphores = signal_semaphores;
+            pi.pWaitSemaphores = &finished;
             pi.swapchainCount = 1;
             pi.pSwapchains = &swapchain_;
             pi.pImageIndices = &image_index_;
@@ -1413,6 +1427,10 @@ namespace Genesis
             destroySwapchainObjects();
             if (descriptor_pool_) { vkDestroyDescriptorPool(device_, descriptor_pool_, nullptr); descriptor_pool_ = VK_NULL_HANDLE; }
             if (command_pool_) { vkDestroyCommandPool(device_, command_pool_, nullptr); command_pool_ = VK_NULL_HANDLE; }
+            if (compute_pool_) { vkDestroyCommandPool(device_, compute_pool_, nullptr); compute_pool_ = VK_NULL_HANDLE; }
+            compute_queue_ = VK_NULL_HANDLE;
+            compute_family_ = UINT32_MAX;
+            info_.supports_async_compute = info_.dedicated_compute_family = false;
             if (transient_pool_) { vkDestroyCommandPool(device_, transient_pool_, nullptr); transient_pool_ = VK_NULL_HANDLE; }
             if (vma_allocator_) { vmaDestroyAllocator(vmaAlloc(vma_allocator_)); vma_allocator_ = nullptr; }
             if (device_) { vkDestroyDevice(device_, nullptr); device_ = VK_NULL_HANDLE; }
@@ -1459,6 +1477,13 @@ namespace Genesis
             bci.size = (VkDeviceSize)std::max<uint64_t>(desc.size, 4);
             bci.usage = usage;
             bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            const uint32_t families[] = {graphics_queue_family_, compute_family_};
+            if (desc.allow_async_compute && info_.supports_async_compute && compute_family_ != graphics_queue_family_)
+            {
+                bci.sharingMode = VK_SHARING_MODE_CONCURRENT;
+                bci.queueFamilyIndexCount = 2;
+                bci.pQueueFamilyIndices = families;
+            }
 
             VmaAllocationCreateInfo aci{};
             bool has_initial = (desc.initial_data && desc.initial_data_size > 0);
@@ -2556,13 +2581,13 @@ namespace Genesis
             VkFenceCreateInfo fci{};
             fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
             VkFence fence = VK_NULL_HANDLE;
-            vkCreateFence(device_, &fci, nullptr, &fence);
+            if (vkCreateFence(device_, &fci, nullptr, &fence) != VK_SUCCESS)
+            {
+                GEN_LOG_ERROR("[VK] submitAndWait: fence allocation failed");
+                return;
+            }
 
-            VkSubmitInfo si{};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &vk_cmd->cmd;
-            if (vkQueueSubmit(graphics_queue_, 1, &si, fence) != VK_SUCCESS)
+            if (vk_cmd->submitGraphics(fence) != VK_SUCCESS)
             {
                 GEN_LOG_ERROR("[VK] submitAndWait: queue submit failed");
                 if (fence) vkDestroyFence(device_, fence, nullptr);

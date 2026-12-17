@@ -33,7 +33,10 @@ namespace Genesis::Editor
             {"limits", {{"max_texture_size", d.max_texture_size}, {"texture_units", d.max_texture_image_units},
                         {"uniform_bindings", d.max_uniform_buffer_bindings}, {"uniform_bytes", d.max_uniform_buffer_range},
                         {"uniform_alignment", d.min_uniform_buffer_offset_alignment}, {"push_bytes", d.max_push_constant_size}}},
-            {"device_flags", {{"compute", d.supports_compute}, {"geometry_shader", d.supports_geometry_shader},
+            {"device_flags", {{"compute", d.supports_compute},
+                              {"async_compute", d.supports_async_compute},
+                              {"dedicated_compute_family", d.dedicated_compute_family},
+                              {"geometry_shader", d.supports_geometry_shader},
                               {"tessellation", d.supports_tessellation}, {"multisample", d.supports_multisample},
                               {"srgb_framebuffer", d.supports_srgb_framebuffer}}},
             {"depth", RHI::pixelFormatName(d.depth_format)}, {"clip_depth_zero_to_one", d.clip_depth_zero_to_one},
@@ -44,6 +47,11 @@ namespace Genesis::Editor
             {"frame", {{"index", frame.frame_index}, {"requested", frame.requested_pipeline},
                        {"effective", frame.effective_pipeline}, {"fallback", frame.pipeline_fallback},
                        {"source_error", rs.pipelineSourceError()}, {"routes", Json::array()},
+                       {"cull_queue", {{"path", frame.cull_queue.path}, {"reason", frame.cull_queue.reason},
+                                       {"dispatches", frame.cull_queue.dispatches},
+                                       {"async_dispatches", frame.cull_queue.async_dispatches},
+                                       {"submissions", frame.cull_queue.submissions},
+                                       {"cpu_views", frame.cull_queue.cpu_views}}},
                        {"preview_count", rs.passPreviews().size()}}}
         };
         if (d.backend == RHI::BackendType::Vulkan)

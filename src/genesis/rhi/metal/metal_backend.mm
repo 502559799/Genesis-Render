@@ -252,6 +252,7 @@ namespace Genesis
             uint64_t size() const override { return desc.size; }
             BufferUsageFlags usage() const override { return desc.usage; }
             MemoryUsage memoryUsage() const override { return desc.memory_usage; }
+            bool allowsAsyncCompute() const override { return desc.allow_async_compute; }
             const std::string &name() const override { return desc.name; }
             void *map(uint64_t offset, uint64_t) override { return buffer ? (uint8_t *)buffer.contents + offset : nullptr; }
             void unmap() override {}
@@ -546,6 +547,7 @@ namespace Genesis
             void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
                                        uint32_t stride) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
+            bool trySubmitIndependentCompute(ComputeRecord, void *, ComputeConsumer) override;
             void copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size) override;
             void copyBufferToImage(RHIBuffer *src, RHITexture *dst, const BufferImageCopy &region) override;
             void copyImageToBuffer(RHITexture *src, RHIBuffer *dst, const BufferImageCopy &region) override;
@@ -597,6 +599,10 @@ namespace Genesis
         public:
             id<MTLDevice> device = nil;
             id<MTLCommandQueue> queue = nil;
+            id<MTLCommandQueue> compute_queue = nil;
+            id<MTLSharedEvent> compute_done = nil;
+            uint64_t compute_sequence = 0;
+            id<MTLCommandBuffer> compute_tail = nil;
             CAMetalLayer *layer = nil;
             SDL_MetalView metal_view = nullptr;
             id<CAMetalDrawable> drawable = nil;
@@ -741,6 +747,16 @@ namespace Genesis
                 probes = {};
                 using P = ProbeState;
                 probes.compute = {P::Exposed, "Metal compute pipeline"};
+                if (@available(macOS 10.14, iOS 12.0, *))
+                {
+                    probes.async_compute = {P::Exposed, "MTLCommandQueue + MTLSharedEvent"};
+                    compute_queue = [device newCommandQueue];
+                    compute_queue.label = @"Genesis independent compute";
+                    compute_done = [device newSharedEvent];
+                    compute_sequence = 0;
+                    info_.supports_async_compute = compute_queue && compute_done;
+                }
+                else probes.async_compute = {P::ApiLimited, "Metal shared events require macOS 10.14 or iOS 12."};
                 // Family and OS checks do not compile test shaders or allocate a heap.
                 if (@available(macOS 13.0, iOS 16.0, *))
                 {
@@ -839,6 +855,8 @@ namespace Genesis
                     metal_view = nullptr;
                 }
                 layer = nil;
+                compute_queue = nil;
+                compute_done = nil;
                 queue = nil;
                 device = nil;
                 frame_semaphore = nullptr;
@@ -1082,6 +1100,9 @@ namespace Genesis
             {
                 GS_PROFILE_SCOPE(Idle);
                 if (!device && !queue) return;
+                // Also cover callers that discarded an unsubmitted graphics recording.
+                [compute_tail waitUntilCompleted];
+                compute_tail = nil;
                 // The queue executes in submission order: an empty buffer that
                 // completes means everything before it has completed.
                 id<MTLCommandBuffer> cb = newCommandBuffer("waitIdle");
@@ -1712,6 +1733,42 @@ namespace Genesis
         //==================================================================
         // Command buffer implementation
         //==================================================================
+        bool MTLCommandBufferRHI::trySubmitIndependentCompute(ComputeRecord record, void *context, ComputeConsumer)
+        {
+            if (!record || !cb || render || !device || !device->compute_queue || !device->compute_done ||
+                device->deviceLost()) return false;
+            if (@available(macOS 10.14, iOS 12.0, *))
+            {
+                MTLCommandBufferRHI producer;
+                producer.device = device;
+                producer.cb = [device->compute_queue commandBuffer];
+                if (!producer.cb || !producer.computeEncoder()) return false;
+                producer.cb.label = @"Genesis independent compute";
+                const bool ok = record(&producer, context);
+                producer.endEncoders();
+                if (!ok) return false;
+                const uint64_t value = ++device->compute_sequence;
+                id<MTLSharedEvent> event = device->compute_done;
+                [producer.cb encodeSignalEvent:event value:value];
+                // An encoder fault may prevent the GPU signal. Release the waiting
+                // frame even on device loss, without capturing this stack wrapper.
+                MTLDeviceRHI *owner = device;
+                [producer.cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                    if (completed.status == MTLCommandBufferStatusError || completed.error)
+                    {
+                        owner->markDeviceLost("independent compute command buffer failed");
+                        if (event.signaledValue < value) event.signaledValue = value;
+                    }
+                }];
+                endEncoders();
+                [cb encodeWaitForEvent:event value:value];
+                [producer.cb commit];
+                device->compute_tail = producer.cb;
+                return true;
+            }
+            return false;
+        }
+
         void MTLCommandBufferRHI::begin(CommandBufferUsage)
         {
             endEncoders();

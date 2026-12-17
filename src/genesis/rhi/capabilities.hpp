@@ -29,7 +29,7 @@ namespace Genesis::RHI
 
     struct DeviceProbes
     {
-        Probe compute, acceleration, inline_query, trace_rays, indirect_rays;
+        Probe compute, async_compute, acceleration, inline_query, trace_rays, indirect_rays;
         Probe mesh, task, rate_map, sparse_2d;
         Probe indirect_draw, multi_draw_indirect;
         bool rt_init_failed = false;
@@ -72,6 +72,7 @@ namespace Genesis::RHI
     HybridDecision selectHybrid(const DeviceInfo &, const RayTracingCapabilities *primary,
                                 const RayTracingCapabilities *portable);
     HybridDecision selectHybrid(RHIDevice &device);
+    Feature computeQueues(const DeviceInfo &info);
     Feature gpuDriven(const DeviceInfo &info);
     Feature meshletPipeline(const DeviceInfo &info);
     Feature sphereTrace(bool gpu, Probe compute = {});

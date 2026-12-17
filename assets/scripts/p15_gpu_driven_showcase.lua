@@ -37,17 +37,26 @@ local function sync_ui()
     if not r or not r.settings then return end
     local s = r.settings
     g.ui_checked("p15_gpu_driven_toggle", s.gpu_driven)
+    g.ui_checked("async_compute_toggle", s.async_compute)
     g.ui_checked("p15_gpu_cull_toggle", s.gpu_cull)
     g.ui_checked("p15_freeze_toggle", s.gpu_cull_freeze_camera)
     g.ui_checked("p15_orbit_toggle", orbit_enabled)
     g.ui_text("p15_dist_btn", dist_label(s.gpu_cull_max_distance))
 end
 
+local queue_labels = {
+    metal_event = "Metal event",
+    vk_compute_family = "Vulkan compute family",
+    vk_second_queue = "Vulkan second queue",
+    mixed = "Mixed queues"
+}
+
 local function update_stats()
     if not r or not r.settings then return end
     local line = string.format(
-        "Path: %s | Batches: %d | Inst: %d vis / %d culled (%d total) | Indirect: %d (+Sh %d) | Draws: %d",
-        r.gpu_driven_path,
+        "%s   |   %d batches   |   %d visible / %d culled of %d   |   Indirect %d + %d shadow   |   Draws %d",
+        r.gpu_driven_path == "gpu_compute_indirect" and "GPU" or
+            (r.gpu_driven_path == "cpu_cull_indirect" and "CPU" or "Direct"),
         r.gpu_driven_batches,
         r.gpu_driven_visible,
         r.gpu_driven_culled,
@@ -57,6 +66,20 @@ local function update_stats()
         r.draw_calls
     )
     g.ui_text("p15_stats", line)
+    local queue = r.cull_queue
+    local label = queue_labels[queue]
+    if label then
+        label = string.format("%s   |   Async %d/%d dispatches   |   GPU waits %d",
+            label, r.async_dispatches, r.cull_dispatches, r.async_submissions)
+    elseif queue == "graphics" then
+        label = string.format("Graphics queue   |   Async 0/%d   |   %s", r.cull_dispatches,
+            r.settings.async_compute and "Serial fallback" or "Disabled")
+    elseif queue == "cpu_cull" then
+        label = "CPU culling   |   Compute unavailable"
+    else
+        label = "Idle   |   No eligible GPU Driven batches"
+    end
+    g.ui_text("cull_queue_stats", label)
 end
 
 function start(id)
@@ -72,6 +95,12 @@ __GENESIS_PLAYTEST__ = {
     snapshot = function()
         local s = r.settings
         return {
+            async_compute = s.async_compute,
+            cull_queue = r.cull_queue,
+            cull_queue_reason = r.cull_queue_reason,
+            cull_dispatches = r.cull_dispatches,
+            async_dispatches = r.async_dispatches,
+            async_submissions = r.async_submissions,
             gpu_driven = s.gpu_driven,
             gpu_cull = s.gpu_cull,
             freeze_frustum = s.gpu_cull_freeze_camera,
@@ -93,6 +122,9 @@ function tick(dt, id)
     local s = r.settings
     elapsed = elapsed + (dt or 0.016)
 
+    if g.ui_changed("async_compute_toggle") then
+        s.async_compute = g.ui_checked("async_compute_toggle")
+    end
     if g.ui_changed("p15_gpu_driven_toggle") then
         s.gpu_driven = g.ui_checked("p15_gpu_driven_toggle")
     end
@@ -106,6 +138,7 @@ function tick(dt, id)
         end
     end
     orbit_enabled = g.ui_checked("p15_orbit_toggle")
+    sync_ui()
     if g.ui_clicked("p15_dist_btn") then
         max_dist_index = (max_dist_index % #max_dist_modes) + 1
         s.gpu_cull_max_distance = max_dist_modes[max_dist_index]

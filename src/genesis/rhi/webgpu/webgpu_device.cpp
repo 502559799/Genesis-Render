@@ -294,6 +294,7 @@ namespace Genesis
             // Describe the WebGPU API requested by Genesis, never the underlying
             // Metal, Vulkan or D3D adapter hidden behind that API.
             auto &probes = info_.probes;
+            probes.async_compute = {ProbeState::ApiLimited, "WebGPU exposes one default device queue."};
             probes.compute = {ProbeState::Exposed, "WebGPU compute pipeline"};
             probes.acceleration = probes.inline_query = probes.trace_rays = probes.indirect_rays =
                 {ProbeState::ApiLimited, "No ray tracing in the WebGPU core profile"};

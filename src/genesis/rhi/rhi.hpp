@@ -54,6 +54,7 @@ namespace Genesis
             virtual uint64_t size() const = 0;
             virtual BufferUsageFlags usage() const = 0;
             virtual MemoryUsage memoryUsage() const = 0;
+            virtual bool allowsAsyncCompute() const { return false; }
             virtual const std::string &name() const = 0;
 
             // Returns a CPU-visible pointer, or nullptr when the buffer is
@@ -253,6 +254,17 @@ namespace Genesis
 
             // Compute
             virtual void dispatch(uint32_t group_x, uint32_t group_y = 1, uint32_t group_z = 1) = 0;
+            // Submit a buffer-only producer outside a render pass. The callback runs
+            // synchronously on the render thread, with an independent recording
+            // context. No GPU dependencies on this or earlier frames are allowed.
+            // All resources must be opted in, immutable inputs or disjoint outputs,
+            // and live until the graphics submission retires. On true the backend
+            // has submitted work and attached a GPU wait to this graphics stream.
+            // On false nothing was submitted, so the caller can record inline.
+            enum class ComputeConsumer { IndirectAndVertex, All };
+            using ComputeRecord = bool (*)(RHICommandBuffer *, void *);
+            virtual bool trySubmitIndependentCompute(ComputeRecord, void *, ComputeConsumer) { return false; }
+
             // Makes writes from a compute dispatch visible to the next stage
             // (e.g. ShaderWrite -> VertexAttributeRead before drawing).
             virtual void bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after) = 0;

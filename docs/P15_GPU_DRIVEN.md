@@ -11,7 +11,7 @@ build/bin/genesis_editor --backend metal --workspace game --scene assets/scenes/
 ```
 
 1. **实时交互验收（Game 工作区或独立 Player）**：
-   - 观察顶部 HUD 状态栏：`Path: gpu_compute_indirect | Batches: 6 | Inst: ~500 vis / ~790 culled (1296 total) | Indirect: 6 (+Sh 24) | Draws: ~35`。
+   - 观察顶部 HUD 第一行的剔除路径、批次数、可见和剔除量、间接绘制与总绘制数。固定视角下可见与剔除之和应为 1,296，视口宽高比会改变可见量。第二行的 `Async Compute` 和队列信息见 [P1-7](P17_ASYNC_COMPUTE.md)。
    - 取消勾选 **`GPU Driven`** 再重新勾选：对比总 `Draws` 从 **30+ 暴涨至数千次** 再瞬间回落至个位数间接绘制，同时观察画面颜色与阴影与传统逐 DrawCall 路径完全一致。
    - 勾选 **`Freeze Frustum`**，再勾选 **`Orbit Cam`**（或切到 `3D` 编辑视口右键旋转相机）：画面会出现亮绿色冻结视锥线框，可以看到**线框内所有巨柱与阴影完整保留，线框外被 GPU Compute 剔除的实例全部消失**，直观证明 GPU 视锥剔除真实生效。
    - 点击 **`MaxDist: Off`** 切换 `Off -> 38m -> 58m`，验证 GPU 侧距离裁剪按球体包围半径实时剔除远处塔楼。

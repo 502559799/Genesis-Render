@@ -463,6 +463,7 @@ namespace Genesis
             info_.supports_geometry_shader = true;
             auto &probes = info_.probes;
             using P = ProbeState;
+            probes.async_compute = {P::ApiLimited, "OpenGL exposes one command stream per context."};
             probes.compute = {info_.supports_compute ? P::Exposed : P::ApiLimited, "Compute path requires OpenGL 4.3 core"};
             probes.acceleration = probes.inline_query = probes.trace_rays = probes.indirect_rays =
                 {P::ApiLimited, "OpenGL core has no standard hardware ray tracing API"};

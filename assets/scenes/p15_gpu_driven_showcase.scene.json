@@ -36,6 +36,7 @@
     "forward_plus_heatmap": false,
     "taa": false,
     "gpu_driven": true,
+    "async_compute": true,
     "gpu_cull": true,
     "gpu_cull_freeze_camera": false,
     "gpu_cull_max_distance": 0.0,
@@ -27947,7 +27948,7 @@
           ],
           "size": [
             612.0,
-            82.0
+            116.0
           ],
           "padding": [
             12.0,
@@ -28003,6 +28004,53 @@
             1.0,
             1.0
           ]
+        }
+      }
+    },
+    {
+      "name": "CullQueueRow",
+      "parent": "P15HudRoot",
+      "components": {
+        "ui_layout": {
+          "size": [0.0, 28.0],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [0.0, 0.0],
+          "spacing": 6.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [0.0, 0.0, 0.0, 0.0],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "AsyncCompute",
+      "parent": "CullQueueRow",
+      "components": {
+        "ui_layout": { "size": [144.0, 28.0] },
+        "ui_widget": {
+          "kind": "checkbox",
+          "id": "async_compute_toggle",
+          "text": "Async Compute",
+          "font_size": 13.0,
+          "checked": true,
+          "text_color": [0.41, 0.97, 0.9, 1.0]
+        }
+      }
+    },
+    {
+      "name": "CullQueueDetails",
+      "parent": "CullQueueRow",
+      "components": {
+        "ui_layout": { "size": [438.0, 28.0] },
+        "ui_widget": {
+          "kind": "label",
+          "id": "cull_queue_stats",
+          "text": "Waiting for first frame",
+          "font_size": 13.0,
+          "text_color": [0.68, 0.9, 1.0, 1.0]
         }
       }
     },

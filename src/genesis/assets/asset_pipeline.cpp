@@ -959,6 +959,18 @@ namespace Genesis
                     {
                         rec.artifact_path = cand_art;
                         rec.state = ImportState::UpToDate;
+                        // A .gtxt is plain transformed text with no source or
+                        // settings fingerprint. A cold mount cannot infer freshness
+                        // from its path or timestamps (e.g. after a branch switch).
+                        // Validate only when discovering the record, never per frame.
+                        if (expected_ext == "gtxt")
+                        {
+                            std::string source, cached;
+                            if (!ResourceIO::readFileTextDirect(phys, source) ||
+                                !ResourceIO::readFileTextDirect(cand_art, cached) ||
+                                transformImportedText(source, rec.params) != cached)
+                                rec.state = ImportState::Dirty;
+                        }
                         const bool sequence = rec.import_type == ImportResourceType::SpriteSequence;
                         if (sequence || rec.import_type == ImportResourceType::VideoStream)
                         {

@@ -156,6 +156,16 @@ namespace Genesis
         void computeFrustumCorners(const Math::Mat4 &inv_view_projection, bool depth_zero_to_one,
                                    Math::Vec3 out_corners[8]);
 
+        struct CullQueueStats
+        {
+            uint32_t dispatches = 0;       // both graphics and independent compute
+            uint32_t async_dispatches = 0;
+            uint32_t submissions = 0;      // each accepted batch attaches one GPU wait
+            uint32_t cpu_views = 0;
+            const char *path = "idle";
+            const char *reason = "No eligible GPU Driven views.";
+        };
+
         class GpuDrivenRenderer
         {
         public:
@@ -174,7 +184,8 @@ namespace Genesis
                 return compute_path_ ? "gpu_compute_indirect" : "cpu_cull_indirect";
             }
 
-            void beginFrame(uint32_t slot);
+            void beginFrame(uint32_t slot, bool request_async = false);
+            const CullQueueStats &queueStats() const { return queue_stats_; }
 
             // Uploads instance & batch buffers for `plan` into the active flight slot.
             bool uploadPlan(const GpuDrivenPlan &plan);
@@ -186,7 +197,8 @@ namespace Genesis
                                        const Math::Frustum &frustum, const Math::Vec3 &camera_pos,
                                        bool cull_enabled, float max_distance);
 
-            // Emits ShaderWrite -> IndirectCommandRead / ShaderRead barriers after
+            // Flushes the view batch with one GPU signal/wait, or emits inline
+            // ShaderWrite -> IndirectCommandRead / ShaderRead barriers after
             // one or more cullView() dispatches and before entering render passes.
             void insertPostCullBarriers(RHI::RHICommandBuffer *cmd);
 
@@ -214,6 +226,8 @@ namespace Genesis
         private:
             struct FlightSlot
             {
+                RHI::RHIBuffer *params_buf = nullptr;
+                uint32_t params_stride = 0;
                 RHI::RHIBuffer *instance_buf = nullptr;
                 RHI::RHIBuffer *batch_buf = nullptr;
                 RHI::RHIBuffer *indirect_buf = nullptr;
@@ -249,7 +263,12 @@ namespace Genesis
             uint32_t active_slot_ = 0;
             uint32_t next_view_slot_ = 0;
             uint32_t gl_indirect_cursor_ = 0;
-            bool needs_barrier_ = false;
+            struct Dispatch { uint32_t offset, groups; };
+            Dispatch pending_[kGpuDrivenMaxViewsPerFrame]{};
+            uint32_t pending_count_ = 0, flushed_views_ = 0;
+            bool request_async_ = false;
+            CullQueueStats queue_stats_;
+            void recordCull(RHI::RHICommandBuffer *cmd, const Dispatch &dispatch);
         };
 
     } // namespace Render

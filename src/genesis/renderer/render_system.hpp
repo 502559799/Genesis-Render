@@ -143,6 +143,8 @@ namespace Genesis
             float gpu_cull_max_distance = 0.0f;  // optional distance culling threshold (<= 0 disables)
             uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
 
+            bool async_compute = false;          // opt in to a second queue for independent compute batches
+
             // P1-6: Mesh / Task Shader & Meshlet rendering pipeline
             bool mesh_shader_enabled = false;    // opt-in Meshlet / Object+Mesh shader path for static opaque meshes
             bool meshlet_frustum_cull = true;    // per-meshlet 6-plane frustum culling
@@ -228,6 +230,7 @@ namespace Genesis
             float fp_avg_lights_per_tile = 0.0f;
             bool taa_active = false;
             uint32_t taa_history_frames = 0;
+            CullQueueStats cull_queue;
             uint32_t gpu_driven_batches = 0;
             uint32_t gpu_driven_submitted_instances = 0;
             uint32_t gpu_driven_visible_instances = 0;

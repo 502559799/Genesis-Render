@@ -961,6 +961,7 @@ namespace Genesis
                 settings.taa_blend = defaults.taa_blend;
                 settings.taa_variance_gamma = defaults.taa_variance_gamma;
                 settings.taa_sharpen = defaults.taa_sharpen;
+                settings.async_compute = defaults.async_compute;
                 settings.gpu_driven_enabled = defaults.gpu_driven_enabled;
                 settings.gpu_cull_enabled = defaults.gpu_cull_enabled;
                 settings.gpu_cull_freeze_camera = defaults.gpu_cull_freeze_camera;
@@ -1016,6 +1017,7 @@ namespace Genesis
                 settings.taa_blend = std::clamp(f(j, "taa_blend", settings.taa_blend), 0.0f, 0.96f);
                 settings.taa_variance_gamma = std::clamp(f(j, "taa_variance_gamma", settings.taa_variance_gamma), 0.5f, 3.0f);
                 settings.taa_sharpen = std::clamp(f(j, "taa_sharpen", settings.taa_sharpen), 0.0f, 0.5f);
+                settings.async_compute = b(j, "async_compute", settings.async_compute);
                 settings.gpu_driven_enabled = b(j, "gpu_driven", settings.gpu_driven_enabled);
                 settings.gpu_cull_enabled = b(j, "gpu_cull", settings.gpu_cull_enabled);
                 settings.gpu_cull_freeze_camera = b(j, "gpu_cull_freeze_camera", settings.gpu_cull_freeze_camera);
@@ -1412,6 +1414,7 @@ namespace Genesis
             rj["taa_blend"] = rs.taa_blend;
             rj["taa_variance_gamma"] = rs.taa_variance_gamma;
             rj["taa_sharpen"] = rs.taa_sharpen;
+            rj["async_compute"] = rs.async_compute;
             rj["gpu_driven"] = rs.gpu_driven_enabled;
             rj["gpu_cull"] = rs.gpu_cull_enabled;
             rj["gpu_cull_freeze_camera"] = rs.gpu_cull_freeze_camera;

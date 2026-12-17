@@ -25,7 +25,7 @@
 4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中组合三角形材质与命中实例的颜色、粗糙度和金属度。软件 GPU 路径读取 TLAS 节点和实例顺序，然后在实例局部空间遍历共享 BLAS。局部射线方向保留原始参数化，法线以逆转置变换。硬件查询从原生 TLAS 返回实例索引。各路径共享 `rayquery_body.glsl` 的光照代码。
 5. 降噪取 5×5 邻域，以世界位置、法线、辐射亮度差与像素距离加权，保留硬阴影边缘，再进行显示用 gamma 编码。计算路径将紧密排列的 RGBA8 输出通过 GPU 拷贝写入最终纹理，OpenGL 4.1 片元路径直接写附件。下一阶段通过同一 RHI 纹理显示结果。显式截图才将图像读回 CPU。
 
-计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass；GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。当前帧的 graphics / compute / RT 工作在同一物理队列上按序提交。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
+计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass；GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。这条链上每一步都读取前一步的结果，仍在图形队列按序执行。调度器支持将显式声明独立、只访问缓冲区的计算 pass 提交到第二条队列，条件和同步约定见 [P1-7](P17_ASYNC_COMPUTE.md)。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
 
 场景持有 BLAS 与 VB/IB，必须比引用它们的管线长寿。管线先释放 descriptor、framebuffer、缓冲视图及 TLAS，然后场景可释放 BLAS 和源缓冲。改变内部分辨率时等待在途工作、重建尺寸相关资源并重新绑定。
 
@@ -49,7 +49,7 @@ Metal 使用内联相交。软件 BVH 的异步构建、压缩和 refit 实现�
 
 ### Vulkan Ray Query 独立协商
 
-引擎优先选择同时支持图形和计算的队列族。如果设备只有分离的图形和计算队列，当前单队列调度无法使用原生光追。原生路径还要求加速结构、缓冲区设备地址和 deferred host operations。Vulkan 1.1 通过扩展启用 BDA、描述符索引、SPIR-V 1.4 和着色器浮点控制，1.2 使用已纳入核心的功能。内联查询内核生成 SPIR-V 1.4，查询与管线只请求各自所需的特性位。
+引擎优先选择同时支持图形和计算的队列族。如果设备只有分离的图形和计算队列，依赖图形队列内计算派发的原生光追路径保持关闭。原生路径还要求加速结构、缓冲区设备地址和 deferred host operations。Vulkan 1.1 通过扩展启用 BDA、描述符索引、SPIR-V 1.4 和着色器浮点控制，1.2 使用已纳入核心的功能。内联查询内核生成 SPIR-V 1.4，查询与管线只请求各自所需的特性位。
 
 | 设备启用且原生模块可用 | Hybrid 路径 | 独立 TraceRays |
 |---|---|---|
@@ -77,7 +77,7 @@ python3 tools/test_rhi_matrix.py --require-vulkan-query-only --out /tmp/genesis-
 ## 当前能力边界
 
 - OMM、SER、CLAS 预留了公共描述或能力位，尚无可执行的平台实现。
-- Mesh/Task Shader、VRS、虚拟纹理、ReSTIR 和物理多队列并发未纳入本次验收。当前几何 pass 使用索引绘制。
+- Hybrid 的 GBuffer 使用索引绘制。场景的 [Mesh / Task Shader](P16_MESH_SHADER.md) 和[独立计算队列](P17_ASYNC_COMPUTE.md) 分别验收。VRS、虚拟纹理和 ReSTIR 未纳入 Hybrid 验收。
 - 当前示例覆盖同网格多实例、独立材质及非均匀缩放。异构多网格 ECS 自动同步、蒙皮顶点驱动的 BLAS refit、连续高频变换的帧间流水化仍待集成。
 - 光照基于一次反射和一次漫反射采样。画面通过不代表功耗、性能或所有显卡驱动均已验证。
 

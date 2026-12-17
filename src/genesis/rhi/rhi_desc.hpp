@@ -28,6 +28,8 @@ namespace Genesis
             const void *initial_data = nullptr;
             uint64_t initial_data_size = 0;
             std::string name;
+            // Explicit opt-in for producer buffers used from both graphics and compute.
+            bool allow_async_compute = false;
         };
 
         //------------------------------------------------------------------
@@ -342,8 +344,11 @@ namespace Genesis
             uint32_t max_texture_image_units = 16;
             uint64_t max_uniform_buffer_range = 16384;
             uint64_t min_uniform_buffer_offset_alignment = 256;
+            uint64_t non_coherent_atom_size = 1; // host writes sharing an atom cannot race a GPU access
             uint32_t max_push_constant_size = 128;
             bool supports_compute = false;
+            bool supports_async_compute = false; // a distinct queue and GPU-side synchronization are available
+            bool dedicated_compute_family = false; // Vulkan compute-only family, not proof of physical overlap
             bool supports_geometry_shader = false;
             bool supports_tessellation = false;
             bool supports_multisample = true;

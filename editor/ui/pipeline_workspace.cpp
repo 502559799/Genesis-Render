@@ -395,6 +395,12 @@ namespace Genesis::Editor
                                 rstats.gpu_driven_indirect_draws,
                                 rstats.gpu_driven_shadow_indirect_draws,
                                 rstats.draw_calls);
+            if (ImGui::Checkbox("Async Compute", &rsettings.async_compute)) p15_changed = true;
+            const auto &q = rstats.cull_queue;
+            ImGui::SameLine();
+            ImGui::Text("Cull queue: %s   Async dispatches: %u / %u   Submits: %u   GPU waits: %u",
+                        q.path, q.async_dispatches, q.dispatches, q.submissions, q.submissions);
+            ImGui::TextWrapped("%s", q.reason);
             if (p15_changed) undo_redo_.markExplicitDirty();
         }
         if (ImGui::CollapsingHeader("Mesh / Task Shader (Meshlets)", ImGuiTreeNodeFlags_DefaultOpen))

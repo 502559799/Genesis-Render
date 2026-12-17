@@ -71,6 +71,8 @@
 
 顶部折叠栏 **GPU Driven / Indirect Culling** 在各渲染路径及 3D 视口下提供实时开关与统计：可开关 `GPU Driven` 间接合批、`GPU Frustum Cull` 视锥剔除、`Freeze Cull Frustum`（锁定剔除视锥并绘制亮绿色 3D 视锥线框用于直观检视剔除效果）、`Max Dist` 距离裁剪与 `Min Batch` 合批阈值，并实时显示当前执行路径（`gpu_compute_indirect` / `cpu_cull_indirect`）、批次数、提交/可见/剔除实例数与主/阴影间接绘制数。详见 [GPU Driven、间接绘制与 GPU 剔除验收说明](P15_GPU_DRIVEN.md)。
 
+同一栏中的 **Async Compute** 请求把 GPU Driven 剔除交给第二条队列。可在 [巨柱方阵](../assets/scenes/p15_gpu_driven_showcase.scene.json) 的 Game HUD 中直接切换。观察 `Cull queue` 和 `Async dispatches`，固定镜头时柱体和阴影应保持一致。在 `--rhi-report` 中，`hybrid_queues` 表示设备能力，`frame.cull_queue` 记录当帧实际路径及回退原因。详见[异步计算与多队列验收说明](P17_ASYNC_COMPUTE.md)。
+
 顶部折叠栏 **Mesh / Task Shader (Meshlets)** 提供 `Mesh Shader` 总开关、逐 Meshlet 视锥剔除（`Frustum Cull`）、背面法锥剔除（`Cone Cull`）、`Freeze Cull`（锁定剔除相机并显示绿色视锥线框与背面剔除效果）以及 `PBR Shaded / Meshlet Clusters / Normal Cone Heat` 三种视图切换，并实时展示当前路径（`metal_mesh_task` / `vk_mesh_task` / `compute_meshlet_cull` / `cpu_meshlet_cull`）及各阶段 Meshlet 统计。详见 [Mesh / Task Shader 验收说明](P16_MESH_SHADER.md)。
 
 `3D` 的编辑相机每帧独立绘制一次，图中没有 Scene Pass 时也能继续编辑。切换到 `Game` 查看实际运行画面和 HUD。

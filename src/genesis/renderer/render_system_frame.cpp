@@ -3814,7 +3814,7 @@ namespace Genesis
             uint64_t keep_frame = stats_.frame_index;
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
-            gpu_driven_.beginFrame(frames_.slot());
+            gpu_driven_.beginFrame(frames_.slot(), settings_.async_compute);
             meshlet_.beginFrame(frames_.slot());
             stats_.gpu_driven_path = (settings_.gpu_driven_enabled && gpu_driven_.ready()) ? gpu_driven_.pathName() : "off";
             stats_.meshlet_path = (settings_.mesh_shader_enabled && meshlet_.ready()) ? meshlet_.pathName() : "off";
@@ -3822,6 +3822,7 @@ namespace Genesis
             ++exec_serial_;
             FrameExecutor exec(*this, cmd, &world, delta_time, present, exec_serial_);
             exec.run(run_ui);
+            stats_.cull_queue = gpu_driven_.queueStats();
             stats_.meshes = (uint32_t)scene_->meshCount();
             stats_.materials = (uint32_t)scene_->materialCount();
             stats_.uniform_bytes = frames_.uniformBytesUsed();

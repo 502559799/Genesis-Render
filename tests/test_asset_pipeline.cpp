@@ -256,6 +256,34 @@ namespace
 //==============================================================================
 // 1. Categories (AnyFile vs EngineImportable) & UTF-8 BOM + CRLF Hook Hygiene
 //==============================================================================
+TEST(asset_pipeline, cold_mount_rejects_stale_text_artifact_even_with_matching_timestamp)
+{
+    TempSandbox sb("cold_text");
+    const auto path = sb.path("controls.lua");
+    const std::string original = "return 1\r\n", revised = "return 2\r\n";
+    CHECK(ResourceIO::writeFile(path, original.data(), original.size()));
+    const auto stamp = fs::last_write_time(path);
+    AssetPipeline pipe;
+    CHECK(pipe.initialize(sb.symlink_dir, false));
+    CHECK(pipe.reimport("res://controls.lua"));
+    pipe.shutdown();
+    CHECK(pipe.initialize(sb.symlink_dir, false));
+    auto *record = pipe.findAsset("res://controls.lua");
+    CHECK(record && record->state == ImportState::UpToDate);
+    pipe.shutdown();
+    CHECK(ResourceIO::writeFile(path, revised.data(), revised.size()));
+    fs::last_write_time(path, stamp);
+    CHECK(pipe.initialize(sb.symlink_dir, false));
+    record = pipe.findAsset("res://controls.lua");
+    CHECK(record && record->state == ImportState::Dirty);
+    std::string text;
+    CHECK(pipe.loadText("res://controls.lua", text));
+    CHECK_EQ(text, std::string("return 2\n"));
+    CHECK(pipe.pollChanges(true).reimported == 1);
+    CHECK(pipe.loadText("res://controls.lua", text));
+    CHECK_EQ(text, std::string("return 2\n"));
+}
+
 TEST(asset_pipeline, categories_and_any_file_modes)
 {
     TempSandbox sb("categories");

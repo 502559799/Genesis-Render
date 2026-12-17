@@ -55,6 +55,7 @@ namespace Genesis
             uint64_t size() const override { return desc_.size; }
             BufferUsageFlags usage() const override { return desc_.usage; }
             MemoryUsage memoryUsage() const override { return desc_.memory_usage; }
+            bool allowsAsyncCompute() const override { return desc_.allow_async_compute; }
             const std::string &name() const override { return desc_.name; }
             void *map(uint64_t offset = 0, uint64_t size = ~0ull) override;
             void unmap() override;
@@ -216,7 +217,24 @@ namespace Genesis
             VkPipelineBindPoint current_bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS;
 
             VkCommandBufferRHI() {}
-            ~VkCommandBufferRHI() override {}
+            ~VkCommandBufferRHI() override;
+            bool trySubmitIndependentCompute(ComputeRecord, void *, ComputeConsumer) override;
+            VkResult submitGraphics(VkFence fence, VkSemaphore acquired = VK_NULL_HANDLE,
+                                    VkSemaphore finished = VK_NULL_HANDLE);
+
+        private:
+            // Reuse each producer and binary semaphore only after the enclosing
+            // graphics fence. Multiple views can submit before a single present.
+            struct Producer
+            {
+                VkCommandBuffer cmd = VK_NULL_HANDLE;
+                VkSemaphore done = VK_NULL_HANDLE;
+            };
+            std::vector<Producer> producers_;
+            std::vector<VkSemaphore> waits_;
+            std::vector<VkPipelineStageFlags> wait_stages_;
+
+        public:
 
             void begin(CommandBufferUsage usage) override;
             void end() override;
@@ -274,6 +292,7 @@ namespace Genesis
             uint32_t swapchainHeight() const override { return swapchain_extent_.height; }
             PixelFormat swapchainFormat() const override { return swapchain_format_rhi_; }
 
+            bool deviceLost() const override { return submit_failed_; }
             bool beginFrame() override;
             RHICommandBuffer *currentCommandBuffer() override
             {
@@ -371,6 +390,10 @@ namespace Genesis
             VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
             VkDevice device_ = VK_NULL_HANDLE;
             VkPhysicalDeviceFeatures device_features_{}; // advertised device features
+            friend class VkCommandBufferRHI;
+            VkQueue compute_queue_ = VK_NULL_HANDLE;
+            VkCommandPool compute_pool_ = VK_NULL_HANDLE;
+            uint32_t compute_family_ = UINT32_MAX;
             VkQueue graphics_queue_ = VK_NULL_HANDLE;
             VkQueue present_queue_ = VK_NULL_HANDLE;
             uint32_t graphics_queue_family_ = UINT32_MAX;
@@ -417,6 +440,7 @@ namespace Genesis
             bool in_frame_ = false;
             bool initialized_ = false;
             bool framebuffer_resized_ = false;
+            bool submit_failed_ = false;
 
             std::vector<VkBufferRHI *> buffers_;
             std::vector<VkTextureRHI *> textures_;
