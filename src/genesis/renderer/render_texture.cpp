@@ -84,7 +84,7 @@ namespace Genesis
             return RHI::pixelFormatIsFloat(ref_.color_format);
         }
 
-        bool RenderTexture::create(uint32_t width, uint32_t height)
+        bool RenderTexture::create(uint32_t width, uint32_t height, RHI::RHICommandBuffer *recording)
         {
             width = std::max(1u, width);
             height = std::max(1u, height);
@@ -161,19 +161,19 @@ namespace Genesis
             {
                 const TargetRef *ref;
             } ctx{&ref_};
-            device_->submitImmediate(
-                [](RHI::RHICommandBuffer *cmd, void *user)
-                {
-                    const TargetRef &r = *static_cast<ClearCtx *>(user)->ref;
-                    RHI::RenderPassBeginInfo begin;
-                    begin.clear_count = 2;
-                    begin.clears[0].color[0] = begin.clears[0].color[1] = begin.clears[0].color[2] = 0.0f;
-                    begin.clears[0].color[3] = 1.0f;
-                    begin.clears[1].depth = 1.0f;
-                    cmd->beginRenderPass(r.pass_clear, r.framebuffer, begin);
-                    cmd->endRenderPass();
-                },
-                &ctx);
+            auto initialize = [](RHI::RHICommandBuffer *cmd, void *user)
+            {
+                const TargetRef &r = *static_cast<ClearCtx *>(user)->ref;
+                RHI::RenderPassBeginInfo begin;
+                begin.clear_count = 2;
+                begin.clears[0].color[0] = begin.clears[0].color[1] = begin.clears[0].color[2] = 0.0f;
+                begin.clears[0].color[3] = 1.0f;
+                begin.clears[1].depth = 1.0f;
+                cmd->beginRenderPass(r.pass_clear, r.framebuffer, begin);
+                cmd->endRenderPass();
+            };
+            if (recording) initialize(recording, &ctx);
+            else device_->submitImmediate(initialize, &ctx);
             return true;
         }
 
@@ -199,6 +199,27 @@ namespace Genesis
             ref_.color = nullptr;
             ref_.pass_clear = ref_.pass_load = nullptr;
             ref_.width = ref_.height = 0;
+        }
+
+        bool RenderTexture::resizeDeferred(uint32_t width, uint32_t height, RHI::RHICommandBuffer *cmd)
+        {
+            if (!device_ || !defer_ || !cmd) return false;
+            if (width == ref_.width && height == ref_.height && valid()) return true;
+            TargetRef old = ref_;
+            ref_ = {};
+            ref_.identity = this;
+            ref_.row0_top = old.row0_top;
+            ref_.color_format = old.color_format;
+            if (!create(width, height, cmd))
+            {
+                ref_ = old;
+                --generation_;
+                return false;
+            }
+            std::swap(old, ref_);
+            destroy(true);
+            ref_ = old;
+            return true;
         }
 
         bool RenderTexture::resize(uint32_t width, uint32_t height)

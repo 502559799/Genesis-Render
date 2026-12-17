@@ -116,7 +116,7 @@ namespace Genesis
                 if (following_main_) setMainView(); // keep the aspect right
             }
 
-            void clearTarget(bool color, const Math::Color &c, bool depth, float d)
+            void clearTarget(bool color, const Math::Color &c, bool depth, float d, RHI::ShadingRateResult *rate = nullptr)
             {
                 if (!has_target_ || (!color && !depth)) return;
                 flushBatch();
@@ -124,7 +124,7 @@ namespace Genesis
                 pending_clear_ = true;
                 clear_color_ = color ? c : Math::Color(0, 0, 0, 1);
                 clear_depth_ = d;
-                ensurePass();
+                ensurePass(rate);
             }
 
             void resetBoundState()
@@ -166,10 +166,11 @@ namespace Genesis
                 }
             }
 
-            void ensurePass()
+            void ensurePass(RHI::ShadingRateResult *rate = nullptr)
             {
                 if (pass_open_ || !has_target_) return;
                 RHI::RenderPassBeginInfo bi;
+                bi.variable_rate = rate;
                 bi.clear_count = 2;
                 bi.clears[0].color[0] = clear_color_.r;
                 bi.clears[0].color[1] = clear_color_.g;
@@ -589,7 +590,8 @@ namespace Genesis
                 if (fp_grid_w > 0 && fp_grid_h > 0)
                 {
                     fp_ready = rs_.uploadLightGrid(editor != nullptr, fp_grid_w, fp_grid_h, rs_.fp_culler_.rgbaData());
-                    if (editor && rs_.editor_scene_set_) scene_set_ = rs_.editor_scene_set_;
+                    if (!editor) scene_set_ = rs_.scene_set_;
+                    else if (rs_.editor_scene_set_) scene_set_ = rs_.editor_scene_set_;
                 }
                 lights.light_count_params = GpuVec4((float)count, (float)dir_count,
                                                     fp_ready ? 1.0f : 0.0f,
@@ -2085,6 +2087,16 @@ namespace Genesis
                 u.p3 = GpuVec4(0.0f, 0.0f, 0.0f, rs_.device_->info().clip_depth_zero_to_one ? 1.0f : 0.0f);
                 const uint32_t off = rs_.frames_.pushUniform(u);
                 RHI::RHITexture *hist_tex = (prev && prev->valid() && rs_.taa_history_valid_) ? prev->color() : src_hdr;
+                // FrameGraph transitions sampled depth for us. Forward also
+                // calls this resolve directly, after depth attachment writes.
+                if (src_depth->currentLayout() != RHI::TextureLayout::ShaderReadOnlyOptimal)
+                {
+                    RHI::TextureBarrier barrier;
+                    barrier.texture = src_depth;
+                    barrier.old_layout = src_depth->currentLayout();
+                    barrier.new_layout = RHI::TextureLayout::ShaderReadOnlyOptimal;
+                    cmd_->pipelineBarrier(&barrier, 1);
+                }
                 auto *set = rs_.fgTaaSet(src_hdr, hist_tex, src_depth);
                 const TargetRef &t = dst->target();
                 setTarget(t);
@@ -2124,6 +2136,21 @@ namespace Genesis
                 rs_.stats_.taa_history_frames = rs_.taa_history_frames_;
             }
 
+            void drawSceneOpaque(const TargetRef &camera, bool sky, bool opaque)
+            {
+                setTarget(camera);
+                setMainView();
+                auto &rate = rs_.stats_.vrs;
+                const bool request = rs_.settings_.vrs_enabled && rs_.device_->info().supports_vrs && (sky || opaque);
+                if (request) rate = {"rate_setup_failed"};
+                clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.f, request ? &rate : nullptr);
+                if (sky) drawSkybox();
+                if (opaque) drawOpaqueList(rs_.opaque_items_, true);
+                // Resolve color and depth before arbitrary camera hooks, alpha,
+                // temporal history or screen-space post processing can read them.
+                if (request && rate.active) endPass();
+            }
+
             void forward()
             {
                 const TargetRef camera = rs_.hdr_target_->target();
@@ -2133,11 +2160,7 @@ namespace Genesis
                 auto scene_start = std::chrono::steady_clock::now();
                 if (rs_.shadow_active_ && rs_.shadow_rt_ && rs_.shadow_rt_->valid())
                     drawShadowMap(rs_.shadow_rt_->target(), rs_.shadow_csm_, rs_.opaque_items_);
-                setTarget(camera);
-                setMainView();
-                clearTarget(true, Math::Color(0.0f, 0.0f, 0.0f, 1.0f), true, 1.0f);
-                if (rs_.settings_.show_skybox) drawSkybox();
-                drawOpaqueList(rs_.opaque_items_, true);
+                drawSceneOpaque(camera, rs_.settings_.show_skybox, true);
                 runEvent(CameraEvent::AfterOpaque, camera);
                 setTarget(camera);
                 setMainView();
@@ -2152,7 +2175,7 @@ namespace Genesis
                 endPass();
 
                 TargetRef present_src = camera;
-                if (taa_active_ && rs_.ensureTaaTargets(camera.width, camera.height))
+                if (taa_active_ && rs_.ensureTaaTargets(camera.width, camera.height, cmd_))
                 {
                     RenderTexturePtr taa_dst = rs_.taa_history_[rs_.taa_write_index_];
                     RenderTexturePtr taa_prev = rs_.taa_history_[1u - rs_.taa_write_index_];
@@ -2382,7 +2405,7 @@ namespace Genesis
                     main_view_.aspect = hdr.height() ? (float)hdr.width() / (float)hdr.height() : 1.0f;
                 }
                 main_aspect_override_ = rs_.camera_aspect_override_;
-                if (main_aspect_override_ <= 0 && rs_.game_view_target_ && present_.height)
+                if (main_aspect_override_ <= 0 && (rs_.game_view_target_ || rs_.stats_.render_scale != 1.f) && present_.height)
                     main_aspect_override_ = float(present_.width) / present_.height;
                 if (main_aspect_override_ > 0) main_view_.aspect = main_aspect_override_;
                 main_view_.update();
@@ -2431,7 +2454,12 @@ namespace Genesis
                     rs_.stats_.taa_history_frames = 0;
                 }
                 renderPipelines(run_ui);
-                if (rs_.stats_.editor_skipped_main) rs_.stats_.effective_pipeline = "editor_only";
+                if (rs_.stats_.editor_skipped_main)
+                {
+                    rs_.stats_.effective_pipeline = "editor_only";
+                    rs_.stats_.resolution_source = "main_skipped";
+                    rs_.stats_.scene_width = rs_.stats_.scene_height = 0;
+                }
                 {
                     GS_ZONE_N("Frame/finish + UI composite");
                     if (inspecting_ || present_ != host_target)
@@ -2574,8 +2602,8 @@ namespace Genesis
             const bool use_shadow = settings.fg_shadows && settings.shadows_enabled;
             const bool use_ssao = settings.fg_ssao;
             const bool use_bloom = settings.fg_bloom;
-            const bool use_taa = taa_active_ && rs_.ensureTaaTargets(fw, fh);
-            if (use_ssao || use_bloom) rs_.ensureEffectChain(fw, fh);
+            const bool use_taa = taa_active_ && rs_.ensureTaaTargets(fw, fh, cmd_);
+            if (use_ssao || use_bloom) rs_.ensureEffectChain(fw, fh, cmd_);
             RenderTexturePtr taa_dst = use_taa ? rs_.taa_history_[rs_.taa_write_index_] : nullptr;
             RenderTexturePtr taa_prev = use_taa ? rs_.taa_history_[1u - rs_.taa_write_index_] : nullptr;
 
@@ -2675,11 +2703,7 @@ namespace Genesis
                 {
                     if (std::getenv("GENESIS_FG_DEBUG")) GEN_LOG_INFO("[FGDBG] scene lambda begin items=%zu", rs_.opaque_items_.size());
                     runEvent(CameraEvent::BeforeScene, camera);
-                    setTarget(camera);
-                    setMainView();
-                    clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
-                    if (settings.show_skybox) drawSkybox();
-                    drawOpaqueList(rs_.opaque_items_, true);
+                    drawSceneOpaque(camera, settings.show_skybox, true);
                     runEvent(CameraEvent::AfterOpaque, camera);
                     setTarget(camera);
                     setMainView();
@@ -2904,7 +2928,7 @@ namespace Genesis
                 if (n && n->live && n->kind == GraphNodeKind::TAA)
                     has_explicit_taa_node = true;
             }
-            if (need_half_chain) rs_.ensureEffectChain(fw, fh);
+            if (need_half_chain) rs_.ensureEffectChain(fw, fh, cmd_);
 
             if (!rs_.fg_) rs_.fg_ = std::make_unique<fg::FrameGraph>(rs_.device_);
             fg::FrameGraph &graph = *rs_.fg_;
@@ -3021,7 +3045,7 @@ namespace Genesis
                     slot = peak_rt_slots++;
                 }
                 slot_out = (int32_t)slot;
-                return rs_.acquireGraphTarget(slot, w, h);
+                return rs_.acquireGraphTarget(slot, w, h, cmd_);
             };
 
             auto releaseConsumedInput = [&](uint32_t to_node, uint32_t to_slot)
@@ -3187,11 +3211,7 @@ namespace Genesis
                         }
 
                         runEvent(CameraEvent::BeforeScene, camera);
-                        setTarget(camera);
-                        setMainView();
-                        clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
-                        if (show_sky && rs_.settings_.show_skybox) drawSkybox();
-                        if (node->scene_layers & SceneOpaque) drawOpaqueList(rs_.opaque_items_, true);
+                        drawSceneOpaque(camera, show_sky && rs_.settings_.show_skybox, node->scene_layers & SceneOpaque);
                         runEvent(CameraEvent::AfterOpaque, camera);
                         setTarget(camera);
                         setMainView();
@@ -3213,7 +3233,7 @@ namespace Genesis
                     });
                     RHI::RHITexture *out_hdr_tex = camera.color;
                     fg::ResourceId out_hdr_rid = rid_hdr;
-                    if (scene_count == 1 && !has_explicit_taa_node && taa_active_ && rs_.ensureTaaTargets(fw, fh))
+                    if (scene_count == 1 && !has_explicit_taa_node && taa_active_ && rs_.ensureTaaTargets(fw, fh, cmd_))
                     {
                         RenderTexturePtr taa_dst = rs_.taa_history_[rs_.taa_write_index_];
                         RenderTexturePtr taa_prev = rs_.taa_history_[1u - rs_.taa_write_index_];
@@ -3245,7 +3265,7 @@ namespace Genesis
                     releaseConsumedInput(node->id, 1);
                     RHI::RHITexture *src_hdr = hdr_in.tex ? hdr_in.tex : rs_.hdr_target_->color();
                     RHI::RHITexture *src_dep = dep_in.tex ? dep_in.tex : camera.depth;
-                    if (src_hdr && src_dep && rs_.ensureTaaTargets(fw, fh))
+                    if (src_hdr && src_dep && rs_.ensureTaaTargets(fw, fh, cmd_))
                     {
                         RenderTexturePtr taa_dst = rs_.taa_history_[rs_.taa_write_index_];
                         RenderTexturePtr taa_prev = rs_.taa_history_[1u - rs_.taa_write_index_];
@@ -3806,6 +3826,76 @@ namespace Genesis
         //==================================================================
         // Frame entry points
         //==================================================================
+        void RenderSystem::sampleResolution(const std::shared_ptr<Profile::GPU> &gpu)
+        {
+            if (!settings_.dynamic_resolution || settings_.pipeline_mode == PipelineMode::Custom ||
+                stats_.editor_skipped_main) return;
+            auto &pending = resolution_pending_;
+            // Bound retention if the driver stops returning queries. Never poll
+            // synchronously or infer GPU cost from simulation delta or vsync.
+            if (pending.size() >= 8) pending.pop_front();
+            if (gpu) pending.push_back(gpu);
+            if (missing_timings_ < 8 && ++missing_timings_ == 8)
+            {
+                resolution_ms_ = 0;
+                resolution_.resetSamples();
+            }
+            while (!pending.empty() && pending.front()->ready.load())
+            {
+                const double ms = pending.front()->ms;
+                pending.pop_front();
+                if (ms <= 0 || ms > 250 || !std::isfinite(ms)) continue;
+                missing_timings_ = 0;
+                resolution_ms_ = ms;
+                if (resolution_.sample(ms))
+                {
+                    pending.clear(); // remaining results belong to the old size
+                    break;
+                }
+            }
+        }
+
+        void RenderSystem::prepareResolution(RHI::RHICommandBuffer *cmd, const TargetRef &output)
+        {
+            const bool custom = settings_.pipeline_mode == PipelineMode::Custom;
+            const bool automatic = !custom && settings_.dynamic_resolution;
+            if (resolution_.configure(automatic, custom ? 1.f : settings_.render_scale,
+                                      settings_.min_render_scale, settings_.target_gpu_ms))
+            {
+                resolution_pending_.clear();
+                resolution_ms_ = 0;
+                missing_timings_ = 0;
+            }
+            stats_.output_width = output.width;
+            stats_.output_height = output.height;
+            stats_.render_scale = resolution_.scale();
+            stats_.resolution_source = custom ? "custom" : !automatic ? "fixed" :
+                                       resolution_ms_ > 0 ? "gpu" :
+                                       missing_timings_ >= 8 ? "no_gpu_timing" : "awaiting_gpu";
+            stats_.resolution_ms = resolution_ms_;
+            stats_.vrs_requested = settings_.vrs_enabled;
+            if (settings_.vrs_enabled)
+                stats_.vrs.path = device_->info().supports_vrs ? "no_scene_pass" : "unsupported";
+            const uint32_t w = ResolutionController::extent(custom ? width() : output.width, resolution_.scale());
+            const uint32_t h = ResolutionController::extent(custom ? height() : output.height, resolution_.scale());
+            if (w != hdr_target_->width() || h != hdr_target_->height())
+            {
+                if (hdr_target_->resizeDeferred(w, h, cmd))
+                {
+                    resetTaaHistory();
+                    graph_node_textures_.clear();
+                    scratch_targets_.clear();
+                }
+                else
+                {
+                    stats_.render_scale = float(hdr_target_->width()) / std::max(1u, output.width);
+                    stats_.resolution_source = "allocation_failed";
+                }
+            }
+            stats_.scene_width = hdr_target_->width();
+            stats_.scene_height = hdr_target_->height();
+        }
+
         void RenderSystem::executeFrame(RHI::RHICommandBuffer *cmd, ECS::World &world, float delta_time, const TargetRef &present,
                                         bool run_ui)
         {
@@ -3814,6 +3904,7 @@ namespace Genesis
             uint64_t keep_frame = stats_.frame_index;
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
+            prepareResolution(cmd, game_view_target_ && game_view_target_->valid() ? game_view_target_->target() : present);
             gpu_driven_.beginFrame(frames_.slot(), settings_.async_compute);
             meshlet_.beginFrame(frames_.slot());
             stats_.gpu_driven_path = (settings_.gpu_driven_enabled && gpu_driven_.ready()) ? gpu_driven_.pathName() : "off";

@@ -29,6 +29,7 @@
 #include "foundation_layer/genesis_log.hpp"
 
 #import <Metal/Metal.h>
+#include "rhi/metal/metal_rate_map.hpp"
 #import <QuartzCore/CAMetalLayer.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
@@ -357,6 +358,7 @@ namespace Genesis
                 uint32_t mip = 0;
                 uint32_t layer = 0;
             };
+            MetalRateMap rate;
             std::vector<Attachment> attachments; // one per render pass attachment
             MTLRenderPassRHI *pass = nullptr;
             uint32_t w = 1, h = 1;
@@ -521,6 +523,7 @@ namespace Genesis
             MTLBufferRHI *index_buffer = nullptr;
             uint64_t index_offset = 0;
             IndexType index_type = IndexType::UInt16;
+            MTLRenderPassDescriptor *rate_output = nil;
             MTLFramebufferRHI *framebuffer = nullptr;
             MTLRenderPassRHI *pass = nullptr;
 
@@ -597,6 +600,7 @@ namespace Genesis
         class MTLDeviceRHI : public RHIDevice
         {
         public:
+            MetalRateResolve rate_resolve;
             id<MTLDevice> device = nil;
             id<MTLCommandQueue> queue = nil;
             id<MTLCommandQueue> compute_queue = nil;
@@ -779,6 +783,8 @@ namespace Genesis
                 if (@available(macOS 10.15.4, iOS 13.0, *))
                     probes.rate_map = {[device supportsRasterizationRateMapWithLayerCount:1] ?
                         P::Exposed : P::DriverLimited, "Metal rasterization rate map (one layer)"};
+                if (@available(macOS 11.0, iOS 14.0, *))
+                    info_.supports_vrs = probes.rate_map.state == P::Exposed;
                 if (@available(macOS 11.0, iOS 13.0, *))
                 {
                     if ([device supportsFamily:MTLGPUFamilyApple6] && device.sparseTileSizeInBytes > 0)
@@ -1887,8 +1893,26 @@ namespace Genesis
                     ca.clearColor = MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2], cv.color[3]);
                 }
             }
+            rate_output = nil;
             if (@available(macOS 11.0, iOS 14.0, *))
             {
+                if (!info.variable_rate && fb->rate.attempted &&
+                    rpd.colorAttachments[0].loadAction == MTLLoadActionClear)
+                    fb->rate = {}; // disabling VRS releases its private attachments
+                auto dst = rpd.colorAttachments[0].texture;
+                auto z = rpd.depthAttachment.texture;
+                if (info.variable_rate && device->info().supports_vrs && d.attachment_count == 2 &&
+                    dst.pixelFormat == MTLPixelFormatRGBA16Float && z && rpd.stencilAttachment.texture == z &&
+                    rpd.colorAttachments[0].loadAction == MTLLoadActionClear &&
+                    rpd.depthAttachment.loadAction == MTLLoadActionClear &&
+                    device->rate_resolve.prepare(device->device, z.pixelFormat) &&
+                    fb->rate.prepare(device->device, dst, z))
+                {
+                    rate_output = [rpd copy];
+                    rpd.rasterizationRateMap = fb->rate.map;
+                    rpd.colorAttachments[0].texture = fb->rate.color;
+                    rpd.depthAttachment.texture = rpd.stencilAttachment.texture = fb->rate.depth;
+                }
                 if (timestamps && Profile::current && Profile::current->raster &&
                     Profile::current->active_pass >= 0 && sample_count < Profile::maxPasses)
                 {
@@ -1908,6 +1932,8 @@ namespace Genesis
                 GEN_LOG_ERROR("[Metal] failed to begin render pass '%s'", d.name.c_str());
                 return;
             }
+            if (rate_output)
+                *info.variable_rate = {"metal_rate_map", uint32_t(fb->rate.color.width), uint32_t(fb->rate.color.height), true};
             framebuffer = fb;
             pass = p;
             MTLViewport vp{0.0, 0.0, (double)fb->w, (double)fb->h, 0.0, 1.0};
@@ -1920,6 +1946,11 @@ namespace Genesis
             {
                 [render endEncoding];
                 render = nil;
+            }
+            if (rate_output && framebuffer)
+            {
+                device->rate_resolve.encode(cb, framebuffer->rate, rate_output);
+                rate_output = nil;
             }
             if (framebuffer && pass)
             {

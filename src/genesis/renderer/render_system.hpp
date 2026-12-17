@@ -36,6 +36,10 @@
 #include "renderer/render_ubo.hpp"
 #include "renderer/shadow_csm.hpp"
 #include "renderer/taa.hpp"
+#include "renderer/resolution.hpp"
+#include <deque>
+
+namespace Genesis::Profile { struct GPU; }
 #include "rhi/rhi.hpp"
 #include "rhi/capabilities.hpp"
 #include "text/font.hpp"
@@ -143,6 +147,12 @@ namespace Genesis
             float gpu_cull_max_distance = 0.0f;  // optional distance culling threshold (<= 0 disables)
             uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
 
+            bool vrs_enabled = false;
+            bool dynamic_resolution = false;
+            float render_scale = 1.f; // fixed scale, or ceiling when automatic
+            float min_render_scale = 0.5f;
+            float target_gpu_ms = 16.67f;
+
             bool async_compute = false;          // opt in to a second queue for independent compute batches
 
             // P1-6: Mesh / Task Shader & Meshlet rendering pipeline
@@ -230,6 +240,12 @@ namespace Genesis
             float fp_avg_lights_per_tile = 0.0f;
             bool taa_active = false;
             uint32_t taa_history_frames = 0;
+            RHI::ShadingRateResult vrs;
+            bool vrs_requested = false;
+            uint32_t scene_width = 0, scene_height = 0, output_width = 0, output_height = 0;
+            float render_scale = 1;
+            const char *resolution_source = "fixed";
+            double resolution_ms = 0;
             CullQueueStats cull_queue;
             uint32_t gpu_driven_batches = 0;
             uint32_t gpu_driven_submitted_instances = 0;
@@ -271,8 +287,8 @@ namespace Genesis
             // Pass (0, 0) to restore the main render target dimensions.
             void setLogicalViewportSize(uint32_t w, uint32_t h) { logical_w_ = w; logical_h_ = h; }
             bool hasLogicalViewportOverride() const { return logical_w_ > 0 && logical_h_ > 0; }
-            uint32_t logicalWidth() const { return logical_w_ ? logical_w_ : (hdr_target_ ? hdr_target_->width() : settings_.hdr_width); }
-            uint32_t logicalHeight() const { return logical_h_ ? logical_h_ : (hdr_target_ ? hdr_target_->height() : settings_.hdr_height); }
+            uint32_t logicalWidth() const { return logical_w_ ? logical_w_ : width(); }
+            uint32_t logicalHeight() const { return logical_h_ ? logical_h_ : height(); }
             // When true, suppresses screen media and built-in AfterPost/Overlay on the main present target
             // (used by Editor when overlays are routed into an offscreen Game Preview viewport).
             void setSuppressPresentOverlays(bool suppress) { suppress_present_overlays_ = suppress; }
@@ -284,6 +300,14 @@ namespace Genesis
 
             // ---- frame -----------------------------------------------
             void syncFromWorld(ECS::World &world, float delta_time);
+            void resetResolution()
+            {
+                resolution_ = {};
+                resolution_pending_.clear();
+                resolution_ms_ = 0;
+                missing_timings_ = 0;
+            }
+            void sampleResolution(const std::shared_ptr<Profile::GPU> &gpu);
             void renderFrame(ECS::World &world, float delta_time, bool present_to_swapchain);
             // Renders into an internal RGBA8 target and reads it back
             // (row 0 = top of the image).  Used by tests and screenshots.
@@ -555,6 +579,11 @@ namespace Genesis
             std::unordered_map<uint64_t, RHI::RHIFramebuffer *> face_framebuffers_;
 
             // Targets
+            void prepareResolution(RHI::RHICommandBuffer *cmd, const TargetRef &output);
+            ResolutionController resolution_;
+            std::deque<std::shared_ptr<Profile::GPU>> resolution_pending_;
+            double resolution_ms_ = 0;
+            unsigned missing_timings_ = 0;
             RenderTexturePtr hdr_target_;     // camera HDR scene colour + depth
             Gaussian::GaussianSplatRenderer graph_splat_renderer_;
             struct SplatSource { Gaussian::GaussianSplatCloud cloud; std::string path, error; };
@@ -640,12 +669,12 @@ namespace Genesis
             std::vector<RenderTexturePtr> graph_rt_pool_;
             std::unordered_map<uint32_t, RHI::RHITexture *> graph_node_textures_;
 
-            RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h);
+            RenderTexturePtr acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h, RHI::RHICommandBuffer *cmd);
             void ensureShadowMap();
             bool ensureEditorSceneSet(bool needs_shadow, uint32_t grid_w = 0, uint32_t grid_h = 0);
             bool uploadLightGrid(bool editor, uint32_t grid_w, uint32_t grid_h, const std::vector<uint8_t> &rgba);
-            bool ensureTaaTargets(uint32_t w, uint32_t h);
-            void ensureEffectChain(uint32_t full_w, uint32_t full_h);
+            bool ensureTaaTargets(uint32_t w, uint32_t h, RHI::RHICommandBuffer *cmd);
+            void ensureEffectChain(uint32_t full_w, uint32_t full_h, RHI::RHICommandBuffer *cmd);
             void destroyEffectChain();
             // Descriptor set for a single-source FG effect (dynamic FgParams
             // at binding 0 + combined sampler at binding 1).

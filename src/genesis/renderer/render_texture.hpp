@@ -82,6 +82,9 @@ namespace Genesis
             // caches keyed on the texture can invalidate themselves.
             uint32_t generation() const { return generation_; }
             bool resize(uint32_t width, uint32_t height);
+            // Replace in-flight attachments atomically and initialize them on
+            // the recording command buffer, outside any active pass.
+            bool resizeDeferred(uint32_t width, uint32_t height, RHI::RHICommandBuffer *cmd);
 
             // uv rectangle that shows the rendered image upright:
             // (u0, v0) top-left, (u1, v1) bottom-right of a screen-space quad.
@@ -99,7 +102,7 @@ namespace Genesis
             void setReleaseHook(ReleaseHook hook, void *user) { hook_ = hook; hook_user_ = user; }
 
         private:
-            bool create(uint32_t width, uint32_t height);
+            bool create(uint32_t width, uint32_t height, RHI::RHICommandBuffer *cmd = nullptr);
             void destroy(bool deferred);
 
             RHI::RHIDevice *device_ = nullptr;

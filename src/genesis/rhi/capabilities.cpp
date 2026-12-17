@@ -311,8 +311,12 @@ namespace Genesis::RHI
                           "Mesh stage exposed. Genesis uses vertex draws."),
             optionalStage("task_shader", "Task shaders", info.supports_task_shader, p.task,
                           "Task/object stage exposed. No mesh dispatch."),
-            optionalStage("vrs", "Variable rate shading", info.supports_vrs, p.rate_map,
-                          "Rate control exposed. No render pass integration."),
+            info.supports_vrs ?
+                Feature{"vrs", "Variable rate shading", Support::Full,
+                        info.backend == BackendType::Metal ? "metal_rate_map" : "vk_pipeline_2x2",
+                        "Opaque scene and sky only", Implementation::Native, Cause::None, p.rate_map} :
+                optionalStage("vrs", "Variable rate shading", false, p.rate_map,
+                              "Exposed rate control has no enabled pipeline on this device."),
             textures
         };
     }

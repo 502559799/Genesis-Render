@@ -403,6 +403,33 @@ namespace Genesis::Editor
             ImGui::TextWrapped("%s", q.reason);
             if (p15_changed) undo_redo_.markExplicitDirty();
         }
+        if (ImGui::CollapsingHeader("Scene resolution / VRS", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto &frame = engine_.render().stats();
+            bool changed = ImGui::Checkbox("Variable rate shading", &rsettings.vrs_enabled);
+            ImGui::SameLine();
+            ImGui::Text("Opaque path: %s", frame.vrs.path);
+            if (frame.vrs.active)
+                ImGui::TextDisabled("Raster storage %u x %u", frame.vrs.physical_width, frame.vrs.physical_height);
+            changed |= ImGui::Checkbox("Dynamic resolution", &rsettings.dynamic_resolution);
+            ImGui::SetNextItemWidth(140.f);
+            changed |= ImGui::SliderFloat(rsettings.dynamic_resolution ? "Scale ceiling" : "Scene scale",
+                                          &rsettings.render_scale, 0.5f, 1.f, "%.2f");
+            if (rsettings.dynamic_resolution)
+            {
+                ImGui::SetNextItemWidth(140.f);
+                changed |= ImGui::SliderFloat("Scale floor", &rsettings.min_render_scale, 0.5f, rsettings.render_scale, "%.2f");
+                ImGui::SetNextItemWidth(140.f);
+                changed |= ImGui::SliderFloat("GPU budget", &rsettings.target_gpu_ms, 0.25f, 100.f, "%.2f ms");
+                ImGui::Text("Timing: %s  %.2f ms", frame.resolution_source, frame.resolution_ms);
+            }
+            if (frame.editor_skipped_main)
+                ImGui::TextDisabled("Main camera skipped. Open Game to inspect resolution.");
+            else
+                ImGui::Text("Scene %u x %u  ->  Output %u x %u", frame.scene_width, frame.scene_height,
+                            frame.output_width, frame.output_height);
+            if (changed) undo_redo_.markExplicitDirty();
+        }
         if (ImGui::CollapsingHeader("Mesh / Task Shader (Meshlets)", ImGuiTreeNodeFlags_DefaultOpen))
         {
             const auto &rstats = engine_.render().stats();

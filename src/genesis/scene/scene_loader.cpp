@@ -944,6 +944,7 @@ namespace Genesis
             }
             render.pipelineGraph() = std::move(graph);
             render.resetTaaHistory();
+            render.resetResolution();
             settings.pipeline_mode = Render::PipelineMode::Forward;
             settings.use_pipeline_graph = false;
             settings.framegraph = Render::RenderSettings{}.framegraph;
@@ -961,6 +962,11 @@ namespace Genesis
                 settings.taa_blend = defaults.taa_blend;
                 settings.taa_variance_gamma = defaults.taa_variance_gamma;
                 settings.taa_sharpen = defaults.taa_sharpen;
+                settings.vrs_enabled = defaults.vrs_enabled;
+                settings.dynamic_resolution = defaults.dynamic_resolution;
+                settings.render_scale = defaults.render_scale;
+                settings.min_render_scale = defaults.min_render_scale;
+                settings.target_gpu_ms = defaults.target_gpu_ms;
                 settings.async_compute = defaults.async_compute;
                 settings.gpu_driven_enabled = defaults.gpu_driven_enabled;
                 settings.gpu_cull_enabled = defaults.gpu_cull_enabled;
@@ -1017,6 +1023,11 @@ namespace Genesis
                 settings.taa_blend = std::clamp(f(j, "taa_blend", settings.taa_blend), 0.0f, 0.96f);
                 settings.taa_variance_gamma = std::clamp(f(j, "taa_variance_gamma", settings.taa_variance_gamma), 0.5f, 3.0f);
                 settings.taa_sharpen = std::clamp(f(j, "taa_sharpen", settings.taa_sharpen), 0.0f, 0.5f);
+                settings.vrs_enabled = b(j, "vrs", settings.vrs_enabled);
+                settings.dynamic_resolution = b(j, "dynamic_resolution", settings.dynamic_resolution);
+                settings.render_scale = std::clamp(f(j, "render_scale", settings.render_scale), 0.5f, 1.f);
+                settings.min_render_scale = std::clamp(f(j, "min_render_scale", settings.min_render_scale), 0.5f, 1.f);
+                settings.target_gpu_ms = std::clamp(f(j, "target_gpu_ms", settings.target_gpu_ms), 0.25f, 100.f);
                 settings.async_compute = b(j, "async_compute", settings.async_compute);
                 settings.gpu_driven_enabled = b(j, "gpu_driven", settings.gpu_driven_enabled);
                 settings.gpu_cull_enabled = b(j, "gpu_cull", settings.gpu_cull_enabled);
@@ -1414,6 +1425,11 @@ namespace Genesis
             rj["taa_blend"] = rs.taa_blend;
             rj["taa_variance_gamma"] = rs.taa_variance_gamma;
             rj["taa_sharpen"] = rs.taa_sharpen;
+            rj["vrs"] = rs.vrs_enabled;
+            rj["dynamic_resolution"] = rs.dynamic_resolution;
+            rj["render_scale"] = rs.render_scale;
+            rj["min_render_scale"] = rs.min_render_scale;
+            rj["target_gpu_ms"] = rs.target_gpu_ms;
             rj["async_compute"] = rs.async_compute;
             rj["gpu_driven"] = rs.gpu_driven_enabled;
             rj["gpu_cull"] = rs.gpu_cull_enabled;

@@ -1,0 +1,977 @@
+{
+  "version": 2,
+  "name": "Focus Lab | Shading rate and scene resolution",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 1.12,
+    "gamma": 2.2,
+    "saturation": 1.06,
+    "vignette": 0.06,
+    "ambient": [
+      0.03,
+      0.036,
+      0.05,
+      1.0
+    ],
+    "ambient_intensity": 0.8,
+    "env_intensity": 0.65,
+    "env_rotation": 18.0,
+    "skybox": true,
+    "ibl": true,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 2048,
+    "shadow_cascades": 4,
+    "shadow_max_distance": 60.0,
+    "shadow_cascade_lambda": 0.65,
+    "shadow_strength": 0.85,
+    "forward_plus": true,
+    "forward_plus_tile_size": 16,
+    "taa": false,
+    "gpu_driven": true,
+    "gpu_cull": true,
+    "ssao": true,
+    "ssao_intensity": 1.0,
+    "ssao_radius": 0.4,
+    "bloom": true,
+    "bloom_threshold": 1.25,
+    "bloom_intensity": 0.35,
+    "vrs": true,
+    "render_scale": 1.0,
+    "dynamic_resolution": false,
+    "target_gpu_ms": 8.33,
+    "min_render_scale": 0.5
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 0.65,
+    "skybox": true,
+    "ibl": true,
+    "rotation": 18.0
+  },
+  "materials": [
+    {
+      "name": "GalleryStone",
+      "base_color": [
+        0.22,
+        0.25,
+        0.3,
+        1.0
+      ],
+      "metallic": 0.1,
+      "roughness": 0.6,
+      "normal_scale": 0.45,
+      "uv_scale": [
+        14.0,
+        14.0
+      ],
+      "shading": "cook_torrance",
+      "textures": {
+        "base_color": "textures/checker_albedo.png",
+        "metallic_roughness": "textures/checker_metallic_roughness.png",
+        "normal": "textures/panel_normal.png",
+        "occlusion": "textures/tile_ao.png"
+      }
+    },
+    {
+      "name": "DarkMarble",
+      "base_color": [
+        0.14,
+        0.16,
+        0.2,
+        1.0
+      ],
+      "metallic": 0.25,
+      "roughness": 0.32,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "BrushedGold",
+      "base_color": [
+        0.92,
+        0.72,
+        0.32,
+        1.0
+      ],
+      "metallic": 0.92,
+      "roughness": 0.24,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "CeramicIvory",
+      "base_color": [
+        0.86,
+        0.85,
+        0.82,
+        1.0
+      ],
+      "metallic": 0.04,
+      "roughness": 0.28,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "CobaltTitanium",
+      "base_color": [
+        0.24,
+        0.48,
+        0.86,
+        1.0
+      ],
+      "metallic": 0.86,
+      "roughness": 0.26,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "CopperAlloy",
+      "base_color": [
+        0.84,
+        0.44,
+        0.28,
+        1.0
+      ],
+      "metallic": 0.88,
+      "roughness": 0.28,
+      "shading": "cook_torrance"
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          4.1,
+          12
+        ],
+        "euler": [
+          -8,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 48.0,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "SunLight",
+      "transform": {
+        "position": [
+          16.0,
+          22.0,
+          14.0
+        ],
+        "euler": [
+          -46.0,
+          36.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "color": [
+            1.0,
+            0.95,
+            0.88,
+            1.0
+          ],
+          "intensity": 3.2,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_01",
+      "transform": {
+        "position": [
+          9.5,
+          4.8,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.25,
+            0.8,
+            1.0,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_02",
+      "transform": {
+        "position": [
+          4.75,
+          4.8,
+          8.227
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.52,
+            0.2,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_03",
+      "transform": {
+        "position": [
+          -4.75,
+          4.8,
+          8.227
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.35,
+            0.95,
+            0.65,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_04",
+      "transform": {
+        "position": [
+          -9.5,
+          4.8,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.25,
+            0.8,
+            1.0,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_05",
+      "transform": {
+        "position": [
+          -4.75,
+          4.8,
+          -8.227
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.52,
+            0.2,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaLight_06",
+      "transform": {
+        "position": [
+          4.75,
+          4.8,
+          -8.227
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "point",
+          "color": [
+            0.35,
+            0.95,
+            0.65,
+            1.0
+          ],
+          "intensity": 18.0,
+          "range": 16.0,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "RotundaFloor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          46.0,
+          1.0,
+          46.0
+        ]
+      },
+      "mesh": {
+        "kind": "plane",
+        "size": 1.0,
+        "detail": 1
+      },
+      "material": "GalleryStone"
+    },
+    {
+      "name": "HeroPedestal",
+      "transform": {
+        "position": [
+          0.0,
+          0.6,
+          0.0
+        ],
+        "scale": [
+          2.1,
+          1.2,
+          2.1
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "detail": 48
+      },
+      "material": "DarkMarble"
+    },
+    {
+      "name": "HeroHelmet",
+      "transform": {
+        "position": [
+          0.0,
+          2.73,
+          0.0
+        ],
+        "scale": [
+          1.55,
+          1.55,
+          1.55
+        ]
+      },
+      "mesh": {
+        "model": "models/DamagedHelmet.glb"
+      }
+    },
+    {
+      "name": "Left0",
+      "transform": {
+        "position": [
+          -3.7,
+          2.04,
+          0
+        ],
+        "euler": [
+          60,
+          0,
+          15
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ]
+      },
+      "mesh": {
+        "kind": "torus",
+        "size": 1.0,
+        "detail": 64
+      },
+      "material": "CobaltTitanium"
+    },
+    {
+      "name": "Left0Base",
+      "transform": {
+        "position": [
+          -3.7,
+          0.55,
+          0
+        ],
+        "scale": [
+          1.7,
+          1.1,
+          1.7
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "detail": 48
+      },
+      "material": "DarkMarble"
+    },
+    {
+      "name": "Left1",
+      "transform": {
+        "position": [
+          -6.65,
+          1.85,
+          0
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ],
+        "euler": [
+          60,
+          0,
+          15
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.0,
+        "detail": 64
+      },
+      "material": "BrushedGold"
+    },
+    {
+      "name": "Left1Base",
+      "transform": {
+        "position": [
+          -6.65,
+          0.55,
+          0
+        ],
+        "scale": [
+          1.7,
+          1.1,
+          1.7
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "detail": 48
+      },
+      "material": "DarkMarble"
+    },
+    {
+      "name": "Right0",
+      "transform": {
+        "position": [
+          3.7,
+          2.04,
+          0
+        ],
+        "euler": [
+          60,
+          0,
+          15
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ]
+      },
+      "mesh": {
+        "kind": "torus",
+        "size": 1.0,
+        "detail": 64
+      },
+      "material": "CobaltTitanium"
+    },
+    {
+      "name": "Right0Base",
+      "transform": {
+        "position": [
+          3.7,
+          0.55,
+          0
+        ],
+        "scale": [
+          1.7,
+          1.1,
+          1.7
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "detail": 48
+      },
+      "material": "DarkMarble"
+    },
+    {
+      "name": "Right1",
+      "transform": {
+        "position": [
+          6.65,
+          1.85,
+          0
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ],
+        "euler": [
+          60,
+          0,
+          15
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.0,
+        "detail": 64
+      },
+      "material": "BrushedGold"
+    },
+    {
+      "name": "Right1Base",
+      "transform": {
+        "position": [
+          6.65,
+          0.55,
+          0
+        ],
+        "scale": [
+          1.7,
+          1.1,
+          1.7
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1.0,
+        "detail": 48
+      },
+      "material": "DarkMarble"
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            12.0,
+            12.0
+          ],
+          "size": [
+            610,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.045,
+            0.062,
+            0.105,
+            0.88
+          ],
+          "border_color": [
+            0.3,
+            0.62,
+            0.88,
+            0.92
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p18_resolution.lua"
+        }
+      }
+    },
+    {
+      "name": "Dimensions",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "p18_stats",
+          "text": "Scene resolution",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "RateMap",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "p18_rate",
+          "text": "Shading rate",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Mode_full",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            76,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_full",
+          "text": "100%",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mode_half",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            76,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_half",
+          "text": "50%",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mode_vrs",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            105,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_vrs",
+          "text": "VRS",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mode_tight",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_tight",
+          "text": "Auto 0.25 ms",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mode_relax",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            114,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_relax",
+          "text": "Auto 16 ms",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mode_reset",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            78,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "p18_reset",
+          "text": "Reset",
+          "font_size": 11.5,
+          "bg_color": [
+            0.16,
+            0.38,
+            0.62,
+            0.95
+          ],
+          "hover_color": [
+            0.22,
+            0.48,
+            0.78,
+            1.0
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

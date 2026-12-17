@@ -384,6 +384,9 @@ namespace Genesis
             DeviceInfo info_;
             void *window_ = nullptr;
 
+#ifdef VK_KHR_fragment_shading_rate
+            PFN_vkCmdSetFragmentShadingRateKHR set_rate_ = nullptr;
+#endif
             VkInstance instance_ = VK_NULL_HANDLE;
             VkDebugUtilsMessengerEXT debug_messenger_ = VK_NULL_HANDLE;
             VkSurfaceKHR surface_ = VK_NULL_HANDLE;

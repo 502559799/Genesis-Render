@@ -16,8 +16,8 @@
 | P1-4 | [资源依赖闭包和内存预算](P14_RESOURCE_BUDGET.md) | 已验收，`d212a0f` |
 | P1-5 | [GPU Driven、间接绘制和 GPU 剔除](P15_GPU_DRIVEN.md) | 已验收，`ee6435e` |
 | P1-6 | [Mesh / Task Shader](P16_MESH_SHADER.md) | 已验收，`30bc742` |
-| P1-7 | [异步计算与多队列](P17_ASYNC_COMPUTE.md) | 已验收 |
-| P1-8 | VRS 和动态分辨率 | 待开始 |
+| P1-7 | [异步计算与多队列](P17_ASYNC_COMPUTE.md) | 已验收，`3394173` |
+| P1-8 | [VRS 和动态分辨率](P18_RESOLUTION.md) | 已验收 |
 | P2-1 | GPU 蒙皮、IK、动画 LOD | 待开始 |
 | P2-2 | Jolt、地形流送和植被 | 待开始 |
 | P2-3 | DDGI、体积云雾 | 待开始 |

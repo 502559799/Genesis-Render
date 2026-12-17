@@ -646,7 +646,7 @@ namespace Genesis
             return it != graph_node_textures_.end() ? it->second : nullptr;
         }
 
-        RenderTexturePtr RenderSystem::acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h)
+        RenderTexturePtr RenderSystem::acquireGraphTarget(size_t slot_index, uint32_t w, uint32_t h, RHI::RHICommandBuffer *cmd)
         {
             w = std::max(1u, w);
             h = std::max(1u, h);
@@ -659,8 +659,7 @@ namespace Genesis
             }
             else if (rt->width() != w || rt->height() != h)
             {
-                device_->waitIdle();
-                rt->resize(w, h);
+                if (!rt->resizeDeferred(w, h, cmd)) return {};
             }
             return rt;
         }
@@ -740,24 +739,28 @@ namespace Genesis
             }
             if (!light_grid_tex_ || light_grid_w_ != grid_w || light_grid_h_ != grid_h)
             {
-                device_->waitIdle();
-                if (light_grid_tex_)
-                {
-                    device_->destroyTexture(light_grid_tex_);
-                    light_grid_tex_ = nullptr;
-                }
                 RHI::TextureDesc td;
                 td.format = RHI::PixelFormat::RGBA8_UNORM;
                 td.width = grid_w;
                 td.height = grid_h;
                 td.usage = (uint32_t)RHI::TextureUsageFlagBits::Sampled | (uint32_t)RHI::TextureUsageFlagBits::TransferDst;
                 td.name = "fp.light_grid";
-                light_grid_tex_ = device_->createTexture(td);
-                if (!light_grid_tex_) return false;
+                auto *grid = device_->createTexture(td);
+                if (!grid) return false;
+                auto *set = device_->createDescriptorSet(mesh_layout_, 0);
+                if (!set)
+                {
+                    device_->destroyTexture(grid);
+                    return false;
+                }
+                writeSceneDescriptorSet(set, shadowMapTexture(), grid);
+                frames_.release(scene_set_);
+                if (light_grid_tex_) frames_.release(light_grid_tex_);
+                scene_set_ = set;
+                light_grid_tex_ = grid;
                 light_grid_w_ = grid_w;
                 light_grid_h_ = grid_h;
                 light_grid_last_bytes_.clear();
-                writeSceneDescriptorSet(scene_set_, shadowMapTexture(), light_grid_tex_);
             }
             if (light_grid_last_bytes_ == rgba) return true;
             device_->writeTexture(light_grid_tex_, rgba.data(), rgba.size(), grid_w, grid_h, 0, 0, 1);
@@ -773,20 +776,19 @@ namespace Genesis
             taa_prev_jitter_uv_ = Math::Vec2(0.0f);
         }
 
-        bool RenderSystem::ensureTaaTargets(uint32_t w, uint32_t h)
+        bool RenderSystem::ensureTaaTargets(uint32_t w, uint32_t h, RHI::RHICommandBuffer *cmd)
         {
             w = std::max(1u, w);
             h = std::max(1u, h);
             if (taa_w_ == w && taa_h_ == h && taa_history_[0] && taa_history_[1] &&
                 taa_history_[0]->valid() && taa_history_[1]->valid())
                 return true;
-            device_->waitIdle();
             for (int i = 0; i < 2; ++i)
             {
                 if (!taa_history_[i])
                     taa_history_[i] = createRenderTexture(i == 0 ? "taa.history0" : "taa.history1", w, h, true, false);
-                else
-                    taa_history_[i]->resize(w, h);
+                else if (!taa_history_[i]->resizeDeferred(w, h, cmd))
+                    return false;
             }
             taa_w_ = w;
             taa_h_ = h;
@@ -809,23 +811,19 @@ namespace Genesis
             fg_chain_w_ = fg_chain_h_ = 0;
         }
 
-        void RenderSystem::ensureEffectChain(uint32_t full_w, uint32_t full_h)
+        void RenderSystem::ensureEffectChain(uint32_t full_w, uint32_t full_h, RHI::RHICommandBuffer *cmd)
         {
             const uint32_t hw = std::max(1u, full_w / 2);
             const uint32_t hh = std::max(1u, full_h / 2);
             if (hw == fg_chain_w_ && hh == fg_chain_h_ && fg_ao_final_ && fg_bloom_final_) return;
 
-            // Targets are recreated on resize; drop descriptor sets that bound
-            // the previous texture views (deferred release for in-flight frames).
-            device_->waitIdle();
-            for (auto &kv : fg_sets_)
-                if (kv.second.set) frames_.release(kv.second.set);
-            fg_sets_.clear();
+            // RenderTexture's release hook retires only descriptors that
+            // referred to the previous attachments, with their frame slot.
 
             auto make = [&](RenderTexturePtr &rt, const char *name)
             {
                 if (!rt) rt = createRenderTexture(name, hw, hh, true, false);
-                else rt->resize(hw, hh);
+                else if (!rt->resizeDeferred(hw, hh, cmd)) rt->resize(hw, hh);
             };
             make(fg_ssao_raw_, "fg.ssao_raw");
             make(fg_temp_a_, "fg.temp_a");
@@ -988,8 +986,12 @@ namespace Genesis
         void RenderSystem::resize(uint32_t width, uint32_t height)
         {
             if (!device_ || width == 0 || height == 0) return;
-            if (hdr_target_ && hdr_target_->width() == width && hdr_target_->height() == height) return;
+            if (capture_target_ && capture_target_->width() == width && capture_target_->height() == height) return;
             device_->waitIdle();
+            resolution_pending_.clear();
+            resolution_.resetSamples();
+            resolution_ms_ = 0;
+            missing_timings_ = 0;
             if (hdr_target_) hdr_target_->resize(width, height);
             if (capture_target_) capture_target_->resize(width, height);
             scratch_targets_.clear();

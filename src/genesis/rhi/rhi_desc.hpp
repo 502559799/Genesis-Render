@@ -261,6 +261,15 @@ namespace Genesis
             std::string name;
         };
 
+        // Optional synchronous result of encoding a variable-rate scene pass.
+        // Physical extents are raster storage, not a count of shader invocations.
+        struct ShadingRateResult
+        {
+            const char *path = "off";
+            uint32_t physical_width = 0, physical_height = 0;
+            bool active = false;
+        };
+
         struct RenderPassBeginInfo
         {
             struct ClearValue
@@ -269,6 +278,7 @@ namespace Genesis
                 float depth = 1.0f;
                 uint32_t stencil = 0;
             };
+            ShadingRateResult *variable_rate = nullptr;
             ClearValue clears[9];
             uint32_t clear_count = 0;
         };

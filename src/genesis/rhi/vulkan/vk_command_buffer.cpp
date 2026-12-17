@@ -261,6 +261,18 @@ namespace Genesis
             bi.clearValueCount = (uint32_t)clears.size();
             bi.pClearValues = clears.empty() ? nullptr : clears.data();
             vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+#ifdef VK_KHR_fragment_shading_rate
+            if (device->set_rate_)
+            {
+                // Dynamic state persists across render passes. Reset for UI,
+                // depth, shadows, alpha and all other full-rate draws.
+                const VkExtent2D rate = info.variable_rate ? VkExtent2D{2, 2} : VkExtent2D{1, 1};
+                const VkFragmentShadingRateCombinerOpKHR ops[] = {
+                    VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+                device->set_rate_(cmd, &rate, ops);
+                if (info.variable_rate) *info.variable_rate = {"vk_pipeline_2x2", fbk->w, fbk->h, true};
+            }
+#endif
         }
 
         void VkCommandBufferRHI::endRenderPass()

@@ -661,9 +661,8 @@ namespace Genesis
             out.task = probe(mesh.taskShader, mesh.sType ? "VK_EXT_mesh_shader / taskShader" : "Missing VK_EXT_mesh_shader", !mesh.sType);
 #endif
 #ifdef VK_KHR_fragment_shading_rate
-            out.rate_map = probe(rate.pipelineFragmentShadingRate || rate.primitiveFragmentShadingRate ||
-                                 rate.attachmentFragmentShadingRate, rate.sType ?
-                                 "VK_KHR_fragment_shading_rate (pipeline, primitive or attachment)" :
+            out.rate_map = probe(rate.pipelineFragmentShadingRate, rate.sType ?
+                                 "VK_KHR_fragment_shading_rate / pipelineFragmentShadingRate" :
                                  "Missing VK_KHR_fragment_shading_rate", !rate.sType);
 #endif
         }
@@ -810,10 +809,58 @@ namespace Genesis
             ci.enabledExtensionCount = (uint32_t)device_extensions.size();
             ci.ppEnabledExtensionNames = device_extensions.data();
 
+#ifdef VK_KHR_fragment_shading_rate
+            bool request_rate = false;
+            if (info_.probes.rate_map.state == ProbeState::Exposed && api_version_ >= VK_API_VERSION_1_2)
+            {
+                auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
+                    vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceFragmentShadingRatesKHR"));
+                uint32_t count = 0;
+                if (query && query(physical_device_, &count, nullptr) == VK_SUCCESS && count)
+                {
+                    std::vector<VkPhysicalDeviceFragmentShadingRateKHR> rates(count);
+                    for (auto &rate : rates) rate.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR;
+                    if (query(physical_device_, &count, rates.data()) == VK_SUCCESS)
+                        for (const auto &rate : rates)
+                            if (rate.fragmentSize.width == 2 && rate.fragmentSize.height == 2 &&
+                                (rate.sampleCounts & VK_SAMPLE_COUNT_1_BIT)) request_rate = true;
+                }
+                if (!request_rate)
+                    info_.probes.rate_map = {ProbeState::DriverLimited, "No single-sample 2x2 pipeline shading rate"};
+            }
+#endif
             VkResult res = VulkanRT::createDevice(ci, api_version_, info_.probes,
                 [&](const VkDeviceCreateInfo &request, VulkanRayFeatures mode) {
                     VkDevice candidate = VK_NULL_HANDLE;
-                    VkResult result = vkCreateDevice(physical_device_, &request, nullptr, &candidate);
+                    auto create = [&](const VkDeviceCreateInfo &base) {
+#ifdef VK_KHR_fragment_shading_rate
+                        if (request_rate)
+                        {
+                            // Prepend to each negotiated RT / mesh chain. Retry that same
+                            // configuration without VRS before giving up other features.
+                            VkPhysicalDeviceFragmentShadingRateFeaturesKHR rate{};
+                            rate.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR;
+                            rate.pipelineFragmentShadingRate = VK_TRUE;
+                            rate.pNext = const_cast<void *>(base.pNext);
+                            std::vector<const char *> names(base.ppEnabledExtensionNames,
+                                                            base.ppEnabledExtensionNames + base.enabledExtensionCount);
+                            names.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+                            auto with_rate = base;
+                            with_rate.pNext = &rate;
+                            with_rate.ppEnabledExtensionNames = names.data();
+                            with_rate.enabledExtensionCount = uint32_t(names.size());
+                            if (vkCreateDevice(physical_device_, &with_rate, nullptr, &candidate) == VK_SUCCESS)
+                            {
+                                set_rate_ = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
+                                    vkGetDeviceProcAddr(candidate, "vkCmdSetFragmentShadingRateKHR"));
+                                info_.supports_vrs = set_rate_ != nullptr;
+                                return VK_SUCCESS;
+                            }
+                        }
+#endif
+                        return vkCreateDevice(physical_device_, &base, nullptr, &candidate);
+                    };
+                    VkResult result = create(request);
                     // A rejected extra queue must not cost an otherwise valid RT configuration.
                     if (async.available() && result == VK_ERROR_INITIALIZATION_FAILED)
                     {
@@ -821,7 +868,7 @@ namespace Genesis
                         auto retry = request;
                         retry.queueCreateInfoCount = uint32_t(single.size());
                         retry.pQueueCreateInfos = single.data();
-                        result = vkCreateDevice(physical_device_, &retry, nullptr, &candidate);
+                        result = create(retry);
                         if (result == VK_SUCCESS) async = {};
                     }
                     if (result == VK_SUCCESS) device_ = candidate;
@@ -2103,10 +2150,13 @@ namespace Genesis
             color_blend.pAttachments = blend_attachments.data();
             std::memcpy(color_blend.blendConstants, desc.blend.blend_constant, sizeof(float) * 4);
 
-            VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+            VkDynamicState dynamic_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
             VkPipelineDynamicStateCreateInfo dynamic{};
             dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
             dynamic.dynamicStateCount = 2;
+#ifdef VK_KHR_fragment_shading_rate
+            if (set_rate_) dynamic_states[dynamic.dynamicStateCount++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;
+#endif
             dynamic.pDynamicStates = dynamic_states;
 
             VkGraphicsPipelineCreateInfo ci{};

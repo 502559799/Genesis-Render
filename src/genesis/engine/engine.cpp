@@ -343,7 +343,8 @@ namespace Genesis
     bool Engine::tick()
     {
         if (!initialized_) return false;
-        Profile::Capture frame;
+        const bool sample_resolution = render_->settings().dynamic_resolution && frame_count_ % 4 == 0;
+        Profile::Capture frame(sample_resolution && !Profile::current ? std::make_shared<Profile::Frame>() : nullptr);
         GS_ZONE_N("Engine::tick");
 
         const double dt_seconds = timer_.tick();
@@ -474,6 +475,8 @@ namespace Genesis
             }
         }
 
+        if (sample_resolution && Profile::current)
+            render_->sampleResolution(Profile::current->gpu);
         ++frame_count_;
         if (Profile::current) Profile::current->index = render_->stats().frame_index;
         GS_PLOT_F("Engine/tick interval ms", frame_ms_);
