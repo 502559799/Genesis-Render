@@ -19,8 +19,8 @@
 | P1-7 | [异步计算与多队列](P17_ASYNC_COMPUTE.md) | 已验收，`3394173` |
 | P1-8 | [VRS 和动态分辨率](P18_RESOLUTION.md) | 已验收，`b921c79` |
 | P2-1 | [GPU 蒙皮、IK、动画 LOD](P21_MOTION.md) | 已验收，`6e75543` |
-| P2-2 | [Jolt、地形流送和植被](P22_HIGHLAND.md) | 待人工验收 |
-| P2-3 | DDGI、体积云雾 | 待开始 |
+| P2-2 | [Jolt、地形流送和植被](P22_HIGHLAND.md) | 已验收，`1e645fe` |
+| P2-3 | [DDGI、体积云雾](P23_SOLSTICE.md) | 待人工验收 |
 | P2-4 | 虚拟纹理和资源流送 | 待开始 |
 | P2-5 | GPU Ray Queue 和间接光追 | 待开始 |
 | P3-1 | iOS / Android 原生交付 | 待开始 |

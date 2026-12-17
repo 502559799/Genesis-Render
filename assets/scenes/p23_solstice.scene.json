@@ -1,0 +1,2706 @@
+{
+  "version": 2,
+  "name": "Solstice | DDGI and atmosphere",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 0.79,
+    "gamma": 2.2,
+    "saturation": 1.02,
+    "vignette": 0.19,
+    "ambient": [
+      0.03,
+      0.036,
+      0.05,
+      1.0
+    ],
+    "ambient_intensity": 0.75,
+    "env_intensity": 0.68,
+    "env_rotation": 18.0,
+    "skybox": true,
+    "ibl": false,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 1536,
+    "shadow_cascades": 4,
+    "shadow_max_distance": 38,
+    "shadow_cascade_lambda": 0.65,
+    "shadow_strength": 0.85,
+    "forward_plus": true,
+    "forward_plus_tile_size": 16,
+    "taa": false,
+    "gpu_driven": true,
+    "gpu_cull": true,
+    "ssao": true,
+    "ssao_intensity": 1.25,
+    "ssao_radius": 0.4,
+    "bloom": true,
+    "bloom_threshold": 1.4,
+    "bloom_intensity": 0.16,
+    "ddgi": true,
+    "probe_budget": 18,
+    "probe_center": [
+      0,
+      3.32,
+      1
+    ],
+    "probe_spacing": 3.0,
+    "ddgi_strength": 1.2,
+    "volume_clouds": true,
+    "cloud_base": 7.3,
+    "cloud_cover": 0.45,
+    "cloud_speed": 0.042,
+    "volume_fog": true,
+    "fog_density": 0.025,
+    "fog_height": 0,
+    "volume_steps": 28
+  },
+  "environment": {
+    "intensity": 0.18,
+    "skybox": true,
+    "ibl": false,
+    "rotation": 18.0
+  },
+  "materials": [
+    {
+      "name": "Stone",
+      "base_color": [
+        0.54,
+        0.46,
+        0.36,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Pearl",
+      "base_color": [
+        0.86,
+        0.79,
+        0.66,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Basalt",
+      "base_color": [
+        0.074,
+        0.102,
+        0.15,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Brass",
+      "base_color": [
+        0.92,
+        0.47,
+        0.14,
+        1
+      ],
+      "metallic": 0.65,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Amber",
+      "base_color": [
+        1,
+        0.32,
+        0.045,
+        1
+      ],
+      "metallic": 0.05,
+      "roughness": 0.48,
+      "shading": "cook_torrance",
+      "emissive": [
+        1,
+        0.13,
+        0.016,
+        1
+      ],
+      "emissive_strength": 4.5
+    },
+    {
+      "name": "Lapis",
+      "base_color": [
+        0.014,
+        0.085,
+        0.16,
+        1
+      ],
+      "metallic": 0.27,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Mesa",
+      "base_color": [
+        0.14,
+        0.15,
+        0.21,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.48,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Ice",
+      "base_color": [
+        0.04,
+        0.63,
+        0.8,
+        1
+      ],
+      "metallic": 0.1,
+      "roughness": 0.48,
+      "shading": "cook_torrance",
+      "emissive": [
+        0.015,
+        0.4,
+        0.75,
+        1
+      ],
+      "emissive_strength": 4.5
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          3.45,
+          12.6
+        ],
+        "euler": [
+          -2,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 54,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "SunLight",
+      "transform": {
+        "position": [
+          16.0,
+          22.0,
+          14.0
+        ],
+        "euler": [
+          -33,
+          -48,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "color": [
+            1,
+            0.78,
+            0.52,
+            1
+          ],
+          "intensity": 4.5,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "Court",
+      "transform": {
+        "position": [
+          0,
+          -0.41,
+          0
+        ],
+        "scale": [
+          15,
+          0.8,
+          12
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step0",
+      "transform": {
+        "position": [
+          0,
+          -0.2,
+          6.0
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step1",
+      "transform": {
+        "position": [
+          0,
+          -0.41000000000000003,
+          6.63
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step2",
+      "transform": {
+        "position": [
+          0,
+          -0.62,
+          7.26
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step3",
+      "transform": {
+        "position": [
+          0,
+          -0.8300000000000001,
+          7.890000000000001
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step4",
+      "transform": {
+        "position": [
+          0,
+          -1.04,
+          8.52
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step5",
+      "transform": {
+        "position": [
+          0,
+          -1.25,
+          9.15
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Step6",
+      "transform": {
+        "position": [
+          0,
+          -1.46,
+          9.780000000000001
+        ],
+        "scale": [
+          8,
+          0.39,
+          0.65
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Column0L0",
+      "transform": {
+        "position": [
+          -5.35,
+          0.16,
+          4.6
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0L1",
+      "transform": {
+        "position": [
+          -5.35,
+          0.39,
+          4.6
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0L2",
+      "transform": {
+        "position": [
+          -5.35,
+          0.61,
+          4.6
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0L3",
+      "transform": {
+        "position": [
+          -5.35,
+          3.17,
+          4.6
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0L4",
+      "transform": {
+        "position": [
+          -5.35,
+          5.63,
+          4.6
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0L5",
+      "transform": {
+        "position": [
+          -5.35,
+          5.92,
+          4.6
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L0",
+      "transform": {
+        "position": [
+          -5.35,
+          0.16,
+          0
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L1",
+      "transform": {
+        "position": [
+          -5.35,
+          0.39,
+          0
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L2",
+      "transform": {
+        "position": [
+          -5.35,
+          0.61,
+          0
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L3",
+      "transform": {
+        "position": [
+          -5.35,
+          3.17,
+          0
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L4",
+      "transform": {
+        "position": [
+          -5.35,
+          5.63,
+          0
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1L5",
+      "transform": {
+        "position": [
+          -5.35,
+          5.92,
+          0
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L0",
+      "transform": {
+        "position": [
+          -5.35,
+          0.16,
+          -4.6
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L1",
+      "transform": {
+        "position": [
+          -5.35,
+          0.39,
+          -4.6
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L2",
+      "transform": {
+        "position": [
+          -5.35,
+          0.61,
+          -4.6
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L3",
+      "transform": {
+        "position": [
+          -5.35,
+          3.17,
+          -4.6
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L4",
+      "transform": {
+        "position": [
+          -5.35,
+          5.63,
+          -4.6
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2L5",
+      "transform": {
+        "position": [
+          -5.35,
+          5.92,
+          -4.6
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Architrave-1",
+      "transform": {
+        "position": [
+          -5.35,
+          6.41,
+          0
+        ],
+        "scale": [
+          1.86,
+          0.55,
+          11.5
+        ]
+      },
+      "material": "Lapis",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Coping-1",
+      "transform": {
+        "position": [
+          -5.35,
+          6.76,
+          0
+        ],
+        "scale": [
+          2,
+          0.16,
+          11.8
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Inlay-1",
+      "transform": {
+        "position": [
+          -2.85,
+          0.002,
+          0
+        ],
+        "scale": [
+          0.055,
+          0.02,
+          12
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Bench-1",
+      "transform": {
+        "position": [
+          -4.1,
+          0.51,
+          -1
+        ],
+        "scale": [
+          0.93,
+          1.02,
+          6
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "BenchTop-1",
+      "transform": {
+        "position": [
+          -4.1,
+          1.065,
+          -1
+        ],
+        "scale": [
+          1.04,
+          0.09,
+          6.1
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud-10",
+      "transform": {
+        "position": [
+          -2.85,
+          0.016,
+          4
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud-11",
+      "transform": {
+        "position": [
+          -2.85,
+          0.016,
+          0
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud-12",
+      "transform": {
+        "position": [
+          -2.85,
+          0.016,
+          -4
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Column0R0",
+      "transform": {
+        "position": [
+          5.35,
+          0.16,
+          4.6
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0R1",
+      "transform": {
+        "position": [
+          5.35,
+          0.39,
+          4.6
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0R2",
+      "transform": {
+        "position": [
+          5.35,
+          0.61,
+          4.6
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0R3",
+      "transform": {
+        "position": [
+          5.35,
+          3.17,
+          4.6
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0R4",
+      "transform": {
+        "position": [
+          5.35,
+          5.63,
+          4.6
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column0R5",
+      "transform": {
+        "position": [
+          5.35,
+          5.92,
+          4.6
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R0",
+      "transform": {
+        "position": [
+          5.35,
+          0.16,
+          0
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R1",
+      "transform": {
+        "position": [
+          5.35,
+          0.39,
+          0
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R2",
+      "transform": {
+        "position": [
+          5.35,
+          0.61,
+          0
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R3",
+      "transform": {
+        "position": [
+          5.35,
+          3.17,
+          0
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R4",
+      "transform": {
+        "position": [
+          5.35,
+          5.63,
+          0
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column1R5",
+      "transform": {
+        "position": [
+          5.35,
+          5.92,
+          0
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R0",
+      "transform": {
+        "position": [
+          5.35,
+          0.16,
+          -4.6
+        ],
+        "scale": [
+          1.92,
+          0.32,
+          1.92
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R1",
+      "transform": {
+        "position": [
+          5.35,
+          0.39,
+          -4.6
+        ],
+        "scale": [
+          1.68,
+          0.14,
+          1.68
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R2",
+      "transform": {
+        "position": [
+          5.35,
+          0.61,
+          -4.6
+        ],
+        "scale": [
+          1.54,
+          0.34,
+          1.54
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R3",
+      "transform": {
+        "position": [
+          5.35,
+          3.17,
+          -4.6
+        ],
+        "scale": [
+          1.25,
+          4.78,
+          1.25
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R4",
+      "transform": {
+        "position": [
+          5.35,
+          5.63,
+          -4.6
+        ],
+        "scale": [
+          1.4,
+          0.16,
+          1.4
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Column2R5",
+      "transform": {
+        "position": [
+          5.35,
+          5.92,
+          -4.6
+        ],
+        "scale": [
+          1.7,
+          0.45,
+          1.7
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 10
+      }
+    },
+    {
+      "name": "Architrave1",
+      "transform": {
+        "position": [
+          5.35,
+          6.41,
+          0
+        ],
+        "scale": [
+          1.86,
+          0.55,
+          11.5
+        ]
+      },
+      "material": "Lapis",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Coping1",
+      "transform": {
+        "position": [
+          5.35,
+          6.76,
+          0
+        ],
+        "scale": [
+          2,
+          0.16,
+          11.8
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Inlay1",
+      "transform": {
+        "position": [
+          2.85,
+          0.002,
+          0
+        ],
+        "scale": [
+          0.055,
+          0.02,
+          12
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Bench1",
+      "transform": {
+        "position": [
+          4.1,
+          0.51,
+          -1
+        ],
+        "scale": [
+          0.93,
+          1.02,
+          6
+        ]
+      },
+      "material": "Stone",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "BenchTop1",
+      "transform": {
+        "position": [
+          4.1,
+          1.065,
+          -1
+        ],
+        "scale": [
+          1.04,
+          0.09,
+          6.1
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud10",
+      "transform": {
+        "position": [
+          2.85,
+          0.016,
+          4
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud11",
+      "transform": {
+        "position": [
+          2.85,
+          0.016,
+          0
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "InlayStud12",
+      "transform": {
+        "position": [
+          2.85,
+          0.016,
+          -4
+        ],
+        "scale": [
+          0.26,
+          0.02,
+          0.26
+        ],
+        "euler": [
+          0,
+          45,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Altar0",
+      "transform": {
+        "position": [
+          0,
+          0.14,
+          -0.65
+        ],
+        "scale": [
+          3.7,
+          0.28,
+          3.7
+        ]
+      },
+      "material": "Lapis",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Altar1",
+      "transform": {
+        "position": [
+          0,
+          0.32,
+          -0.65
+        ],
+        "scale": [
+          3.45,
+          0.08,
+          3.45
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Altar2",
+      "transform": {
+        "position": [
+          0,
+          0.59,
+          -0.65
+        ],
+        "scale": [
+          3,
+          0.46,
+          3
+        ]
+      },
+      "material": "Pearl",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Altar3",
+      "transform": {
+        "position": [
+          0,
+          0.87,
+          -0.65
+        ],
+        "scale": [
+          2.45,
+          0.1,
+          2.45
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Altar4",
+      "transform": {
+        "position": [
+          0,
+          1.0,
+          -0.65
+        ],
+        "scale": [
+          2.15,
+          0.16,
+          2.15
+        ]
+      },
+      "material": "Basalt",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Halo",
+      "transform": {
+        "position": [
+          0,
+          2.74,
+          -1.04
+        ],
+        "scale": [
+          2.15,
+          0.32,
+          2.15
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ]
+      },
+      "material": "Brass",
+      "mesh": {
+        "kind": "torus",
+        "size": 1,
+        "detail": 32
+      }
+    },
+    {
+      "name": "Star",
+      "transform": {
+        "position": [
+          0,
+          2.74,
+          -1.04
+        ],
+        "scale": [
+          0.91,
+          0.91,
+          0.91
+        ]
+      },
+      "material": "Ice",
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 24
+      }
+    },
+    {
+      "name": "Emitter",
+      "transform": {
+        "position": [
+          -3.43,
+          1.72,
+          1.1
+        ],
+        "scale": [
+          0.28,
+          3.35,
+          2.65
+        ]
+      },
+      "material": "Amber",
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 16
+      }
+    },
+    {
+      "name": "Spire0",
+      "transform": {
+        "position": [
+          -38.5,
+          -3.67,
+          -47.12
+        ],
+        "scale": [
+          3,
+          16.67,
+          9
+        ],
+        "euler": [
+          0,
+          3,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire1",
+      "transform": {
+        "position": [
+          -10.4,
+          -3.97,
+          -31.44
+        ],
+        "scale": [
+          3,
+          16.07,
+          4
+        ],
+        "euler": [
+          0,
+          9,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire2",
+      "transform": {
+        "position": [
+          -14.0,
+          -4.4,
+          -38.98
+        ],
+        "scale": [
+          3,
+          15.21,
+          6
+        ],
+        "euler": [
+          0,
+          6,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire3",
+      "transform": {
+        "position": [
+          32.56,
+          -5.47,
+          -37.54
+        ],
+        "scale": [
+          8,
+          13.06,
+          6
+        ],
+        "euler": [
+          0,
+          7,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire4",
+      "transform": {
+        "position": [
+          34.86,
+          -4.86,
+          -46.94
+        ],
+        "scale": [
+          9,
+          14.28,
+          3
+        ],
+        "euler": [
+          0,
+          19,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire5",
+      "transform": {
+        "position": [
+          35.36,
+          -4.31,
+          -31.08
+        ],
+        "scale": [
+          9,
+          15.39,
+          3
+        ],
+        "euler": [
+          0,
+          20,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire6",
+      "transform": {
+        "position": [
+          -13.46,
+          -4.57,
+          -23.55
+        ],
+        "scale": [
+          7,
+          14.86,
+          8
+        ],
+        "euler": [
+          0,
+          34,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire7",
+      "transform": {
+        "position": [
+          5.57,
+          -5.98,
+          -18.3
+        ],
+        "scale": [
+          9,
+          12.04,
+          8
+        ],
+        "euler": [
+          0,
+          33,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire8",
+      "transform": {
+        "position": [
+          -5.64,
+          -4.81,
+          -32.23
+        ],
+        "scale": [
+          7,
+          14.39,
+          9
+        ],
+        "euler": [
+          0,
+          32,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire9",
+      "transform": {
+        "position": [
+          1.77,
+          -5.23,
+          -36.16
+        ],
+        "scale": [
+          9,
+          13.53,
+          9
+        ],
+        "euler": [
+          0,
+          12,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire10",
+      "transform": {
+        "position": [
+          19.42,
+          -3.31,
+          -47.27
+        ],
+        "scale": [
+          5,
+          17.38,
+          4
+        ],
+        "euler": [
+          0,
+          22,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire11",
+      "transform": {
+        "position": [
+          -14.03,
+          -5.17,
+          -37.09
+        ],
+        "scale": [
+          6,
+          13.66,
+          6
+        ],
+        "euler": [
+          0,
+          37,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire12",
+      "transform": {
+        "position": [
+          23.97,
+          -2.86,
+          -49.46
+        ],
+        "scale": [
+          9,
+          18.28,
+          8
+        ],
+        "euler": [
+          0,
+          24,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire13",
+      "transform": {
+        "position": [
+          -41.9,
+          -4.47,
+          -38.39
+        ],
+        "scale": [
+          7,
+          15.06,
+          7
+        ],
+        "euler": [
+          0,
+          4,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire14",
+      "transform": {
+        "position": [
+          11.94,
+          -1.16,
+          -17.27
+        ],
+        "scale": [
+          8,
+          21.68,
+          8
+        ],
+        "euler": [
+          0,
+          15,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire15",
+      "transform": {
+        "position": [
+          3.8,
+          -5.77,
+          -17.64
+        ],
+        "scale": [
+          7,
+          12.46,
+          6
+        ],
+        "euler": [
+          0,
+          25,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire16",
+      "transform": {
+        "position": [
+          21.64,
+          -4.89,
+          -48.54
+        ],
+        "scale": [
+          4,
+          14.21,
+          3
+        ],
+        "euler": [
+          0,
+          17,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire17",
+      "transform": {
+        "position": [
+          25.7,
+          -1.2,
+          -27.4
+        ],
+        "scale": [
+          8,
+          21.59,
+          6
+        ],
+        "euler": [
+          0,
+          1,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire18",
+      "transform": {
+        "position": [
+          -33.66,
+          -3.9,
+          -47.93
+        ],
+        "scale": [
+          3,
+          16.2,
+          3
+        ],
+        "euler": [
+          0,
+          28,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire19",
+      "transform": {
+        "position": [
+          34.18,
+          -3.8,
+          -23.74
+        ],
+        "scale": [
+          7,
+          16.4,
+          8
+        ],
+        "euler": [
+          0,
+          26,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire20",
+      "transform": {
+        "position": [
+          -40.49,
+          -1.2,
+          -39.36
+        ],
+        "scale": [
+          3,
+          21.6,
+          9
+        ],
+        "euler": [
+          0,
+          36,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire21",
+      "transform": {
+        "position": [
+          -14.2,
+          -2.62,
+          -38.5
+        ],
+        "scale": [
+          4,
+          18.75,
+          6
+        ],
+        "euler": [
+          0,
+          5,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire22",
+      "transform": {
+        "position": [
+          18.72,
+          -3.83,
+          -27.59
+        ],
+        "scale": [
+          4,
+          16.35,
+          8
+        ],
+        "euler": [
+          0,
+          6,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire23",
+      "transform": {
+        "position": [
+          27.93,
+          -2.09,
+          -29.29
+        ],
+        "scale": [
+          6,
+          19.82,
+          7
+        ],
+        "euler": [
+          0,
+          20,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "Spire24",
+      "transform": {
+        "position": [
+          -30.43,
+          -1.38,
+          -28.35
+        ],
+        "scale": [
+          9,
+          21.24,
+          9
+        ],
+        "euler": [
+          0,
+          25,
+          0
+        ]
+      },
+      "material": "Mesa",
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 6
+      }
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0,
+            0
+          ],
+          "anchor_max": [
+            0,
+            0
+          ],
+          "offset": [
+            12,
+            12
+          ],
+          "size": [
+            716,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.034,
+            0.045,
+            0.087,
+            0.92
+          ],
+          "border_color": [
+            0.84,
+            0.63,
+            0.32,
+            1
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p23_solstice.lua"
+        }
+      }
+    },
+    {
+      "name": "Solstice_stats",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "sol_stats",
+          "text": "Stats",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_info",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "sol_info",
+          "text": "Info",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Solstice_gi",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_gi",
+          "text": "Gi",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_fog",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            92,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_fog",
+          "text": "Fog",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_cloud",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            103,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_cloud",
+          "text": "Cloud",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_move",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            116,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_move",
+          "text": "Move",
+          "font_size": 11.5,
+          "bg_color": [
+            0.72,
+            0.28,
+            0.085,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_wind",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            133,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_wind",
+          "text": "Wind",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Solstice_sky",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "sol_sky",
+          "text": "Sky view",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

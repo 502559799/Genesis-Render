@@ -282,6 +282,54 @@ namespace Genesis::Editor
                 }
             }
         }
+        if (ImGui::CollapsingHeader("DDGI / Volumetric clouds & fog"))
+        {
+            const auto &a = engine_.render().stats().atmosphere;
+            auto &s = rsettings;
+            bool changed = ImGui::Checkbox("DDGI", &s.ddgi);
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox("Clouds", &s.volume_clouds);
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox("Fog", &s.volume_fog);
+            if (s.ddgi)
+            {
+                changed |= ImGui::SliderFloat("Bounce strength", &s.ddgi_strength, 0.f, 5.f);
+                changed |= ImGui::DragFloat3("Probe center", &s.probe_center.x, .1f);
+                changed |= ImGui::SliderFloat("Probe spacing", &s.probe_spacing, .5f, 12.f);
+                int budget = int(s.probe_budget);
+                if (ImGui::SliderInt("Probes / frame", &budget, 1, 36))
+                {
+                    s.probe_budget = uint32_t(budget);
+                    changed = true;
+                }
+                ImGui::TextDisabled("CPU BVH  %u/108 probes   %u updated   %u + %u rays   %.2f ms",
+                                    a.probes, a.updated, a.rays, a.shadow_rays, a.cpu_ms);
+                ImGui::TextDisabled("%u instances   %u skipped   %u new BLAS", a.instances, a.skipped, a.builds);
+            }
+            if (s.volume_clouds)
+            {
+                changed |= ImGui::SliderFloat("Cloud coverage", &s.cloud_cover, 0.f, 1.f);
+                changed |= ImGui::DragFloat("Cloud base", &s.cloud_base, .1f, -100.f, 500.f);
+                changed |= ImGui::SliderFloat("Wind", &s.cloud_speed, -1.f, 1.f);
+            }
+            if (s.volume_fog)
+            {
+                changed |= ImGui::SliderFloat("Fog density", &s.fog_density, 0.f, .25f);
+                changed |= ImGui::DragFloat("Fog height", &s.fog_height, .1f, -100.f, 100.f);
+            }
+            if (s.volume_clouds || s.volume_fog)
+            {
+                int steps = int(s.volume_steps);
+                if (ImGui::SliderInt("Volume steps", &steps, 6, 40))
+                {
+                    s.volume_steps = uint32_t(steps);
+                    changed = true;
+                }
+            }
+            if (!a.active && (s.ddgi || s.volume_clouds || s.volume_fog))
+                ImGui::TextDisabled("Inactive. Check main scene output, depth and nonzero strengths.");
+            if (changed) undo_redo_.markExplicitDirty();
+        }
         if (ImGui::CollapsingHeader("TAA / CSM Shadows / Forward+", ImGuiTreeNodeFlags_DefaultOpen))
         {
             const auto &rstats = engine_.render().stats();

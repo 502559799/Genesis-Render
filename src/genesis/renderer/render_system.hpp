@@ -30,6 +30,7 @@
 #include "renderer/gpu_driven.hpp"
 #include "renderer/gpu_skinning.hpp"
 #include "renderer/terrain_renderer.hpp"
+#include "renderer/irradiance.hpp"
 #include "renderer/meshlet.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
@@ -105,6 +106,13 @@ namespace Genesis
             // sequence.  The legacy path stays the default and is untouched.
             bool framegraph = false;
             bool fg_shadows = true;
+            bool ddgi = false, volume_fog = false, volume_clouds = false;
+            float ddgi_strength = 1.f, probe_spacing = 3.f;
+            Math::Vec3 probe_center{0,3.25f,0};
+            uint32_t probe_budget = 12, volume_steps = 16;
+            float fog_density = 0.04f, fog_height = 0.f;
+            float cloud_cover = 0.68f, cloud_base = 9.f, cloud_speed = 0.035f;
+
             bool fg_ssao = true;
             bool fg_bloom = true;
             bool fg_show_graph_viz = false; // UI-only toggle
@@ -249,6 +257,7 @@ namespace Genesis
             const char *resolution_source = "fixed";
             double resolution_ms = 0;
             CullQueueStats cull_queue;
+            AtmosphereStats atmosphere;
             uint32_t terrain_tiles = 0, terrain_uploads = 0, vegetation_instances = 0, vegetation_far = 0;
             uint32_t skin_gpu = 0, skin_cpu = 0, skin_dispatches = 0;
             uint32_t ik_solved = 0, lod_characters = 0;
@@ -545,6 +554,8 @@ namespace Genesis
             bool initialized_ = false;
             bool ibl_ready_ = false;
             double time_ = 0.0;
+            double wind_offset_ = 0.0;
+            uint64_t wind_revision_ = 0;
             uint64_t exec_serial_ = 0;       // unique per executed frame (material UBO caching)
             float camera_aspect_override_ = 0.0f;
 
@@ -619,6 +630,10 @@ namespace Genesis
             GpuDrivenRenderer gpu_driven_;
             GpuSkinning skinning_;
             TerrainRenderer terrain_;
+            std::unique_ptr<IrradianceVolume> volume_;
+            RenderTexturePtr atmosphere_target_;
+            RHI::RHIResourceLayout *atmosphere_layout_ = nullptr;
+            RHI::RHIDescriptorSet *atmosphereSet(RHI::RHITexture *hdr, RHI::RHITexture *depth);
             MeshletRenderer meshlet_;
             bool gpu_cull_frozen_valid_ = false;
             Math::Mat4 gpu_cull_frozen_vp_ = Math::Mat4::identity();

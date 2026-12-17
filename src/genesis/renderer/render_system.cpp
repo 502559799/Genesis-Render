@@ -284,6 +284,8 @@ namespace Genesis
 
             shadow_rt_.reset();
             editor_shadow_rt_.reset();
+            atmosphere_target_.reset();
+            volume_.reset();
             taa_history_[0].reset();
             taa_history_[1].reset();
             taa_w_ = taa_h_ = 0;
@@ -292,7 +294,7 @@ namespace Genesis
             fg_bright_.reset(); fg_bloom_final_.reset();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
-                                               &fg_nearest_layout_, &fg_composite_layout_, &fg_taa_layout_})
+                                               &fg_nearest_layout_, &fg_composite_layout_, &fg_taa_layout_, &atmosphere_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
                 *l = nullptr;
@@ -381,6 +383,12 @@ namespace Genesis
                             tex(0, 3, "u_scene_depth")};
             fgt.bindings.back().unfilterable_float = true;
             fg_taa_layout_ = device_->createResourceLayout(fgt);
+
+            RHI::ResourceLayoutDesc atmosphere;
+            atmosphere.name = "atmosphere";
+            atmosphere.bindings = {ubo(0, 0, "Atmosphere"), tex(0, 1, "u_hdr_color"), tex(0, 2, "u_scene_depth")};
+            atmosphere.bindings.back().unfilterable_float = true;
+            atmosphere_layout_ = device_->createResourceLayout(atmosphere);
 
             if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
                 !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
@@ -605,6 +613,7 @@ namespace Genesis
             addRt(game_view_target_, "rt.game_view");
             addRt(shadow_rt_, "rt.csm_shadow");
             addRt(editor_shadow_rt_, "rt.editor_shadow");
+            addRt(atmosphere_target_, "rt.atmosphere");
             addRt(taa_history_[0], "rt.taa_history_0");
             addRt(taa_history_[1], "rt.taa_history_1");
             addRt(fg_ssao_raw_, "rt.fg_ssao_raw");
@@ -894,6 +903,29 @@ namespace Genesis
                                                         nullptr, &imgs[i]};
             set->write(writes, 4);
             fg_sets_[key] = FgSetEntry{set, {hdr, t1, t2}};
+            return set;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::atmosphereSet(RHI::RHITexture *hdr, RHI::RHITexture *depth)
+        {
+            if (!atmosphere_layout_ || !hdr || !depth) return nullptr;
+            uint64_t key = 1469598103934665603ull;
+            for (uintptr_t p : {(uintptr_t)atmosphere_layout_, (uintptr_t)hdr, (uintptr_t)depth})
+                key = (key ^ p) * 1099511628211ull;
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+            auto *set = device_->createDescriptorSet(atmosphere_layout_, 0);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo params{frames_.uniformBuffer(), 0, sizeof(AtmosphereUBO)};
+            RHI::DescriptorImageInfo color{hdr,linear_clamp_,RHI::TextureLayout::ShaderReadOnlyOptimal,0,0,1};
+            RHI::DescriptorImageInfo z{depth,nearest_clamp_,RHI::TextureLayout::ShaderReadOnlyOptimal,0,0,1};
+            RHI::WriteDescriptorSet writes[] = {
+                {0,0,1,RHI::ResourceType::UniformBufferDynamic,&params,nullptr},
+                {1,0,1,RHI::ResourceType::CombinedImageSampler,nullptr,&color},
+                {2,0,1,RHI::ResourceType::CombinedImageSampler,nullptr,&z}
+            };
+            set->write(writes,3);
+            fg_sets_[key] = FgSetEntry{set,{hdr,depth,nullptr}};
             return set;
         }
 

@@ -634,6 +634,20 @@ namespace Genesis
                         rs_.stats_.shadow_cascades = shadow_ready ? csm.cascade_count : 0u;
                     }
                 }
+                if (main_lights_)
+                {
+                    main_lights_ = false;
+                    if (dir_count)
+                    {
+                        sun_color_ = lights.lights[0].color_intensity;
+                        sun_ = GpuVec4::from(-sun_dir,sun_color_.w);
+                    }
+                    if (rs_.volume_)
+                    {
+                        GS_ZONE_N("Atmosphere/probe tracing");
+                        rs_.volume_->update(lights.lights,count,s.probe_budget,rs_.stats_.atmosphere);
+                    }
+                }
                 lights_offset_ = rs_.frames_.pushUniform(lights);
                 if (editor && !gpu_prepared_for_editor_)
                     prepareGpuDriven(view_opaque_, *editor, nullptr, true);
@@ -764,6 +778,18 @@ namespace Genesis
                     item.entity = e;
                     item.depth = Math::length(cam.position - item.world_bounds.center());
                     const bool is_transparent = material->isTransparent();
+                    // Include off-camera bounce sources before raster frustum culling.
+                    if (collect_probes_ && !is_transparent && item.cpu_mesh)
+                    {
+                        if (item.cpu_vertices || item.vertex_buffer_override) ++rs_.stats_.atmosphere.skipped;
+                        else
+                        {
+                            const auto &c = material->base_color, &em = material->emissive;
+                            rs_.volume_->add(std::shared_ptr<const MeshData>(mc.model,item.cpu_mesh),item.model,
+                                Math::Vec3(c.r,c.g,c.b)*(1.f-material->metallic),
+                                Math::Vec3(em.r,em.g,em.b)*material->emissive_strength);
+                        }
+                    }
                     if (frustum && item.world_bounds.valid && (is_transparent || !defer_opaque_cull) &&
                         !frustum->intersectsAABB(item.world_bounds))
                     {
@@ -2075,6 +2101,110 @@ namespace Genesis
                 return p != nullptr;
             }
 
+            void beginAtmosphere()
+            {
+                const auto &s = rs_.settings_;
+                bool enabled = s.pipeline_mode != PipelineMode::Custom;
+                collect_probes_ = enabled && s.ddgi && s.ddgi_strength>0.f;
+                atmosphere_enabled_ = collect_probes_ || (enabled && ((s.volume_fog && s.fog_density>0.f) ||
+                                                                      (s.volume_clouds && s.cloud_cover>0.f)));
+                if (rs_.wind_revision_ != world_->clearRevision())
+                {
+                    rs_.wind_revision_ = world_->clearRevision();
+                    rs_.wind_offset_ = 0;
+                }
+                if (atmosphere_enabled_) rs_.wind_offset_ += dt_*std::clamp(s.cloud_speed,-1.f,1.f);
+                else rs_.atmosphere_target_.reset();
+                if (!collect_probes_) { rs_.volume_.reset(); return; }
+                if (!rs_.volume_) rs_.volume_ = std::make_unique<IrradianceVolume>();
+                rs_.volume_->begin(world_->clearRevision(),s.probe_center,s.probe_spacing);
+                world_->each<ECS::Terrain3DComponent>([&](ECS::Entity, ECS::Terrain3DComponent &t) {
+                    if (!t.enabled || !t.tree_visible) return;
+                    for (const auto &entry : t.resident)
+                        if (entry.second.visible)
+                        {
+                            const auto &tile = entry.second.tile;
+                            rs_.volume_->add(std::shared_ptr<const MeshData>(tile,&tile->surface),
+                                             Math::Mat4::identity(),Math::Vec3(.28f,.43f,.16f),Math::Vec3(0.f));
+                        }
+                });
+            }
+
+            bool prepareAtmosphere(const TargetRef &camera)
+            {
+                if (!atmosphere_enabled_ || !camera.depth || !camera.color) return false;
+                auto &dst = rs_.atmosphere_target_;
+                if (!dst) dst = rs_.createRenderTexture("Atmosphere + DDGI",camera.width,camera.height,true,false);
+                else if ((dst->width()!=camera.width || dst->height()!=camera.height) &&
+                         !dst->resizeDeferred(camera.width,camera.height,cmd_)) return false;
+                if (!dst || !dst->valid()) return false;
+                atmosphere_set_ = rs_.atmosphereSet(camera.color,camera.depth);
+                if (!atmosphere_set_) return false;
+                PipelineKey key;
+                key.vertex_shader = "common/fullscreen.vert";
+                key.fragment_shader = "post/atmosphere.frag";
+                key.layout = &rs_.atmosphere_layout_->desc();
+                key.vertex_layout = VertexLayoutKind::Fullscreen;
+                key.cull = RHI::CullMode::None;
+                key.depth_test = key.depth_write = false;
+                key.color_format = dst->target().color_format;
+                key.depth_format = RHI::PixelFormat::Undefined;
+                atmosphere_pipe_ = rs_.pipelines_.get(key,"atmosphere");
+                return atmosphere_pipe_ != nullptr;
+            }
+
+            void resolveAtmosphere(const TargetRef &camera)
+            {
+                GS_ZONE_N("Atmosphere/resolve");
+                const auto &s = rs_.settings_;
+                AtmosphereUBO u{};
+                u.inv_vp = GpuMat4::from(main_view_.inv_view_projection);
+                u.eye_clip = GpuVec4::from(main_view_.position,main_view_.depth_zero_to_one?1.f:0.f);
+                if (rs_.volume_)
+                {
+                    u.probes = rs_.volume_->data();
+                    u.grid = GpuVec4::from(rs_.volume_->origin(),rs_.volume_->spacing());
+                }
+                u.params = GpuVec4(rs_.stats_.atmosphere.probes?std::clamp(s.ddgi_strength,0.f,5.f):0.f,
+                                   s.volume_fog?std::clamp(s.fog_density,0.f,.25f):0.f,
+                                   s.volume_clouds?std::clamp(s.cloud_cover,0.f,1.f):0.f,
+                                   float(std::clamp(s.volume_steps,6u,40u)));
+                u.layer = GpuVec4(s.cloud_base,float(rs_.wind_offset_),main_view_.orthographic?1.f:0.f,s.fog_height);
+                u.sun = sun_;
+                u.light_color = sun_color_;
+                const uint32_t off = rs_.frames_.pushUniform(u);
+                if (camera.depth->currentLayout()!=RHI::TextureLayout::ShaderReadOnlyOptimal)
+                {
+                    RHI::TextureBarrier b;
+                    b.texture = camera.depth;
+                    b.old_layout = camera.depth->currentLayout();
+                    b.new_layout = RHI::TextureLayout::ShaderReadOnlyOptimal;
+                    cmd_->pipelineBarrier(&b,1);
+                }
+                setTarget(rs_.atmosphere_target_->target());
+                clearTarget(true,Math::Color::black(),false,1.f);
+                ensurePass();
+                bindPipelineCached(atmosphere_pipe_);
+                bindVertexBufferCached(rs_.quad_vb_,0);
+                cmd_->bindDescriptorSets(atmosphere_pipe_,&atmosphere_set_,1,&off,1);
+                cmd_->draw(6,0,1,0);
+                ++rs_.stats_.draw_calls;
+                rs_.stats_.atmosphere.active = true;
+                endPass();
+            }
+
+            void addAtmosphere(FrameGraph::FrameGraph &graph, const TargetRef &camera,
+                               FrameGraph::ResourceId &hdr, FrameGraph::ResourceId depth, RHI::RHITexture *&color)
+            {
+                if (!prepareAtmosphere(camera)) return;
+                color = rs_.atmosphere_target_->color();
+                const auto out = graph.importTexture("atmosphere_hdr",color);
+                graph.addPass("Atmosphere + DDGI").read(hdr,FrameGraph::Access::Sample)
+                    .read(depth,FrameGraph::Access::Sample).write(out,FrameGraph::Access::ColorWrite)
+                    .execute([this,camera](const FrameGraph::ExecuteContext &) { resolveAtmosphere(camera); });
+                hdr = out;
+            }
+
             void resolveTaaInto(const RenderTexturePtr &dst, const RenderTexturePtr &prev,
                                 RHI::RHITexture *src_hdr, RHI::RHITexture *src_depth,
                                 float blend, float variance_gamma, float sharpen)
@@ -2185,11 +2315,16 @@ namespace Genesis
                 endPass();
 
                 TargetRef present_src = camera;
+                if (prepareAtmosphere(camera))
+                {
+                    resolveAtmosphere(camera);
+                    present_src = rs_.atmosphere_target_->target();
+                }
                 if (taa_active_ && rs_.ensureTaaTargets(camera.width, camera.height, cmd_))
                 {
                     RenderTexturePtr taa_dst = rs_.taa_history_[rs_.taa_write_index_];
                     RenderTexturePtr taa_prev = rs_.taa_history_[1u - rs_.taa_write_index_];
-                    resolveTaaInto(taa_dst, taa_prev, camera.color, camera.depth,
+                    resolveTaaInto(taa_dst, taa_prev, present_src.color, camera.depth,
                                    rs_.settings_.taa_blend, rs_.settings_.taa_variance_gamma,
                                    rs_.settings_.taa_sharpen);
                     present_src = taa_dst->target();
@@ -2355,10 +2490,13 @@ namespace Genesis
 
                 {
                     GS_ZONE_N("Scene/gather+frustum cull");
+                    beginAtmosphere();
                     gather(unjittered_main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
                 }
                 main_items_ = true;
                 {
+                    collect_probes_ = false;
+                    main_lights_ = atmosphere_enabled_;
                     GS_ZONE_N("Scene/upload shared uniforms");
                     uploadSharedUniforms();
                 }
@@ -2556,6 +2694,10 @@ namespace Genesis
             CameraState main_view_;
             CameraState unjittered_main_view_;
             CameraState view_;
+            bool atmosphere_enabled_ = false, collect_probes_ = false, main_lights_ = false;
+            GpuVec4 sun_{0,1,0,0}, sun_color_{1,1,1,1};
+            RHI::RHIDescriptorSet *atmosphere_set_ = nullptr;
+            RHI::RHIPipeline *atmosphere_pipe_ = nullptr;
             bool taa_active_ = false;
             Math::Vec2 cur_jitter_uv_ = Math::Vec2(0.0f);
             uint32_t view_offset_ = 0;
@@ -2667,8 +2809,7 @@ namespace Genesis
             fg::ResourceId rid_taa = fg::INVALID_RESOURCE;
             if (use_taa && taa_dst)
                 rid_taa = graph.importTexture("taa_resolved", taa_dst->color());
-            const fg::ResourceId rid_color_for_post = (rid_taa != fg::INVALID_RESOURCE) ? rid_taa : rid_hdr;
-            RHI::RHITexture *hdr_for_post = (use_taa && taa_dst) ? taa_dst->color() : rs_.hdr_target_->color();
+
             fg::ResourceId rid_shadow = fg::INVALID_RESOURCE;
             if (use_shadow && rs_.shadow_rt_)
                 rid_shadow = graph.importTexture("shadow_map", rs_.shadow_rt_->color());
@@ -2729,16 +2870,22 @@ namespace Genesis
                 });
             }
 
+            auto rid_lit = rid_hdr;
+            auto *lit = camera.color;
+            addAtmosphere(graph,camera,rid_lit,rid_depth,lit);
+            const auto rid_color_for_post = use_taa ? rid_taa : rid_lit;
+            auto *hdr_for_post = use_taa ? taa_dst->color() : lit;
+
             // ---- 2b. Temporal Anti-Aliasing (TAA) ----------------------
             if (use_taa && taa_dst)
             {
                 graph.addPass("taa_resolve")
-                    .read(rid_hdr, fg::Access::Sample)
+                    .read(rid_lit, fg::Access::Sample)
                     .read(rid_depth, fg::Access::Sample)
                     .write(rid_taa, fg::Access::ColorWrite)
                     .execute([&](const fg::ExecuteContext &)
                     {
-                        resolveTaaInto(taa_dst, taa_prev, rs_.hdr_target_->color(), camera.depth,
+                        resolveTaaInto(taa_dst, taa_prev, lit, camera.depth,
                                        settings.taa_blend, settings.taa_variance_gamma, settings.taa_sharpen);
                     });
             }
@@ -3243,18 +3390,19 @@ namespace Genesis
                     });
                     RHI::RHITexture *out_hdr_tex = camera.color;
                     fg::ResourceId out_hdr_rid = rid_hdr;
+                    if (scene_count == 1) addAtmosphere(graph,camera,out_hdr_rid,rid_depth,out_hdr_tex);
                     if (scene_count == 1 && !has_explicit_taa_node && taa_active_ && rs_.ensureTaaTargets(fw, fh, cmd_))
                     {
                         RenderTexturePtr taa_dst = rs_.taa_history_[rs_.taa_write_index_];
                         RenderTexturePtr taa_prev = rs_.taa_history_[1u - rs_.taa_write_index_];
                         const fg::ResourceId rid_taa = graph.importTexture("pg_auto_taa", taa_dst->color());
                         graph.addPass("TAA Resolve")
-                            .read(rid_hdr, fg::Access::Sample)
+                            .read(out_hdr_rid, fg::Access::Sample)
                             .read(rid_depth, fg::Access::Sample)
                             .write(rid_taa, fg::Access::ColorWrite)
-                            .execute([this, taa_dst, taa_prev, camera](const fg::ExecuteContext &)
+                            .execute([this, taa_dst, taa_prev, camera, out_hdr_tex](const fg::ExecuteContext &)
                             {
-                                resolveTaaInto(taa_dst, taa_prev, camera.color, camera.depth,
+                                resolveTaaInto(taa_dst, taa_prev, out_hdr_tex, camera.depth,
                                                rs_.settings_.taa_blend, rs_.settings_.taa_variance_gamma,
                                                rs_.settings_.taa_sharpen);
                             });
