@@ -11,6 +11,7 @@
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
+#include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
@@ -165,6 +166,7 @@ namespace Genesis
         Reflect::registerEngineTypes();
         Reflect::context() = Reflect::EngineContext{this, world_.get(), render_, &input_};
 
+        world_->scheduler().addSystem<Game::TerrainSystem>()->update_mode = ECS::System::UpdateMode::Presentation;
         physics_ = world_->scheduler().addSystem<Physics::PhysicsSystem>();
         physics_->initialize(world_.get());
         world_->scheduler().addSystem<Game::World2DSystem>(render_);

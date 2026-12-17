@@ -3,6 +3,7 @@
  */
 #include "scene/scene_loader.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/prefab.hpp"
 
@@ -120,6 +121,13 @@ namespace Genesis
 
             bool validateComponents(const Json &document, const std::string &scene, std::string &error)
             {
+                if (document.contains("physics") && document["physics"].is_object() &&
+                    document["physics"].contains("backend") && document["physics"]["backend"] != "builtin" &&
+                    document["physics"]["backend"] != "jolt")
+                {
+                    error = scene + ": physics.backend must be builtin or jolt";
+                    return false;
+                }
                 const auto entities = document.find("entities");
                 if (entities == document.end() || !entities->is_array()) return true;
                 for (size_t i = 0; i < entities->size(); ++i)
@@ -146,6 +154,7 @@ namespace Genesis
                     if (c == node.end() || !c->is_object()) continue;
                     try
                     {
+                        if (c->contains("terrain3d")) (void)c->at("terrain3d").get<ECS::Terrain3DComponent>();
                         if (c->contains("tilemap")) (void)c->at("tilemap").get<ECS::TileMapComponent>();
                         if (c->contains("camera2d")) (void)c->at("camera2d").get<ECS::Camera2DComponent>();
                         if (c->contains("physics2d")) (void)c->at("physics2d").get<ECS::Body2DComponent>();
@@ -461,6 +470,8 @@ namespace Genesis
                     if (c.contains("skeleton"))
                         if (auto *skeleton = world.getComponent<ECS::SkeletonComponent>(entity))
                             applySkeletonSettings(*skeleton, c["skeleton"]);
+                    if (c.contains("terrain3d"))
+                        world.addComponent<ECS::Terrain3DComponent>(entity, c.at("terrain3d").get<ECS::Terrain3DComponent>());
                     if (c.contains("tilemap"))
                     {
                         auto &map = world.addComponent<ECS::TileMapComponent>(entity);
@@ -928,6 +939,7 @@ namespace Genesis
             Render::RenderSettings &settings = render.settings();
             ECS::World &world = engine.world();
             const std::string root = asset_root;
+            const bool fresh_world = world.entityCount() == 0;
 
             Render::PipelineGraph graph;
             if (document.contains("render") && document["render"].contains("pipeline_graph"))
@@ -1094,11 +1106,15 @@ namespace Genesis
                 ++result.entities;
             }
 
+            if (fresh_world && engine.hasPhysics())
+                engine.physics().settings().backend = Physics::Backend::Builtin;
             // ---- physics settings ---------------------------------------
             if (document.contains("physics") && document["physics"].is_object())
             {
                 const Json &j = document["physics"];
                 Physics::PhysicsSettings &ps = engine.physics().settings();
+                if (j.contains("backend"))
+                    ps.backend = j.at("backend") == "jolt" ? Physics::Backend::Jolt : Physics::Backend::Builtin;
                 ps.gravity = vec3(j, "gravity", ps.gravity);
                 ps.fixed_timestep = f(j, "fixed_timestep", ps.fixed_timestep);
                 ps.solver_iterations = (uint32_t)std::max(1.0f, f(j, "iterations", (float)ps.solver_iterations));
@@ -1461,6 +1477,7 @@ namespace Genesis
                 const Physics::PhysicsSettings &ps = engine.physics().settings();
                 Json pj;
                 pj["enabled"] = ps.enabled;
+                pj["backend"] = ps.backend == Physics::Backend::Jolt ? "jolt" : "builtin";
                 pj["gravity"] = toJsonVec3(ps.gravity);
                 pj["fixed_timestep"] = ps.fixed_timestep;
                 pj["iterations"] = ps.solver_iterations;
@@ -1745,6 +1762,8 @@ namespace Genesis
                     {
                     }
                 }
+                if (const auto *terrain = world.getComponent<ECS::Terrain3DComponent>(e))
+                    comps["terrain3d"] = *terrain;
                 if (const auto *map = world.getComponent<ECS::TileMapComponent>(e))
                 {
                     comps["tilemap"] = *map;

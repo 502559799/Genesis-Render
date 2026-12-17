@@ -24190,12 +24190,6 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    u_material_color2: vec4<f32>,\n"
     "}\n"
     "\n"
-    "struct PerDraw {\n"
-    "    u_model: mat4x4<f32>,\n"
-    "    u_normal_matrix: mat4x4<f32>,\n"
-    "    u_object_params: vec4<f32>,\n"
-    "}\n"
-    "\n"
     "struct PbrSurface {\n"
     "    N: vec3<f32>,\n"
     "    V: vec3<f32>,\n"
@@ -24234,7 +24228,6 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "@group(1) @binding(36) var s_occlusion: sampler;\n"
     "@group(1) @binding(37) var s_emissive: sampler;\n"
     "\n"
-    "@group(2) @binding(0) var<uniform> pd: PerDraw;\n"
     "\n"
     "const GS_PI: f32 = 3.14159265358979323846;\n"
     "const GS_MIN_ROUGHNESS: f32 = 0.045;\n"
@@ -24497,7 +24490,6 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "        @location(3) v_uv0: vec2<f32>,\n"
     "        @location(4) v_uv1: vec2<f32>) -> @location(0) vec4<f32> {\n"
     "    let _unused_uv1 = v_uv1;\n"
-    "    let _unused_pd = pd.u_object_params;\n"
     "    var base_color = mat.u_base_color_factor;\n"
     "    if (mat.u_texture_mask.x > 0.5) {\n"
     "        base_color = base_color * textureSample(u_base_color, s_base_color, v_uv0);\n"
@@ -24689,7 +24681,7 @@ static const char scene_pbr_mesh_frag_wgsl[] =
     "    return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);\n"
     "}\n"
     "";
-static const size_t scene_pbr_mesh_frag_wgsl_size = 22814;
+static const size_t scene_pbr_mesh_frag_wgsl_size = 22613;
 
 // ---- scene/pbr_mesh.vert (OpenGL 4.10 variant) ----
 static const char scene_pbr_mesh_vert_glsl[] =
@@ -36602,12 +36594,6 @@ static const char scene_pbr_meshlet_frag_wgsl[] =
     "    u_material_color2: vec4<f32>,\n"
     "}\n"
     "\n"
-    "struct PerDraw {\n"
-    "    u_model: mat4x4<f32>,\n"
-    "    u_normal_matrix: mat4x4<f32>,\n"
-    "    u_object_params: vec4<f32>,\n"
-    "}\n"
-    "\n"
     "struct PbrSurface {\n"
     "    N: vec3<f32>,\n"
     "    V: vec3<f32>,\n"
@@ -36646,7 +36632,6 @@ static const char scene_pbr_meshlet_frag_wgsl[] =
     "@group(1) @binding(36) var s_occlusion: sampler;\n"
     "@group(1) @binding(37) var s_emissive: sampler;\n"
     "\n"
-    "@group(2) @binding(0) var<uniform> pd: PerDraw;\n"
     "\n"
     "const GS_PI: f32 = 3.14159265358979323846;\n"
     "const GS_MIN_ROUGHNESS: f32 = 0.045;\n"
@@ -36921,7 +36906,6 @@ static const char scene_pbr_meshlet_frag_wgsl[] =
     "        @location(4) v_uv1: vec2<f32>,\n"
     "        @location(5) v_meshlet_info: vec4<f32>) -> @location(0) vec4<f32> {\n"
     "    let _unused_uv1 = v_uv1;\n"
-    "    let _unused_pd = pd.u_object_params;\n"
     "    var base_color = mat.u_base_color_factor;\n"
     "    if (mat.u_texture_mask.x > 0.5) {\n"
     "        base_color = base_color * textureSample(u_base_color, s_base_color, v_uv0);\n"
@@ -37144,7 +37128,7 @@ static const char scene_pbr_meshlet_frag_wgsl[] =
     "    return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);\n"
     "}\n"
     "";
-static const size_t scene_pbr_meshlet_frag_wgsl_size = 24741;
+static const size_t scene_pbr_meshlet_frag_wgsl_size = 24540;
 
 static const ShaderBinary k_shaders[] = {
     ShaderBinary{"anim/skinning.comp", anim_skinning_comp_glsl, anim_skinning_comp_glsl_size, anim_skinning_comp_spirv, anim_skinning_comp_spirv_words, anim_skinning_comp_msl, anim_skinning_comp_msl_size, anim_skinning_comp_wgsl, anim_skinning_comp_wgsl_size},

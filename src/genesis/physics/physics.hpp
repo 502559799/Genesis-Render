@@ -23,6 +23,7 @@
 #include "ecs/ecs.hpp"
 
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace Genesis
@@ -34,6 +35,8 @@ namespace Genesis
 
     namespace Physics
     {
+        enum class Backend { Builtin, Jolt };
+
         struct PhysicsSettings
         {
             bool enabled = true;
@@ -46,6 +49,7 @@ namespace Genesis
             float sleep_angular = 0.03f;
             float sleep_time = 0.8f;
             bool debug_draw = false;
+            Backend backend = Backend::Builtin;
         };
 
         struct Contact
@@ -85,6 +89,8 @@ namespace Genesis
             PhysicsSettings &settings() { return settings_; }
             const PhysicsSettings &settings() const { return settings_; }
 
+            const char *activeBackend() const { return jolt_ ? "jolt" : "builtin"; }
+            size_t terrainColliderCount() const;
             size_t bodyCount() const { return bodies_.size(); }
             size_t dynamicBodyCount() const;
             size_t contactCount() const { return contacts_.size(); }
@@ -113,7 +119,7 @@ namespace Genesis
             void setPaused(bool paused) { paused_ = paused; }
             bool paused() const { return paused_; }
             // Advances one fixed step even while paused (UI "step" button).
-            void stepOnce(ECS::World &world) { if (paused_) step(world, settings_.fixed_timestep); }
+            void stepOnce(ECS::World &world);
 
             void resetAccumulator() { accumulator_ = 0.0f; }
 
@@ -146,6 +152,7 @@ namespace Genesis
                 bool is_trigger = false;
                 uint32_t collision_group = 1;
                 uint32_t collision_mask = 0xFFFFFFFFu;
+                bool allow_sleep = true;
                 bool sleeping = false;
                 float sleep_timer = 0.0f;
 
@@ -227,6 +234,12 @@ namespace Genesis
                                      Math::Vec3 &normal, float &penetration, Math::Vec3 &point);
             static bool boxBox(const Body &a, const Body &b, Math::Vec3 &normal, float &penetration, Math::Vec3 &point);
 
+            struct JoltState;
+            std::shared_ptr<JoltState> jolt_;
+            void syncBackend(ECS::World &world);
+            void stepJolt(float dt);
+            bool impulseJolt(ECS::World &world, Body &body, Math::Vec3 impulse, Math::Vec3 point);
+            bool castJolt(Math::Vec3 origin, Math::Vec3 delta, float radius, RayHit &out) const;
             ECS::World *world_ = nullptr;
             PhysicsSettings settings_;
             bool paused_ = false;

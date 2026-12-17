@@ -314,9 +314,9 @@ namespace Genesis
             info_.depth_format = PixelFormat::D24_UNORM_S8_UINT; // Depth24PlusStencil8 core on Vulkan
             info_.frames_in_flight = 1;
 
-            GEN_LOG_INFO("[WebGPU] device '%s' (%s), align=%u, maxTex=%u, immediate=%s(%u), d32s8=%d",
+            GEN_LOG_INFO("[WebGPU] device '%s' (%s), align=%llu, maxTex=%u, immediate=%s(%u), d32s8=%d",
                          info_.device_name.c_str(), info_.api_version.c_str(),
-                         info_.min_uniform_buffer_offset_alignment, info_.max_texture_size,
+                         static_cast<unsigned long long>(info_.min_uniform_buffer_offset_alignment), info_.max_texture_size,
                          has_immediates_ ? "yes" : "no",
 #if GS_WGPU_NATIVE
                          limits_.maxImmediateSize,
@@ -765,18 +765,14 @@ namespace Genesis
             WGPUSurfaceCapabilities caps{};
             if (wgpuSurfaceGetCapabilities(surface_, adapter_, &caps) == WGPUStatus_Success)
             {
-                // The browser's preferred canvas format is rgba8unorm on many
-                // platforms (configuring bgra there forces an extra conversion
-                // copy); native Dawn/wgpu prefer bgra (the common swapchain fmt).
 #if GS_WGPU_EMSCRIPTEN
-                static const WGPUTextureFormat kPrefs[] = {
-                    WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_BGRA8Unorm,
-                    WGPUTextureFormat_RGBA8UnormSrgb, WGPUTextureFormat_BGRA8UnormSrgb};
+                // emdawnwebgpu puts navigator.gpu.getPreferredCanvasFormat()
+                // first. Forcing RGBA on a BGRA canvas costs a copy per frame.
+                if (caps.formatCount) chosen = caps.formats[0];
 #else
                 static const WGPUTextureFormat kPrefs[] = {
                     WGPUTextureFormat_BGRA8Unorm, WGPUTextureFormat_RGBA8Unorm,
                     WGPUTextureFormat_BGRA8UnormSrgb, WGPUTextureFormat_RGBA8UnormSrgb};
-#endif
                 bool found = false;
                 for (WGPUTextureFormat p : kPrefs)
                 {
@@ -785,6 +781,7 @@ namespace Genesis
                     if (found) break;
                 }
                 if (!found && caps.formatCount > 0) chosen = caps.formats[0];
+#endif
                 wgpuSurfaceCapabilitiesFreeMembers(caps);
             }
             sc_wgpu_format_ = chosen;

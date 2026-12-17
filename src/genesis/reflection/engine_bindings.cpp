@@ -11,6 +11,7 @@
 #include "game/game_storage.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
+#include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
 #include "physics/physics.hpp"
@@ -649,6 +650,25 @@ namespace Genesis
                     .property("tag", &Tag::tag)
                     .property("layer", &Tag::layer);
                 bindComponent<Tag>();
+
+                using Terrain = ECS::Terrain3DComponent;
+                registerClass<Terrain>("Terrain3D", "Camera-centered terrain, vegetation and collision")
+                    .property("enabled", &Terrain::enabled)
+                    .property("vegetation", &Terrain::vegetation)
+                    .property("collision", &Terrain::collision)
+                    .property("seed", [](Terrain &t) { return t.seed; }, [](Terrain &t,int v) { t.seed = std::clamp(v,0,1000000); })
+                    .property("radius", [](Terrain &t) { return t.radius; }, [](Terrain &t,int v) { t.radius = std::clamp(v,1,4); })
+                    .property("budget", [](Terrain &t) { return t.budget; }, [](Terrain &t,int v) { t.budget = std::clamp(v,1,12); })
+                    .property("density", [](Terrain &t) { return t.density; }, [](Terrain &t,int v) { t.density = std::clamp(v,0,64); })
+                    .property("amplitude", [](Terrain &t) { return t.amplitude; }, [](Terrain &t,float v) { if (std::isfinite(v)) t.amplitude = std::clamp(v,0.f,16.f); })
+                    .readonly("center_x", [](Terrain &t) { return t.center.first; })
+                    .readonly("center_z", [](Terrain &t) { return t.center.second; })
+                    .readonly("tiles", [](Terrain &t) { return t.visible_tiles; })
+                    .readonly("trees", [](Terrain &t) { return t.trees; })
+                    .readonly("pending", [](Terrain &t) { return t.pending; })
+                    .readonly("loaded", [](Terrain &t) { return t.total_loaded; })
+                    .readonly("evicted", [](Terrain &t) { return t.total_evicted; });
+                bindComponent<Terrain>();
 
                 using Grid2D = ECS::TileMapComponent;
                 registerClass<Grid2D>("TileMap", "2D tile layer, one-based atlas IDs")
@@ -1489,6 +1509,8 @@ namespace Genesis
                               [](Ph &p, bool v) { p.settings().debug_draw = v; })
                     .property("solver_iterations", [](Ph &p) { return (int64_t)p.settings().solver_iterations; },
                               [](Ph &p, int64_t v) { p.settings().solver_iterations = (uint32_t)std::max<int64_t>(1, v); })
+                    .readonly("backend", [](Ph &p) { return std::string(p.activeBackend()); })
+                    .readonly("terrain_colliders", [](Ph &p) { return int64_t(p.terrainColliderCount()); })
                     .readonly("body_count", [](Ph &p) { return (int64_t)p.bodyCount(); })
                     .readonly("dynamic_bodies", [](Ph &p) { return (int64_t)p.dynamicBodyCount(); })
                     .readonly("contacts", [](Ph &p) { return (int64_t)p.contactCount(); })

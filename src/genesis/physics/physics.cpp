@@ -62,6 +62,7 @@ namespace Genesis
 
         bool PhysicsSystem::initialize(ECS::World *world)
         {
+            jolt_.reset();
             world_ = world;
             bodies_.clear();
             joints_.clear();
@@ -74,6 +75,7 @@ namespace Genesis
 
         void PhysicsSystem::shutdown()
         {
+            jolt_.reset();
             bodies_.clear();
             joints_.clear();
             ball_joints_.clear();
@@ -126,6 +128,7 @@ namespace Genesis
                 body.angular_damping = rb.angular_damping;
                 body.gravity_scale = rb.gravity_scale;
                 body.use_gravity = rb.use_gravity;
+                body.allow_sleep = rb.allow_sleep;
                 body.sleeping = rb.sleeping;
                 body.sleep_timer = rb.sleep_timer;
 
@@ -189,7 +192,6 @@ namespace Genesis
                 entity_to_body_[entity.id] = (int32_t)bodies_.size();
                 bodies_.push_back(body);
             });
-            trigger_count_ = 0;
         }
 
         void PhysicsSystem::rebuildJoints(ECS::World &world)
@@ -1084,6 +1086,13 @@ namespace Genesis
             (void)world;
             const auto start = std::chrono::steady_clock::now();
 
+            if (jolt_)
+            {
+                stepJolt(dt);
+                step_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                ++step_count_;
+                return;
+            }
             for (Body &body : bodies_) integrate(body, dt);
             std::vector<Manifold> manifolds;
             collide(manifolds);
@@ -1166,11 +1175,22 @@ namespace Genesis
             (void)world;
         }
 
-        void PhysicsSystem::update(ECS::World &world, float delta_time)
+        void PhysicsSystem::stepOnce(ECS::World &world)
         {
-            if (!settings_.enabled) return;
+            if (!paused_ || !settings_.enabled) return;
             rebuildBodies(world);
             rebuildJoints(world);
+            syncBackend(world);
+            step(world, settings_.fixed_timestep);
+            writeBack(world);
+        }
+
+        void PhysicsSystem::update(ECS::World &world, float delta_time)
+        {
+            if (!settings_.enabled) { jolt_.reset(); return; }
+            rebuildBodies(world);
+            rebuildJoints(world);
+            syncBackend(world);
 
             if (!paused_)
             {
@@ -1198,6 +1218,7 @@ namespace Genesis
             if (index < 0) return false;
             Body &body = bodies_[(size_t)index];
             if (!body.isDynamic()) return false;
+            if (jolt_) return impulseJolt(world, body, impulse, world_point);
             body.sleeping = false;
             body.sleep_timer = 0.0f;
             body.linear_velocity += impulse * body.inv_mass;
@@ -1217,6 +1238,7 @@ namespace Genesis
         {
             (void)world;
             const Math::Vec3 dir = Math::normalize(direction);
+            if (jolt_) return max_distance > 0 && castJolt(origin, dir*max_distance, 0.f, out);
             float best = max_distance;
             bool hit = false;
             for (const Body &body : bodies_)
@@ -1290,6 +1312,7 @@ namespace Genesis
         {
             (void)world;
             const Math::Vec3 delta = to - from;
+            if (jolt_) return castJolt(from, delta, radius, out);
             const float distance = Math::length(delta);
             if (distance <= 1e-7f) return false;
             const Math::Vec3 direction = delta / distance;

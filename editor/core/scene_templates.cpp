@@ -56,6 +56,7 @@ namespace Genesis
             engine.render().settings().pipeline_mode = Render::PipelineMode::Forward;
             engine.render().clearDebugLines();
             engine.world().clear();
+            if (engine.hasPhysics()) engine.physics().settings().backend = Physics::Backend::Builtin;
             if (engine.hasScript()) engine.script().onWorldCleared();
             if (engine.hasJS()) engine.js().onWorldCleared();
             engine.render().scene().beginMaterialScope();

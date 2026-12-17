@@ -1,6 +1,7 @@
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "game/world_2d.hpp"
+#include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 
 #include <type_traits>
@@ -75,6 +76,14 @@ namespace Genesis::Editor
             field("camera.orthographic", &Camera::orthographic),
             field("camera.ortho_size", &Camera::ortho_size, number(0.1, 500)),
             field("canvas.position", &Meta::canvas_pos, vectorRule(2, -1e7, 1e7)),
+            field("terrain3d.enabled", &ECS::Terrain3DComponent::enabled),
+            field("terrain3d.collision", &ECS::Terrain3DComponent::collision),
+            field("terrain3d.vegetation", &ECS::Terrain3DComponent::vegetation),
+            field("terrain3d.seed", &ECS::Terrain3DComponent::seed, number(0, 1000000, "integer")),
+            field("terrain3d.radius", &ECS::Terrain3DComponent::radius, number(1, 4, "integer")),
+            field("terrain3d.budget", &ECS::Terrain3DComponent::budget, number(1, 12, "integer")),
+            field("terrain3d.density", &ECS::Terrain3DComponent::density, number(0, 64, "integer")),
+            field("terrain3d.amplitude", &ECS::Terrain3DComponent::amplitude, number(0, 16)),
             field("tilemap.position", &ECS::TileMapComponent::position, vectorRule(2, -1e7, 1e7)),
             field("tilemap.solid", &ECS::TileMapComponent::solid),
             field("tilemap.tile_size", &ECS::TileMapComponent::tile_size, number(1, 4096, "integer")),

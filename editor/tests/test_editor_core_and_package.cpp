@@ -27,6 +27,7 @@
 #include "debug/profiler.hpp"
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
+#include "game/terrain.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
@@ -342,7 +343,8 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 25);
+        ED_CHECK(descs.size() == 26);
+        ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("frame_animation") == findComponentDescriptor("sprite"));
         ED_CHECK(findComponentDescriptor("video_player") == findComponentDescriptor("video"));
 
@@ -742,6 +744,30 @@ int main()
             ED_CHECK(mat == activeEntityMaterial(engine, custom));
         }
         engine.assets().mountRoot(asset_root);
+    }
+
+    // Terrain snapshots must never serialize the streaming cache or Jolt IDs.
+    {
+        const std::string scene = R"({"physics":{"backend":"jolt"},"entities":[{"name":"Hills",
+            "components":{"terrain3d":{"radius":3,"density":17,"seed":99,"budget":3}}}]})";
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine,scene,asset_root,uids));
+        const auto e = engine.world().findEntity("Hills");
+        const auto *desc = findComponentDescriptor("terrain3d");
+        ED_CHECK(desc && desc->has(engine,e));
+        auto saved = desc->capture_json(engine,e);
+        ED_CHECK(saved.at("seed")==99 && !saved.contains("resident"));
+        UndoRedoManager terrain_edits;
+        ED_CHECK(!editProperty(engine,terrain_edits,e,"terrain3d.radius",5));
+        ED_CHECK(editProperty(engine,terrain_edits,e,"terrain3d.radius",1));
+        ED_CHECK(desc->capture_json(engine,e).at("radius")==1);
+        ED_CHECK(terrain_edits.undo() && desc->capture_json(engine,e)==saved);
+        engine.world().removeComponent<ECS::Terrain3DComponent>(e);
+        desc->restore_json(engine,e,saved);
+        ED_CHECK(desc->capture_json(engine,e)==saved);
+        const auto text = SceneIoBridge::serializeSceneToText(engine,"highland",asset_root);
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine,text,asset_root,uids));
+        ED_CHECK(engine.physics().settings().backend==Physics::Backend::Jolt);
+        ED_CHECK(desc->capture_json(engine,engine.world().findEntity("Hills"))==saved);
     }
 
     // Mesh snapshots restore authored skeleton settings, not cached poses.

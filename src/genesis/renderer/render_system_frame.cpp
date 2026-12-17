@@ -675,6 +675,12 @@ namespace Genesis
                     appendEntityItems(e, mc, bit->second, cam, cull ? &frustum : nullptr, defer_opaque_cull,
                                       opaque, transparent, culled);
                 });
+                rs_.terrain_.gather(cam, cull ? &frustum : nullptr, opaque, culled);
+                if (count_stats)
+                {
+                    rs_.stats_.vegetation_instances = rs_.terrain_.trees;
+                    rs_.stats_.vegetation_far = rs_.terrain_.far_trees;
+                }
                 std::sort(opaque.begin(), opaque.end(), [](const RenderItem &a, const RenderItem &b)
                 {
                     if (a.depth != b.depth) return a.depth < b.depth;
@@ -3909,6 +3915,9 @@ namespace Genesis
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
             prepareResolution(cmd, game_view_target_ && game_view_target_->valid() ? game_view_target_->target() : present);
+            terrain_.sync(world, *device_, scene_->textures(), frames_);
+            stats_.terrain_tiles = terrain_.tileCount();
+            stats_.terrain_uploads = terrain_.uploads;
             skinning_.beginFrame();
             world.each<ECS::SkeletonComponent>([&](ECS::Entity entity, ECS::SkeletonComponent &s)
             {

@@ -376,6 +376,8 @@ namespace Genesis
                 ++hierarchy_revision_;
             }
 
+            // A clear can recycle an entity id and generation in one frame.
+            uint64_t clearRevision() const { return clear_revision_; }
             uint64_t hierarchyRevision() const { return hierarchy_revision_; }
 
             Entity parentOf(Entity e) const
@@ -559,6 +561,7 @@ namespace Genesis
                 for (auto &kv : pools_) kv.second->clear();
                 pools_.clear();
                 pool_order_.clear();
+                ++clear_revision_;
                 records_.clear();
                 free_ids_.clear();
                 alive_count_ = 0;
@@ -596,6 +599,7 @@ namespace Genesis
             std::unordered_map<std::type_index, std::unique_ptr<IComponentPool>> pools_;
             std::vector<std::type_index> pool_order_;
             SystemScheduler scheduler_;
+            uint64_t clear_revision_ = 0;
             bool simulation_suspended_ = false;
         };
 

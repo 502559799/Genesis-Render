@@ -8,6 +8,7 @@
 #include "particles/particle_system.hpp"
 #include "script/js_system.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/prefab.hpp"
 #include "scene/skeleton_json.hpp"
@@ -327,7 +328,7 @@ namespace Genesis
         {
             // Media groups also commit single-shot controls (combo, button and asset drop).
             const bool media = desc.id == "sprite" || desc.id == "video" || desc.id == "tilemap" ||
-                               desc.id == "camera2d" || desc.id == "physics2d" ||
+                               desc.id == "camera2d" || desc.id == "physics2d" || desc.id == "terrain3d" ||
                                desc.id == "ui_layout" || desc.id == "ui_widget";
             if ((media ? !ImGui::IsItemActive() : ImGui::IsItemDeactivatedAfterEdit()) && engine_ && undo_redo_)
             {
@@ -625,7 +626,7 @@ namespace Genesis
                 commitCompEditIfDeactivated(desc, entity, lbl);
             };
 
-            if (desc.id == "tilemap" || desc.id == "camera2d" || desc.id == "physics2d")
+            if (desc.id == "tilemap" || desc.id == "camera2d" || desc.id == "physics2d" || desc.id == "terrain3d")
             {
                 const auto uid = uidOf(world, entity);
                 bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();
@@ -656,7 +657,27 @@ namespace Genesis
                     edit(v.tint, [](auto &c) { return ImGui::ColorEdit4("Tint", &c.r); });
                 };
                 ImGui::BeginGroup();
-                if (desc.id == "tilemap")
+                if (desc.id == "terrain3d")
+                {
+                    auto &t = *world.getComponent<ECS::Terrain3DComponent>(entity);
+                    toggle("Stream terrain", t.enabled);
+                    toggle("Jolt terrain collision", t.collision);
+                    toggle("Vegetation", t.vegetation);
+                    auto integer = [&](const char *label, int &v, int lo, int hi) {
+                        edit(v, [&](int &n) { return ImGui::DragInt(label,&n,1,lo,hi,"%d",flags); });
+                    };
+                    integer("Seed", t.seed, 0, 1000000);
+                    integer("Radius (tiles)", t.radius, 1, 4);
+                    integer("Tiles per frame", t.budget, 1, 12);
+                    integer("Tree density", t.density, 0, 64);
+                    edit(t.amplitude, [&](float &v) { return ImGui::DragFloat("Height",&v,.05f,0,16,"%.2f",flags); });
+                    ImGui::Text("Center %d, %d   Tiles %d   Pending %d",t.center.first,t.center.second,t.visible_tiles,t.pending);
+                    ImGui::Text("Trees %d   Loaded %d   Evicted %d",t.trees,t.total_loaded,t.total_evicted);
+                    if (engine_->hasPhysics())
+                        ImGui::Text("Physics %s   Terrain colliders %zu",engine_->physics().activeBackend(),engine_->physics().terrainColliderCount());
+                    ImGui::TextWrapped("16-unit tiles follow the game camera. Dynamic bodies pin collision tiles. Only translation moves the terrain.");
+                }
+                else if (desc.id == "tilemap")
                 {
                     auto &m = *world.getComponent<ECS::TileMapComponent>(entity);
                     visual(m);

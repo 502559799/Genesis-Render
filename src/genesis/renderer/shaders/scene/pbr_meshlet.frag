@@ -16,6 +16,10 @@
  * the hardware already returns linear values here.
  */
 #include "common/genesis_shader.h"
+// WGSL group 2 belongs to the vertex path (direct, instanced or meshlet).
+#ifdef GENESIS_WGSL
+#define GS_CUSTOM_PER_DRAW_UBO
+#endif
 #include "common/ubo_layout.h"
 #include "common/pbr.h"
 

@@ -10,6 +10,7 @@
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/prefab.hpp"
 #include "reflection/engine_bindings.hpp"
@@ -395,9 +396,9 @@ namespace Genesis
         }
 
         template<class T>
-        static ComponentDescriptor worldComponent(const char *id, const char *description)
+        static ComponentDescriptor worldComponent(const char *id, const char *description, const char *category = "2D & UI")
         {
-            return {id, T::kComponentName, "2D & UI", description,
+            return {id, T::kComponentName, category, description,
                 [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<T>(e); },
                 [](Engine &eng, ECS::Entity e) {
                     eng.world().addComponent<T>(e).tree_visible = isVisibleInTree(eng.world(), e);
@@ -452,6 +453,7 @@ namespace Genesis
                         }
                         eng.world().addComponent<ECS::PrefabInstanceComponent>(e, p);
                     }});
+                list.push_back(worldComponent<ECS::Terrain3DComponent>("terrain3d", "Stream terrain around the main camera with vegetation and Jolt collision.", "Rendering"));
                 list.push_back(worldComponent<ECS::TileMapComponent>("tilemap", "Paintable tile atlas with optional solid cells."));
                 list.push_back(worldComponent<ECS::Camera2DComponent>("camera2d", "World camera with target tracking and bounds."));
                 list.push_back(worldComponent<ECS::Body2DComponent>("physics2d", "Static or dynamic box with sprite and sensor support."));

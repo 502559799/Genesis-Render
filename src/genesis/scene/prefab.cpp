@@ -5,6 +5,7 @@
 #include "scene/scene_loader.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/world_2d_json.hpp"
+#include "scene/terrain_json.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,7 @@ namespace Genesis::Scene
                 {
                     if (c.contains("ui_layout")) c["ui_layout"] = c["ui_layout"].get<ECS::UILayoutComponent>();
                     if (c.contains("ui_widget")) c["ui_widget"] = c["ui_widget"].get<ECS::UIWidgetComponent>();
+                    if (c.contains("terrain3d")) c["terrain3d"] = c["terrain3d"].get<ECS::Terrain3DComponent>();
                     if (c.contains("tilemap")) c["tilemap"] = c["tilemap"].get<ECS::TileMapComponent>();
                     if (c.contains("camera2d")) c["camera2d"] = c["camera2d"].get<ECS::Camera2DComponent>();
                     if (c.contains("physics2d")) c["physics2d"] = c["physics2d"].get<ECS::Body2DComponent>();

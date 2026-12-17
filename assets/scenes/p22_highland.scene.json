@@ -1,0 +1,581 @@
+{
+  "version": 2,
+  "name": "Highland | Terrain streaming, vegetation and Jolt",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "aces",
+    "exposure": 0.83,
+    "gamma": 2.2,
+    "saturation": 1.02,
+    "vignette": 0.19,
+    "ambient": [
+      0.03,
+      0.036,
+      0.05,
+      1.0
+    ],
+    "ambient_intensity": 0.75,
+    "env_intensity": 0.68,
+    "env_rotation": 18.0,
+    "skybox": true,
+    "ibl": true,
+    "shading": "cook_torrance",
+    "frustum_culling": true,
+    "text_components": true,
+    "shadows": true,
+    "fg_shadows": true,
+    "shadow_map_size": 1536,
+    "shadow_cascades": 4,
+    "shadow_max_distance": 50,
+    "shadow_cascade_lambda": 0.65,
+    "shadow_strength": 0.85,
+    "forward_plus": true,
+    "forward_plus_tile_size": 16,
+    "taa": false,
+    "gpu_driven": true,
+    "gpu_cull": true,
+    "ssao": true,
+    "ssao_intensity": 0.65,
+    "ssao_radius": 0.4,
+    "bloom": true,
+    "bloom_threshold": 1.25,
+    "bloom_intensity": 0.24
+  },
+  "environment": {
+    "hdr": "textures/sky_equirect.hdr",
+    "intensity": 0.65,
+    "skybox": true,
+    "ibl": true,
+    "rotation": 18.0
+  },
+  "materials": [
+    {
+      "name": "Coral",
+      "base_color": [
+        1,
+        0.055,
+        0.012,
+        1
+      ],
+      "roughness": 0.25,
+      "metallic": 0.22,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Ice",
+      "base_color": [
+        0.02,
+        0.44,
+        1,
+        1
+      ],
+      "roughness": 0.25,
+      "metallic": 0.22,
+      "shading": "cook_torrance"
+    },
+    {
+      "name": "Gold",
+      "base_color": [
+        1,
+        0.56,
+        0.016,
+        1
+      ],
+      "roughness": 0.25,
+      "metallic": 0.22,
+      "shading": "cook_torrance"
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          5,
+          12.8,
+          13
+        ],
+        "euler": [
+          -41,
+          0,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 48,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "SunLight",
+      "transform": {
+        "position": [
+          16.0,
+          22.0,
+          14.0
+        ],
+        "euler": [
+          -44,
+          -38,
+          0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "components": {
+        "light": {
+          "type": "directional",
+          "color": [
+            1.0,
+            0.95,
+            0.88,
+            1.0
+          ],
+          "intensity": 3.8,
+          "active": true
+        }
+      }
+    },
+    {
+      "name": "Highland",
+      "components": {
+        "terrain3d": {
+          "seed": 83,
+          "radius": 2,
+          "density": 13,
+          "amplitude": 3.6,
+          "budget": 5,
+          "collision": true,
+          "vegetation": true
+        }
+      }
+    },
+    {
+      "name": "Ball1",
+      "transform": {
+        "position": [
+          2,
+          4.9,
+          3
+        ]
+      },
+      "material": "Coral",
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.4,
+        "detail": 28
+      },
+      "components": {
+        "rigidbody": {
+          "type": "dynamic",
+          "mass": 2,
+          "restitution": 0.77,
+          "friction": 0.58,
+          "linear_damping": 0.36,
+          "angular_damping": 0.52
+        },
+        "collider": {
+          "shape": "sphere",
+          "radius": 0.7
+        }
+      }
+    },
+    {
+      "name": "Ball2",
+      "transform": {
+        "position": [
+          5,
+          5.3500000000000005,
+          3
+        ]
+      },
+      "material": "Ice",
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.4,
+        "detail": 28
+      },
+      "components": {
+        "rigidbody": {
+          "type": "dynamic",
+          "mass": 2,
+          "restitution": 0.77,
+          "friction": 0.58,
+          "linear_damping": 0.36,
+          "angular_damping": 0.52
+        },
+        "collider": {
+          "shape": "sphere",
+          "radius": 0.7
+        }
+      }
+    },
+    {
+      "name": "Ball3",
+      "transform": {
+        "position": [
+          8,
+          5.800000000000001,
+          3
+        ]
+      },
+      "material": "Gold",
+      "mesh": {
+        "kind": "sphere",
+        "size": 1.4,
+        "detail": 28
+      },
+      "components": {
+        "rigidbody": {
+          "type": "dynamic",
+          "mass": 2,
+          "restitution": 0.77,
+          "friction": 0.58,
+          "linear_damping": 0.36,
+          "angular_damping": 0.52
+        },
+        "collider": {
+          "shape": "sphere",
+          "radius": 0.7
+        }
+      }
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            12.0,
+            12.0
+          ],
+          "size": [
+            616,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.028,
+            0.074,
+            0.085,
+            0.94
+          ],
+          "border_color": [
+            0.48,
+            0.82,
+            0.71,
+            0.95
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p22_highland.lua"
+        }
+      }
+    },
+    {
+      "name": "Highland_stats",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "hill_stats",
+          "text": "Highland",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Highland_info",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "hill_info",
+          "text": "Jolt",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Highland_west",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            108,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "hill_west",
+          "text": "West",
+          "font_size": 11.5,
+          "bg_color": [
+            0.075,
+            0.32,
+            0.295,
+            0.98
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Highland_east",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            92,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "hill_east",
+          "text": "East",
+          "font_size": 11.5,
+          "bg_color": [
+            0.075,
+            0.32,
+            0.295,
+            0.98
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Highland_trees",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            103,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "hill_trees",
+          "text": "Trees",
+          "font_size": 11.5,
+          "bg_color": [
+            0.075,
+            0.32,
+            0.295,
+            0.98
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Highland_drop",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            116,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "hill_drop",
+          "text": "Drop balls",
+          "font_size": 11.5,
+          "bg_color": [
+            0.72,
+            0.28,
+            0.085,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Highland_range",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            133,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "hill_range",
+          "text": "Radius",
+          "font_size": 11.5,
+          "bg_color": [
+            0.075,
+            0.32,
+            0.295,
+            0.98
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ],
+  "physics": {
+    "backend": "jolt",
+    "fixed_timestep": 0.008333333333333333,
+    "iterations": 8,
+    "gravity": [
+      0,
+      -9.81,
+      0
+    ]
+  }
+}

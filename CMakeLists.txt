@@ -423,6 +423,7 @@ if(GENESIS_PLATFORM_MACOS)
          ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/vision_apple_backend.mm)
 endif()
 
+add_subdirectory(src/external/JoltPhysics)
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 
 # Compile the native Vulkan RT provider. The logical device negotiates AS,
@@ -458,6 +459,7 @@ foreach(part checker instances rayquery_fragment rayquery_body denoise_fragment 
 endforeach()
 configure_file("${hybrid_shader_dir}/hybrid_fragment_shaders.hpp.in"
                "${CMAKE_CURRENT_BINARY_DIR}/hybrid_fragment_shaders.hpp" @ONLY)
+target_link_libraries(GenesisEngine PRIVATE Jolt::Jolt)
 target_include_directories(GenesisEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(GenesisEngine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

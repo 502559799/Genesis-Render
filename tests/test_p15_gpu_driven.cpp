@@ -22,6 +22,7 @@
 
 #if defined(GENESIS_RHI_WEBGPU) && GENESIS_RHI_WEBGPU
 #include "rhi/webgpu/webgpu_device.hpp"
+#include "rhi/webgpu/webgpu_wgsl_reflect.h"
 #endif
 
 #include <cmath>
@@ -556,6 +557,27 @@ TEST_GPU(p15_gpu_driven_gpu, showcase_scene_load_roundtrip_and_captures)
 }
 
 #if defined(GENESIS_RHI_WEBGPU) && GENESIS_RHI_WEBGPU
+TEST(p15_gpu_driven, web_pbr_fragments_share_only_scene_and_material_bindings)
+{
+    // Native WebGPU normally consumes SPIR-V. Browser WGSL must also pair
+    // with vertex paths that replace PerDraw with their own group 2.
+    for (const char *name : {"scene/pbr_mesh.frag", "scene/pbr_meshlet.frag"})
+    {
+        const auto *bin = Shaders::findShader(name);
+        CHECK_MSG(bin && bin->wgsl && bin->wgsl_size, name);
+        if (!bin || !bin->wgsl) continue;
+        CHECK_MSG(std::strlen(bin->wgsl) == bin->wgsl_size, name);
+        bool scene = false, material = false;
+        for (const auto &resource : RHI::parseWgslBindings(bin->wgsl))
+        {
+            CHECK_MSG(resource.group < 2, name);
+            scene |= resource.group == 0;
+            material |= resource.group == 1;
+        }
+        CHECK_MSG(scene && material, name);
+    }
+}
+
 TEST_GPU(p15_gpu_driven_gpu, wgsl_naga_validation)
 {
     if (g_backend != RHI::BackendType::WebGPU) SKIP("WebGPU-only Naga WGSL validation");
@@ -568,6 +590,8 @@ TEST_GPU(p15_gpu_driven_gpu, wgsl_naga_validation)
     const char *names[] = {
         "scene/gpu_cull.comp",
         "scene/pbr_mesh_instanced.vert",
+        "scene/pbr_mesh.frag",
+        "scene/pbr_meshlet.frag",
         "scene/shadow_depth_instanced.vert",
     };
     for (const char *name : names)

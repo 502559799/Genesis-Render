@@ -74,6 +74,7 @@ namespace Genesis
             switch (kind)
             {
             case EditorNodeKind::Node3D:
+                if (extra_preset == "terrain3d") findComponentDescriptor("terrain3d")->add_default(*engine_,e);
                 break;
             case EditorNodeKind::MeshInstance3D:
             {
@@ -731,6 +732,7 @@ namespace Genesis
             };
             static const CreateChoice kChoices[] = {
                 {"3D Spatial & Primitives", "Node3D", "Empty 3D grouping pivot", EditorNodeKind::Node3D, ""},
+                {"3D Spatial & Primitives", "Terrain3D", "Stream hills, vegetation and Jolt collision", EditorNodeKind::Node3D, "terrain3d"},
                 {"3D Spatial & Primitives", "Box Mesh", "Unit cube mesh with unique PBR material", EditorNodeKind::MeshInstance3D, "box"},
                 {"3D Spatial & Primitives", "Sphere Mesh", "UV sphere mesh with unique PBR material", EditorNodeKind::MeshInstance3D, "sphere"},
                 {"3D Spatial & Primitives", "Cylinder Mesh", "Procedural cylinder mesh with unique PBR material", EditorNodeKind::MeshInstance3D, "cylinder"},
