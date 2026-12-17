@@ -394,6 +394,19 @@ namespace Genesis
                 wgpuRenderPassEncoderDrawIndexedIndirect(render_pass, b->buffer, offset + (uint64_t)i * step);
         }
 
+        void WebGPUCommandBuffer::drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z)
+        {
+            (void)group_x; (void)group_y; (void)group_z;
+            GEN_LOG_WARN("[WebGPU] drawMeshTasks is not supported in WebGPU core; use Meshlet fallback");
+        }
+
+        void WebGPUCommandBuffer::drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                                        uint32_t draw_count, uint32_t stride)
+        {
+            (void)indirect_buffer; (void)offset; (void)draw_count; (void)stride;
+            GEN_LOG_WARN("[WebGPU] drawMeshTasksIndirect is not supported in WebGPU core; use Meshlet fallback");
+        }
+
         //==================================================================
         // Compute / barriers / copies
         //==================================================================

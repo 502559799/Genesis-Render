@@ -319,6 +319,9 @@ namespace Genesis
                               uint32_t stride) override;
             void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
                                      uint32_t stride) override;
+            void drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
+            void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                       uint32_t stride) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             void bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after) override;
 

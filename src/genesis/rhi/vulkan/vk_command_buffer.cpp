@@ -300,6 +300,29 @@ namespace Genesis
                 vkCmdDrawIndexedIndirect(cmd, b->buffer, (VkDeviceSize)(offset + (uint64_t)i * step), 1, step);
         }
 
+        void VkCommandBufferRHI::drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z)
+        {
+#ifdef VK_EXT_mesh_shader
+            if (device && device->cmdDrawMeshTasksEXT() && group_x && group_y && group_z)
+                device->cmdDrawMeshTasksEXT()(cmd, group_x, group_y, group_z);
+#else
+            (void)group_x; (void)group_y; (void)group_z;
+#endif
+        }
+
+        void VkCommandBufferRHI::drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                                       uint32_t draw_count, uint32_t stride)
+        {
+#ifdef VK_EXT_mesh_shader
+            VkBufferRHI *b = static_cast<VkBufferRHI *>(indirect_buffer);
+            if (!b || !draw_count || !device || !device->cmdDrawMeshTasksIndirectEXT()) return;
+            const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawMeshTasksIndirectCommand);
+            device->cmdDrawMeshTasksIndirectEXT()(cmd, b->buffer, (VkDeviceSize)offset, draw_count, step);
+#else
+            (void)indirect_buffer; (void)offset; (void)draw_count; (void)stride;
+#endif
+        }
+
         void VkCommandBufferRHI::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             vkCmdDispatch(cmd, group_x, group_y, group_z);
@@ -323,6 +346,7 @@ namespace Genesis
                 case BufferAccess::AccelerationStructureRead: return VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
                 case BufferAccess::AccelerationStructureWrite: return VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
                 case BufferAccess::IndirectCommandRead: return VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                case BufferAccess::IndexRead: return VK_ACCESS_INDEX_READ_BIT;
                 }
                 return 0;
             };
@@ -342,6 +366,7 @@ namespace Genesis
                 case BufferAccess::AccelerationStructureRead:
                 case BufferAccess::AccelerationStructureWrite: return VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
                 case BufferAccess::IndirectCommandRead: return VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+                case BufferAccess::IndexRead: return VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
                 }
                 return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
             };

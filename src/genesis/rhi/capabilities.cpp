@@ -192,6 +192,35 @@ namespace Genesis::RHI
                 Implementation::None, limitation(p.indirect_draw), p.indirect_draw};
     }
 
+    Feature meshletPipeline(const DeviceInfo &info)
+    {
+        constexpr auto id = "meshlet_pipeline";
+        constexpr auto label = "Meshlet rendering";
+        const auto &p = info.probes;
+        if (info.supports_mesh_shader && info.supports_task_shader)
+        {
+            const char *path = (info.backend == BackendType::Metal) ? "metal_mesh_task" : "vk_mesh_task";
+            return {id, label, Support::Full, path,
+                    "Native hardware Task/Object + Mesh shader culling and rasterization.",
+                    Implementation::Native, Cause::None, p.mesh};
+        }
+        if (info.supports_compute && info.supports_indirect_draw)
+        {
+            return {id, label, Support::Degraded, "compute_meshlet_cull",
+                    "Hardware mesh shaders unavailable. Compute meshlet frustum+cone culling feeds indirect draws.",
+                    Implementation::Fallback, limitation(p.mesh), p.mesh};
+        }
+        if (info.supports_indirect_draw)
+        {
+            return {id, label, Support::Degraded, "cpu_meshlet_cull",
+                    "Hardware mesh and compute shaders unavailable. CPU meshlet culling feeds indirect draws.",
+                    Implementation::Fallback, limitation(p.mesh), p.mesh};
+        }
+        return {id, label, Support::Unavailable, "none",
+                "Meshlet rendering requires mesh shaders or indirect draw fallback.",
+                Implementation::None, limitation(p.mesh), p.mesh};
+    }
+
     Feature sphereTrace(bool gpu, Probe compute)
     {
         return {"ray_trace", "Sphere ray tracer", gpu ? Support::Full : Support::Degraded,
@@ -252,6 +281,7 @@ namespace Genesis::RHI
             selectHybrid(info, primary, cpu).feature,
             sphereTrace(info.supports_compute, p.compute),
             gpuDriven(info),
+            meshletPipeline(info),
             flag("compute", "Compute shaders", info.supports_compute, p.compute, "Compute dispatch unavailable."),
             structures,
             inline_query,

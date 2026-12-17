@@ -660,7 +660,9 @@ namespace Genesis
                 transparent.clear();
                 if (!world_ || !rs_.scene_) return;
                 const bool cull = rs_.settings_.frustum_culling;
-                const bool defer_opaque_cull = rs_.settings_.gpu_driven_enabled && rs_.gpu_driven_.ready();
+                const bool defer_opaque_cull =
+                    (rs_.settings_.mesh_shader_enabled && rs_.meshlet_.ready()) ||
+                    (rs_.settings_.gpu_driven_enabled && rs_.gpu_driven_.ready());
                 Math::Frustum frustum = Math::Frustum::fromViewProjection(cam.view_projection);
                 uint32_t culled = 0;
                 world_->each<ECS::MeshComponent>([&](ECS::Entity e, ECS::MeshComponent &mc)
@@ -718,6 +720,8 @@ namespace Genesis
                     item.material = material;
                     item.model = model * pm.transform;
                     item.world_bounds = gpu->bounds.transformed(item.model);
+                    if (mc.model && pm.mesh_index >= 0 && (size_t)pm.mesh_index < mc.model->meshes.size())
+                        item.cpu_mesh = &mc.model->meshes[(size_t)pm.mesh_index];
 
                     const ECS::SkeletonComponent *skeleton = world_->getComponent<ECS::SkeletonComponent>(e);
                     if (skeleton && skeleton->initialized && pm.node_index >= 0 &&
@@ -781,13 +785,92 @@ namespace Genesis
                 return rs_.settings_.gpu_driven_enabled && rs_.gpu_driven_.ready();
             }
 
+            bool useMeshletPath() const
+            {
+                return rs_.settings_.mesh_shader_enabled && rs_.meshlet_.ready();
+            }
+
             void prepareGpuDriven(const std::vector<RenderItem> &opaque_items, const CameraState &cam,
                                   const CascadeShadowData *csm, bool update_stats)
             {
                 endPass();
+                meshlet_prepared_.clear();
+                meshlet_fallback_.clear();
                 gpu_main_view_ = GpuCullViewResult{};
                 for (uint32_t c = 0; c < kMaxShadowCascades; ++c) gpu_shadow_views_[c] = GpuCullViewResult{};
                 if (!rs_.settings_.gpu_cull_freeze_camera) rs_.gpu_cull_frozen_valid_ = false;
+                if (!rs_.settings_.meshlet_freeze_cull) rs_.meshlet_frozen_valid_ = false;
+
+                if (useMeshletPath())
+                {
+                    Math::Frustum cull_frustum = Math::Frustum::fromViewProjection(cam.view_projection);
+                    Math::Vec3 cull_pos = cam.position;
+                    if (rs_.settings_.meshlet_freeze_cull)
+                    {
+                        if (!rs_.meshlet_frozen_valid_)
+                        {
+                            rs_.meshlet_frozen_vp_ = cam.view_projection;
+                            rs_.meshlet_frozen_inv_vp_ = cam.inv_view_projection;
+                            rs_.meshlet_frozen_pos_ = cam.position;
+                            rs_.meshlet_frozen_z01_ = cam.depth_zero_to_one;
+                            rs_.meshlet_frozen_valid_ = true;
+                        }
+                        cull_frustum = Math::Frustum::fromViewProjection(rs_.meshlet_frozen_vp_);
+                        cull_pos = rs_.meshlet_frozen_pos_;
+                    }
+                    meshlet_cull_frustum_ = cull_frustum;
+                    meshlet_cull_pos_ = cull_pos;
+
+                    std::vector<const RenderItem *> eligible;
+                    eligible.reserve(opaque_items.size());
+                    for (const RenderItem &it : opaque_items)
+                    {
+                        if (MeshletRenderer::isEligible(it) && !samplesTarget(*it.material))
+                            eligible.push_back(&it);
+                        else
+                            meshlet_fallback_.push_back(it);
+                    }
+                    MeshletFrameStats mst{};
+                    const bool f_cull = rs_.settings_.meshlet_frustum_cull && rs_.settings_.frustum_culling;
+                    const bool c_cull = rs_.settings_.meshlet_cone_cull;
+                    meshlet_prepared_ = rs_.meshlet_.prepareItems(cmd_, eligible, cull_frustum, cull_pos,
+                                                                  f_cull, c_cull, rs_.settings_.meshlet_debug_mode, mst);
+                    gpu_prepared_for_editor_ = true;
+                    if (update_stats)
+                    {
+                        rs_.stats_.meshlet_path = rs_.meshlet_.pathName();
+                        rs_.stats_.meshlet_total = mst.total_meshlets;
+                        rs_.stats_.meshlet_visible = mst.visible_meshlets;
+                        rs_.stats_.meshlet_frustum_culled = mst.frustum_culled;
+                        rs_.stats_.meshlet_cone_culled = mst.cone_culled;
+                    }
+                    // Also allow GPU Driven shadow culling if shadows are active alongside Meshlets.
+                    if (csm && useGpuDriven())
+                    {
+                        if (!gpu_plan_uploaded_)
+                        {
+                            gpu_plan_ = GpuDrivenPlan::build(opaque_items, rs_.settings_.gpu_driven_min_batch,
+                                                             [&](const Material &m) { return samplesTarget(m); });
+                            if (gpu_plan_.hasBatches() && rs_.gpu_driven_.uploadPlan(gpu_plan_))
+                                gpu_plan_uploaded_ = true;
+                            else
+                                gpu_plan_.clear();
+                        }
+                        if (gpu_plan_.hasBatches())
+                        {
+                            const uint32_t cascade_count = std::clamp(csm->cascade_count, 1u, kMaxShadowCascades);
+                            for (uint32_t c = 0; c < cascade_count; ++c)
+                            {
+                                const Math::Frustum cf = Math::Frustum::fromViewProjection(csm->matrices[c]);
+                                gpu_shadow_views_[c] = rs_.gpu_driven_.cullView(cmd_, gpu_plan_, cf, cull_pos,
+                                                                                rs_.settings_.gpu_cull_enabled, 0.0f);
+                            }
+                            rs_.gpu_driven_.insertPostCullBarriers(cmd_);
+                        }
+                    }
+                    return;
+                }
+
                 if (!useGpuDriven())
                 {
                     gpu_plan_.clear();
@@ -864,9 +947,13 @@ namespace Genesis
 
             void drawFrozenFrustumWireframe()
             {
-                if (!rs_.settings_.gpu_cull_freeze_camera || !rs_.gpu_cull_frozen_valid_) return;
+                const bool use_meshlet_freeze = useMeshletPath() && rs_.settings_.meshlet_freeze_cull && rs_.meshlet_frozen_valid_;
+                const bool use_gpu_freeze = !use_meshlet_freeze && rs_.settings_.gpu_cull_freeze_camera && rs_.gpu_cull_frozen_valid_;
+                if (!use_meshlet_freeze && !use_gpu_freeze) return;
+                const Math::Mat4 &inv_vp = use_meshlet_freeze ? rs_.meshlet_frozen_inv_vp_ : rs_.gpu_cull_frozen_inv_vp_;
+                const bool z01 = use_meshlet_freeze ? rs_.meshlet_frozen_z01_ : rs_.gpu_cull_frozen_z01_;
                 Math::Vec3 c[8];
-                computeFrustumCorners(rs_.gpu_cull_frozen_inv_vp_, rs_.gpu_cull_frozen_z01_, c);
+                computeFrustumCorners(inv_vp, z01, c);
                 // Push near plane slightly forward (so viewing from the exact frozen camera
                 // never fills screen edges) and clamp far length so huge far planes stay legible.
                 for (int i = 0; i < 4; ++i)
@@ -894,6 +981,41 @@ namespace Genesis
 
             void drawOpaqueList(const std::vector<RenderItem> &items, bool allow_gpu_driven)
             {
+                if (allow_gpu_driven && useMeshletPath() && !meshlet_prepared_.empty())
+                {
+                    flushBatch();
+                    ensurePass();
+                    uint32_t m_tris = 0;
+                    const bool f_cull = rs_.settings_.meshlet_frustum_cull && rs_.settings_.frustum_culling;
+                    const bool c_cull = rs_.settings_.meshlet_cone_cull;
+                    const uint32_t m_draws = rs_.meshlet_.drawItems(
+                        cmd_, meshlet_prepared_, *rs_.scene_, scene_set_,
+                        view_offset_, lights_offset_, env_offset_,
+                        [&](Material &m) { return materialOffset(m); },
+                        meshlet_cull_frustum_, meshlet_cull_pos_,
+                        f_cull, c_cull, rs_.settings_.meshlet_debug_mode,
+                        target_.color_format, target_.depth_format, rs_.settings_.wireframe, m_tris);
+                    resetBoundState();
+                    rs_.stats_.draw_calls += m_draws;
+                    rs_.stats_.triangles += m_tris;
+                    rs_.stats_.meshlet_draws += m_draws;
+
+                    const bool do_cull = rs_.settings_.frustum_culling;
+                    for (const RenderItem &item : meshlet_fallback_)
+                    {
+                        if (do_cull && item.world_bounds.valid && !meshlet_cull_frustum_.intersectsAABB(item.world_bounds))
+                        {
+                            ++rs_.stats_.culled_items;
+                            if (rs_.stats_.opaque_items > 0) --rs_.stats_.opaque_items;
+                            continue;
+                        }
+                        drawMeshItem(item.mesh, item.material, item.model, item.normal_matrix, item.pick_id,
+                                     item.vertex_buffer_override, item.vertex_buffer_offset,
+                                     item.cpu_vertices, item.cpu_vertex_count);
+                    }
+                    drawFrozenFrustumWireframe();
+                    return;
+                }
                 if (allow_gpu_driven && gpu_main_view_.valid && gpu_plan_.hasBatches())
                 {
                     flushBatch();
@@ -2425,6 +2547,11 @@ namespace Genesis
             bool gpu_prepared_for_editor_ = false;
             GpuCullViewResult gpu_main_view_;
             GpuCullViewResult gpu_shadow_views_[kMaxShadowCascades];
+
+            std::vector<MeshletRenderer::PreparedItem> meshlet_prepared_;
+            std::vector<RenderItem> meshlet_fallback_;
+            Math::Frustum meshlet_cull_frustum_;
+            Math::Vec3 meshlet_cull_pos_ = Math::Vec3(0.0f);
         };
 
         //==================================================================
@@ -3688,7 +3815,9 @@ namespace Genesis
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
             gpu_driven_.beginFrame(frames_.slot());
+            meshlet_.beginFrame(frames_.slot());
             stats_.gpu_driven_path = (settings_.gpu_driven_enabled && gpu_driven_.ready()) ? gpu_driven_.pathName() : "off";
+            stats_.meshlet_path = (settings_.mesh_shader_enabled && meshlet_.ready()) ? meshlet_.pathName() : "off";
             time_ += delta_time;
             ++exec_serial_;
             FrameExecutor exec(*this, cmd, &world, delta_time, present, exec_serial_);

@@ -90,11 +90,13 @@ GS_UBO(1, 0, Material)
 //----------------------------------------------------------------------
 // set 2 / binding 0 - per draw (dynamic offset)
 //----------------------------------------------------------------------
+#ifndef GS_CUSTOM_PER_DRAW_UBO
 GS_UBO(2, 0, PerDraw)
 {
     mat4 u_model;
     mat4 u_normal_matrix;   // transpose(inverse(model)) upper 3x3
     vec4 u_object_params;   // x = pick id, y = wireframe (0/1), zw = unused
 };
+#endif
 
 #endif // GENESIS_UBO_LAYOUT_H

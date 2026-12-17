@@ -174,6 +174,8 @@ namespace Genesis
             size_t cpu_vertex_count = 0;
             RHI::RHIBuffer *vertex_buffer_override = nullptr;
             uint64_t vertex_buffer_offset = 0;
+            // Optional source MeshData pointer (owned by MeshComponent::model) for on-demand Meshlet building.
+            const MeshData *cpu_mesh = nullptr;
         };
 
         //==================================================================

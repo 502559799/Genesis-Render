@@ -771,8 +771,27 @@ namespace Genesis
             if (enumerated == VK_SUCCESS)
                 probeVulkanFeatures(physical_device_, extension_names, api_version_, info_.probes);
 
+#ifdef VK_EXT_mesh_shader
+            VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader_features{};
+            bool enable_mesh_shader = false;
+            if (info_.probes.mesh.state == ProbeState::Exposed &&
+                extension_names.count(VK_EXT_MESH_SHADER_EXTENSION_NAME) &&
+                (api_version_ >= VK_API_VERSION_1_2 || extension_names.count(VK_KHR_SPIRV_1_4_EXTENSION_NAME)))
+            {
+                device_extensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                if (api_version_ < VK_API_VERSION_1_2)
+                    device_extensions.push_back(VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+                mesh_shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+                mesh_shader_features.meshShader = VK_TRUE;
+                mesh_shader_features.taskShader = (info_.probes.task.state == ProbeState::Exposed) ? VK_TRUE : VK_FALSE;
+                enable_mesh_shader = true;
+            }
+#endif
             VkDeviceCreateInfo ci{};
             ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+#ifdef VK_EXT_mesh_shader
+            if (enable_mesh_shader) ci.pNext = &mesh_shader_features;
+#endif
             ci.queueCreateInfoCount = (uint32_t)queue_infos.size();
             ci.pQueueCreateInfos = queue_infos.data();
             ci.pEnabledFeatures = &features;
@@ -794,6 +813,20 @@ namespace Genesis
                 GEN_LOG_ERROR("[VK] vkCreateDevice failed: %d", (int)res);
                 return false;
             }
+#ifdef VK_EXT_mesh_shader
+            if (enable_mesh_shader)
+            {
+                vk_cmd_draw_mesh_tasks_ext_ = reinterpret_cast<PFN_vkCmdDrawMeshTasksEXT>(
+                    vkGetDeviceProcAddr(device_, "vkCmdDrawMeshTasksEXT"));
+                vk_cmd_draw_mesh_tasks_indirect_ext_ = reinterpret_cast<PFN_vkCmdDrawMeshTasksIndirectEXT>(
+                    vkGetDeviceProcAddr(device_, "vkCmdDrawMeshTasksIndirectEXT"));
+                if (vk_cmd_draw_mesh_tasks_ext_)
+                {
+                    info_.supports_mesh_shader = true;
+                    info_.supports_task_shader = (mesh_shader_features.taskShader == VK_TRUE);
+                }
+            }
+#endif
 #if defined(__APPLE__)
             if (runtime.moltenvk) runtime.driver_path = moltenVKImage(device_);
 #endif
@@ -2055,8 +2088,11 @@ namespace Genesis
             ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
             ci.stageCount = (uint32_t)stages.size();
             ci.pStages = stages.data();
-            ci.pVertexInputState = &vertex_input;
-            ci.pInputAssemblyState = &input_assembly;
+            if (!desc.is_mesh_pipeline)
+            {
+                ci.pVertexInputState = &vertex_input;
+                ci.pInputAssemblyState = &input_assembly;
+            }
             ci.pViewportState = &viewport_state;
             ci.pRasterizationState = &raster;
             ci.pMultisampleState = &multisample;

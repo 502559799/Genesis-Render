@@ -967,6 +967,12 @@ namespace Genesis
                 settings.gpu_cull_max_distance = defaults.gpu_cull_max_distance;
                 settings.gpu_driven_min_batch = defaults.gpu_driven_min_batch;
                 render.resetFrozenCullFrustum();
+                settings.mesh_shader_enabled = defaults.mesh_shader_enabled;
+                settings.meshlet_frustum_cull = defaults.meshlet_frustum_cull;
+                settings.meshlet_cone_cull = defaults.meshlet_cone_cull;
+                settings.meshlet_freeze_cull = defaults.meshlet_freeze_cull;
+                settings.meshlet_debug_mode = defaults.meshlet_debug_mode;
+                render.resetFrozenMeshletCull();
             }
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
@@ -1016,6 +1022,12 @@ namespace Genesis
                 settings.gpu_cull_max_distance = std::max(0.0f, f(j, "gpu_cull_max_distance", settings.gpu_cull_max_distance));
                 settings.gpu_driven_min_batch = (uint32_t)std::clamp(
                     mediaInteger<int>(j, "gpu_driven_min_batch", (int)settings.gpu_driven_min_batch), 1, 64);
+                settings.mesh_shader_enabled = b(j, "mesh_shader", settings.mesh_shader_enabled);
+                settings.meshlet_frustum_cull = b(j, "meshlet_frustum_cull", settings.meshlet_frustum_cull);
+                settings.meshlet_cone_cull = b(j, "meshlet_cone_cull", settings.meshlet_cone_cull);
+                settings.meshlet_freeze_cull = b(j, "meshlet_freeze_cull", settings.meshlet_freeze_cull);
+                settings.meshlet_debug_mode = (uint32_t)std::clamp(
+                    mediaInteger<int>(j, "meshlet_debug_mode", (int)settings.meshlet_debug_mode), 0, 2);
                 settings.fg_ssao = b(j, "ssao", settings.fg_ssao);
                 settings.ssao_intensity = f(j, "ssao_intensity", settings.ssao_intensity);
                 settings.ssao_radius = f(j, "ssao_radius", settings.ssao_radius);
@@ -1405,6 +1417,11 @@ namespace Genesis
             rj["gpu_cull_freeze_camera"] = rs.gpu_cull_freeze_camera;
             rj["gpu_cull_max_distance"] = rs.gpu_cull_max_distance;
             rj["gpu_driven_min_batch"] = rs.gpu_driven_min_batch;
+            rj["mesh_shader"] = rs.mesh_shader_enabled;
+            rj["meshlet_frustum_cull"] = rs.meshlet_frustum_cull;
+            rj["meshlet_cone_cull"] = rs.meshlet_cone_cull;
+            rj["meshlet_freeze_cull"] = rs.meshlet_freeze_cull;
+            rj["meshlet_debug_mode"] = rs.meshlet_debug_mode;
             rj["ssao"] = rs.fg_ssao;
             rj["ssao_intensity"] = rs.ssao_intensity;
             rj["ssao_radius"] = rs.ssao_radius;

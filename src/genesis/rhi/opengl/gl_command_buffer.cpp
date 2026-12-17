@@ -412,6 +412,19 @@ namespace Genesis
             if (validating()) checkError(current_pipeline_ ? current_pipeline_->desc().name.c_str() : "drawIndexedIndirect");
         }
 
+        void GLCommandBuffer::drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z)
+        {
+            (void)group_x; (void)group_y; (void)group_z;
+            GEN_LOG_WARN("[GL] drawMeshTasks is not supported on OpenGL 4.1 core; use Meshlet fallback");
+        }
+
+        void GLCommandBuffer::drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                                    uint32_t draw_count, uint32_t stride)
+        {
+            (void)indirect_buffer; (void)offset; (void)draw_count; (void)stride;
+            GEN_LOG_WARN("[GL] drawMeshTasksIndirect is not supported on OpenGL 4.1 core; use Meshlet fallback");
+        }
+
         void GLCommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             // Compute requires GL 4.3.  The GL backend requests a 4.1 core

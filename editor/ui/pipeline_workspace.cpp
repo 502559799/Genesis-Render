@@ -397,6 +397,41 @@ namespace Genesis::Editor
                                 rstats.draw_calls);
             if (p15_changed) undo_redo_.markExplicitDirty();
         }
+        if (ImGui::CollapsingHeader("Mesh / Task Shader (Meshlets)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto &rstats = engine_.render().stats();
+            bool p16_changed = false;
+            if (ImGui::Checkbox("Mesh Shader", &rsettings.mesh_shader_enabled))
+                p16_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Frustum Cull##m", &rsettings.meshlet_frustum_cull))
+                p16_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Cone Cull", &rsettings.meshlet_cone_cull))
+                p16_changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Freeze Cull##m", &rsettings.meshlet_freeze_cull))
+            {
+                if (!rsettings.meshlet_freeze_cull) engine_.render().resetFrozenMeshletCull();
+                p16_changed = true;
+            }
+            ImGui::SameLine();
+            int dbg_mode = (int)std::clamp(rsettings.meshlet_debug_mode, 0u, 2u);
+            ImGui::SetNextItemWidth(130.f);
+            if (ImGui::Combo("View##meshlet", &dbg_mode, "PBR Shaded\0Meshlet Clusters\0Normal Cone Heat\0"))
+            {
+                rsettings.meshlet_debug_mode = (uint32_t)dbg_mode;
+                p16_changed = true;
+            }
+            ImGui::TextDisabled("Path:%s  Meshlets:%u  Visible:%u  FrustumCulled:%u  ConeCulled:%u  Draws:%u",
+                                rstats.meshlet_path ? rstats.meshlet_path : "off",
+                                rstats.meshlet_total,
+                                rstats.meshlet_visible,
+                                rstats.meshlet_frustum_culled,
+                                rstats.meshlet_cone_culled,
+                                rstats.meshlet_draws);
+            if (p16_changed) undo_redo_.markExplicitDirty();
+        }
         if (pg_show_passes_ || path != 2)
         {
             if (pg_output_node_)

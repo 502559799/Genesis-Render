@@ -28,6 +28,7 @@ namespace Genesis
             Batch = 3,            // BatchVertex (68 bytes)
             ImGui = 4,            // ImDrawVert (20 bytes)
             MeshPositionOnly = 5, // resource/Vertex stride (88 bytes), location 0 position only
+            MeshletEmu = 6,       // MeshletEmuVertex (104 bytes: PBR + bounds/cone/meta)
         };
 
         enum class BlendPreset : uint8_t

@@ -319,6 +319,9 @@ namespace Genesis
             id<MTLRenderPipelineState> state = nil;
             id<MTLComputePipelineState> compute_state = nil;
             bool compute_ = false;
+            bool mesh_ = false;
+            uint32_t task_wg_x = 1, task_wg_y = 1, task_wg_z = 1;
+            uint32_t mesh_wg_x = 1, mesh_wg_y = 1, mesh_wg_z = 1;
             id<MTLDepthStencilState> depth_state = nil;
             PipelineDesc desc_;
             MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
@@ -539,6 +542,9 @@ namespace Genesis
                               uint32_t stride) override;
             void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
                                      uint32_t stride) override;
+            void drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
+            void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                       uint32_t stride) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             void copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size) override;
             void copyBufferToImage(RHIBuffer *src, RHITexture *dst, const BufferImageCopy &region) override;
@@ -742,11 +748,15 @@ namespace Genesis
                     {
                         probes.mesh = {P::Exposed, "Metal mesh stage (Apple7 family or newer)"};
                         probes.task = {P::Exposed, "Metal object stage (Apple7 family or newer)"};
+                        info_.supports_mesh_shader = true;
+                        info_.supports_task_shader = true;
                     }
                     else if ([device supportsFamily:MTLGPUFamilyMetal3])
                     {
                         probes.mesh = {P::Exposed, "Metal mesh stage (Metal3 family)"};
                         probes.task = {P::Exposed, "Metal object stage (Metal3 family)"};
+                        info_.supports_mesh_shader = true;
+                        info_.supports_task_shader = true;
                     }
                 }
                 else probes.mesh = probes.task = {P::ApiLimited, "Mesh pipelines require macOS 13 / iOS 16"};
@@ -1197,6 +1207,10 @@ namespace Genesis
                 opts.languageVersion = MTLLanguageVersion2_1;
                 if (@available(macOS 12.0, *))
                     if (sd.requires_inline_ray_query) opts.languageVersion = MTLLanguageVersion2_4;
+                if (@available(macOS 13.0, iOS 16.0, *))
+                    if (sd.stage == ShaderStageFlagBits::Mesh || sd.stage == ShaderStageFlagBits::Task ||
+                        sd.requires_mesh_shader)
+                        opts.languageVersion = MTLLanguageVersion3_0;
                 id<MTLLibrary> lib = [device newLibraryWithSource:nsString(src) options:opts error:&error];
                 if (!lib)
                 {
@@ -1263,6 +1277,106 @@ namespace Genesis
                     out->desc_.shaders.clear();
                     pipelines.push_back(out);
                     return out;
+                }
+                if (d.is_mesh_pipeline)
+                {
+                    if (@available(macOS 13.0, iOS 16.0, *))
+                    {
+                        if (!info_.supports_mesh_shader)
+                        {
+                            GEN_LOG_ERROR("[Metal] mesh pipeline '%s' unsupported on this device", d.name.c_str());
+                            return nullptr;
+                        }
+                        MTLMeshRenderPipelineDescriptor *mpd = [[MTLMeshRenderPipelineDescriptor alloc] init];
+                        mpd.label = nsString(d.name);
+                        for (const ShaderStageDesc &sd : d.shaders)
+                        {
+                            id<MTLFunction> fn = compileFunction(sd);
+                            if (!fn) return nullptr;
+                            if (sd.stage == ShaderStageFlagBits::Task) mpd.objectFunction = fn;
+                            else if (sd.stage == ShaderStageFlagBits::Mesh) mpd.meshFunction = fn;
+                            else if (sd.stage == ShaderStageFlagBits::Fragment) mpd.fragmentFunction = fn;
+                        }
+                        if (!mpd.meshFunction)
+                        {
+                            GEN_LOG_ERROR("[Metal] mesh pipeline '%s' has no mesh stage", d.name.c_str());
+                            return nullptr;
+                        }
+                        const uint32_t obj_threads = std::max(1u, d.task_workgroup_x) *
+                                                     std::max(1u, d.task_workgroup_y) *
+                                                     std::max(1u, d.task_workgroup_z);
+                        const uint32_t mesh_threads = std::max(1u, d.mesh_workgroup_x) *
+                                                      std::max(1u, d.mesh_workgroup_y) *
+                                                      std::max(1u, d.mesh_workgroup_z);
+                        if (mpd.objectFunction && obj_threads > 0)
+                            mpd.maxTotalThreadsPerObjectThreadgroup = obj_threads;
+                        if (mesh_threads > 0)
+                            mpd.maxTotalThreadsPerMeshThreadgroup = mesh_threads;
+                        if (d.mesh_payload_size > 0)
+                            mpd.payloadMemoryLength = d.mesh_payload_size;
+                        uint32_t color_index = 0;
+                        for (uint32_t i = 0; i < d.color_format_count && i < 8; ++i)
+                        {
+                            if (d.color_formats[i] == PixelFormat::Undefined) continue;
+                            const BlendAttachmentState &b =
+                                d.blend.attachments[std::min(i, std::max(1u, d.blend.attachment_count) - 1)];
+                            MTLRenderPipelineColorAttachmentDescriptor *ca = mpd.colorAttachments[color_index++];
+                            ca.pixelFormat = format(d.color_formats[i]);
+                            ca.writeMask = mtlWriteMask(b.write_mask);
+                            ca.blendingEnabled = b.blend_enable ? YES : NO;
+                            ca.sourceRGBBlendFactor = mtlBlendFactor(b.src_color);
+                            ca.destinationRGBBlendFactor = mtlBlendFactor(b.dst_color);
+                            ca.rgbBlendOperation = mtlBlendOp(b.color_op);
+                            ca.sourceAlphaBlendFactor = mtlBlendFactor(b.src_alpha);
+                            ca.destinationAlphaBlendFactor = mtlBlendFactor(b.dst_alpha);
+                            ca.alphaBlendOperation = mtlBlendOp(b.alpha_op);
+                        }
+                        if (d.depth_format != PixelFormat::Undefined)
+                        {
+                            MTLPixelFormat df = format(d.depth_format);
+                            mpd.depthAttachmentPixelFormat = df;
+                            if (formatHasStencil(df)) mpd.stencilAttachmentPixelFormat = df;
+                        }
+                        NSError *error = nil;
+                        id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithMeshDescriptor:mpd
+                                                                                                    options:MTLPipelineOptionNone
+                                                                                                 reflection:nil
+                                                                                                      error:&error];
+                        if (!state)
+                        {
+                            GEN_LOG_ERROR("[Metal] mesh pipeline '%s' creation failed: %s", d.name.c_str(),
+                                          error ? error.localizedDescription.UTF8String : "unknown error");
+                            return nullptr;
+                        }
+                        MTLDepthStencilDescriptor *dsd = [[MTLDepthStencilDescriptor alloc] init];
+                        dsd.depthCompareFunction = d.depth_stencil.depth_test ? mtlCompare(d.depth_stencil.depth_compare) : MTLCompareFunctionAlways;
+                        dsd.depthWriteEnabled = (d.depth_stencil.depth_test && d.depth_stencil.depth_write) ? YES : NO;
+                        id<MTLDepthStencilState> depth_state = [device newDepthStencilStateWithDescriptor:dsd];
+                        MTLPipelineRHI *out = new MTLPipelineRHI();
+                        out->state = state;
+                        out->depth_state = depth_state;
+                        out->mesh_ = true;
+                        out->task_wg_x = std::max(1u, d.task_workgroup_x);
+                        out->task_wg_y = std::max(1u, d.task_workgroup_y);
+                        out->task_wg_z = std::max(1u, d.task_workgroup_z);
+                        out->mesh_wg_x = std::max(1u, d.mesh_workgroup_x);
+                        out->mesh_wg_y = std::max(1u, d.mesh_workgroup_y);
+                        out->mesh_wg_z = std::max(1u, d.mesh_workgroup_z);
+                        out->desc_ = d;
+                        out->desc_.shaders.clear();
+                        out->primitive = mtlPrimitive(d.topology);
+                        out->cull = d.rasterizer.cull_mode == CullMode::None    ? MTLCullModeNone
+                                    : d.rasterizer.cull_mode == CullMode::Front ? MTLCullModeFront
+                                                                                : MTLCullModeBack;
+                        out->winding = d.rasterizer.front_face == FrontFace::CounterClockwise ? MTLWindingClockwise : MTLWindingCounterClockwise;
+                        out->fill = d.rasterizer.polygon_mode == PolygonMode::Line ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
+                        out->clip = d.rasterizer.depth_clamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip;
+                        out->stencil_reference = d.depth_stencil.stencil_reference;
+                        pipelines.push_back(out);
+                        return out;
+                    }
+                    GEN_LOG_ERROR("[Metal] mesh pipeline '%s' requires macOS 13+", d.name.c_str());
+                    return nullptr;
                 }
                 MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
                 pd.label = nsString(d.name);
@@ -1820,19 +1934,61 @@ namespace Genesis
                             offset += dynamic_offsets[dyn++];
                         if (!e.buffer) continue;
                         if (compute_enc) [compute_enc setBuffer:e.buffer->buffer offset:offset atIndex:slot];
-                        if (render) [render setVertexBuffer:e.buffer->buffer offset:offset atIndex:slot];
-                        if (render) [render setFragmentBuffer:e.buffer->buffer offset:offset atIndex:slot];
+                        if (render)
+                        {
+                            if (pipeline && pipeline->mesh_)
+                            {
+                                if (@available(macOS 13.0, iOS 16.0, *))
+                                {
+                                    [render setObjectBuffer:e.buffer->buffer offset:offset atIndex:slot];
+                                    [render setMeshBuffer:e.buffer->buffer offset:offset atIndex:slot];
+                                }
+                            }
+                            else
+                            {
+                                [render setVertexBuffer:e.buffer->buffer offset:offset atIndex:slot];
+                            }
+                            [render setFragmentBuffer:e.buffer->buffer offset:offset atIndex:slot];
+                        }
                     }
                     else if (e.texture)
                     {
                         if (compute_enc) [compute_enc setTexture:e.texture->texture atIndex:slot];
-                        if (render) [render setVertexTexture:e.texture->texture atIndex:slot];
-                        if (render) [render setFragmentTexture:e.texture->texture atIndex:slot];
+                        if (render)
+                        {
+                            if (pipeline && pipeline->mesh_)
+                            {
+                                if (@available(macOS 13.0, iOS 16.0, *))
+                                {
+                                    [render setObjectTexture:e.texture->texture atIndex:slot];
+                                    [render setMeshTexture:e.texture->texture atIndex:slot];
+                                }
+                            }
+                            else
+                            {
+                                [render setVertexTexture:e.texture->texture atIndex:slot];
+                            }
+                            [render setFragmentTexture:e.texture->texture atIndex:slot];
+                        }
                         if (e.sampler && slot < 16)
                         {
                             if (compute_enc) [compute_enc setSamplerState:e.sampler->sampler atIndex:slot];
-                            if (render) [render setVertexSamplerState:e.sampler->sampler atIndex:slot];
-                            if (render) [render setFragmentSamplerState:e.sampler->sampler atIndex:slot];
+                            if (render)
+                            {
+                                if (pipeline && pipeline->mesh_)
+                                {
+                                    if (@available(macOS 13.0, iOS 16.0, *))
+                                    {
+                                        [render setObjectSamplerState:e.sampler->sampler atIndex:slot];
+                                        [render setMeshSamplerState:e.sampler->sampler atIndex:slot];
+                                    }
+                                }
+                                else
+                                {
+                                    [render setVertexSamplerState:e.sampler->sampler atIndex:slot];
+                                }
+                                [render setFragmentSamplerState:e.sampler->sampler atIndex:slot];
+                            }
                         }
                     }
                 }
@@ -1845,7 +2001,18 @@ namespace Genesis
             if (compute && compute_bound) [compute setBytes:data length:size atIndex:kMetalPushConstantSlot];
             if (render)
             {
-                [render setVertexBytes:data length:size atIndex:kMetalPushConstantSlot];
+                if (pipeline && pipeline->mesh_)
+                {
+                    if (@available(macOS 13.0, iOS 16.0, *))
+                    {
+                        [render setObjectBytes:data length:size atIndex:kMetalPushConstantSlot];
+                        [render setMeshBytes:data length:size atIndex:kMetalPushConstantSlot];
+                    }
+                }
+                else
+                {
+                    [render setVertexBytes:data length:size atIndex:kMetalPushConstantSlot];
+                }
                 [render setFragmentBytes:data length:size atIndex:kMetalPushConstantSlot];
             }
         }
@@ -1922,6 +2089,35 @@ namespace Genesis
                             indexBufferOffset:(NSUInteger)index_offset
                                indirectBuffer:b->buffer
                          indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * step)];
+            }
+        }
+
+        void MTLCommandBufferRHI::drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z)
+        {
+            if (!render || !pipeline || !pipeline->mesh_ || !group_x || !group_y || !group_z) return;
+            if (@available(macOS 13.0, iOS 16.0, *))
+            {
+                [render drawMeshThreadgroups:MTLSizeMake(group_x, group_y, group_z)
+                 threadsPerObjectThreadgroup:MTLSizeMake(pipeline->task_wg_x, pipeline->task_wg_y, pipeline->task_wg_z)
+                   threadsPerMeshThreadgroup:MTLSizeMake(pipeline->mesh_wg_x, pipeline->mesh_wg_y, pipeline->mesh_wg_z)];
+            }
+        }
+
+        void MTLCommandBufferRHI::drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                                        uint32_t stride)
+        {
+            MTLBufferRHI *b = static_cast<MTLBufferRHI *>(indirect_buffer);
+            if (!render || !pipeline || !pipeline->mesh_ || !b || !draw_count) return;
+            if (@available(macOS 13.0, iOS 16.0, *))
+            {
+                const uint32_t step = stride ? stride : (uint32_t)sizeof(DrawMeshTasksIndirectCommand);
+                for (uint32_t i = 0; i < draw_count; ++i)
+                {
+                    [render drawMeshThreadgroupsWithIndirectBuffer:b->buffer
+                                              indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * step)
+                                       threadsPerObjectThreadgroup:MTLSizeMake(pipeline->task_wg_x, pipeline->task_wg_y, pipeline->task_wg_z)
+                                         threadsPerMeshThreadgroup:MTLSizeMake(pipeline->mesh_wg_x, pipeline->mesh_wg_y, pipeline->mesh_wg_z)];
+                }
             }
         }
 

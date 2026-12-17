@@ -1,0 +1,94 @@
+/*
+ * Genesis Render - P1-6 Native Vulkan VK_EXT_mesh_shader Task stage (GLSL 460)
+ */
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 2, binding = 0, std140) uniform GpuMeshletDrawUBO
+{
+    mat4 u_model;
+    mat4 u_normal_matrix;
+    vec4 u_cull_planes[6];
+    vec4 u_cull_camera;
+    uvec4 u_counts;
+};
+
+struct GpuMeshlet
+{
+    uvec4 counts;
+    vec4 bounds;
+    vec4 cone_apex;
+    vec4 cone_axis_id;
+};
+
+layout(set = 2, binding = 1, std430) readonly buffer GpuMeshlets { GpuMeshlet meshlets[]; } gpu_meshlets;
+layout(set = 2, binding = 4, std430) buffer GpuMeshletStats { uint stats[]; } gpu_stats;
+
+struct TaskPayload
+{
+    uint meshlet_indices[32];
+};
+taskPayloadSharedEXT TaskPayload payload;
+shared uint s_visible;
+
+void main()
+{
+    uint tid = gl_LocalInvocationID.x;
+    if (tid == 0u) s_visible = 0u;
+    barrier();
+
+    uint idx = gl_WorkGroupID.x * 32u + tid;
+    if (idx < u_counts.x)
+    {
+        GpuMeshlet m = gpu_meshlets.meshlets[idx];
+        uint t_cnt = m.counts.w;
+        bool visible = (t_cnt > 0u);
+        uint flags = u_counts.y;
+
+        vec3 world_center = (u_model * vec4(m.bounds.xyz, 1.0)).xyz;
+        float world_radius = m.bounds.w * max(u_cull_camera.w, 1e-4);
+
+        if (visible && (flags & 1u) != 0u && world_radius > 0.0)
+        {
+            for (int i = 0; i < 6; ++i)
+            {
+                if (dot(u_cull_planes[i].xyz, world_center) + u_cull_planes[i].w < -world_radius)
+                {
+                    visible = false;
+                    atomicAdd(gpu_stats.stats[1], 1u);
+                    break;
+                }
+            }
+        }
+
+        if (visible && (flags & 2u) != 0u && m.cone_apex.w < 0.999)
+        {
+            vec3 raw_axis = mat3(u_normal_matrix) * m.cone_axis_id.xyz;
+            float axis_len2 = dot(raw_axis, raw_axis);
+            if (axis_len2 > 1e-8)
+            {
+                vec3 world_axis = raw_axis * inversesqrt(axis_len2);
+                vec3 v = world_center - u_cull_camera.xyz;
+                float dist = length(v);
+                if (dot(v, world_axis) >= m.cone_apex.w * dist + world_radius)
+                {
+                    visible = false;
+                    atomicAdd(gpu_stats.stats[2], 1u);
+                }
+            }
+        }
+
+        if (visible)
+        {
+            uint slot = atomicAdd(s_visible, 1u);
+            payload.meshlet_indices[slot] = idx;
+            atomicAdd(gpu_stats.stats[0], 1u);
+            atomicAdd(gpu_stats.stats[3], t_cnt);
+        }
+    }
+
+    barrier();
+    EmitMeshTasksEXT(s_visible, 1u, 1u);
+}

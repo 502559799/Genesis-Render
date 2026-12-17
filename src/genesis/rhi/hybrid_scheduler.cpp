@@ -303,6 +303,31 @@ namespace Genesis
                    });
         }
 
+        void DeferredRHICommandBuffer::drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z)
+        {
+            append([group_x, group_y, group_z](RHICommandBuffer *cmd)
+                   {
+                       cmd->drawMeshTasks(group_x, group_y, group_z);
+                       return true;
+                   });
+        }
+
+        void DeferredRHICommandBuffer::drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset,
+                                                             uint32_t draw_count, uint32_t stride)
+        {
+            if (!canRecord()) return;
+            if (!indirect_buffer)
+            {
+                fail("drawMeshTasksIndirect requires an indirect buffer");
+                return;
+            }
+            append([indirect_buffer, offset, draw_count, stride](RHICommandBuffer *cmd)
+                   {
+                       cmd->drawMeshTasksIndirect(indirect_buffer, offset, draw_count, stride);
+                       return true;
+                   });
+        }
+
         void DeferredRHICommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             append([group_x, group_y, group_z](RHICommandBuffer *cmd)

@@ -19,6 +19,10 @@ namespace Genesis
             case ShaderStageFlagBits::Fragment: return VK_SHADER_STAGE_FRAGMENT_BIT;
             case ShaderStageFlagBits::Compute: return VK_SHADER_STAGE_COMPUTE_BIT;
             case ShaderStageFlagBits::Geometry: return VK_SHADER_STAGE_GEOMETRY_BIT;
+#ifdef VK_EXT_mesh_shader
+            case ShaderStageFlagBits::Task: return VK_SHADER_STAGE_TASK_BIT_EXT;
+            case ShaderStageFlagBits::Mesh: return VK_SHADER_STAGE_MESH_BIT_EXT;
+#endif
             default: return VK_SHADER_STAGE_ALL;
             }
         }
@@ -30,6 +34,10 @@ namespace Genesis
             if (flags & (uint32_t)ShaderStageFlagBits::Fragment) out |= VK_SHADER_STAGE_FRAGMENT_BIT;
             if (flags & (uint32_t)ShaderStageFlagBits::Compute) out |= VK_SHADER_STAGE_COMPUTE_BIT;
             if (flags & (uint32_t)ShaderStageFlagBits::Geometry) out |= VK_SHADER_STAGE_GEOMETRY_BIT;
+#ifdef VK_EXT_mesh_shader
+            if (flags & (uint32_t)ShaderStageFlagBits::Task) out |= VK_SHADER_STAGE_TASK_BIT_EXT;
+            if (flags & (uint32_t)ShaderStageFlagBits::Mesh) out |= VK_SHADER_STAGE_MESH_BIT_EXT;
+#endif
             return out ? out : VK_SHADER_STAGE_ALL;
         }
 

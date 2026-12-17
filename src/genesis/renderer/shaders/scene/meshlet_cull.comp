@@ -1,0 +1,100 @@
+/*
+ * Genesis Render - P1-6 Meshlet compute frustum + backface normal-cone culling
+ *
+ * Portable fallback for backends without native hardware Mesh/Task shaders
+ * (Vulkan on MoltenVK, WebGPU). Evaluates the exact same sphere-frustum and
+ * conservative normal-cone backface test as the native Metal 3 Object shader
+ * and Vulkan VK_EXT_mesh_shader Task shader, compacting surviving meshlet
+ * triangles into an index buffer and atomically updating
+ * DrawIndexedIndirectCommand.index_count + GPU telemetry counters.
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 64) in;
+
+GS_UBO(0, 0, GpuMeshletDrawUBO)
+{
+    mat4 u_model;
+    mat4 u_normal_matrix;
+    vec4 u_cull_planes[6];
+    vec4 u_cull_camera; // xyz = cull camera world pos, w = max abs scale
+    uvec4 u_counts;     // x = meshlet_count, y = flags (bit0=frustum, bit1=cone), z = indirect_word_base, w = out_index_base
+};
+
+struct GpuMeshlet
+{
+    uvec4 counts;      // x = vertex_offset, y = triangle_offset, z = vertex_count, w = triangle_count
+    vec4 bounds;       // xyz = local bounding sphere center, w = local radius
+    vec4 cone_apex;    // xyz = local cone apex, w = cone_cutoff (sin(alpha); >= 0.999 disables cone cull)
+    vec4 cone_axis_id; // xyz = local cone axis, w = float(meshlet_id)
+};
+
+GS_SSBO(0, 1, GpuMeshlets) { GpuMeshlet meshlets[]; } gpu_meshlets;
+GS_SSBO(0, 2, GpuMeshletTriangles) { uint triangles[]; } gpu_triangles;
+GS_SSBO(0, 3, GpuMeshletIndirect) { uint words[]; } gpu_indirect;
+GS_SSBO_WO(0, 4, GpuMeshletOutIndices) { uint out_indices[]; } gpu_out_indices;
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= u_counts.x) return;
+
+    GpuMeshlet m = gpu_meshlets.meshlets[idx];
+    uint v_off = m.counts.x;
+    uint t_off = m.counts.y;
+    uint t_cnt = m.counts.w;
+    if (t_cnt == 0u) return;
+
+    uint flags = u_counts.y;
+    uint ind_base = u_counts.z;
+    vec3 world_center = (u_model * vec4(m.bounds.xyz, 1.0)).xyz;
+    float world_radius = m.bounds.w * max(u_cull_camera.w, 1e-4);
+
+    // 1. Per-meshlet 6-plane frustum culling
+    if ((flags & 1u) != 0u && world_radius > 0.0)
+    {
+        for (int i = 0; i < 6; ++i)
+        {
+            if (dot(u_cull_planes[i].xyz, world_center) + u_cull_planes[i].w < -world_radius)
+            {
+                atomicAdd(gpu_indirect.words[ind_base + 6u], 1u); // frustum_culled
+                return;
+            }
+        }
+    }
+
+    // 2. Per-meshlet conservative normal-cone backface culling
+    if ((flags & 2u) != 0u && m.cone_apex.w < 0.999)
+    {
+        vec3 raw_axis = mat3(u_normal_matrix) * m.cone_axis_id.xyz;
+        float axis_len2 = dot(raw_axis, raw_axis);
+        if (axis_len2 > 1e-8)
+        {
+            vec3 world_axis = raw_axis * inversesqrt(axis_len2);
+            vec3 v = world_center - u_cull_camera.xyz;
+            float dist = length(v);
+            if (dot(v, world_axis) >= m.cone_apex.w * dist + world_radius)
+            {
+                atomicAdd(gpu_indirect.words[ind_base + 7u], 1u); // cone_culled
+                return;
+            }
+        }
+    }
+
+    // Surviving meshlet: allocate compacted index slice & emit triangles
+    uint index_start = atomicAdd(gpu_indirect.words[ind_base + 0u], t_cnt * 3u);
+    atomicAdd(gpu_indirect.words[ind_base + 5u], 1u);     // visible_meshlets
+    atomicAdd(gpu_indirect.words[ind_base + 8u], t_cnt);  // emitted_triangles
+
+    uint dst = u_counts.w + index_start;
+    for (uint t = 0u; t < t_cnt; ++t)
+    {
+        uint packed = gpu_triangles.triangles[t_off + t];
+        uint i0 = packed & 0xFFu;
+        uint i1 = (packed >> 8u) & 0xFFu;
+        uint i2 = (packed >> 16u) & 0xFFu;
+        gpu_out_indices.out_indices[dst + t * 3u + 0u] = v_off + i0;
+        gpu_out_indices.out_indices[dst + t * 3u + 1u] = v_off + i1;
+        gpu_out_indices.out_indices[dst + t * 3u + 2u] = v_off + i2;
+    }
+}

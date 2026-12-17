@@ -196,6 +196,8 @@ namespace Genesis
 
             if (!gpu_driven_.initialize(device_, &frames_, &pipelines_, mesh_layout_))
                 GEN_LOG_WARN("[Render] GPU Driven indirect path unavailable on this device");
+            if (!meshlet_.initialize(device_, &frames_, &pipelines_, mesh_layout_))
+                GEN_LOG_WARN("[Render] Meshlet / Mesh shader path unavailable on this device");
 
             if (!ttf_path.empty())
             {
@@ -243,6 +245,7 @@ namespace Genesis
             face_framebuffers_.clear();
 
             font_.release();
+            meshlet_.shutdown();
             gpu_driven_.shutdown();
             if (scene_) scene_->releaseAll();
             scene_.reset();
@@ -614,7 +617,7 @@ namespace Genesis
             out_render_targets.peak_bytes = out_render_targets.used_bytes;
 
             out_transient_rings.name = "GPU Transient Rings";
-            const uint64_t gpu_driven_bytes = gpu_driven_.gpuMemoryBytes();
+            const uint64_t gpu_driven_bytes = gpu_driven_.gpuMemoryBytes() + meshlet_.gpuMemoryBytes();
             const uint64_t ring_bytes = (kUniformRingPerFrame + kVertexRingPerFrame) * std::max(1u, frames_.slotCount()) +
                                         gpu_driven_bytes;
             out_transient_rings.used_bytes = ring_bytes;

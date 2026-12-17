@@ -80,6 +80,7 @@ namespace Genesis
             case VertexLayoutKind::Batch: return detail::batchVertexLayout();
             case VertexLayoutKind::ImGui: return detail::imguiVertexLayout();
             case VertexLayoutKind::MeshPositionOnly: return detail::meshPositionVertexLayout();
+            case VertexLayoutKind::MeshletEmu: return detail::meshletEmuVertexLayout();
             }
             return detail::meshVertexLayout();
         }

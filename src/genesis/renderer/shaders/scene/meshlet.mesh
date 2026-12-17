@@ -1,0 +1,127 @@
+/*
+ * Genesis Render - P1-6 Native Vulkan VK_EXT_mesh_shader Mesh stage (GLSL 460)
+ */
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+layout(set = 0, binding = 0, std140) uniform PerFrame
+{
+    mat4 u_view;
+    mat4 u_projection;
+    mat4 u_view_projection;
+    mat4 u_inv_view_projection;
+    mat4 u_inv_view;
+    vec4 u_camera_position;
+    vec4 u_frame_params;
+    vec4 u_viewport_params;
+    vec4 u_backend_params;
+};
+
+layout(set = 1, binding = 0, std140) uniform Material
+{
+    vec4 u_base_color_factor;
+    vec4 u_emissive_factor;
+    vec4 u_material_params0;
+    vec4 u_material_params1;
+    vec4 u_texture_mask;
+    vec4 u_material_extra;
+    vec4 u_uv_transform;
+    vec4 u_material_color2;
+};
+
+layout(set = 2, binding = 0, std140) uniform GpuMeshletDrawUBO
+{
+    mat4 u_model;
+    mat4 u_normal_matrix;
+    vec4 u_cull_planes[6];
+    vec4 u_cull_camera;
+    uvec4 u_counts;
+};
+
+struct GpuMeshlet
+{
+    uvec4 counts;
+    vec4 bounds;
+    vec4 cone_apex;
+    vec4 cone_axis_id;
+};
+
+layout(set = 2, binding = 1, std430) readonly buffer GpuMeshlets { GpuMeshlet meshlets[]; } gpu_meshlets;
+layout(set = 2, binding = 2, std430) readonly buffer GpuMeshletVertices { uint indices[]; } gpu_mverts;
+layout(set = 2, binding = 3, std430) readonly buffer GpuMeshletTriangles { uint triangles[]; } gpu_mtris;
+layout(set = 2, binding = 5, std430) readonly buffer GpuRawVertices { float data[]; } gpu_raw_verts;
+
+struct TaskPayload
+{
+    uint meshlet_indices[32];
+};
+taskPayloadSharedEXT TaskPayload payload;
+
+layout(location = 0) out vec3 v_world_position[];
+layout(location = 1) out vec3 v_normal[];
+layout(location = 2) out vec4 v_tangent[];
+layout(location = 3) out vec2 v_uv0[];
+layout(location = 4) out vec2 v_uv1[];
+layout(location = 5) out vec4 v_meshlet_info[];
+
+void main()
+{
+    uint idx = payload.meshlet_indices[gl_WorkGroupID.x];
+    GpuMeshlet m = gpu_meshlets.meshlets[idx];
+    uint v_cnt = min(m.counts.z, 64u);
+    uint t_cnt = min(m.counts.w, 124u);
+    SetMeshOutputsEXT(v_cnt, t_cnt);
+
+    uint tid = gl_LocalInvocationID.x;
+    mat3 nm = mat3(u_normal_matrix);
+    float debug_mode = float(u_counts.z);
+
+    // Evaluate exact per-meshlet normal-cone culling ratio against the active (or frozen) culling camera.
+    vec3 world_center = (u_model * vec4(m.bounds.xyz, 1.0)).xyz;
+    float world_radius = m.bounds.w * max(u_cull_camera.w, 1e-4);
+    vec3 raw_axis = nm * m.cone_axis_id.xyz;
+    float axis_len2 = dot(raw_axis, raw_axis);
+    bool cone_valid = ((u_counts.y & 8u) != 0u) && (m.cone_apex.w < 0.999) && (axis_len2 > 1e-8);
+    float cone_ratio = 0.0;
+    if (cone_valid)
+    {
+        vec3 world_axis = raw_axis * inversesqrt(axis_len2);
+        vec3 v = world_center - u_cull_camera.xyz;
+        float dist = length(v);
+        cone_ratio = (dot(v, world_axis) + dist) / max(m.cone_apex.w * dist + world_radius + dist, 1e-4);
+    }
+    vec4 meshlet_info = vec4(m.cone_axis_id.w, cone_valid ? 1.0 : 0.0, debug_mode, cone_ratio);
+
+    if (tid < v_cnt)
+    {
+        uint global_v = gpu_mverts.indices[m.counts.x + tid];
+        uint base = global_v * 22u;
+        vec3 a_pos = vec3(gpu_raw_verts.data[base + 0u], gpu_raw_verts.data[base + 1u], gpu_raw_verts.data[base + 2u]);
+        vec3 a_nrm = vec3(gpu_raw_verts.data[base + 3u], gpu_raw_verts.data[base + 4u], gpu_raw_verts.data[base + 5u]);
+        vec4 a_tan = vec4(gpu_raw_verts.data[base + 6u], gpu_raw_verts.data[base + 7u], gpu_raw_verts.data[base + 8u], gpu_raw_verts.data[base + 9u]);
+        vec2 a_uv0 = vec2(gpu_raw_verts.data[base + 10u], gpu_raw_verts.data[base + 11u]);
+        vec2 a_uv1 = vec2(gpu_raw_verts.data[base + 12u], gpu_raw_verts.data[base + 13u]);
+
+        vec4 world_pos = u_model * vec4(a_pos, 1.0);
+        vec3 n = normalize(nm * a_nrm);
+        vec3 t = normalize(nm * a_tan.xyz);
+        t = normalize(t - n * dot(n, t));
+
+        v_world_position[tid] = world_pos.xyz;
+        v_normal[tid] = n;
+        v_tangent[tid] = vec4(t, a_tan.w);
+        v_uv0[tid] = a_uv0 * u_uv_transform.xy + u_uv_transform.zw;
+        v_uv1[tid] = a_uv1;
+        v_meshlet_info[tid] = meshlet_info;
+        gl_MeshVerticesEXT[tid].gl_Position = u_view_projection * world_pos;
+    }
+
+    for (uint t = tid; t < t_cnt; t += 64u)
+    {
+        uint packed = gpu_mtris.triangles[m.counts.y + t];
+        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu);
+    }
+}

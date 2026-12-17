@@ -14,8 +14,8 @@
 | P1-2 | [UI 布局、控件、Prefab](UI_AND_PREFAB.md) | 已验收，`03cddc9` |
 | P1-3 | [TAA、阴影、Forward+](P13_RENDERING.md) | 已验收，`aa68a30` |
 | P1-4 | [资源依赖闭包和内存预算](P14_RESOURCE_BUDGET.md) | 已验收，`d212a0f` |
-| P1-5 | [GPU Driven、间接绘制和 GPU 剔除](P15_GPU_DRIVEN.md) | 已验收 |
-| P1-6 | Mesh / Task Shader | 待开始 |
+| P1-5 | [GPU Driven、间接绘制和 GPU 剔除](P15_GPU_DRIVEN.md) | 已验收，`ee6435e` |
+| P1-6 | [Mesh / Task Shader](P16_MESH_SHADER.md) | 已验收 |
 | P1-7 | 异步计算与多队列 | 待开始 |
 | P1-8 | VRS 和动态分辨率 | 待开始 |
 | P2-1 | GPU 蒙皮、IK、动画 LOD | 待开始 |

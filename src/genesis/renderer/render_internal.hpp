@@ -112,6 +112,24 @@ namespace Genesis
                 return layout;
             }
 
+            inline RHI::VertexLayout meshletEmuVertexLayout()
+            {
+                // Mirrors Render::MeshletEmuVertex (104 bytes) in meshlet.hpp.
+                RHI::VertexLayout layout;
+                layout.stride = 104;
+                layout.attributes = {
+                    {0, RHI::VertexFormat::Float3, 0},  // a_position
+                    {1, RHI::VertexFormat::Float3, 12}, // a_normal
+                    {2, RHI::VertexFormat::Float4, 24}, // a_tangent
+                    {3, RHI::VertexFormat::Float2, 40}, // a_uv0
+                    {4, RHI::VertexFormat::Float2, 48}, // a_uv1
+                    {5, RHI::VertexFormat::Float4, 56}, // a_meshlet_bounds (center.xyz, radius)
+                    {6, RHI::VertexFormat::Float4, 72}, // a_meshlet_cone   (axis.xyz, cutoff)
+                    {7, RHI::VertexFormat::Float4, 88}, // a_meshlet_meta   (meshlet_id, 0, 0, 0)
+                };
+                return layout;
+            }
+
             inline RHI::VertexLayout meshPositionVertexLayout()
             {
                 RHI::VertexLayout layout;

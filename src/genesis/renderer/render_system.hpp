@@ -28,6 +28,7 @@
 #include "renderer/gaussian_splat.hpp"
 #include "renderer/forward_plus.hpp"
 #include "renderer/gpu_driven.hpp"
+#include "renderer/meshlet.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
@@ -142,6 +143,13 @@ namespace Genesis
             float gpu_cull_max_distance = 0.0f;  // optional distance culling threshold (<= 0 disables)
             uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
 
+            // P1-6: Mesh / Task Shader & Meshlet rendering pipeline
+            bool mesh_shader_enabled = false;    // opt-in Meshlet / Object+Mesh shader path for static opaque meshes
+            bool meshlet_frustum_cull = true;    // per-meshlet 6-plane frustum culling
+            bool meshlet_cone_cull = true;       // per-meshlet conservative backface normal-cone culling
+            bool meshlet_freeze_cull = false;    // debug: freeze meshlet cull camera (frustum + normal-cone) & draw wireframe
+            uint32_t meshlet_debug_mode = 0;     // 0 = PBR, 1 = Meshlet clusters, 2 = Normal-cone heatmap
+
             // SSAO
             float ssao_radius = 0.35f;
             float ssao_bias = 0.025f;
@@ -227,6 +235,12 @@ namespace Genesis
             uint32_t gpu_driven_indirect_draws = 0;
             uint32_t gpu_driven_shadow_indirect_draws = 0;
             const char *gpu_driven_path = "off";
+            uint32_t meshlet_total = 0;
+            uint32_t meshlet_visible = 0;
+            uint32_t meshlet_frustum_culled = 0;
+            uint32_t meshlet_cone_culled = 0;
+            uint32_t meshlet_draws = 0;
+            const char *meshlet_path = "off";
             double scene_ms = 0.0;
             double present_ms = 0.0;
             uint64_t uniform_bytes = 0;
@@ -335,6 +349,9 @@ namespace Genesis
             GpuDrivenRenderer &gpuDriven() { return gpu_driven_; }
             const GpuDrivenRenderer &gpuDriven() const { return gpu_driven_; }
             void resetFrozenCullFrustum() { gpu_cull_frozen_valid_ = false; }
+            MeshletRenderer &meshlets() { return meshlet_; }
+            const MeshletRenderer &meshlets() const { return meshlet_; }
+            void resetFrozenMeshletCull() { meshlet_frozen_valid_ = false; }
             // P1-4: GPU memory accounting & safe deferred LRU texture eviction.
             void collectGpuMemoryStats(Assets::MemoryCategoryStats &out_textures,
                                        Assets::MemoryCategoryStats &out_meshes,
@@ -562,11 +579,17 @@ namespace Genesis
             std::vector<uint8_t> editor_light_grid_last_bytes_;
             ForwardPlusCuller fp_culler_;
             GpuDrivenRenderer gpu_driven_;
+            MeshletRenderer meshlet_;
             bool gpu_cull_frozen_valid_ = false;
             Math::Mat4 gpu_cull_frozen_vp_ = Math::Mat4::identity();
             Math::Mat4 gpu_cull_frozen_inv_vp_ = Math::Mat4::identity();
             Math::Vec3 gpu_cull_frozen_pos_ = Math::Vec3(0.0f);
             bool gpu_cull_frozen_z01_ = false;
+            bool meshlet_frozen_valid_ = false;
+            Math::Mat4 meshlet_frozen_vp_ = Math::Mat4::identity();
+            Math::Mat4 meshlet_frozen_inv_vp_ = Math::Mat4::identity();
+            Math::Vec3 meshlet_frozen_pos_ = Math::Vec3(0.0f);
+            bool meshlet_frozen_z01_ = false;
             RenderTexturePtr game_view_target_;
             std::vector<PassPreview> pass_previews_;
             RenderTexturePtr capture_target_; // RGBA8, row 0 = top (renderAndCapture)

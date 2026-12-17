@@ -237,6 +237,9 @@ namespace Genesis
                               uint32_t stride) override;
             void drawIndexedIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
                                      uint32_t stride) override;
+            void drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
+            void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
+                                       uint32_t stride) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             void bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after) override;
             void copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size) override;
@@ -328,6 +331,10 @@ namespace Genesis
             VkCommandPool transientCommandPool() const { return transient_pool_; }
             VkDescriptorPool descriptorPool() const { return descriptor_pool_; }
             uint32_t imageIndex() const { return image_index_; }
+#ifdef VK_EXT_mesh_shader
+            PFN_vkCmdDrawMeshTasksEXT cmdDrawMeshTasksEXT() const { return vk_cmd_draw_mesh_tasks_ext_; }
+            PFN_vkCmdDrawMeshTasksIndirectEXT cmdDrawMeshTasksIndirectEXT() const { return vk_cmd_draw_mesh_tasks_indirect_ext_; }
+#endif
             void *vmaAllocator() const { return vma_allocator_; }
             VkRenderPass vkSwapchainRenderPass() const { return swapchain_render_pass_ ? swapchain_render_pass_->render_pass : VK_NULL_HANDLE; }
             VkImageView swapchainImageView(uint32_t index) const { return swapchain_image_views_[index]; }
@@ -403,6 +410,10 @@ namespace Genesis
             uint32_t api_version_ = VK_API_VERSION_1_1;
             bool swapchain_valid_ = false;
             bool swapchain_minimized_ = false;
+#ifdef VK_EXT_mesh_shader
+            PFN_vkCmdDrawMeshTasksEXT vk_cmd_draw_mesh_tasks_ext_ = nullptr;
+            PFN_vkCmdDrawMeshTasksIndirectEXT vk_cmd_draw_mesh_tasks_indirect_ext_ = nullptr;
+#endif
             bool in_frame_ = false;
             bool initialized_ = false;
             bool framebuffer_resized_ = false;

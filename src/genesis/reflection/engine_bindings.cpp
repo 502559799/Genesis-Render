@@ -1316,6 +1316,11 @@ namespace Genesis
                     .property("gpu_cull_freeze_camera", &S::gpu_cull_freeze_camera)
                     .property("gpu_cull_max_distance", &S::gpu_cull_max_distance).range(0.0f, 2000.0f)
                     .property("gpu_driven_min_batch", &S::gpu_driven_min_batch).range(1.0f, 64.0f)
+                    .property("mesh_shader", &S::mesh_shader_enabled)
+                    .property("meshlet_frustum_cull", &S::meshlet_frustum_cull)
+                    .property("meshlet_cone_cull", &S::meshlet_cone_cull)
+                    .property("meshlet_freeze_cull", &S::meshlet_freeze_cull)
+                    .property("meshlet_debug_mode", &S::meshlet_debug_mode).range(0.0f, 2.0f)
                     .enumProperty("pipeline", names({"forward", "custom"}), [](S &s) { return (int)s.pipeline_mode; },
                                   [](S &s, int v) { s.pipeline_mode = (Render::PipelineMode)v; });
 
@@ -1346,8 +1351,15 @@ namespace Genesis
                     .readonly("gpu_driven_indirect_draws", [](RS &r) { return (int64_t)r.stats().gpu_driven_indirect_draws; })
                     .readonly("gpu_driven_shadow_draws", [](RS &r) { return (int64_t)r.stats().gpu_driven_shadow_indirect_draws; })
                     .readonly("gpu_driven_path", [](RS &r) { return std::string(r.stats().gpu_driven_path ? r.stats().gpu_driven_path : "off"); })
+                    .readonly("meshlet_total", [](RS &r) { return (int64_t)r.stats().meshlet_total; })
+                    .readonly("meshlet_visible", [](RS &r) { return (int64_t)r.stats().meshlet_visible; })
+                    .readonly("meshlet_frustum_culled", [](RS &r) { return (int64_t)r.stats().meshlet_frustum_culled; })
+                    .readonly("meshlet_cone_culled", [](RS &r) { return (int64_t)r.stats().meshlet_cone_culled; })
+                    .readonly("meshlet_draws", [](RS &r) { return (int64_t)r.stats().meshlet_draws; })
+                    .readonly("meshlet_path", [](RS &r) { return std::string(r.stats().meshlet_path ? r.stats().meshlet_path : "off"); })
                     .method("resetTaaHistory", [](RS &r) { r.resetTaaHistory(); }, "reset temporal anti-aliasing history")
                     .method("resetFrozenCullFrustum", [](RS &r) { r.resetFrozenCullFrustum(); }, "recapture frozen GPU culling frustum")
+                    .method("resetFrozenMeshletCull", [](RS &r) { r.resetFrozenMeshletCull(); }, "recapture frozen Meshlet culling camera")
                     .method("createMaterial", [](RS &r, Value name, Value shading)
                             {
                                 auto m = r.scene().createMaterial(name.isNil() ? "material" : name.asString());

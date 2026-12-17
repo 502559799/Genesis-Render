@@ -86,6 +86,7 @@ namespace Genesis
             std::string entry = "main";
             std::string name;
             bool requires_inline_ray_query = false;
+            bool requires_mesh_shader = false;
         };
 
         //------------------------------------------------------------------
@@ -193,6 +194,15 @@ namespace Genesis
             uint32_t compute_workgroup_x = 1;
             uint32_t compute_workgroup_y = 1;
             uint32_t compute_workgroup_z = 1;
+            // Mesh / Task (Object) graphics pipeline (replaces Vertex Input + Vertex stage).
+            bool is_mesh_pipeline = false;
+            uint32_t task_workgroup_x = 1;
+            uint32_t task_workgroup_y = 1;
+            uint32_t task_workgroup_z = 1;
+            uint32_t mesh_workgroup_x = 1;
+            uint32_t mesh_workgroup_y = 1;
+            uint32_t mesh_workgroup_z = 1;
+            uint32_t mesh_payload_size = 0;
 
             // Render-pass compatibility (formats the pipeline will be used with)
             PixelFormat color_formats[8] = {PixelFormat::Undefined};
@@ -441,6 +451,16 @@ namespace Genesis
             uint32_t first_instance = 0;
         };
         static_assert(sizeof(DrawIndexedIndirectCommand) == 20, "DrawIndexedIndirectCommand must be 20 bytes");
+
+        // Binary layout matches VkDrawMeshTasksIndirectCommandEXT and Metal
+        // MTLDispatchThreadgroupsIndirectArguments.
+        struct DrawMeshTasksIndirectCommand
+        {
+            uint32_t group_count_x = 0;
+            uint32_t group_count_y = 1;
+            uint32_t group_count_z = 1;
+        };
+        static_assert(sizeof(DrawMeshTasksIndirectCommand) == 12, "DrawMeshTasksIndirectCommand must be 12 bytes");
 
     } // namespace RHI
 } // namespace Genesis

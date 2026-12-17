@@ -73,6 +73,7 @@ namespace Genesis::RHI
                                 const RayTracingCapabilities *portable);
     HybridDecision selectHybrid(RHIDevice &device);
     Feature gpuDriven(const DeviceInfo &info);
+    Feature meshletPipeline(const DeviceInfo &info);
     Feature sphereTrace(bool gpu, Probe compute = {});
     std::vector<Feature> capabilityMatrix(const DeviceInfo &, const RayTracingCapabilities *primary,
                                           const RayTracingCapabilities *portable);
