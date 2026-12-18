@@ -224,7 +224,28 @@ void main()
     //------------------------------------------------------------------
     vec4 base_color = u_base_color_factor;
     if (u_texture_mask.x > 0.5)
+#ifdef GS_VIRTUAL
+    {
+        // Page table shares the atlas binding. Fetch its bytes at the texel centre.
+        vec2 sizePx = vec2(textureSize(u_base_color, 0));
+        vec2 uv = fract(v_uv0);
+        vec2 indexUV = (floor(uv * 64.0) + 0.5) / sizePx;
+        vec4 page = floor(textureLod(u_base_color, indexUV, 0.0) * 255.0 + 0.5);
+        vec2 localUV = fract(uv * page.z);
+        vec2 pixel = page.xy * 128.0 + vec2(1.0, 65.0) + localUV * 126.0;
+        vec4 albedo = textureLod(u_base_color, pixel / sizePx, 0.0);
+        albedo.rgb = mix(albedo.rgb / 12.92, pow((albedo.rgb + 0.055) / 1.055, vec3(2.4)),
+                         step(vec3(0.04045), albedo.rgb));
+        if (page.w > 0.5) {
+            vec2 border = min(localUV, 1.0 - localUV);
+            float line = 1.0 - smoothstep(0.003, 0.012, min(border.x, border.y));
+            albedo.rgb = mix(albedo.rgb, vec3(1.0, 0.31, 0.02), line);
+        }
+        base_color *= albedo;
+    }
+#else
         base_color *= texture(u_base_color, v_uv0);
+#endif
 
     float metallic = u_material_params0.x;
     float roughness = u_material_params0.y;

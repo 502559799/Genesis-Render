@@ -46,6 +46,7 @@ namespace Genesis
             uint32_t width = 0, height = 0;
             bool srgb = false;
             bool owns = true;
+            std::shared_ptr<class VirtualTexture> pages;
             bool valid() const { return texture != nullptr; }
         };
 
@@ -146,6 +147,11 @@ namespace Genesis
             void clearTexture(TextureSlot slot);
             void setTextureEnabled(TextureSlot slot, bool enabled);
             bool hasTexture(TextureSlot slot) const;
+            VirtualTexture *virtualBaseColor() const
+            {
+                const auto &s = slots[(size_t)TextureSlot::BaseColor];
+                return s.enabled ? s.texture.pages.get() : nullptr;
+            }
             std::string textureSource(TextureSlot slot) const { return slots[(size_t)slot].source; }
 
             // ---- queries ----------------------------------------------

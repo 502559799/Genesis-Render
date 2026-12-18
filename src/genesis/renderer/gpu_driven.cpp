@@ -853,7 +853,7 @@ namespace Genesis
             auto getPipe = [&](const Material &m) -> RHI::RHIPipeline * {
                 PipelineKey key;
                 key.vertex_shader = "scene/pbr_mesh_instanced.vert";
-                key.fragment_shader = "scene/pbr_mesh.frag";
+                key.fragment_shader = m.virtualBaseColor() ? "scene/pbr_virtual.frag" : "scene/pbr_mesh.frag";
                 key.layout = &mesh_instanced_layout_->desc();
                 key.vertex_layout = VertexLayoutKind::Mesh;
                 key.cull = m.rhiCull();

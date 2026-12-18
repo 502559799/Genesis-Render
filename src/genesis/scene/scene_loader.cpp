@@ -974,6 +974,8 @@ namespace Genesis
                 settings.forward_plus_enabled = defaults.forward_plus_enabled;
                 settings.forward_plus_tile_size = defaults.forward_plus_tile_size;
                 settings.forward_plus_debug_heatmap = defaults.forward_plus_debug_heatmap;
+                settings.vt_budget = defaults.vt_budget;
+                settings.vt_borders = defaults.vt_borders;
                 settings.ddgi = defaults.ddgi;
                 settings.volume_fog = defaults.volume_fog;
                 settings.volume_clouds = defaults.volume_clouds;
@@ -1048,6 +1050,8 @@ namespace Genesis
                 settings.forward_plus_enabled = b(j, "forward_plus", settings.forward_plus_enabled);
                 settings.forward_plus_tile_size = (uint32_t)std::clamp(mediaInteger<int>(j, "forward_plus_tile_size", (int)settings.forward_plus_tile_size), 8, 64);
                 settings.forward_plus_debug_heatmap = b(j, "forward_plus_heatmap", settings.forward_plus_debug_heatmap);
+                settings.vt_budget = uint32_t(std::clamp(mediaInteger<int>(j, "vt_budget", int(settings.vt_budget)), 0, 8));
+                settings.vt_borders = b(j, "vt_borders", settings.vt_borders);
                 settings.ddgi = b(j, "ddgi", settings.ddgi);
                 settings.volume_fog = b(j, "volume_fog", settings.volume_fog);
                 settings.volume_clouds = b(j, "volume_clouds", settings.volume_clouds);
@@ -1473,6 +1477,8 @@ namespace Genesis
             rj["ddgi_strength"] = rs.ddgi_strength;
             rj["probe_spacing"] = rs.probe_spacing;
             rj["probe_center"] = toJsonVec3(rs.probe_center);
+            rj["vt_budget"] = rs.vt_budget;
+            rj["vt_borders"] = rs.vt_borders;
             rj["probe_budget"] = rs.probe_budget;
             rj["volume_steps"] = rs.volume_steps;
             rj["fog_density"] = rs.fog_density;

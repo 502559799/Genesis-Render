@@ -48,7 +48,7 @@ namespace Genesis
 
             // Queries all indexed project assets matching a broad category for
             // Inspector quick-picker combos (textures, 3D models, scripts, audio, scenes).
-            std::vector<Assets::AssetRecord> queryTextures(bool include_hdr = true) const;
+            std::vector<Assets::AssetRecord> queryTextures(bool include_hdr = true, bool include_virtual = false) const;
             std::vector<Assets::AssetRecord> queryModels() const;
             std::vector<Assets::AssetRecord> queryScripts() const;
             std::vector<Assets::AssetRecord> queryAudioStreams() const;

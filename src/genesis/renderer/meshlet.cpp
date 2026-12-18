@@ -371,7 +371,7 @@ namespace Genesis
         {
             if (!item.mesh || !item.material || !item.cpu_mesh) return false;
             if (!item.mesh->vertex_buffer || !item.mesh->index_buffer || item.mesh->index_count < 3) return false;
-            if (item.material->isTransparent()) return false;
+            if (item.material->virtualBaseColor() || item.material->isTransparent()) return false;
             if (item.cpu_vertices && item.cpu_vertex_count > 0) return false;
             if (item.vertex_buffer_override != nullptr) return false;
             if (item.mesh->use_animated_vertex_buffer && item.mesh->animated_vertex_buffer) return false;

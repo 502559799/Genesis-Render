@@ -5,6 +5,7 @@
 #include "assets/asset_pipeline.hpp"
 #include "engine/engine.hpp"
 #include "resource/resource_types.hpp"
+#include "resource/virtual_texture_source.hpp"
 #include "scene/scene_loader.hpp"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ namespace Genesis
                 if (endsWith(lo, ".gvid.json")) return "Video";
                 if (endsWith(lo, ".graph.json")) return "PipelineGraph";
                 if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" ||
-                    ext == "hdr" || ext == "gtex")
+                    ext == "hdr" || ext == "gtex" || ext == "gvt")
                     return "Texture";
                 if (ext == "glb" || ext == "gltf" || ext == "fbx" || ext == "obj") return "Model";
                 if (ext == "bin") return "Buffer";
@@ -100,7 +101,7 @@ namespace Genesis
                     return true;
                 const std::string ext = ResourceIO::pathExtension(lo);
                 static const std::unordered_set<std::string> kExts = {
-                    "png", "jpg", "jpeg", "tga", "bmp", "hdr", "gtex",
+                    "png", "jpg", "jpeg", "tga", "bmp", "hdr", "gtex", "gvt",
                     "glb", "gltf", "fbx", "obj", "bin", "mtl",
                     "wav", "mp3", "ogg",
                     "mp4", "mov", "webm", "mkv", "avi",
@@ -479,6 +480,16 @@ namespace Genesis
             out_cpu_bytes = disk_bytes;
             out_gpu_bytes = 0;
 
+            if (ResourceIO::pathExtension(physical_path) == "gvt")
+            {
+                GVT::Source index;
+                if (index.open(physical_path))
+                {
+                    out_cpu_bytes = index.entries.size() * (sizeof(GVT::Entry) + 1);
+                    out_gpu_bytes = GVT::AtlasBytes;
+                }
+                return;
+            }
             if (isImageImportType(type))
             {
                 uint32_t w = 0, h = 0, layers = 1;

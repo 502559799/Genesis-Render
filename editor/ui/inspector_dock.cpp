@@ -1455,7 +1455,9 @@ namespace Genesis
                 else
                 {
                     const std::string rel = stripResPrefix(vpath_or_rel);
-                    if (!u_mat->setTexture(slot_kind, rel) && bridge_)
+                    if (bridge_ && ResourceIO::pathExtension(rel) == "gvt")
+                        u_mat->setTexture(slot_kind, bridge_->toPhysical(vpath_or_rel));
+                    else if (!u_mat->setTexture(slot_kind, rel) && bridge_)
                         u_mat->setTexture(slot_kind, bridge_->toPhysical(vpath_or_rel));
                 }
 
@@ -1510,7 +1512,7 @@ namespace Genesis
                 }
                 if (bridge_)
                 {
-                    for (const auto &rec : bridge_->queryTextures(false))
+                    for (const auto &rec : bridge_->queryTextures(false, slot_kind == Render::TextureSlot::BaseColor))
                     {
                         if (!icontainsIns(rec.virtual_path, tex_picker_search_)) continue;
                         if (ImGui::Selectable(rec.virtual_path.c_str(), false))

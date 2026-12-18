@@ -62,7 +62,7 @@ namespace Genesis
             bool isAlreadyCompressedExt(const std::string &path)
             {
                 const std::string ext = toLower(fs::path(path).extension().string());
-                return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
+                return ext == ".gvt" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
                        ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv";
             }
 

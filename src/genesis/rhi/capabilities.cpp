@@ -286,14 +286,9 @@ namespace Genesis::RHI
                                   "No RT pipeline dispatch. Inline queries are separate.", p.pipeline_init_failed);
         if (trace.cause == Cause::RuntimeFailure && rt.inline_ray_query)
             trace.reason = "TraceRays initialization failed. Inline queries remain available.";
-        auto textures = optionalStage("virtual_textures", "Virtual textures", info.supports_virtual_textures,
-                                      p.sparse_2d, "Sparse backing only. No page cache or streaming.");
-        // Sparse residency is optional. A software atlas would also be possible.
-        if (!info.supports_virtual_textures && p.sparse_2d.state != ProbeState::Exposed)
-        {
-            textures.cause = Cause::EngineMissing;
-            textures.reason = "No page cache or streaming. Sparse backing is optional.";
-        }
+        Feature textures{"virtual_textures", "Virtual textures", Support::Full, "paged_atlas",
+                         "Streamed base color pages. Sparse residency is optional.",
+                         Implementation::Portable, Cause::None, p.sparse_2d};
         return {
             selectHybrid(info, primary, cpu).feature,
             sphereTrace(info.supports_compute, p.compute),

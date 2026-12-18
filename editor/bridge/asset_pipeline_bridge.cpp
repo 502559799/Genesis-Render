@@ -180,7 +180,7 @@ namespace Genesis
             return out;
         }
 
-        std::vector<Assets::AssetRecord> AssetPipelineBridge::queryTextures(bool include_hdr) const
+        std::vector<Assets::AssetRecord> AssetPipelineBridge::queryTextures(bool include_hdr, bool include_virtual) const
         {
             std::vector<Assets::AssetRecord> out;
             const auto *ap = pipeline();
@@ -188,7 +188,8 @@ namespace Genesis
             for (const auto &rec : ap->listAssets())
             {
                 const std::string ext = extOfPath(rec.relative_path);
-                if (rec.import_type == Assets::ImportResourceType::Texture2D ||
+                if ((include_virtual && ext == "gvt") ||
+                    rec.import_type == Assets::ImportResourceType::Texture2D ||
                     rec.import_type == Assets::ImportResourceType::Cubemap ||
                     rec.import_type == Assets::ImportResourceType::Image ||
                     rec.import_type == Assets::ImportResourceType::SpriteSequence ||

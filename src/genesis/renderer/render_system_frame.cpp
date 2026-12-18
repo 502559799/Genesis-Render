@@ -1115,7 +1115,7 @@ namespace Genesis
             {
                 PipelineKey key;
                 key.vertex_shader = "scene/pbr_mesh.vert";
-                key.fragment_shader = "scene/pbr_mesh.frag";
+                key.fragment_shader = m.virtualBaseColor() ? "scene/pbr_virtual.frag" : "scene/pbr_mesh.frag";
                 key.layout = &rs_.mesh_layout_->desc();
                 key.vertex_layout = VertexLayoutKind::Mesh;
                 key.cull = m.rhiCull();
@@ -2465,6 +2465,9 @@ namespace Genesis
                     }
                     const auto &ed_scene = rs_.editor_view_commands_->commands()[0].target.texture;
                     gather(editor, view_opaque_, view_transparent_, true);
+                    rs_.streamer_.update(*rs_.device_, rs_.frames_, *cmd_, editor, ed_scene ? ed_scene->width() : 1,
+                                         ed_scene ? ed_scene->height() : 1, view_opaque_, view_transparent_,
+                                         rs_.settings_.vt_budget, rs_.settings_.vt_borders, rs_.stats_.streaming);
                     // The validated stream binds its target and camera before any
                     // scene commands. Do not upload main-camera UBOs on each RT switch.
                     following_main_ = false;
@@ -2492,6 +2495,11 @@ namespace Genesis
                     GS_ZONE_N("Scene/gather+frustum cull");
                     beginAtmosphere();
                     gather(unjittered_main_view_, rs_.opaque_items_, rs_.transparent_items_, true);
+                    if (!rs_.stats_.streaming.textures)
+                        rs_.streamer_.update(*rs_.device_, rs_.frames_, *cmd_, unjittered_main_view_,
+                                             rs_.stats_.scene_width, rs_.stats_.scene_height,
+                                             rs_.opaque_items_, rs_.transparent_items_, rs_.settings_.vt_budget,
+                                             rs_.settings_.vt_borders, rs_.stats_.streaming);
                 }
                 main_items_ = true;
                 {

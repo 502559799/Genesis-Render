@@ -2,6 +2,7 @@
  * Genesis Render - render scene implementation
  */
 #include "renderer/render_scene.hpp"
+#include "renderer/virtual_texture.hpp"
 #include "rhi/rhi_raytracing.hpp"
 #include "renderer/frame_resources.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -306,6 +307,19 @@ namespace Genesis
                         ret.key = ref.path;
                         return ret;
                     }
+                }
+                if (!image && ResourceIO::pathExtension(ref.path) == "gvt")
+                {
+                    GpuTexture texture;
+                    if (!srgb || !openVirtualTexture(ref.path, *device_, texture)) return fallback();
+                    texture.sampler = samplerFor(false, RHI::AddressMode::ClampToEdge);
+                    const auto id = lookup_key + "|gvt";
+                    cache_[id] = texture;
+                    path_lookup_[lookup_key] = id;
+                    last_used_by_key_[id] = current_frame_;
+                    bytes_by_key_[id] = uint64_t(texture.width) * texture.height * 4;
+                    updatePeakBytes();
+                    return texture;
                 }
                 if (!image) image = ResourceIO::loadImage(ref.path);
             }
@@ -719,7 +733,7 @@ namespace Genesis
 
             auto assign = [&](TextureSlot slot, const TextureRef &ref, bool srgb)
             {
-                if (!ref.valid) return;
+                if (!ref.valid || (slot != TextureSlot::BaseColor && ResourceIO::pathExtension(ref.path) == "gvt")) return;
                 GpuTexture tex = texture_cache_.acquire(ref, srgb, "white");
                 Material::Slot &s = m->slots[(size_t)slot];
                 s.texture = tex;

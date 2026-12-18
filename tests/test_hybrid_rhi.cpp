@@ -97,10 +97,11 @@ TEST(hybrid_rhi, distinguish_device_probes_from_enabled_routes)
     info.probes.rate_map = {ProbeState::HardwareUnsupported, "explicit device rejection"};
     CHECK(row("vrs").cause == Cause::HardwareUnsupported);
     info.probes.sparse_2d = {ProbeState::ApiLimited, "no sparse API"};
-    CHECK(row("virtual_textures").cause == Cause::EngineMissing);
+    CHECK(row("virtual_textures").cause == Cause::None);
     CHECK(row("virtual_textures").prerequisite.state == ProbeState::ApiLimited);
     info.probes.sparse_2d = {ProbeState::Exposed, "sparse texture"};
-    CHECK(row("virtual_textures").support == Support::Unavailable);
+    CHECK(row("virtual_textures").support == Support::Full);
+    CHECK(row("virtual_textures").implementation == Implementation::Portable);
     info.probes.inline_query = {ProbeState::Exposed, "rayQuery"};
     info.probes.trace_rays = {ProbeState::DriverLimited, "pipeline"};
     CHECK(row("inline_query").cause == Cause::NotEnabled);

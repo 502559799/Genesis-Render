@@ -282,6 +282,24 @@ namespace Genesis::Editor
                 }
             }
         }
+        if (ImGui::CollapsingHeader("Virtual textures / Streaming"))
+        {
+            const auto &v = engine_.render().stats().streaming;
+            int budget = int(rsettings.vt_budget);
+            if (ImGui::SliderInt("Pages / frame", &budget, 0, 8))
+            {
+                rsettings.vt_budget = uint32_t(budget);
+                undo_redo_.markExplicitDirty();
+            }
+            if (ImGui::Checkbox("Show page borders", &rsettings.vt_borders))
+                undo_redo_.markExplicitDirty();
+            ImGui::Text("Visible atlases %u   Resident %u/%u   Coarsest target mip %u",
+                        v.textures, v.resident, v.capacity, v.mip);
+            ImGui::Text("Requested %u   Pending %u   Uploaded %u (%u KiB)",
+                        v.wanted, v.pending, v.uploaded, v.upload_bytes / 1024);
+            ImGui::Text("Evicted %llu   Failed %u", (unsigned long long)v.evicted, v.failed);
+            ImGui::TextDisabled("Use a .gvt base color. Zero pauses new detail uploads.");
+        }
         if (ImGui::CollapsingHeader("DDGI / Volumetric clouds & fog"))
         {
             const auto &a = engine_.render().stats().atmosphere;

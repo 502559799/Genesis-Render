@@ -28,6 +28,7 @@
 #include "renderer/gaussian_splat.hpp"
 #include "renderer/forward_plus.hpp"
 #include "renderer/gpu_driven.hpp"
+#include "renderer/virtual_texture.hpp"
 #include "renderer/gpu_skinning.hpp"
 #include "renderer/terrain_renderer.hpp"
 #include "renderer/irradiance.hpp"
@@ -111,6 +112,8 @@ namespace Genesis
             Math::Vec3 probe_center{0,3.25f,0};
             uint32_t probe_budget = 12, volume_steps = 16;
             float fog_density = 0.04f, fog_height = 0.f;
+            uint32_t vt_budget = 4;
+            bool vt_borders = false;
             float cloud_cover = 0.68f, cloud_base = 9.f, cloud_speed = 0.035f;
 
             bool fg_ssao = true;
@@ -257,6 +260,7 @@ namespace Genesis
             const char *resolution_source = "fixed";
             double resolution_ms = 0;
             CullQueueStats cull_queue;
+            StreamingStats streaming;
             AtmosphereStats atmosphere;
             uint32_t terrain_tiles = 0, terrain_uploads = 0, vegetation_instances = 0, vegetation_far = 0;
             uint32_t skin_gpu = 0, skin_cpu = 0, skin_dispatches = 0;
@@ -547,6 +551,7 @@ namespace Genesis
             RenderSettings settings_;
             RenderStats stats_;
             CameraState camera_;
+            VirtualStreamer streamer_;
             FrameAllocator frames_;
             PipelineCache pipelines_;
             Text::Font font_;

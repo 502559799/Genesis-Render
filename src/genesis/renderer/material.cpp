@@ -97,6 +97,7 @@ namespace Genesis
                 GEN_LOG_WARN("[Material] '%s' is not registered with a scene; cannot load '%s'", name.c_str(), path.c_str());
                 return false;
             }
+            if (slot != TextureSlot::BaseColor && ResourceIO::pathExtension(path) == "gvt") return false;
             GpuTexture tex = owner->textures().acquirePath(path, slotIsColour(slot));
             if (!tex.valid() || tex.key != path)
             {

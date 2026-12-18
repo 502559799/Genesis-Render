@@ -1,0 +1,436 @@
+{
+  "version": 2,
+  "name": "Atlas | Virtual texture streaming",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "none",
+    "gamma": 2.2,
+    "exposure": 1.0,
+    "skybox": false,
+    "ibl": false,
+    "shadows": false,
+    "bloom": false,
+    "ssao": false,
+    "taa": false,
+    "frustum_culling": true,
+    "vt_budget": 2,
+    "vt_borders": false
+  },
+  "environment": {
+    "skybox": false,
+    "ibl": false
+  },
+  "materials": [
+    {
+      "name": "Estuary",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/estuary.gvt"
+      }
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          0,
+          6.48
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 54,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "EstuaryMap",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          12,
+          1,
+          12
+        ]
+      },
+      "material": "Estuary",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0,
+            0
+          ],
+          "anchor_max": [
+            0,
+            0
+          ],
+          "offset": [
+            12,
+            12
+          ],
+          "size": [
+            702,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.034,
+            0.045,
+            0.087,
+            0.92
+          ],
+          "border_color": [
+            0.16,
+            0.73,
+            0.73,
+            1
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p24_atlas.lua"
+        }
+      }
+    },
+    {
+      "name": "Atlas_stats",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "atlas_stats",
+          "text": "Stats",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_info",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "atlas_info",
+          "text": "Info",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Atlas_home",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_home",
+          "text": "Full map",
+          "font_size": 11.5,
+          "bg_color": [
+            0.035,
+            0.38,
+            0.39,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_prev",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_prev",
+          "text": "Previous",
+          "font_size": 11.5,
+          "bg_color": [
+            0.035,
+            0.38,
+            0.39,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_next",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_next",
+          "text": "Next stop",
+          "font_size": 11.5,
+          "bg_color": [
+            0.035,
+            0.38,
+            0.39,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_grid",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_grid",
+          "text": "Grid OFF",
+          "font_size": 11.5,
+          "bg_color": [
+            0.72,
+            0.28,
+            0.085,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_rate",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_rate",
+          "text": "2 pages / f",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Atlas_pause",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "atlas_pause",
+          "text": "Pause",
+          "font_size": 11.5,
+          "bg_color": [
+            0.09,
+            0.19,
+            0.31,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}
