@@ -9,6 +9,7 @@ void main() {
 inline constexpr char rayquery[] = R"GLSL(@rayquery_fragment@
 @instances@
 @checker@
+@lighting@
 @rayquery_body@)GLSL";
 inline constexpr char denoise[] = R"GLSL(@denoise_fragment@
 @denoise_body@)GLSL";

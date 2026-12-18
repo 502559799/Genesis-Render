@@ -703,6 +703,16 @@ namespace Genesis::Editor
                     if (ImGui::CheckboxFlags("Diffuse GI", &selected->mode, HybridDiffuseGI)) pg.markDirty();
                     ImGui::SameLine();
                     if (ImGui::CheckboxFlags("Compare raster", &selected->mode, HybridCompareRaster)) pg.markDirty();
+                    if (ImGui::CheckboxFlags("GPU Ray Queue", &selected->mode, HybridRayQueue)) pg.markDirty();
+                    if (selected->mode & HybridRayQueue)
+                    {
+                        ImGui::SameLine();
+                        if (ImGui::CheckboxFlags("Show tiles", &selected->mode, HybridShowTiles)) pg.markDirty();
+                        const auto &frame = engine_.render().stats();
+                        ImGui::TextDisabled("Frame: %u indirect traces / %u tiles capacity",
+                                            frame.ray_queues, frame.ray_tile_capacity);
+                        ImGui::TextDisabled("Orange = traced 8x8 tiles. Blue = bypass. Requires compute.");
+                    }
                     ImGui::SetNextItemWidth(105);
                     if (ImGui::DragFloat("AO radius", &selected->params.y, 0.01f, 0.f, 100.f)) pg.markDirty();
                     ImGui::SameLine();

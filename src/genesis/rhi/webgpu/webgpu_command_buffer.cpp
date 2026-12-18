@@ -410,6 +410,15 @@ namespace Genesis
         //==================================================================
         // Compute / barriers / copies
         //==================================================================
+        bool WebGPUCommandBuffer::dispatchIndirect(RHIBuffer *args, uint64_t offset)
+        {
+            if (!validDispatchArgs(args, offset)) return false;
+            if (!compute_pass) return false;
+            flushImmediates();
+            wgpuComputePassEncoderDispatchWorkgroupsIndirect(compute_pass, static_cast<WebGPUBuffer *>(args)->buffer, offset);
+            return true;
+        }
+
         void WebGPUCommandBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
         {
             if (!compute_pass) return;

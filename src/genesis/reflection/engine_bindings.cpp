@@ -1396,6 +1396,11 @@ namespace Genesis
                     .readonly("fp_local_lights", [](RS &r) { return (int64_t)r.stats().fp_local_lights; })
                     .readonly("fp_max_lights_per_tile", [](RS &r) { return (int64_t)r.stats().fp_max_lights_per_tile; })
                     .readonly("fp_avg_lights_per_tile", [](RS &r) { return (double)r.stats().fp_avg_lights_per_tile; })
+                    .readonly("hybrid_width", [](RS &r) { return int64_t(r.stats().hybrid_width); })
+                    .readonly("hybrid_height", [](RS &r) { return int64_t(r.stats().hybrid_height); })
+                    .readonly("ray_queues", [](RS &r) { return int64_t(r.stats().ray_queues); })
+                    .readonly("ray_tile_capacity", [](RS &r) { return int64_t(r.stats().ray_tile_capacity); })
+                    .readonly("ray_tile_overlay", [](RS &r) { return r.stats().ray_tile_overlay; })
                     .readonly("vt_textures", [](RS &r) { return int64_t(r.stats().streaming.textures); })
                     .readonly("vt_resident", [](RS &r) { return int64_t(r.stats().streaming.resident); })
                     .readonly("vt_capacity", [](RS &r) { return int64_t(r.stats().streaming.capacity); })
@@ -1445,6 +1450,19 @@ namespace Genesis
                     .readonly("meshlet_cone_culled", [](RS &r) { return (int64_t)r.stats().meshlet_cone_culled; })
                     .readonly("meshlet_draws", [](RS &r) { return (int64_t)r.stats().meshlet_draws; })
                     .readonly("meshlet_path", [](RS &r) { return std::string(r.stats().meshlet_path ? r.stats().meshlet_path : "off"); })
+                    .method("hybridMode", [](RS &r, Value id) {
+                        auto *n = r.pipelineGraph().findNode(uint32_t(id.asInt()));
+                        return int64_t(n && n->kind == Render::GraphNodeKind::HybridTrace ? n->mode : -1);
+                    }, "read Hybrid flags by graph node id")
+                    .method("setHybridMode", [](RS &r, Value id, Value flags) {
+                        auto &graph = r.pipelineGraph();
+                        auto *n = graph.findNode(uint32_t(id.asInt()));
+                        const auto mode = flags.asInt();
+                        if (!n || n->kind != Render::GraphNodeKind::HybridTrace || mode < 0 || mode > 15) return false;
+                        n->mode = int(mode);
+                        graph.markDirty();
+                        return true;
+                    }, "set Hybrid flags: 1 GI, 2 compare, 4 GPU queue, 8 tile overlay")
                     .method("resetTaaHistory", [](RS &r) { r.resetTaaHistory(); }, "reset temporal anti-aliasing history")
                     .method("resetFrozenCullFrustum", [](RS &r) { r.resetFrozenCullFrustum(); }, "recapture frozen GPU culling frustum")
                     .method("resetFrozenMeshletCull", [](RS &r) { r.resetFrozenMeshletCull(); }, "recapture frozen Meshlet culling camera")

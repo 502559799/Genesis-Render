@@ -549,6 +549,7 @@ namespace Genesis
             void drawMeshTasks(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count,
                                        uint32_t stride) override;
+            bool dispatchIndirect(RHIBuffer *args, uint64_t offset) override;
             void dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) override;
             bool trySubmitIndependentCompute(ComputeRecord, void *, ComputeConsumer) override;
             void copyBufferToBuffer(RHIBuffer *src, uint64_t src_offset, RHIBuffer *dst, uint64_t dst_offset, uint64_t size) override;
@@ -2207,6 +2208,19 @@ namespace Genesis
                                          threadsPerMeshThreadgroup:MTLSizeMake(pipeline->mesh_wg_x, pipeline->mesh_wg_y, pipeline->mesh_wg_z)];
                 }
             }
+        }
+
+        bool MTLCommandBufferRHI::dispatchIndirect(RHIBuffer *args, uint64_t offset)
+        {
+            if (!validDispatchArgs(args, offset)) return false;
+            if (!compute || !compute_bound || !pipeline || !pipeline->compute_state) return false;
+            const auto &desc = pipeline->desc_;
+            [compute dispatchThreadgroupsWithIndirectBuffer:static_cast<MTLBufferRHI *>(args)->buffer
+                                      indirectBufferOffset:offset
+                                     threadsPerThreadgroup:MTLSizeMake(std::max(1u, desc.compute_workgroup_x),
+                                                                       std::max(1u, desc.compute_workgroup_y),
+                                                                       std::max(1u, desc.compute_workgroup_z))];
+            return true;
         }
 
         void MTLCommandBufferRHI::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)

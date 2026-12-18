@@ -206,6 +206,9 @@ namespace Genesis
             bool row0_top = false;
             std::vector<GraphSourcePass> passes;
             std::string error;
+            bool ray_queue = false;
+            bool ray_tile_overlay = false;
+            uint32_t ray_tile_capacity = 0;
             RHI::Feature route;
             std::string fallback_reason;
         };
@@ -260,6 +263,9 @@ namespace Genesis
             const char *resolution_source = "fixed";
             double resolution_ms = 0;
             CullQueueStats cull_queue;
+            uint32_t hybrid_width = 0, hybrid_height = 0; // Last rendered Hybrid source
+            uint32_t ray_queues = 0, ray_tile_capacity = 0;
+            bool ray_tile_overlay = false;
             StreamingStats streaming;
             AtmosphereStats atmosphere;
             uint32_t terrain_tiles = 0, terrain_uploads = 0, vegetation_instances = 0, vegetation_far = 0;

@@ -90,7 +90,7 @@ namespace Genesis
             AllSceneLayers = SceneOpaque | SceneTransparent | SceneParticles | SceneWorldText | SceneDebug
         };
 
-        enum HybridGraphMode { HybridDiffuseGI = 1, HybridCompareRaster = 2 };
+        enum HybridGraphMode { HybridDiffuseGI = 1, HybridCompareRaster = 2, HybridRayQueue = 4, HybridShowTiles = 8 };
 
         struct GraphNode
         {

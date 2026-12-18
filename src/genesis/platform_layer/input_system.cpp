@@ -19,7 +19,8 @@ namespace Genesis
         void InputSystem::beginFrame()
         {
             previous_ = current_;
-            std::memcpy(mouse_previous_, mouse_current_, sizeof(mouse_current_));
+            std::memset(mouse_pressed_, 0, sizeof(mouse_pressed_));
+            std::memset(mouse_released_, 0, sizeof(mouse_released_));
             mouse_delta_ = Math::Vec2(0.0f);
             wheel_delta_ = 0.0f;
             any_key_pressed_ = false;
@@ -75,9 +76,7 @@ namespace Genesis
                 }
                 if (index >= 0 && index < kMaxMouseButtons)
                 {
-                    bool down = (event.type == SDL_MOUSEBUTTONDOWN);
-                    mouse_current_[index] = down;
-                    if (down && ui_wants_mouse) ui_captured_mouse_this_frame = true;
+                    updateMouseButton(index, event.type == SDL_MOUSEBUTTONDOWN);
                 }
                 mouse_position_ = Math::Vec2((float)event.button.x, (float)event.button.y);
                 break;
@@ -93,12 +92,23 @@ namespace Genesis
                 {
                     // Avoid "stuck keys" when the window loses focus mid-press.
                     std::memset(&current_, 0, sizeof(current_));
-                    std::memset(mouse_current_, 0, sizeof(mouse_current_));
+                    std::memset(mouse_pressed_, 0, sizeof(mouse_pressed_));
+                    for (int index = 0; index < kMaxMouseButtons; ++index)
+                        updateMouseButton(index, false);
                 }
                 break;
             default:
                 break;
             }
+        }
+
+        void InputSystem::updateMouseButton(int button, bool down)
+        {
+            if (down && ui_wants_mouse) ui_captured_mouse_this_frame = true;
+            if (mouse_current_[button] == down) return;
+            mouse_current_[button] = down;
+            if (down) mouse_pressed_[button] = true;
+            else mouse_released_[button] = true;
         }
 
         bool InputSystem::mouseDown(int button) const
@@ -109,13 +119,13 @@ namespace Genesis
         bool InputSystem::mousePressed(int button) const
         {
             if (button < 0 || button >= kMaxMouseButtons) return false;
-            return mouse_current_[button] && !mouse_previous_[button];
+            return mouse_pressed_[button];
         }
 
         bool InputSystem::mouseReleased(int button) const
         {
             if (button < 0 || button >= kMaxMouseButtons) return false;
-            return !mouse_current_[button] && mouse_previous_[button];
+            return mouse_released_[button];
         }
 
         void InputSystem::injectKey(SDL_Scancode code, bool down)
@@ -207,8 +217,7 @@ namespace Genesis
                     mouse_position_ = Math::Vec2(ev.x, ev.y);
                     break;
                 case SyntheticEvent::Kind::MouseButton:
-                    mouse_current_[ev.button] = ev.down;
-                    if (ev.down && ui_wants_mouse) ui_captured_mouse_this_frame = true;
+                    updateMouseButton(ev.button, ev.down);
                     if (ev.has_position) mouse_position_ = Math::Vec2(ev.x, ev.y);
                     break;
                 case SyntheticEvent::Kind::Wheel:

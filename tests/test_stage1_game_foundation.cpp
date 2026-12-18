@@ -90,6 +90,34 @@ TEST(stage1_foundation, synthetic_input_lifecycle)
     CHECK(!input.keyDown(SDL_SCANCODE_W));
 }
 
+TEST(stage1_foundation, mouse_edges_survive_batched_events)
+{
+    Platform::InputSystem input;
+    SDL_Event event{};
+    event.button.button = SDL_BUTTON_LEFT;
+    auto button = [&](bool down) {
+        event.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+        input.processEvent(event);
+    };
+    input.beginFrame();
+    button(true);
+    button(false);
+    CHECK(input.mousePressed(0) && input.mouseReleased(0) && !input.mouseDown(0));
+    input.beginFrame();
+    CHECK(!input.mousePressed(0) && !input.mouseReleased(0));
+    button(true);
+    input.beginFrame();
+    button(true);
+    CHECK(!input.mousePressed(0));
+    button(false);
+    button(true);
+    CHECK(input.mousePressed(0) && input.mouseReleased(0) && input.mouseDown(0));
+    event.type = SDL_WINDOWEVENT;
+    event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    input.processEvent(event);
+    CHECK(!input.mousePressed(0) && input.mouseReleased(0) && !input.mouseDown(0));
+}
+
 TEST_GPU(stage1_foundation, script_physics_input_audio_and_scene_transition)
 {
     Engine engine;

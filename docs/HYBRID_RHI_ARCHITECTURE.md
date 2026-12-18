@@ -25,7 +25,7 @@
 4. 着色器取最近命中或遮挡，计算方向光阴影、六方向 RTAO、一次镜面反射及四个半球方向的一次漫反射 GI。次级命中组合三角形材质与命中实例的颜色、粗糙度和金属度。软件 GPU 路径读取 TLAS 节点和实例顺序，然后在实例局部空间遍历共享 BLAS。局部射线方向保留原始参数化，法线以逆转置变换。硬件查询从原生 TLAS 返回实例索引。各路径共享 `rayquery_body.glsl` 的光照代码。
 5. 降噪取 5×5 邻域，以世界位置、法线、辐射亮度差与像素距离加权，保留硬阴影边缘，再进行显示用 gamma 编码。计算路径将紧密排列的 RGBA8 输出通过 GPU 拷贝写入最终纹理，OpenGL 4.1 片元路径直接写附件。下一阶段通过同一 RHI 纹理显示结果。显式截图才将图像读回 CPU。
 
-计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass；GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。这条链上每一步都读取前一步的结果，仍在图形队列按序执行。调度器支持将显式声明独立、只访问缓冲区的计算 pass 提交到第二条队列，条件和同步约定见 [P1-7](P17_ASYNC_COMPUTE.md)。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
+默认计算路径记录 GBuffer、Trace、Denoise、OutputCopy 和 OutputReadiness 五个 pass。开启 [GPU Ray Queue](P25_PRISM.md) 后，先复位参数、分类屏幕块，再以 IndirectTrace 替代 Trace，共七个 pass。GL 4.1 省去拷贝，共四个。调度器依照资源访问和显式依赖排序，在真实 command buffer 上回放并插入屏障。每个 pass 可以独立在 CPU 上录制。这条链上每一步都读取前一步的结果，仍在图形队列按序执行。调度器支持将显式声明独立、只访问缓冲区的计算 pass 提交到第二条队列，条件和同步约定见 [P1-7](P17_ASYNC_COMPUTE.md)。Metal 与原生 Vulkan 的 AS 异步构建另有可等待的 ticket。
 
 场景持有 BLAS 与 VB/IB，必须比引用它们的管线长寿。管线先释放 descriptor、framebuffer、缓冲视图及 TLAS，然后场景可释放 BLAS 和源缓冲。改变内部分辨率时等待在途工作、重建尺寸相关资源并重新绑定。
 

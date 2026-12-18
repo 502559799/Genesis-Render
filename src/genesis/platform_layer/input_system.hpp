@@ -140,7 +140,10 @@ namespace Genesis
             KeyState previous_;  // state at the beginning of the current frame
 
             bool mouse_current_[kMaxMouseButtons] = {false};
-            bool mouse_previous_[kMaxMouseButtons] = {false};
+            // Preserve both edges when a complete click lands between two frames.
+            bool mouse_pressed_[kMaxMouseButtons] = {false};
+            bool mouse_released_[kMaxMouseButtons] = {false};
+            void updateMouseButton(int button, bool down);
 
             Math::Vec2 mouse_position_ = Math::Vec2(0.0f);
             Math::Vec2 mouse_delta_ = Math::Vec2(0.0f);

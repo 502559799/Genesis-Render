@@ -962,6 +962,14 @@ namespace Demo
         changed |= ImGui::Checkbox("auto trace", &rt_auto_trace_);
         ImGui::SameLine();
         if (ImGui::Button("Trace now")) rt_trace_requested_ = true;
+        changed |= ImGui::Checkbox("GPU Ray Queue", &hybrid_settings_.ray_queue);
+        if (hybrid_settings_.ray_queue)
+        {
+            changed |= ImGui::Checkbox("Show queued tiles", &hybrid_settings_.show_ray_tiles);
+            const auto &q = hybrid_pipeline_->stats();
+            if (q.indirect) ImGui::Text("Indirect trace, capacity %u tiles", q.tile_capacity);
+            else ImGui::TextDisabled("Full-frame fallback");
+        }
         changed |= ImGui::Checkbox("Compare raster / hybrid", &hybrid_settings_.compare_raster);
         ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - 142.f));
         if (ImGui::SliderFloat("Center sphere X", &hybrid_center_x_, -0.8f, 0.8f))

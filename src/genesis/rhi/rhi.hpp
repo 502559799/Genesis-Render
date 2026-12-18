@@ -254,6 +254,13 @@ namespace Genesis
 
             // Compute
             virtual void dispatch(uint32_t group_x, uint32_t group_y = 1, uint32_t group_z = 1) = 0;
+            // Three GPU-authored uint32 workgroup counts, as in VkDispatchIndirectCommand.
+            static bool validDispatchArgs(const RHIBuffer *args, uint64_t offset)
+            {
+                return args && (args->usage() & uint32_t(BufferUsageFlagBits::Indirect)) &&
+                       offset % 4 == 0 && offset <= args->size() && args->size() - offset >= 12;
+            }
+            virtual bool dispatchIndirect(RHIBuffer *args, uint64_t offset) = 0;
             // Submit a buffer-only producer outside a render pass. The callback runs
             // synchronously on the render thread, with an independent recording
             // context. No GPU dependencies on this or earlier frames are allowed.

@@ -247,7 +247,8 @@ namespace Genesis
                     engine_->gameUI().setViewportInputOverride(
                         hovered, local_mouse,
                         ImGui::IsMouseDown(ImGuiMouseButton_Left),
-                        ImGui::IsMouseClicked(ImGuiMouseButton_Left),
+                        // A release and re-press can leave ImGui's sampled state down.
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left) || engine_->input().mousePressed(0),
                         hovered ? io.MouseWheel : 0.0f);
                 }
             }

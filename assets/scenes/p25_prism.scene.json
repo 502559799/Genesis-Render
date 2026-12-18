@@ -1,0 +1,1001 @@
+{
+  "version": 2,
+  "name": "Prism | GPU Ray Queue",
+  "render": {
+    "pipeline": "graph",
+    "pipeline_graph": {
+      "name": "Prism",
+      "nodes": [
+        {
+          "id": 1,
+          "type": "hybrid_trace",
+          "pos": [
+            40,
+            80
+          ],
+          "mode": 5,
+          "params": [
+            1,
+            0.8,
+            0.95,
+            1
+          ]
+        },
+        {
+          "id": 2,
+          "type": "viewport_output",
+          "pos": [
+            380,
+            80
+          ],
+          "params": [
+            1,
+            1,
+            0,
+            0
+          ]
+        }
+      ],
+      "links": [
+        {
+          "from_node": 1,
+          "to_node": 2
+        }
+      ]
+    },
+    "ibl": false,
+    "skybox": false
+  },
+  "environment": {
+    "skybox": false,
+    "ibl": false
+  },
+  "materials": [
+    {
+      "name": "Copper",
+      "base_color": [
+        1,
+        0.31,
+        0.076,
+        1
+      ],
+      "roughness": 0.19,
+      "metallic": 0.84
+    },
+    {
+      "name": "Chrome",
+      "base_color": [
+        0.83,
+        0.91,
+        1,
+        1
+      ],
+      "roughness": 0.08,
+      "metallic": 1
+    },
+    {
+      "name": "Ocean",
+      "base_color": [
+        0.016,
+        0.42,
+        0.54,
+        1
+      ],
+      "roughness": 0.24,
+      "metallic": 0.16
+    },
+    {
+      "name": "Lapis",
+      "base_color": [
+        0.042,
+        0.075,
+        0.2,
+        1
+      ],
+      "roughness": 0.35,
+      "metallic": 0.3
+    },
+    {
+      "name": "Ivory",
+      "base_color": [
+        0.96,
+        0.85,
+        0.62,
+        1
+      ],
+      "roughness": 0.36,
+      "metallic": 0
+    },
+    {
+      "name": "Vermilion",
+      "base_color": [
+        1,
+        0.081,
+        0.04,
+        1
+      ],
+      "roughness": 0.32,
+      "metallic": 0.1
+    },
+    {
+      "name": "Gold",
+      "base_color": [
+        1,
+        0.63,
+        0.127,
+        1
+      ],
+      "roughness": 0.2,
+      "metallic": 0.68
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          2.9,
+          9.2
+        ],
+        "euler": [
+          -7,
+          0,
+          0
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 41,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "Deck",
+      "transform": {
+        "position": [
+          0,
+          -0.35,
+          0
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          10.5,
+          0.6,
+          5.2
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Lapis"
+    },
+    {
+      "name": "Mirror",
+      "transform": {
+        "position": [
+          0,
+          -0.04,
+          0
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          10.4,
+          0.08,
+          5.1
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Chrome"
+    },
+    {
+      "name": "Flute0",
+      "transform": {
+        "position": [
+          -3.55,
+          0.285,
+          -0.45
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.28,
+          0.57,
+          1.28
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Ocean"
+    },
+    {
+      "name": "Disk0",
+      "transform": {
+        "position": [
+          -3.55,
+          0.605,
+          -0.45
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.315,
+          0.07,
+          1.315
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Orb0",
+      "transform": {
+        "position": [
+          -3.55,
+          1.211,
+          -0.45
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.1520000000000001,
+          1.1520000000000001,
+          1.1520000000000001
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 24
+      },
+      "material": "Vermilion"
+    },
+    {
+      "name": "Flute1",
+      "transform": {
+        "position": [
+          -2.4,
+          0.775,
+          -1
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1.55,
+          1
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Ivory"
+    },
+    {
+      "name": "Disk1",
+      "transform": {
+        "position": [
+          -2.4,
+          1.585,
+          -1
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.035,
+          0.07,
+          1.035
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Orb1",
+      "transform": {
+        "position": [
+          -2.4,
+          2.065,
+          -1
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.9,
+          0.9,
+          0.9
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 24
+      },
+      "material": "Copper"
+    },
+    {
+      "name": "Flute2",
+      "transform": {
+        "position": [
+          -1.26,
+          0.405,
+          -1.3
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.12,
+          0.81,
+          1.12
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Ocean"
+    },
+    {
+      "name": "Disk2",
+      "transform": {
+        "position": [
+          -1.26,
+          0.8450000000000001,
+          -1.3
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.155,
+          0.07,
+          1.155
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Orb2",
+      "transform": {
+        "position": [
+          -1.26,
+          1.379,
+          -1.3
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.0080000000000002,
+          1.0080000000000002,
+          1.0080000000000002
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 24
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Flute3",
+      "transform": {
+        "position": [
+          3.3,
+          0.265,
+          -0.8
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.26,
+          0.53,
+          1.26
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Ivory"
+    },
+    {
+      "name": "Disk3",
+      "transform": {
+        "position": [
+          3.3,
+          0.5650000000000001,
+          -0.8
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.295,
+          0.07,
+          1.295
+        ]
+      },
+      "mesh": {
+        "kind": "cylinder",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Orb3",
+      "transform": {
+        "position": [
+          3.3,
+          1.162,
+          -0.8
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.1340000000000001,
+          1.1340000000000001,
+          1.1340000000000001
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 24
+      },
+      "material": "Ocean"
+    },
+    {
+      "name": "Orbit",
+      "transform": {
+        "position": [
+          0.81,
+          1.7,
+          -0.47
+        ],
+        "euler": [
+          72,
+          24,
+          0
+        ],
+        "scale": [
+          2.65,
+          0.82,
+          2.65
+        ]
+      },
+      "mesh": {
+        "kind": "torus",
+        "size": 1,
+        "detail": 32
+      },
+      "material": "Copper"
+    },
+    {
+      "name": "Core",
+      "transform": {
+        "position": [
+          0.79,
+          1.56,
+          -0.44
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.45,
+          1.45,
+          1.45
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 32
+      },
+      "material": "Chrome"
+    },
+    {
+      "name": "Moon",
+      "transform": {
+        "position": [
+          -1.39,
+          0.74,
+          1.25
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.48,
+          1.48,
+          1.48
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 28
+      },
+      "material": "Ocean"
+    },
+    {
+      "name": "Spark",
+      "transform": {
+        "position": [
+          -0.22,
+          0.36,
+          1.56
+        ],
+        "euler": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          0.72,
+          0.72,
+          0.72
+        ]
+      },
+      "mesh": {
+        "kind": "sphere",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Gold"
+    },
+    {
+      "name": "Ember",
+      "transform": {
+        "position": [
+          2.47,
+          0.59,
+          1.01
+        ],
+        "euler": [
+          0,
+          28,
+          0
+        ],
+        "scale": [
+          1.13,
+          1.13,
+          1.13
+        ]
+      },
+      "mesh": {
+        "kind": "box",
+        "size": 1,
+        "detail": 20
+      },
+      "material": "Vermilion"
+    },
+    {
+      "name": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "anchor_min": [
+            0,
+            0
+          ],
+          "anchor_max": [
+            0,
+            0
+          ],
+          "offset": [
+            12,
+            12
+          ],
+          "size": [
+            702,
+            102
+          ],
+          "padding": [
+            10.0,
+            8.0
+          ],
+          "spacing": 4,
+          "layout": "vertical",
+          "align": "stretch"
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.034,
+            0.045,
+            0.087,
+            0.92
+          ],
+          "border_color": [
+            1,
+            0.57,
+            0.18,
+            1
+          ],
+          "border_width": 1.2
+        },
+        "script": {
+          "path": "scripts/p25_prism.lua"
+        }
+      }
+    },
+    {
+      "name": "Prism_stats",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "prism_stats",
+          "text": "Stats",
+          "font_size": 12.5,
+          "text_color": [
+            0.93,
+            0.97,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_info",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            22.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "label",
+          "id": "prism_info",
+          "text": "Info",
+          "font_size": 12.5,
+          "text_color": [
+            0.46,
+            0.88,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "QualityControls",
+      "parent": "FocusPanel",
+      "components": {
+        "ui_layout": {
+          "size": [
+            0.0,
+            30.0
+          ],
+          "layout": "horizontal",
+          "align": "center",
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "spacing": 5.0
+        },
+        "ui_widget": {
+          "kind": "panel",
+          "bg_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "border_width": 0.0
+        }
+      }
+    },
+    {
+      "name": "Prism_queue",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_queue",
+          "text": "Queue ON",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_tiles",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_tiles",
+          "text": "Tiles OFF",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_split",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_split",
+          "text": "Split OFF",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_gi",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_gi",
+          "text": "GI ON",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_near",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_near",
+          "text": "Close up",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prism_sky",
+      "parent": "QualityControls",
+      "components": {
+        "ui_layout": {
+          "size": [
+            109,
+            28.0
+          ]
+        },
+        "ui_widget": {
+          "kind": "button",
+          "id": "prism_sky",
+          "text": "Sky only",
+          "font_size": 11.5,
+          "bg_color": [
+            0.1,
+            0.23,
+            0.37,
+            1
+          ],
+          "hover_color": [
+            0.135,
+            0.47,
+            0.44,
+            1
+          ],
+          "text_color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -181,25 +181,6 @@ float hash12(vec2 p)
     return fract((p3.x + p3.y) * p3.z);
 }
 
-vec3 sky(float direction_y)
-{
-    vec3 horizon = vec3(0.41, 0.48, 0.55);
-    return mix(horizon, vec3(0.055, 0.13, 0.28), smoothstep(-0.12, 0.60, direction_y));
-}
-
-vec3 directLight(vec3 view, vec3 n, vec3 albedo, float metallic, float roughness, float shadow)
-{
-    const vec3 sunlight = vec3(1.0, 0.93, 0.79);
-    vec3 sun = normalize(params.sun_direction.xyz);
-    float ndl = max(dot(n, sun), 0.0);
-    float ndh = max(dot(n, normalize(sun + view)), 0.0);
-    float gloss = mix(180.0, 7.0, roughness * roughness);
-    vec3 f0 = mix(vec3(0.045), albedo, metallic);
-    vec3 spec = f0 * pow(ndh, gloss) * mix(1.6, 0.35, roughness);
-    return albedo * (vec3(0.105, 0.14, 0.20) + sunlight * ndl * shadow) * (1.0 - 0.65 * metallic)
-         + sunlight * spec * shadow;
-}
-
 vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)
 {
     vec3 p = origin + direction * hit.t;
@@ -217,29 +198,44 @@ vec3 shadeHit(vec3 origin, vec3 direction, Hit hit, bool shadows)
     return directLight(-direction, hit.normal, m.rgb, material.x, material.y, visibility);
 }
 
+// Apply the diagnostic to all lanes in a queued tile, including sky on silhouettes.
+vec3 traceDisplay(uvec2 p, vec3 color)
+{
+#ifdef GS_TILE_QUEUE
+    if (params.camera_pos.w > 2.5)
+        return mix(color, vec3(1.0,0.23,0.025), (p.x % 8u == 0u || p.y % 8u == 0u) ? 0.74 : 0.15);
+#endif
+    return color;
+}
+
 void main()
 {
     uint x = PIXEL_X;
     uint y = PIXEL_Y;
+#ifdef GS_TILE_QUEUE
+    if (params.camera_pos.w > 1.5)
+    {
+        uint slot = params.sizes.x * params.sizes.y + gl_WorkGroupID.x;
+        uvec2 p = uvec2(raw_output.data[slot].xy) + gl_LocalInvocationID.xy;
+        x = p.x;
+        y = p.y;
+    }
+#endif
     uint width = params.sizes.x;
     uint height = params.sizes.y;
     if (x >= width || y >= height) return;
     ivec2 pixel = ivec2(x, y);
     vec4 albedo = texelFetch(u_gbuffer_albedo, pixel, 0);
-    vec2 uv = (vec2(x, y) + 0.5) / vec2(width, height);
     if (albedo.a < 0.5 || params.sizes.z == 0u)
     {
-        vec2 ray_xy = (uv * 2.0 - 1.0) * params.sky_view.zw;
-        float ray_y = (params.sky_view.x + params.sky_view.y * ray_xy.y) * inversesqrt(1.0 + dot(ray_xy, ray_xy));
-        WRITE_COLOR(y * width + x, vec4(sky(ray_y), 1.0));
+        WRITE_COLOR(y * width + x, vec4(traceDisplay(uvec2(x,y), skyPixel(uvec2(x,y))), 1.0));
         return;
     }
 
     vec3 p = texelFetch(u_gbuffer_position, pixel, 0).xyz;
     vec3 n = normalize(texelFetch(u_gbuffer_normal, pixel, 0).xyz);
     vec4 material = texelFetch(u_gbuffer_material, pixel, 0);
-    uint effects = uint(params.settings.z + 0.5);
-    if (params.settings.w > 0.5 && x < width / 2u) effects = 0u;
+    uint effects = effectMask(x);
     vec3 sun = normalize(params.sun_direction.xyz);
     float shadow = 1.0;
     if ((effects & 1u) != 0u && traceAny(p + n * 0.01, sun, 100.0)) shadow = 0.18;
@@ -301,5 +297,5 @@ void main()
         color = mix(color, reflected_color * albedo.rgb,
                     clamp(material.x * params.settings.y, 0.0, 0.85));
     }
-    WRITE_COLOR(y * width + x, vec4(max(color, vec3(0.0)), 1.0));
+    WRITE_COLOR(y * width + x, vec4(traceDisplay(uvec2(x,y), max(color, vec3(0.0))), 1.0));
 }

@@ -4,6 +4,7 @@
 #include "animation/skeleton.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Genesis
@@ -201,7 +202,14 @@ namespace Genesis
                     image.error = "Hybrid ray query requires a visible indexed mesh";
                     return image;
                 }
-                const uint32_t w = 384, h = std::clamp(uint32_t(w / std::max(0.1f, cam.aspect)), 16u, 1536u);
+                // Follow the active scene target (including render scale), independently of
+                // dispatch mode and backend. Bound per-slot GBuffer and ray storage on HiDPI.
+                const auto &frame = engine_.render().stats();
+                constexpr double pixel_budget = 1920.0 * 1080.0;
+                const double pixels = double(frame.scene_width) * frame.scene_height;
+                const double scale = pixels > pixel_budget ? std::sqrt(pixel_budget / pixels) : 1.0;
+                const uint32_t w = std::max(16u, uint32_t(frame.scene_width * scale));
+                const uint32_t h = std::max(16u, uint32_t(frame.scene_height * scale));
                 if (!state || !state->update(surfaces))
                 {
                     if (state) for (auto *tex : state->pipeline.previewTextures()) engine_.render().forgetTexture(tex);
@@ -219,11 +227,18 @@ namespace Genesis
                 settings.reflection_strength = std::clamp(node.params.z, 0.f, 1.f);
                 settings.denoise = node.params.w > 0;
                 settings.diffuse_gi = (node.mode & Render::HybridDiffuseGI) != 0;
+                settings.ray_queue = (node.mode & Render::HybridRayQueue) != 0;
+                settings.show_ray_tiles = (node.mode & Render::HybridShowTiles) != 0;
                 settings.compare_raster = (node.mode & Render::HybridCompareRaster) != 0;
                 if (p.available() && p.resize(w,h) && p.record(cmd, cam.position, cam.position + cam.forward,
                     cam.fov_degrees, settings, inspect))
                 {
                     image.color = p.outputTexture();
+                    image.ray_queue = p.stats().indirect;
+                    image.ray_tile_capacity = p.stats().tile_capacity;
+                    image.ray_tile_overlay = p.stats().tile_overlay;
+                    if (settings.ray_queue && !image.ray_queue)
+                        image.fallback_reason = "GPU tile queue unavailable. Full-frame Hybrid trace.";
                     image.route = p.selectedRoute();
                     if (inspect)
                     {

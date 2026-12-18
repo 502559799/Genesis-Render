@@ -234,7 +234,9 @@ namespace Genesis
             uint32_t set_count = 0;
             const void *push_constants = nullptr;
             uint32_t push_constant_size = 0;
-            RHIBuffer *indirect_buffer = nullptr; // RayQueue / indirect dispatch
+            // Native TraceRaysIndirect takes launch dimensions. Portable compute
+            // RayQueue takes workgroup counts (three uint32 values). No CPU mapping.
+            RHIBuffer *indirect_buffer = nullptr;
             uint64_t indirect_offset = 0;
         };
 

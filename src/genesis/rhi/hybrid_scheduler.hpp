@@ -131,6 +131,7 @@ namespace Genesis
             void drawMeshTasksIndirect(RHIBuffer *indirect_buffer, uint64_t offset, uint32_t draw_count = 1,
                                        uint32_t stride = sizeof(DrawMeshTasksIndirectCommand)) override;
 
+            bool dispatchIndirect(RHIBuffer *args, uint64_t offset) override;
             void dispatch(uint32_t group_x, uint32_t group_y = 1, uint32_t group_z = 1) override;
             void bufferBarrier(RHIBuffer *buffer, BufferAccess before, BufferAccess after) override;
 
@@ -188,7 +189,8 @@ namespace Genesis
             friend class HybridScheduler;
             bool append(DeferredCommand command, bool compute_compatible = false);
             bool compute_only_ = true;
-            bool bound_compute_ = false;
+            bool bound_compute_ = false; // eligible for independent buffer-only compute
+            bool has_compute_pipeline_ = false;
             uint32_t dispatches_ = 0;
             bool fail(const std::string &message);
             bool failPlayback(const std::string &message);

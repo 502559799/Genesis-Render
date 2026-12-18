@@ -1,0 +1,65 @@
+// Each live 8x8 tile emits exactly one workgroup. Empty tiles finish here.
+#include "common/genesis_shader.h"
+layout(local_size_x=8,local_size_y=8) in;
+GS_UBO(0, 0, HybridTraceParams)
+{
+    uvec4 sizes;
+    vec4 camera_pos;
+    vec4 sky_view;
+    vec4 sun_direction;
+    vec4 settings;
+} params;
+GS_SSBO(0, 1, HybridIndirect) { uint count; uint y; uint z; } args;
+GS_SSBO_WO(0, 5, HybridRawOutput) { vec4 data[]; } raw_output;
+GS_TEX2D(0, 6, u_gbuffer_position);
+GS_TEX2D(0, 7, u_gbuffer_normal);
+GS_TEX2D(0, 8, u_gbuffer_albedo);
+GS_TEX2D(0, 9, u_gbuffer_material);
+#include "lighting.glsl"
+
+shared uint pending[64];
+void main()
+{
+    uvec2 p = gl_GlobalInvocationID.xy;
+    uint lane = gl_LocalInvocationIndex;
+    bool inside = all(lessThan(p, params.sizes.xy));
+    ivec2 pixel = ivec2(p);
+    vec4 albedo = vec4(0.0);
+    vec4 material = vec4(0.0);
+    uint mask = effectMask(p.x);
+    if (inside) {
+        albedo = texelFetch(u_gbuffer_albedo, pixel, 0);
+        // Shadows and AO always need the trace pass on geometry. Only
+        // material-dependent decisions and bypass shading require this fetch.
+        if (albedo.a >= 0.5 && (mask & 3u) == 0u)
+            material = texelFetch(u_gbuffer_material, pixel, 0);
+    }
+    bool trace = albedo.a >= 0.5 && ((mask & 3u) != 0u ||
+        ((mask & 4u) != 0u && material.x > 0.05) ||
+        ((mask & 8u) != 0u && material.x < 1.0));
+    pending[lane] = trace ? 1u : 0u;
+    barrier();
+    if (lane == 0u) {
+        uint anyRay = pending[0];
+        for (uint i=1u; i<64u && anyRay==0u; ++i) anyRay = pending[i];
+        pending[0] = anyRay;
+        if (anyRay != 0u) {
+            uint slot = atomicAdd(args.count, 1u);
+            // Use the disjoint tail of the raw buffer to stay within the
+            // WebGPU limit of eight storage buffers in the tracing kernel.
+            raw_output.data[params.sizes.x * params.sizes.y + slot] =
+                vec4(vec2(gl_WorkGroupID.xy * 8u), 0.0, 0.0);
+        }
+    }
+    barrier();
+    if (!inside || pending[0] != 0u) return;
+    vec3 color;
+    if (albedo.a < 0.5) color = skyPixel(p);
+    else {
+        vec3 pos = texelFetch(u_gbuffer_position, pixel, 0).xyz;
+        vec3 n = normalize(texelFetch(u_gbuffer_normal, pixel, 0).xyz);
+        color = directLight(normalize(params.camera_pos.xyz-pos), n, albedo.rgb, material.x, material.y, 1.0);
+    }
+    if (params.camera_pos.w > 2.5) color = color * 0.30 + vec3(0.015,0.045,0.11);
+    raw_output.data[p.y * params.sizes.x + p.x] = vec4(color, 1.0);
+}

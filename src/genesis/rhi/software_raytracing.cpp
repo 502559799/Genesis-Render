@@ -510,17 +510,20 @@ namespace Genesis
             bool RayQueue(RHICommandBuffer *cmd, RHIRayTracingPipeline *pipeline,
                           RHIShaderBindingTable *sbt, const RayDispatchDesc &dispatch) override
             {
-                if (!dispatch.indirect_buffer) return TraceRay(cmd, pipeline, sbt, dispatch);
-                uint32_t dimensions[3] = {0, 0, 0};
-                void *mapped = dispatch.indirect_buffer->map(dispatch.indirect_offset, sizeof(dimensions));
-                if (!mapped) return fail("portable RayQueue requires a CPU-visible indirect dimension buffer");
-                std::memcpy(dimensions, mapped, sizeof(dimensions));
-                dispatch.indirect_buffer->unmap();
-                RayDispatchDesc copy = dispatch;
-                copy.width = dimensions[0];
-                copy.height = dimensions[1];
-                copy.depth = dimensions[2];
-                return TraceRay(cmd, pipeline, sbt, copy);
+                if (!caps_.portable_compute_dispatch || !cmd || !pipeline || !sbt ||
+                    !RHICommandBuffer::validDispatchArgs(dispatch.indirect_buffer, dispatch.indirect_offset))
+                    return fail("portable RayQueue requires GPU workgroup counts in a valid indirect buffer");
+                auto *compute = pipeline->portableComputePipeline();
+                if (!compute || (dispatch.set_count && !dispatch.sets) ||
+                    (dispatch.push_constant_size && !dispatch.push_constants))
+                    return fail("invalid portable RayQueue bindings");
+                cmd->bindPipeline(compute);
+                if (dispatch.set_count)
+                    cmd->bindDescriptorSets(compute, dispatch.sets, dispatch.set_count, nullptr, 0);
+                if (dispatch.push_constants && dispatch.push_constant_size)
+                    cmd->setPushConstants(dispatch.push_constants, dispatch.push_constant_size);
+                return cmd->dispatchIndirect(dispatch.indirect_buffer, dispatch.indirect_offset) ||
+                       fail("portable GPU indirect dispatch failed");
             }
 
             bool RayQuery(const RHIAccelerationStructure *base, const RT::Ray &ray, RT::Hit &hit) override

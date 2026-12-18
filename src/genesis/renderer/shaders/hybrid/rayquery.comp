@@ -17,7 +17,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 GS_UBO(0, 0, HybridTraceParams)
 {
     uvec4 sizes;       // width, height, node count, index type (0=u16, 1=u32)
-    vec4 camera_pos;
+    vec4 camera_pos;   // w: 1 full screen, 2 indirect, 3 tile overlay
     vec4 sky_view;     // forward.y, up.y, tan(horizontal/2), tan(vertical/2)
     vec4 sun_direction;
     vec4 settings;     // AO radius, reflection strength, effect mask, raster comparison
@@ -33,7 +33,7 @@ GS_SSBO_RO(0, 12, HybridInstanceOrder) { uint data[]; } instance_order;
 #define TOP_NODE(i) top_nodes.data[i]
 #define INSTANCE_INDEX(i) instance_order.data[i]
 #endif
-GS_SSBO_WO(0, 5, HybridRawOutput) { vec4 data[]; } raw_output;
+GS_SSBO(0, 5, HybridRawOutput) { vec4 data[]; } raw_output;
 GS_TEX2D(0, 6, u_gbuffer_position);
 GS_TEX2D(0, 7, u_gbuffer_normal);
 GS_TEX2D(0, 8, u_gbuffer_albedo);
@@ -48,4 +48,6 @@ GS_SSBO_RO(0, 10, HybridPrimitiveMaterials) { vec4 data[]; } primitive_materials
 #define WRITE_COLOR(i, c) raw_output.data[i] = (c)
 #define PIXEL_X gl_GlobalInvocationID.x
 #define PIXEL_Y gl_GlobalInvocationID.y
+#define GS_TILE_QUEUE
+#include "lighting.glsl"
 #include "rayquery_body.glsl"

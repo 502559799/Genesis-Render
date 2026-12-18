@@ -3643,6 +3643,17 @@ namespace Genesis
                         endPass();
                         if (Profile::current) Profile::current->beginPass("Source / " + node->title, node->id, false, false);
                         auto image = source(*node, main_view_, cmd_, inspecting_);
+                        if (node->kind == GraphNodeKind::HybridTrace && image.color)
+                        {
+                            rs_.stats_.hybrid_width = image.color->width();
+                            rs_.stats_.hybrid_height = image.color->height();
+                        }
+                        if (image.ray_queue)
+                        {
+                            ++rs_.stats_.ray_queues;
+                            rs_.stats_.ray_tile_capacity += image.ray_tile_capacity;
+                            rs_.stats_.ray_tile_overlay |= image.ray_tile_overlay;
+                        }
                         if (Profile::current) Profile::current->endPass();
                         if (!image.color && image.error.empty()) image.error = "Ray source produced no image";
                         if (!*image.route.id)

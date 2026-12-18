@@ -427,6 +427,13 @@ namespace Genesis
 #endif
         }
 
+        bool VkCommandBufferRHI::dispatchIndirect(RHIBuffer *args, uint64_t offset)
+        {
+            if (!validDispatchArgs(args, offset)) return false;
+            vkCmdDispatchIndirect(cmd, static_cast<VkBufferRHI *>(args)->buffer, offset);
+            return true;
+        }
+
         void VkCommandBufferRHI::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             vkCmdDispatch(cmd, group_x, group_y, group_z);

@@ -59,6 +59,8 @@ namespace Genesis
             float ao_radius = 0.8f;
             float reflection_strength = 0.90f;
             bool compare_raster = false;
+            bool ray_queue = false;
+            bool show_ray_tiles = false;
         };
 
         struct HybridRenderStats
@@ -70,6 +72,9 @@ namespace Genesis
             uint32_t instances = 0;
             uint32_t draw_calls = 0;
             uint32_t ray_dispatches = 0;
+            uint32_t tile_capacity = 0;
+            bool indirect = false;
+            bool tile_overlay = false;
             uint32_t denoise_dispatches = 0;
             uint32_t scheduler_passes = 0;
             uint32_t queue_switches = 0;
@@ -107,6 +112,8 @@ namespace Genesis
                         float fov_degrees, const HybridRenderSettings &settings, bool preview_trace = false);
             std::vector<RHI::RHITexture *> previewTextures() const;
 
+            // Explicit diagnostic after submission. Normal rendering never maps the queue.
+            bool captureTileCount(uint32_t &count);
             bool capturePixels(std::vector<uint8_t> &rgba);
             bool available() const;
             const char *lastError() const;

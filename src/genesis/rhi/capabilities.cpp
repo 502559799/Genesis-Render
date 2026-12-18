@@ -286,11 +286,12 @@ namespace Genesis::RHI
                                   "No RT pipeline dispatch. Inline queries are separate.", p.pipeline_init_failed);
         if (trace.cause == Cause::RuntimeFailure && rt.inline_ray_query)
             trace.reason = "TraceRays initialization failed. Inline queries remain available.";
+        const auto hybrid = selectHybrid(info, primary, cpu);
         Feature textures{"virtual_textures", "Virtual textures", Support::Full, "paged_atlas",
                          "Streamed base color pages. Sparse residency is optional.",
                          Implementation::Portable, Cause::None, p.sparse_2d};
         return {
-            selectHybrid(info, primary, cpu).feature,
+            hybrid.feature,
             sphereTrace(info.supports_compute, p.compute),
             gpuDriven(info),
             meshletPipeline(info),
@@ -298,8 +299,15 @@ namespace Genesis::RHI
             structures,
             inline_query,
             trace,
-            pipelineFlag("ray_queue", "Indirect ray dispatch", rt.ray_queue, p.indirect_rays,
+            pipelineFlag("ray_queue", "Native TraceRaysIndirect", rt.ray_queue, p.indirect_rays,
                          "Indirect RT commands unavailable.", p.indirect_init_failed || p.pipeline_init_failed),
+            hybrid.path == HybridPath::NativeInline || hybrid.path == HybridPath::ComputeBVH ?
+                Feature{"hybrid_ray_queue", "Hybrid GPU ray queue", Support::Full,
+                        "indirect_tiles", "GPU-generated 8x8 tile queue. Independent of TraceRaysIndirect.",
+                        Implementation::Portable, Cause::None, p.compute} :
+                Feature{"hybrid_ray_queue", "Hybrid GPU ray queue", Support::Unavailable,
+                        "none", "Requires compute and a compatible Hybrid ray query path.",
+                        Implementation::None, info.supports_compute ? hybrid.feature.cause : limitation(p.compute), p.compute},
             cpu_query,
             computeQueues(info),
             optionalStage("mesh_shader", "Mesh shaders", info.supports_mesh_shader, p.mesh,

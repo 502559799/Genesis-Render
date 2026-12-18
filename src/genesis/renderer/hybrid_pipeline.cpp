@@ -262,6 +262,18 @@ namespace Genesis
             RHI::RHITexture *output = nullptr;
             RHI::RHISampler *output_sampler = nullptr;
             RHI::RHIBuffer *raw_buffer = nullptr;
+            RHI::RHIBuffer *tile_args = nullptr, *tile_reset = nullptr;
+            RHI::RHIResourceLayout *tile_layout = nullptr;
+            RHI::RHIPipeline *tile_pipeline = nullptr;
+            RHI::RHIDescriptorSet *tile_set = nullptr;
+            bool tile_init_failed = false;
+
+            uint32_t tileCapacity() const
+            {
+                const uint64_t groups = uint64_t((width + 7) / 8) * ((height + 7) / 8);
+                // The queue is one-dimensional. Stay within the portable per-axis limit.
+                return groups <= 65535 ? uint32_t(groups) : 0;
+            }
             RHI::RHIBuffer *final_buffer = nullptr;
             RHI::RHIRenderPass *gbuffer_pass = nullptr;
             RHI::RHIFramebuffer *gbuffer_framebuffer = nullptr;
@@ -619,7 +631,8 @@ namespace Genesis
                            || fail("failed to bind hybrid fragment targets or geometry");
                 }
                 RHI::BufferDesc raw_desc;
-                raw_desc.size = (uint64_t)width * height * sizeof(float) * 4;
+                // Output colors first, followed by one disjoint vec4 per possible tile.
+                raw_desc.size = (uint64_t(width) * height + tileCapacity()) * sizeof(float) * 4;
                 raw_desc.usage = (uint32_t)RHI::BufferUsageFlagBits::Storage | (uint32_t)RHI::BufferUsageFlagBits::TransferSrc;
                 raw_desc.memory_usage = RHI::MemoryUsage::GpuOnly;
                 raw_desc.name = "hybrid.rt_raw";
@@ -724,6 +737,65 @@ namespace Genesis
                 denoise_set->write(denoise_writes, 5);
             }
 
+            bool ensureTileQueue()
+            {
+                if (fragment_query || !tileCapacity() || tile_init_failed) return false;
+                if (tile_set) return true;
+                tile_init_failed = true;
+                if (!tile_pipeline)
+                {
+                    using Type = RHI::ResourceType;
+                    using Usage = RHI::BufferUsageFlagBits;
+                    const uint32_t reset[] = {0, 1, 1};
+                    tile_reset = device->createBuffer({sizeof(reset), uint32_t(Usage::TransferSrc),
+                        RHI::MemoryUsage::CpuToGpu, reset, sizeof(reset), "hybrid.tile_reset"});
+                    const auto flags = uint32_t(Usage::Indirect) | uint32_t(Usage::Storage) |
+                                       uint32_t(Usage::TransferDst) | uint32_t(Usage::TransferSrc);
+                    tile_args = device->createBuffer({sizeof(reset), flags, RHI::MemoryUsage::GpuOnly,
+                                                      nullptr, 0, "hybrid.tile_args"});
+                    if (!tile_args || !tile_reset) return false;
+                    const auto stage = RHI::ShaderStageFlagBits::Compute;
+                    const auto cs = uint32_t(stage);
+                    RHI::PipelineDesc desc;
+                    desc.name = "hybrid.classify_tiles";
+                    desc.is_compute = true;
+                    desc.compute_workgroup_x = desc.compute_workgroup_y = 8;
+                    desc.shaders.resize(1);
+                    if (!detail::fillShaderStage("hybrid/raytiles.comp", device->backend(), stage, desc.shaders[0]))
+                        return false;
+                    desc.resource_layout.name = "hybrid.classify_layout";
+                    desc.resource_layout.bindings = {
+                        binding(0, Type::UniformBuffer, cs, "HybridTraceParams"),
+                        binding(1, Type::StorageBuffer, cs, "HybridIndirect"),
+                        binding(5, Type::StorageBuffer, cs, "HybridRawOutput"),
+                        binding(6, Type::CombinedImageSampler, cs, "u_gbuffer_position"),
+                        binding(7, Type::CombinedImageSampler, cs, "u_gbuffer_normal"),
+                        binding(8, Type::CombinedImageSampler, cs, "u_gbuffer_albedo"),
+                        binding(9, Type::CombinedImageSampler, cs, "u_gbuffer_material")};
+                    tile_layout = device->createResourceLayout(desc.resource_layout);
+                    if (!tile_layout) return false;
+                    tile_pipeline = device->createPipeline(desc);
+                    if (!tile_pipeline) return false;
+                }
+                tile_set = device->createDescriptorSet(tile_layout);
+                if (!tile_set) return false;
+                RHI::DescriptorBufferInfo buffers[] = {{trace_ubo,0,trace_ubo->size()},
+                    {tile_args,0,tile_args->size()}, {raw_buffer,0,raw_buffer->size()}};
+                std::vector<RHI::DescriptorImageInfo> images;
+                images.reserve(4);
+                std::vector<RHI::WriteDescriptorSet> writes;
+                writes.push_back({0,0,1,RHI::ResourceType::UniformBuffer,&buffers[0],nullptr});
+                writes.push_back({1,0,1,RHI::ResourceType::StorageBuffer,&buffers[1],nullptr});
+                writes.push_back({5,0,1,RHI::ResourceType::StorageBuffer,&buffers[2],nullptr});
+                writeImage(images,writes,6,position);
+                writeImage(images,writes,7,normal);
+                writeImage(images,writes,8,albedo);
+                writeImage(images,writes,9,material);
+                tile_set->write(writes.data(), uint32_t(writes.size()));
+                tile_init_failed = false;
+                return true;
+            }
+
             void updateUniforms(const Math::Vec3 &eye, const Math::Vec3 &target, float fov,
                                 const HybridRenderSettings &settings)
             {
@@ -736,6 +808,10 @@ namespace Genesis
                 trace_data.sizes[1] = denoise_data.sizes[1] = height;
                 trace_data.sizes[2] = 1; // non-empty BVH
                 trace_data.sizes[3] = index_type == RHI::IndexType::UInt32 ? 1 : 0;
+                stats.indirect = settings.ray_queue && ensureTileQueue();
+                stats.tile_overlay = stats.indirect && settings.show_ray_tiles;
+                stats.tile_capacity = stats.indirect ? tileCapacity() : 0;
+                trace_data.camera[3] = stats.tile_overlay ? 3.f : stats.indirect ? 2.f : 1.f;
                 trace_data.camera[0] = eye.x; trace_data.camera[1] = eye.y; trace_data.camera[2] = eye.z;
                 const auto forward = Math::normalize(target - eye);
                 const float tan_half_fov = std::tan(Math::toRadians(fov) * 0.5f);
@@ -835,6 +911,38 @@ namespace Genesis
                     denoise_desc.write_textures = {{output, RHI::TextureLayout::ColorAttachmentOptimal}};
                 }
                 auto *g = scheduler.addPass(gbuffer_desc);
+                if (stats.indirect)
+                {
+                    using Access = RHI::BufferAccess;
+                    RHI::PassDesc reset;
+                    reset.name = "ResetRayQueue";
+                    reset.read_buffers = {{tile_reset, Access::TransferRead}};
+                    reset.write_buffers = {{tile_args, Access::TransferWrite}};
+                    RHI::PassDesc classify;
+                    classify.name = "ClassifyRayTiles";
+                    classify.queue = RHI::RHIQueueClass::Compute;
+                    classify.read_textures = trace_desc.read_textures;
+                    classify.read_buffers = {{tile_args, Access::ShaderRead}};
+                    classify.write_buffers = {{tile_args, Access::ShaderWrite}, {raw_buffer, Access::ShaderWrite}};
+                    auto *clear = scheduler.addPass(reset);
+                    auto *build = scheduler.addPass(classify);
+                    if (!clear || !build)
+                    {
+                        error = scheduler.lastError();
+                        return;
+                    }
+                    clear->begin(RHI::CommandBufferUsage::RenderFrame);
+                    clear->copyBufferToBuffer(tile_reset, 0, tile_args, 0, tile_args->size());
+                    clear->end();
+                    build->begin(RHI::CommandBufferUsage::RenderFrame);
+                    build->bindPipeline(tile_pipeline);
+                    build->bindDescriptorSets(tile_pipeline, &tile_set, 1, nullptr, 0);
+                    build->dispatch((width+7)/8, (height+7)/8, 1);
+                    build->end();
+                    trace_desc.name = "IndirectTrace";
+                    trace_desc.read_buffers.push_back({tile_args, Access::IndirectCommandRead});
+                    trace_desc.read_buffers.push_back({raw_buffer, Access::ShaderRead});
+                }
                 auto *t = scheduler.addPass(trace_desc);
                 auto *d = scheduler.addPass(denoise_desc);
                 auto *o = fragment_query ? nullptr : scheduler.addPass(output_desc);
@@ -888,7 +996,16 @@ namespace Genesis
                     {
                         t->bindPipeline(native_pipeline);
                         t->bindDescriptorSets(native_pipeline, &trace_set, 1, nullptr, 0);
-                        t->dispatch((width+7)/8, (height+7)/8, 1);
+                        if (stats.indirect)
+                        {
+                            if (!t->dispatchIndirect(tile_args, 0)) { error = "Cannot record indirect query"; return; }
+                        }
+                        else t->dispatch((width+7)/8, (height+7)/8, 1);
+                    }
+                    else if (stats.indirect)
+                    {
+                        dispatch.indirect_buffer = tile_args;
+                        if (!t->rayQueue(trace_pipeline, sbt, dispatch)) { error = "Cannot record RayQueue"; return; }
                     }
                     else t->traceRay(trace_pipeline, sbt, dispatch);
                     t->end();
@@ -931,6 +1048,10 @@ namespace Genesis
                 // WebGPU rebuilds descriptor bindings on each write. Destroy
                 // sets before their old size-dependent textures/buffers so no
                 // rebuild can dereference a retired resource on any backend.
+                if (tile_set) device->destroyDescriptorSet(tile_set);
+                tile_set = nullptr;
+                stats.indirect = stats.tile_overlay = false;
+                stats.tile_capacity = 0;
                 if (trace_set) device->destroyDescriptorSet(trace_set);
                 if (denoise_set) device->destroyDescriptorSet(denoise_set);
                 trace_set = nullptr;
@@ -958,6 +1079,10 @@ namespace Genesis
                 if (!device) return;
                 device->waitIdle();
                 destroyTargets();
+                if (tile_pipeline) device->destroyPipeline(tile_pipeline);
+                if (tile_layout) device->destroyResourceLayout(tile_layout);
+                if (tile_args) device->destroyBuffer(tile_args);
+                if (tile_reset) device->destroyBuffer(tile_reset);
                 fragment_trace.release(device);
                 fragment_denoise.release(device);
                 for (auto view : geometry_views)
@@ -1140,6 +1265,33 @@ namespace Genesis
             return {impl_->position, impl_->normal, impl_->albedo, impl_->material, impl_->raw_color, impl_->output};
         }
 
+        bool HybridPipeline::captureTileCount(uint32_t &count)
+        {
+            count = 0;
+            if (!available() || !impl_->last_record_ok || !impl_->stats.indirect) return false;
+            auto *device = impl_->device;
+            auto *readback = device->createBuffer({12, uint32_t(RHI::BufferUsageFlagBits::TransferDst),
+                RHI::MemoryUsage::GpuToCpu, nullptr, 0, "hybrid.tile_count"});
+            if (!readback) return false;
+            struct Copy { RHI::RHIBuffer *src, *dst; } copy{impl_->tile_args, readback};
+            device->submitImmediate([](RHI::RHICommandBuffer *cmd, void *data) {
+                auto &c = *static_cast<Copy *>(data);
+                cmd->bufferBarrier(c.src, RHI::BufferAccess::ShaderWrite, RHI::BufferAccess::TransferRead);
+                cmd->copyBufferToBuffer(c.src, 0, c.dst, 0, 12);
+                cmd->bufferBarrier(c.dst, RHI::BufferAccess::TransferWrite, RHI::BufferAccess::HostRead);
+            }, &copy);
+            uint32_t args[3] = {};
+            if (auto *ptr = readback->map(0, 12))
+            {
+                std::memcpy(args, ptr, 12);
+                readback->unmap();
+                impl_->stats.cpu_readback_bytes += 12;
+            }
+            device->destroyBuffer(readback);
+            count = args[0];
+            return args[1] == 1 && args[2] == 1 && count <= impl_->stats.tile_capacity;
+        }
+
         bool HybridPipeline::capturePixels(std::vector<uint8_t> &rgba)
         {
             if (!available()) return false;
@@ -1163,7 +1315,7 @@ namespace Genesis
                     std::memcpy(top, bottom, stride);
                     std::memcpy(bottom, row.data(), stride);
                 }
-                impl_->stats.cpu_readback_bytes = rgba.size();
+                impl_->stats.cpu_readback_bytes += rgba.size();
             }
             return ok;
         }

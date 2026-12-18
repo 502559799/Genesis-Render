@@ -89,6 +89,7 @@ namespace Genesis
             commands_.clear();
             compute_only_ = true;
             bound_compute_ = false;
+            has_compute_pipeline_ = false;
             dispatches_ = 0;
             error_.clear();
             playback_error_.clear();
@@ -157,7 +158,8 @@ namespace Genesis
                 return;
             }
             const auto &layout = pipeline->resourceLayout();
-            bound_compute_ = pipeline->isCompute() &&
+            has_compute_pipeline_ = pipeline->isCompute();
+            bound_compute_ = has_compute_pipeline_ &&
                 (!layout.push_constant_size || layout.push_constant_stages == uint32_t(ShaderStageFlagBits::Compute)) &&
                 std::all_of(layout.bindings.begin(), layout.bindings.end(),
                             [](const ResourceBinding &b) { return resourceTypeIsBuffer(b.type); });
@@ -335,6 +337,15 @@ namespace Genesis
                        cmd->drawMeshTasksIndirect(indirect_buffer, offset, draw_count, stride);
                        return true;
                    });
+        }
+
+        bool DeferredRHICommandBuffer::dispatchIndirect(RHIBuffer *args, uint64_t offset)
+        {
+            if (!canRecord()) return false;
+            if (!has_compute_pipeline_ || inside_render_pass_) return fail("dispatchIndirect requires a compute pipeline outside a render pass");
+            if (!validDispatchArgs(args, offset)) return fail("dispatchIndirect requires aligned indirect arguments");
+            ++dispatches_;
+            return append([args, offset](RHICommandBuffer *cmd) { return cmd->dispatchIndirect(args, offset); });
         }
 
         void DeferredRHICommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
@@ -568,6 +579,8 @@ namespace Genesis
         {
             if (!canRecord() || !rayTracingAvailable()) return false;
             if (!pipeline || !sbt) return fail("rayQueue requires a pipeline and shader binding table");
+            if (inside_render_pass_ || !validDispatchArgs(dispatch.indirect_buffer, dispatch.indirect_offset))
+                return fail("rayQueue requires aligned indirect arguments outside a render pass");
 
             std::vector<RHIDescriptorSet *> sets;
             std::vector<uint8_t> push_constants;

@@ -425,6 +425,21 @@ namespace Genesis
             GEN_LOG_WARN("[GL] drawMeshTasksIndirect is not supported on OpenGL 4.1 core; use Meshlet fallback");
         }
 
+        bool GLCommandBuffer::dispatchIndirect(RHIBuffer *args, uint64_t offset)
+        {
+            if (!validDispatchArgs(args, offset)) return false;
+#if defined(__APPLE__)
+            return false;
+#else
+            if (!device_->info().supports_compute) return false;
+            glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, static_cast<GLBuffer *>(args)->id());
+            glDispatchComputeIndirect(GLintptr(offset));
+            glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+            if (validating()) checkError("dispatchIndirect");
+            return true;
+#endif
+        }
+
         void GLCommandBuffer::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z)
         {
             // Compute requires GL 4.3.  The GL backend requests a 4.1 core
