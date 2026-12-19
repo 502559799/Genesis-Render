@@ -96,6 +96,7 @@ namespace Genesis
         float fixed_delta_time = 0.0f;  // > 0: every frame advances by exactly this (recording)
         uint32_t max_frames = 0;        // 0 == run until the window closes
         std::string sdf_font_path;      // TTF for SDF text; "" disables text/overlay
+        Render::ResolutionPreset resolution_preset = Render::ResolutionPreset::Scene;
     };
 
     struct GraphRaySources;
@@ -263,6 +264,10 @@ namespace Genesis
 
         UiDrawCallback ui_draw_callback_;
         bool initialized_ = false;
+#if defined(GENESIS_MOBILE)
+        bool in_background_ = false;
+        bool resume_simulation_ = false;
+#endif
         bool quit_requested_ = false;
         uint64_t frame_count_ = 0;
         float fps_ = 0.0f;

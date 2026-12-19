@@ -1,6 +1,7 @@
 #include "editor/ui/game_center.hpp"
 #include "editor/core/game_library.hpp"
 #include "editor/core/game_studio.hpp"
+#include "editor/core/mobile_export.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "engine/engine.hpp"
 #include "resource/resource_types.hpp"
@@ -230,6 +231,106 @@ namespace Genesis::Editor
             }
             dl->AddText(pos, color, text.c_str(), end);
         }
+
+        struct MobileForm
+        {
+            Entry game;
+            char output[4097]{}, app_id[256]{}, app_name[256]{}, icon[4097]{}, device[256]{}, build[4097]{};
+            int platform = 0, quality = 0;
+            bool open = false, profile = false, confirm = false, custom_output = false;
+
+            static constexpr const char *platforms[] = {"android", "ios-simulator", "ios"};
+            static constexpr const char *qualities[] = {"", "adaptive", "scene", "quality", "performance"};
+
+            void suggestOutput()
+            {
+                MobileExportOptions options;
+                options.platform = platforms[platform];
+                const auto path = options.defaultOutput(game, homeDirectory());
+                std::snprintf(output, sizeof(output), "%s", path.size() < sizeof(output) ? path.c_str() : "");
+            }
+
+            void draw(MobileExport &job, bool can_export)
+            {
+                constexpr char title[] = "Export mobile";
+                if (open) { ImGui::OpenPopup(title); open = false; }
+                const auto size = ImGui::GetMainViewport()->WorkSize;
+                ImGui::SetNextWindowSize({std::min(580.f, size.x * .95f), 0});
+                ImGui::SetNextWindowSizeConstraints({0, 0}, {size.x, size.y * .95f});
+                if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", game.title.c_str());
+                ImGui::TextWrapped("%s", MobileExportOptions::target(game).c_str());
+                ImGui::Separator();
+                bool start = false;
+                if (confirm)
+                {
+                    ImGui::TextWrapped("Install and launch on %s: %s", platforms[platform], *device ? device : "auto-detect one device");
+                    ImGui::TextWrapped("App ID: %s", *app_id ? app_id : "generated from the game");
+                    ImGui::PushStyleColor(ImGuiCol_Text, Theme::kWarning);
+                    ImGui::TextWrapped("This will replace any installed app with the same ID. Only install games you trust.");
+                    ImGui::PopStyleColor();
+                    ImGui::BeginDisabled(!can_export);
+                    start = ImGui::Button("Confirm build and install");
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Back")) confirm = false;
+                }
+                else
+                {
+                    ImGui::PushItemWidth(-110);
+                    if (ImGui::Combo("Platform", &platform, "Android APK\0iOS Simulator\0iOS device\0"))
+                    {
+                        device[0] = build[0] = '\0';
+                        if (!custom_output) suggestOutput();
+                    }
+                    if (ImGui::InputTextWithHint("Output", "Required folder outside the project", output, sizeof(output)))
+                        custom_output = true;
+                    ImGui::InputTextWithHint("App ID", "Auto from game", app_id, sizeof(app_id));
+                    ImGui::InputTextWithHint("App name", "Auto from scene", app_name, sizeof(app_name));
+                    ImGui::InputTextWithHint("Icon", "Optional square PNG path", icon, sizeof(icon));
+                    ImGui::Combo("Quality", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
+                    ImGui::InputTextWithHint("Build dir", "Default platform cache", build, sizeof(build));
+                    ImGui::Checkbox("Log performance samples", &profile);
+                    const bool installable = platform != 2;
+                    if (installable)
+                        ImGui::InputTextWithHint("Device", platform == 0 ? "Optional serial for install" : "Optional simulator UDID",
+                                                 device, sizeof(device));
+                    else ImGui::TextWrapped("Build only. A physical iOS device requires signing and provisioning.");
+                    ImGui::PopItemWidth();
+                    ImGui::Separator();
+                    ImGui::BeginDisabled(!can_export || !*output);
+                    ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
+                    start = ImGui::Button("Build only", {110, 0});
+                    ImGui::PopStyleColor();
+                    if (installable)
+                    {
+                        ImGui::SameLine();
+                        if (ImGui::Button("Build and install...")) confirm = true;
+                    }
+                    ImGui::EndDisabled();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                if (start)
+                {
+                    MobileExportOptions options;
+                    options.platform = platforms[platform];
+                    options.output = output;
+                    options.app_id = app_id;
+                    options.app_name = app_name;
+                    options.icon = icon;
+                    options.quality = qualities[quality];
+                    options.profile = profile;
+                    options.build_dir = build;
+                    options.install_confirmed = confirm;
+                    options.device = device;
+                    job.start(game, std::move(options));
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        };
     }
 
     struct GameCenter::State
@@ -249,6 +350,37 @@ namespace Genesis::Editor
         std::string scene, error;
         int filter = 0, sort = 0, last_draw = -1, uploads = 0;
         bool folders = false, dirty = true, pending_settings = false, settings_error = false;
+        MobileExport mobile;
+        MobileForm form;
+
+        void mobileStatus()
+        {
+            if (mobile.busy())
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Building for %s...", form.platforms[form.platform]);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Cancel export")) mobile.cancel();
+                ImGui::TextWrapped("%s", form.game.title.c_str());
+                return;
+            }
+            const auto &result = mobile.result();
+            if (result.message.empty()) return;
+            ImGui::TextColored(Theme::vec4(result.ok ? Theme::kSuccess : Theme::kWarning),
+                               result.ok ? "Mobile export complete" : "Mobile export stopped");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy result")) ImGui::SetClipboardText(result.message.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Dismiss")) { mobile.dismiss(); return; }
+            if (!result.ok) ImGui::BeginChild("##mobile-error", {0, 92}, true);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(result.message.c_str());
+            ImGui::PopTextWrapPos();
+            if (!result.ok)
+            {
+                if (ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(1.f);
+                ImGui::EndChild();
+            }
+        }
 
         // Built-in runtime games have no editable scene. Start the matching
         // Player only after a click, with a literal package argument, no shell.
@@ -385,12 +517,12 @@ namespace Genesis::Editor
             label(dl, {at.x + 10, edge.y + 8}, game.title, Theme::kTextBright, width - 20);
             label(dl, {at.x + 10, edge.y + 12 + line}, subtitle(game),
                   game.problem.empty() ? Theme::kTextDim : Theme::kWarning, width - 20);
-            if (hovered && ImGui::GetMousePos().y < bottom.y - 42)
+            if (hovered && ImGui::GetMousePos().y < bottom.y - 75)
                 ImGui::SetTooltip("%s\n%s", game.title.c_str(), game.path.c_str());
 
             Action action;
             ImGui::PushID(game.path.c_str());
-            ImGui::SetCursorScreenPos({at.x + 10, bottom.y - 37});
+            ImGui::SetCursorScreenPos({at.x + 10, bottom.y - 70});
             ImGui::BeginDisabled(!can_switch || !game.problem.empty());
             const float play = game.package ? width - 20 : (width - 28) * .42f;
             ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
@@ -404,6 +536,19 @@ namespace Genesis::Editor
                 if (ImGui::Button(width >= 248 ? "Continue editing" : "Edit", {width - play - 28, 27}))
                     action = {Action::Edit, game.path};
             }
+            ImGui::SetCursorScreenPos({at.x + 10, bottom.y - 37});
+            ImGui::BeginDisabled(!game.package && game.project_file.empty());
+            if (ImGui::Button("Export mobile...", {width - 20, 27}))
+            {
+                form = {};
+                form.game = game;
+                form.suggestOutput();
+                form.open = true;
+                mobile.dismiss();
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Build Android or iOS from a saved Genesis project or native .gpkg.");
+            ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::PopID();
             if (action.kind != Action::None && !GameLibrary::available(game))
@@ -424,6 +569,14 @@ namespace Genesis::Editor
     GameCenter::GameCenter() : state_(std::make_unique<State>()) {}
     GameCenter::~GameCenter() = default;
 
+    bool GameCenter::exportingMobile()
+    {
+        state_->mobile.poll();
+        return state_->mobile.busy();
+    }
+
+    void GameCenter::cancelMobileExport() { state_->mobile.cancel(); }
+
     void GameCenter::remember(const std::string &scene_or_package)
     {
         state_->library.remember(scene_or_package);
@@ -433,6 +586,7 @@ namespace Genesis::Editor
     void GameCenter::shutdown(Engine &engine)
     {
         auto &s = *state_;
+        s.mobile.shutdown();
         if (s.pending_settings) s.sync(engine);
         release(engine, s.draft.texture);
         s.draft = {};
@@ -462,6 +616,8 @@ namespace Genesis::Editor
     GameCenter::Action GameCenter::draw(Engine &engine, const std::string &current_scene, bool can_switch)
     {
         auto &s = *state_;
+        const bool exporting = exportingMobile();
+        can_switch = can_switch && !exporting;
         Action action;
 #if defined(__APPLE__) || defined(__linux__)
         s.checkPlayer();
@@ -533,11 +689,12 @@ namespace Genesis::Editor
         if (changed) s.select();
 
         ImGui::PushStyleColor(ImGuiCol_Text, Theme::kWarning);
-        if (!can_switch) ImGui::TextWrapped("Save changes or finish the current Studio task before switching games.");
+        if (!can_switch && !exporting) ImGui::TextWrapped("Save changes or finish the current Studio task before switching games.");
         if (!s.error.empty()) ImGui::TextWrapped("%s", s.error.c_str());
         else if (!s.library.warning().empty()) ImGui::TextWrapped("%s", s.library.warning().c_str());
         if (s.settings_error) ImGui::TextWrapped("Game Center settings unavailable. Changes are kept for this session.");
         ImGui::PopStyleColor();
+        s.mobileStatus();
         ImGui::Separator();
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -556,7 +713,7 @@ namespace Genesis::Editor
                 const int columns = std::max(1, int((space + gap) / 242.f));
                 const float w = std::floor((space + gap) / columns - gap);
                 const float art = std::floor(w * 9.f / 16.f);
-                const float h = art + ImGui::GetTextLineHeight() * 2 + 60;
+                const float h = art + ImGui::GetTextLineHeight() * 2 + 93;
                 const int count = int(s.results.size());
                 ImGuiListClipper clipper;
                 clipper.Begin((count + columns - 1) / columns, h + gap);
@@ -577,6 +734,7 @@ namespace Genesis::Editor
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
+        s.form.draw(s.mobile, can_switch);
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         return can_switch ? action : Action{};

@@ -119,7 +119,6 @@ namespace Genesis
 
             bool ffmpeg_available_ = false;
             std::vector<CodecInfo> codecs_;
-            bool has_dri_ = false;
             CodecStats stats_;
         };
     } // namespace API

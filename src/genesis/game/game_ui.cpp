@@ -82,6 +82,7 @@ namespace Genesis
             if (cb_) cb_->clear();
             sheet_frames_.clear();
             widgets_.clear();
+            mouse_stick_.clear();
             hovered_any_ = false;
             clicked_id_.clear();
         }
@@ -195,6 +196,7 @@ namespace Genesis
                 mouse_down_ = false;
                 mouse_pressed_ = false;
             }
+            if (!mouse_down_ || mouse_pressed_) mouse_stick_.clear();
         }
 
         void GameUI::panel(float x, float y, float w, float h, const Math::Color &bg,
@@ -216,6 +218,44 @@ namespace Genesis
             widgets_.push_back(UiWidgetInfo{"", "label", text, x, y, 0.0f, size, false, false});
         }
 
+        Math::Vec2 GameUI::joystick(const std::string &id, float x, float y, float radius, float dead_zone)
+        {
+            if (id.empty() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) ||
+                radius <= 0 || !std::isfinite(dead_zone) || dead_zone < 0 || dead_zone >= 1) return {};
+            auto inside = [&](Math::Vec2 p) { return std::hypot(p.x - x, p.y - y) <= radius; };
+            const Math::Vec2 center(x, y);
+            auto pos = center;
+            bool active = false;
+            if (!viewport_override_enabled_ && input_ && !input_->touches().empty())
+            {
+                // Do not count SDL's synthetic primary mouse a second time.
+                for (const auto &point : input_->touches())
+                {
+                    if (!point.down || !inside(point.start)) continue;
+                    pos = point.position;
+                    active = true;
+                    break;
+                }
+            }
+            else if (mouse_down_)
+            {
+                if (mouse_pressed_ && mouse_stick_.empty() && inside(mouse_pos_)) mouse_stick_ = id;
+                if (mouse_stick_ == id) { pos = mouse_pos_; active = true; }
+            }
+            const auto axis = (pos - center) / radius;
+            const float length = std::hypot(axis.x, axis.y);
+            const float travel = std::min(length, 1.f);
+            const auto direction = length > 0 ? axis / length : Math::Vec2(0.f);
+            const auto thumb = center + direction * (travel * radius * .74f);
+            const float half = radius * .24f;
+            panel(x - radius, y - radius, radius * 2, radius * 2, Math::Color(.08f, .12f, .22f, .54f));
+            panel(thumb.x - half, thumb.y - half, half * 2, half * 2,
+                  active ? Math::Color(.15f, .8f, 1.f, .9f) : Math::Color(.6f, .7f, .85f, .75f));
+            widgets_.push_back({id, "joystick", "", x - radius, y - radius, 2 * radius, 2 * radius, active, false});
+            hovered_any_ |= active;
+            return direction * (std::max(0.f, travel - dead_zone) / (1.f - dead_zone));
+        }
+
         bool GameUI::button(const std::string &id, const std::string &text, float x, float y, float w, float h,
                             const Math::Color &bg, const Math::Color &hover_bg, const Math::Color &text_color,
                             float font_size, bool auto_contrast)
@@ -223,9 +263,21 @@ namespace Genesis
             ensureAttached();
             if (!cb_) return false;
 
-            const bool hovered = pointInRect(mouse_pos_.x, mouse_pos_.y, x, y, w, h);
-            const bool pressed = hovered && mouse_down_;
-            const bool clicked = hovered && mouse_pressed_;
+            bool hovered = mouse_stick_.empty() && pointInRect(mouse_pos_.x, mouse_pos_.y, x, y, w, h);
+            bool pressed = hovered && mouse_down_;
+            bool clicked = hovered && mouse_pressed_;
+            // A second finger can tap a button while the first steers.
+            if (!viewport_override_enabled_ && input_ && !input_->ui_wants_mouse && !input_->touches().empty())
+            {
+                hovered = pressed = clicked = false;
+                for (const auto &p : input_->touches())
+                {
+                    if (p.cancelled || !pointInRect(p.start.x, p.start.y, x, y, w, h)) continue;
+                    clicked |= p.pressed;
+                    pressed |= p.down && pointInRect(p.position.x, p.position.y, x, y, w, h);
+                }
+                hovered = pressed || clicked;
+            }
             if (hovered) hovered_any_ = true;
             if (clicked) clicked_id_ = id;
 

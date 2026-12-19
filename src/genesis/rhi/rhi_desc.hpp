@@ -30,6 +30,9 @@ namespace Genesis
             std::string name;
             // Explicit opt-in for producer buffers used from both graphics and compute.
             bool allow_async_compute = false;
+            // CPU-owned append-only frame regions. May coalesce host flushes
+            // until queue submission. Never opt in GPU-written buffers.
+            bool frame_upload = false;
         };
 
         //------------------------------------------------------------------

@@ -6,6 +6,27 @@
 
 namespace Genesis::Render
 {
+    // Player defaults only. Scene-authored and runtime settings take priority.
+    enum class ResolutionPreset { Scene, Adaptive, Quality, Performance };
+
+    struct ResolutionDefaults
+    {
+        bool automatic = false;
+        float ceiling = 1.f, floor = .5f, target_ms = 16.67f;
+
+        static ResolutionDefaults forScene(ResolutionPreset preset, bool authored)
+        {
+            if (authored) return {};
+            switch (preset)
+            {
+            case ResolutionPreset::Adaptive: return {true, 1.f, .5f, 16.67f};
+            case ResolutionPreset::Quality: return {true, 1.f, .75f, 33.33f};
+            case ResolutionPreset::Performance: return {true, .75f, .5f, 16.67f};
+            default: return {};
+            }
+        }
+    };
+
     // Sampled every fourth submitted frame. A larger recovery window and
     // asymmetric thresholds keep adjacent scale levels from chasing vsync.
     class ResolutionController

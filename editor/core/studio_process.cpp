@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <string_view>
@@ -71,7 +72,8 @@ namespace Genesis::Editor::Studio
             }
         };
 
-        bool launch(const std::vector<std::string> &argv, Channel &input, Channel &output, pid_t &pid)
+        bool launch(const std::vector<std::string> &argv, Channel &input, Channel &output, pid_t &pid,
+                    Channel *mobileLog = nullptr)
         {
             std::vector<char *> args;
             for (const auto &arg : argv) args.push_back(const_cast<char *>(arg.c_str()));
@@ -83,6 +85,10 @@ namespace Genesis::Editor::Studio
             for (auto name : {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
                               "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "GENESIS_FONT_FALLBACK"})
                 if (auto value = std::getenv(name)) env.emplace_back(std::string(name) + "=" + value);
+            if (mobileLog)
+                for (auto name : {"GENESIS_SDL_SOURCE", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_NDK_HOME",
+                                  "JAVA_HOME", "DEVELOPER_DIR", "CMAKE_BUILD_PARALLEL_LEVEL"})
+                    if (auto value = std::getenv(name)) env.emplace_back(std::string(name) + "=" + value);
             std::vector<char *> envp;
             for (auto &entry : env) envp.push_back(entry.data());
             envp.push_back(nullptr);
@@ -103,7 +109,8 @@ namespace Genesis::Editor::Studio
                          posix_spawnattr_setpgroup(&attr, 0) == 0 &&
                          posix_spawn_file_actions_adddup2(&actions, input.fd[1], STDIN_FILENO) == 0 &&
                          posix_spawn_file_actions_adddup2(&actions, output.fd[1], STDOUT_FILENO) == 0 &&
-                         posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0;
+                         (mobileLog ? posix_spawn_file_actions_adddup2(&actions, mobileLog->fd[1], STDERR_FILENO) :
+                                      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)) == 0;
 #if defined(__GLIBC__) && defined(__USE_GNU)
 #if __GLIBC_PREREQ(2, 34)
             ready = ready && posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) == 0;
@@ -117,6 +124,7 @@ namespace Genesis::Editor::Studio
             pid = child;
             input.closeChildEnd();
             output.closeChildEnd();
+            if (mobileLog) mobileLog->closeChildEnd();
             return true;
         }
 
@@ -146,27 +154,29 @@ namespace Genesis::Editor::Studio
                 if (pid > 0) reap(); // Also covers failure to start the monitor.
             }
 
+            void checkExit()
+            {
+                siginfo_t info{};
+                if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+                {
+                    if (info.si_pid == pid) reap();
+                }
+                else if (errno != EINTR)
+                {
+                    if (errno == ECHILD) pid = -1;
+                    failure = "Cannot wait for Studio worker.";
+                }
+            }
+
             // This is the only waiter. It remains responsive while on_line is
             // blocked in a model call or the worker isn't reading its stdin.
             void watch(const std::atomic_bool &cancel, Clock::time_point deadline, int input, int output)
             {
                 while (!stop && !cancel && Clock::now() < deadline)
                 {
-                    siginfo_t info{};
-                    if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0)
-                    {
-                        if (info.si_pid == pid)
-                        {
-                            reap();
-                            return; // Leave buffered stdout available to the reader.
-                        }
-                    }
-                    else if (errno != EINTR)
-                    {
-                        if (errno == ECHILD) pid = -1;
-                        failure = "Cannot wait for Studio worker.";
-                        break;
-                    }
+                    checkExit();
+                    if (failure) break;
+                    if (pid < 0) return; // Leave buffered stdout available to the reader.
                     std::this_thread::sleep_for(std::chrono::milliseconds(25));
                 }
                 if (cancel) failure = cancelled;
@@ -240,6 +250,74 @@ namespace Genesis::Editor::Studio
         }
     }
 #endif
+
+    bool runMobileCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
+                      std::string &output, std::string &error)
+    {
+        output.clear();
+        error.clear();
+#if defined(__APPLE__) || defined(__linux__)
+        if (cancel) error = "Mobile export cancelled.";
+        else if (argv.empty() || argv[0].empty() || (argv[0] != "python3" && argv[0][0] != '/'))
+            error = "Invalid Python executable.";
+        for (const auto &arg : argv)
+            if (arg.find('\0') != std::string::npos) error = "Invalid mobile export argument.";
+        if (!error.empty()) return false;
+
+        Channel input, result, log;
+        Worker worker;
+        if (!input.openPair() || !result.openPair() || !log.openPair() ||
+            !launch(argv, input, result, worker.pid, &log))
+        {
+            error = "Cannot start mobile export. Check the Python 3 installation.";
+            return false;
+        }
+        shutdown(input.fd[0], SHUT_WR);
+        pollfd streams[] = {{result.fd[0], POLLIN, 0}, {log.fd[0], POLLIN, 0}};
+        std::string tail;
+        constexpr size_t logLimit = 8192;
+        // A build may produce megabytes of diagnostics before its first byte
+        // of JSON. Never wait on just one socket, even during cancellation.
+        while (worker.pid > 0 || streams[0].fd >= 0 || streams[1].fd >= 0)
+        {
+            if (cancel) { error = "Mobile export cancelled."; return false; }
+            if (worker.pid > 0) worker.checkExit();
+            if (worker.failure) { error = worker.failure; return false; }
+            const int ready = poll(streams, 2, worker.pid > 0 ? 25 : 0);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) { error = "Cannot poll mobile export output."; return false; }
+            if (!ready && worker.pid < 0) break;
+            for (auto &stream : streams)
+            {
+                if (!stream.revents) continue;
+                char buf[16384];
+                const auto n = read(stream.fd, buf, sizeof(buf));
+                if (n < 0 && errno == EINTR) continue;
+                if (n < 0) { error = "Cannot read mobile export output."; return false; }
+                if (!n) { stream.fd = -1; continue; }
+                if (stream.fd == result.fd[0])
+                {
+                    output.append(buf, size_t(n));
+                    if (output.size() > maxLine) { error = "Mobile export JSON exceeds 2 MiB."; return false; }
+                }
+                else
+                {
+                    tail.append(buf, size_t(n));
+                    if (tail.size() > logLimit) tail.erase(0, tail.size() - logLimit);
+                }
+            }
+        }
+        if (!WIFEXITED(worker.status)) error = "Mobile export terminated abnormally.";
+        else if (WEXITSTATUS(worker.status))
+            error = "Mobile export failed (exit " + std::to_string(WEXITSTATUS(worker.status)) + ").";
+        if (!error.empty() && !tail.empty()) error += "\n" + tail;
+#else
+        (void)argv;
+        (void)cancel;
+        error = "Mobile export is available only on macOS and Linux.";
+#endif
+        return error.empty();
+    }
 
     bool runWorker(const std::vector<std::string> &argv, const std::string &first_line,
                    const std::function<std::string(const std::string &)> &on_line,

@@ -299,6 +299,17 @@ namespace Genesis
                 }
             }
 
+            // Only the final drawable uses the mobile canvas. User render
+            // textures and the 3D projection stay in attachment pixels.
+            Math::Vec2 canvasScale() const
+            {
+#if defined(GENESIS_MOBILE)
+                if (target_ == present_ && rs_.hasLogicalViewportOverride())
+                    return {float(target_.width) / rs_.logicalWidth(), float(target_.height) / rs_.logicalHeight()};
+#endif
+                return {1.f, 1.f};
+            }
+
             void applyViewport()
             {
                 if (!pass_open_) return;
@@ -1567,7 +1578,8 @@ namespace Genesis
                 {
                     float x, y, w, h;
                     viewportRect(x, y, w, h);
-                    u.view_proj = GpuMat4::from(pixelToClip(x, y, w, h, target_.row0_top));
+                    const auto scale = canvasScale();
+                    u.view_proj = GpuMat4::from(pixelToClip(x / scale.x, y / scale.y, w / scale.x, h / scale.y, target_.row0_top));
                     last_2d_serial_ = viewport_serial();
                 }
                 u.params = GpuVec4(0, 0, 0, 0);
@@ -1834,8 +1846,9 @@ namespace Genesis
                     Math::Vec4 clip = main_view_.view_projection * Math::Vec4(m.translation(), 1.0f);
                     if (clip.w <= 1e-4f) return;
                     const float nx = clip.x / clip.w, ny = clip.y / clip.w;
-                    const float sx = (nx * 0.5f + 0.5f) * (float)target_.width + tc.offset.x;
-                    const float sy = (1.0f - (ny * 0.5f + 0.5f)) * (float)target_.height + tc.offset.y;
+                    const auto scale = canvasScale();
+                    const float sx = (nx * 0.5f + 0.5f) * target_.width / scale.x + tc.offset.x;
+                    const float sy = (1.0f - (ny * 0.5f + 0.5f)) * target_.height / scale.y + tc.offset.y;
                     Text::Font *font = rs_.font();
                     Math::Vec2 extent = font->measure(tc.text, tc.size);
                     text2D(tc.text, sx, sy - extent.y * 0.5f, tc.size, tc.color, align, tc.outline, tc.outline_color);
@@ -1893,9 +1906,19 @@ namespace Genesis
                     break;
                 }
                 case T::ClearRenderTarget: clearTarget(c.b0, c.c0, c.b1, c.f0); break;
-                case T::SetViewport: setViewport(c.v0.x, c.v0.y, c.v0.z, c.v0.w); break;
+                case T::SetViewport:
+                {
+                    const auto scale = canvasScale();
+                    setViewport(c.v0.x * scale.x, c.v0.y * scale.y, c.v0.z * scale.x, c.v0.w * scale.y);
+                    break;
+                }
                 case T::ResetViewport: resetViewport(); break;
-                case T::SetScissor: setScissor(c.v0.x, c.v0.y, c.v0.z, c.v0.w); break;
+                case T::SetScissor:
+                {
+                    const auto scale = canvasScale();
+                    setScissor(c.v0.x * scale.x, c.v0.y * scale.y, c.v0.z * scale.x, c.v0.w * scale.y);
+                    break;
+                }
                 case T::ResetScissor: resetScissor(); break;
                 case T::SetViewProjection: setView(viewFromMatrices(c.m0, c.m1), false); break;
                 case T::SetCamera:

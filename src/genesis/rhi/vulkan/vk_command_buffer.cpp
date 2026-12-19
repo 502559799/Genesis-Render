@@ -144,6 +144,7 @@ namespace Genesis
             si.pCommandBuffers = &p.cmd;
             si.signalSemaphoreCount = 1;
             si.pSignalSemaphores = &p.done;
+            if (device->flushFrameWrites() != VK_SUCCESS) return false;
             if (vkQueueSubmit(device->compute_queue_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) return false;
             waits_.push_back(p.done);
             wait_stages_.push_back(consumer == ComputeConsumer::IndirectAndVertex ?
@@ -154,6 +155,8 @@ namespace Genesis
 
         VkResult VkCommandBufferRHI::submitGraphics(VkFence fence, VkSemaphore acquired, VkSemaphore finished)
         {
+            const auto flush = device->flushFrameWrites();
+            if (flush != VK_SUCCESS) return flush;
             if (acquired)
             {
                 waits_.push_back(acquired);

@@ -143,7 +143,13 @@ static int os_execute (lua_State *L) {
   const char *cmd = luaL_optstring(L, 1, NULL);
   int stat;
   errno = 0;
+#if defined(GENESIS_MOBILE)
+  /* Mobile Player has no shell. */
+  if (cmd != NULL) return luaL_error(L, "os.execute unavailable in mobile Player");
+  stat = 0;
+#else
   stat = system(cmd);
+#endif
   if (cmd != NULL)
     return luaL_execresult(L, stat);
   else {

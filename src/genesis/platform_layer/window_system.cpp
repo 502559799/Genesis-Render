@@ -85,8 +85,10 @@ namespace Genesis
                 return false;
             }
             hidden_ = desc.hidden;
-            width_ = desc.width;
-            height_ = desc.height;
+            int ww = 0, wh = 0;
+            SDL_GetWindowSize(window_, &ww, &wh);
+            width_ = ww > 0 ? uint32_t(ww) : desc.width;
+            height_ = wh > 0 ? uint32_t(wh) : desc.height;
 
             int dw = 0, dh = 0;
             queryDrawableSize(&dw, &dh);
@@ -217,7 +219,9 @@ namespace Genesis
                     }
                     break;
                 case SDL_APP_TERMINATING:
+#if !defined(GENESIS_MOBILE)
                 case SDL_APP_LOWMEMORY:
+#endif
                     should_close_ = true;
                     break;
                 case SDL_DROPFILE:

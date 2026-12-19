@@ -20,6 +20,14 @@ namespace Genesis
 {
     namespace Platform
     {
+        struct TouchPoint
+        {
+            SDL_TouchID touch_id;
+            SDL_FingerID finger_id;
+            Math::Vec2 start, position, delta;
+            bool down = true, pressed = true, moved = false, released = false, cancelled = false;
+        };
+
         class InputSystem
         {
         public:
@@ -58,6 +66,11 @@ namespace Genesis
             Math::Vec2 mousePosition() const { return mouse_position_; }
             Math::Vec2 mouseDelta() const { return mouse_delta_; }
             float wheelDelta() const { return wheel_delta_; }
+
+            // Opt in with a logical canvas. A contact survives its release frame;
+            // a reused finger ID starts a new contact, even within that frame.
+            void setTouchViewport(uint32_t width, uint32_t height);
+            const std::vector<TouchPoint> &touches() const { return touches_; }
 
             // Optional embedded viewport mouse remap (used by Editor Game Preview so
             // scripts reading `input.mouse` / `input:mousePressed` receive viewport-local
@@ -144,6 +157,10 @@ namespace Genesis
             bool mouse_pressed_[kMaxMouseButtons] = {false};
             bool mouse_released_[kMaxMouseButtons] = {false};
             void updateMouseButton(int button, bool down);
+            void processTouch(const SDL_TouchFingerEvent &event);
+            void releaseInputs();
+            Math::Vec2 touch_viewport_;
+            std::vector<TouchPoint> touches_;
 
             Math::Vec2 mouse_position_ = Math::Vec2(0.0f);
             Math::Vec2 mouse_delta_ = Math::Vec2(0.0f);

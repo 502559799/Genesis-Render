@@ -161,10 +161,34 @@ namespace Genesis
             uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
 
             bool vrs_enabled = false;
+            // Explicit fixed 1x is distinct from inheriting the Player's policy.
+            // Keep that distinction through Editor saves and package exports.
+            bool resolution_authored = false;
+            bool resolution_floor_authored = false;
+            bool resolution_budget_authored = false;
             bool dynamic_resolution = false;
             float render_scale = 1.f; // fixed scale, or ceiling when automatic
             float min_render_scale = 0.5f;
             float target_gpu_ms = 16.67f;
+
+            void setResolutionDefaults(ResolutionPreset preset, bool authored)
+            {
+                resolution_authored = authored;
+                resolution_floor_authored = false;
+                resolution_budget_authored = false;
+                const auto policy = ResolutionDefaults::forScene(preset, authored);
+                dynamic_resolution = policy.automatic;
+                render_scale = policy.ceiling;
+                min_render_scale = policy.floor;
+                target_gpu_ms = policy.target_ms;
+            }
+
+            bool inheritsResolution(ResolutionPreset preset) const
+            {
+                const auto policy = ResolutionDefaults::forScene(preset, false);
+                return !resolution_authored && dynamic_resolution == policy.automatic &&
+                       render_scale == policy.ceiling;
+            }
 
             bool async_compute = false;          // opt in to a second queue for independent compute batches
 

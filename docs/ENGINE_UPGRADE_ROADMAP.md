@@ -22,7 +22,7 @@
 | P2-2 | [Jolt、地形流送和植被](P22_HIGHLAND.md) | 已验收，`1e645fe` |
 | P2-3 | [DDGI、体积云雾](P23_SOLSTICE.md) | 已验收，`ce37a2a` |
 | P2-4 | [虚拟纹理和资源流送](P24_ATLAS.md) | 已验收，`c9f9b63` |
-| P2-5 | [GPU Ray Queue 和间接光追](P25_PRISM.md) | 已验收 |
-| P3-1 | iOS / Android 原生交付 | 待开始 |
+| P2-5 | [GPU Ray Queue 和间接光追](P25_PRISM.md) | 已验收，`571e8b9` |
+| P3-1 | [iOS / Android 原生交付](P31_MOBILE.md) | 已验收 |
 
 P0-2.1 补充了诊断依据。P0-3 在当帧路径上增加计时和回看。P0-3.1 统一 CPU 埋点与 GPU 采集，保留 Editor 和 Tracy 两个查看入口。P0-4 单独处理 Vulkan 能力协商，验收时用已有诊断和性能记录核对真实执行路径。

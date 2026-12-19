@@ -231,15 +231,20 @@ def build(src: Path, out: Path, level: int) -> None:
         raise SystemExit(2)
     files = collect_files(src)
     manifest = package_manifest(src, files)
+    write_package(out, manifest, ((path.relative_to(src).as_posix(), path.read_bytes()) for path in files), level)
+
+
+def write_package(out: Path, manifest: dict, contents, level: int = 9) -> None:
+    """Serialize an ordered stream of (package-relative name, bytes) pairs."""
     manifest_bytes = json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8")
 
     blobs: list[bytes] = []
     table: list[bytes] = []
     offset = 0
     stored_total = 0
-    for path in files:
-        rel = path.relative_to(src).as_posix()
-        raw = path.read_bytes()
+    raw_total = 0
+    for rel, raw in contents:
+        raw_total += len(raw)
         compressed = zlib.compress(raw, level)
         use_compression = 1 if len(compressed) < len(raw) else 0
         stored = compressed if use_compression else raw
@@ -254,7 +259,7 @@ def build(src: Path, out: Path, level: int) -> None:
         offset += len(stored)
         stored_total += len(stored)
 
-    header = MAGIC + struct.pack("<III", VERSION, len(files), len(manifest_bytes))
+    header = MAGIC + struct.pack("<III", VERSION, len(table), len(manifest_bytes))
     data = b"".join(blobs)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("wb") as handle:
@@ -265,8 +270,8 @@ def build(src: Path, out: Path, level: int) -> None:
         handle.write(struct.pack("<I", len(data)))
         handle.write(data)
 
-    print(f"wrote {out} ({out.stat().st_size} bytes, {len(files)} files, {stored_total} stored bytes)")
-    print(f"raw payload: {sum(len(b) for b in blobs)} bytes")
+    print(f"wrote {out} ({out.stat().st_size} bytes, {len(table)} files, {stored_total} stored bytes)")
+    print(f"raw payload: {raw_total} bytes")
 
 
 def read_package(path: Path):

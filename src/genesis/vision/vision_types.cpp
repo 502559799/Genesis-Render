@@ -60,7 +60,7 @@ namespace Genesis
 
         bool isAppleVisionBackendAvailable()
         {
-#if defined(__APPLE__)
+#if GENESIS_PLATFORM_MACOS
             return true;
 #else
             return false;

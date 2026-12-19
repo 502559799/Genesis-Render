@@ -158,6 +158,7 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 - **试玩原生 3D 示例**：搜索 [Ion Overpass](ION_OVERPASS.md)，点 `Preview`，点击 `START RUN` 起跑。它是 `games/ion_overpass` 下的标准工程，不是 `Local templates` 生成器。`Continue editing` 直接编辑源工程，想保留原版请先复制。工程中 `input_actions` 显式声明 `escape` 或 `esc` 时，独立 Player 把按键交给游戏；未声明时仍按 Esc 退出。通过 Editor 导出标准工程入口场景时，会一并写入单场景清单、按键与存档命名空间。
 - 按标题、模板或路径搜索，按最近使用或名称排序。`All games` 中自动验证包跟源工程合并显示；切换 `Packages` 可找到独立的 `.gpkg`。`Projects` 只看源工程。无法打开的条目会标注原因。
 - `Preview` 打开工程并切到 `Game`，`Continue editing`（窄卡片为 `Edit`）继续编辑。`Preview package` 在编辑器中预览场景包；没有场景的内置运行包用 `Open in Player` 打开单独的 Player 窗口。只运行可信的游戏。
+- **[移动端导出](P31_MOBILE.md)**：保存后点卡片的 `Export mobile...`，选择 Android APK、iOS Simulator 或 iOS device，按需设置名称、应用 ID、图标和画质。`Build only` 不操作设备；Android 和已启动的模拟器另有 `Build and install...`，必须二次确认，覆盖安装需相同应用 ID 和签名。默认产物位于 `~/GenesisExports/`。选择工程导出磁盘上已保存的版本；从 `Packages` 导出的是包内快照。
 - **试玩暂停**：从 `Game` 切到其他工作区，编辑器冻结该游戏的运行时间、脚本、物理、动画、粒子和混音。视口仍能刷新编辑和截图。返回 `Game` 从原位置继续，不补算离开期间的时间，不改写游戏原有的暂停、禁用或 VFX 时间轴状态。打开另一款游戏会清理上一款的声音和待切场景请求。普通场景编辑和独立 Player 不受此工作区暂停控制。
 - **在 Mac 上复验**：从 `Preview` 进入游戏，触发一次短音效后松开按键，等待几秒确认没有重播。让刚体运动并播放背景音乐，切到 `Game Center`、`AI Game Studio` 或 `3D` 停留几秒，确认静音且刚体和动画停在原处。返回 `Game` 检查运动和音乐续播。游戏内先暂停后重复切换，确认暂停设置仍保留。
 - **给旧工程补封面**：打开已保存的标准 Lua 工程，进入 `Game Agent → Verify & Cover → Apply & Play`。不需要模型，需要 Python 和 Player。若产物已是最新，点 `Done` 即可。也可在工程根目录放置 `preview.png` 或 `cover.png`，或在游戏包旁放同名 `.png`。优先使用 `.studio/preview.png`，没有封面时显示分类插画。浏览列表本身不会执行游戏脚本。

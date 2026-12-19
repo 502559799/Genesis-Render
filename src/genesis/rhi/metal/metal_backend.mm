@@ -904,7 +904,9 @@ namespace Genesis
                 layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
                 layer.framebufferOnly = YES;
                 layer.maximumDrawableCount = 3;
+#if TARGET_OS_OSX
                 layer.displaySyncEnabled = desc_.vsync ? YES : NO;
+#endif
                 if (!desc_.headless && window)
                 {
                     int dw = 0, dh = 0;

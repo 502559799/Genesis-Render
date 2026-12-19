@@ -4,6 +4,8 @@
 #include "platform_layer/input_system.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Genesis
@@ -22,6 +24,13 @@ namespace Genesis
             std::memset(mouse_pressed_, 0, sizeof(mouse_pressed_));
             std::memset(mouse_released_, 0, sizeof(mouse_released_));
             mouse_delta_ = Math::Vec2(0.0f);
+            touches_.erase(std::remove_if(touches_.begin(), touches_.end(),
+                                          [](const TouchPoint &p) { return !p.down; }), touches_.end());
+            for (auto &p : touches_)
+            {
+                p.pressed = p.moved = false;
+                p.delta = {};
+            }
             wheel_delta_ = 0.0f;
             any_key_pressed_ = false;
             text_input_.clear();
@@ -56,6 +65,12 @@ namespace Genesis
                 if (code >= 0 && code < SDL_NUM_SCANCODES) current_.keys[code] = false;
                 break;
             }
+            case SDL_FINGERDOWN:
+            case SDL_FINGERMOTION:
+            case SDL_FINGERUP:
+                // SDL already sends the primary contact as mouse events.
+                processTouch(event.tfinger);
+                break;
             case SDL_MOUSEMOTION:
                 mouse_position_ = Math::Vec2((float)event.motion.x, (float)event.motion.y);
                 mouse_delta_.x += (float)event.motion.xrel;
@@ -88,17 +103,76 @@ namespace Genesis
                 text_input_ += event.text.text;
                 break;
             case SDL_WINDOWEVENT:
-                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
-                {
-                    // Avoid "stuck keys" when the window loses focus mid-press.
-                    std::memset(&current_, 0, sizeof(current_));
-                    std::memset(mouse_pressed_, 0, sizeof(mouse_pressed_));
-                    for (int index = 0; index < kMaxMouseButtons; ++index)
-                        updateMouseButton(index, false);
-                }
+                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) releaseInputs();
+                break;
+            case SDL_APP_WILLENTERBACKGROUND:
+            case SDL_APP_DIDENTERBACKGROUND:
+                if (touch_viewport_.x > 0) releaseInputs();
                 break;
             default:
                 break;
+            }
+        }
+
+        void InputSystem::setTouchViewport(uint32_t width, uint32_t height)
+        {
+            if (!width || !height)
+            {
+                touches_.clear();
+                touch_viewport_ = {};
+                return;
+            }
+            const Math::Vec2 size{float(width), float(height)};
+            if (size == touch_viewport_) return;
+            // A resize can land after event polling but before scripts run.
+            for (auto &p : touches_)
+                for (auto *v : {&p.start, &p.position, &p.delta})
+                {
+                    v->x *= size.x / touch_viewport_.x;
+                    v->y *= size.y / touch_viewport_.y;
+                }
+            touch_viewport_ = size;
+        }
+
+        void InputSystem::processTouch(const SDL_TouchFingerEvent &event)
+        {
+            if (!touch_viewport_.x || event.touchId == SDL_MOUSE_TOUCHID) return;
+            auto it = std::find_if(touches_.begin(), touches_.end(), [&](const TouchPoint &p) {
+                return p.down && p.finger_id == event.fingerId && p.touch_id == event.touchId;
+            });
+            const Math::Vec2 pos(event.x * touch_viewport_.x, event.y * touch_viewport_.y);
+            const bool valid = std::isfinite(pos.x) && std::isfinite(pos.y);
+            if (event.type == SDL_FINGERDOWN)
+            {
+                if (it == touches_.end() && valid)
+                    touches_.push_back({event.touchId, event.fingerId, pos, pos, {}});
+                return;
+            }
+            if (it == touches_.end()) return; // late motion/up after focus loss
+            if (valid && !(pos == it->position))
+            {
+                it->delta += pos - it->position;
+                it->position = pos;
+                it->moved = true;
+            }
+            if (event.type == SDL_FINGERUP)
+            {
+                it->down = false;
+                it->released = true;
+            }
+        }
+
+        void InputSystem::releaseInputs()
+        {
+            std::memset(&current_, 0, sizeof(current_));
+            std::memset(mouse_pressed_, 0, sizeof(mouse_pressed_));
+            for (int index = 0; index < kMaxMouseButtons; ++index)
+                updateMouseButton(index, false);
+            for (auto &p : touches_)
+            {
+                if (!p.down) continue;
+                p.down = p.pressed = false;
+                p.released = p.cancelled = true;
             }
         }
 

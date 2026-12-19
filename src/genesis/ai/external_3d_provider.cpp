@@ -234,8 +234,8 @@ namespace Genesis
         bool External3DProvider::getQuota(int &available_out, std::string *error_out)
         {
             available_out = -1;
-#if defined(__EMSCRIPTEN__)
-            if (error_out) *error_out = "External CLI providers unavailable on WebAssembly";
+#if defined(__EMSCRIPTEN__) || defined(GENESIS_MOBILE)
+            if (error_out) *error_out = "External CLI providers unavailable on this platform";
             return false;
 #else
             const ProviderSpec spec = loadProviderSpec();
@@ -280,8 +280,8 @@ namespace Genesis
         External3DResult External3DProvider::generate3DModel(const External3DRequest &req, ProgressCallback progress_cb)
         {
             External3DResult out;
-#if defined(__EMSCRIPTEN__)
-            out.error = "External CLI providers unavailable on WebAssembly";
+#if defined(__EMSCRIPTEN__) || defined(GENESIS_MOBILE)
+            out.error = "External CLI providers unavailable on this platform";
             return out;
 #else
             const ProviderSpec spec = loadProviderSpec();

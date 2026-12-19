@@ -15,14 +15,17 @@ namespace Genesis
             device_ = device;
             slot_count_ = std::max(1u, device->info().frames_in_flight);
             alignment_ = std::max<uint64_t>(16, device->info().min_uniform_buffer_offset_alignment);
-            uniform_region_ = RHI::alignUp(uniform_bytes_per_frame, alignment_);
-            vertex_region_ = RHI::alignUp(vertex_bytes_per_frame, 256);
+            // A flush must never include an atom owned by another in-flight slot.
+            const auto atom = device->info().non_coherent_atom_size;
+            uniform_region_ = RHI::alignUp(uniform_bytes_per_frame, std::max<uint64_t>(atom, alignment_));
+            vertex_region_ = RHI::alignUp(vertex_bytes_per_frame, std::max<uint64_t>(atom, 256));
 
             RHI::BufferDesc ud;
             ud.name = "frame.uniform_ring";
             ud.size = uniform_region_ * slot_count_;
             ud.usage = (uint32_t)RHI::BufferUsageFlagBits::Uniform | (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             ud.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            ud.frame_upload = true;
             uniform_ring_ = device->createBuffer(ud);
 
             RHI::BufferDesc vd;
@@ -31,6 +34,7 @@ namespace Genesis
             vd.usage = (uint32_t)RHI::BufferUsageFlagBits::Vertex | (uint32_t)RHI::BufferUsageFlagBits::Index |
                        (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
             vd.memory_usage = RHI::MemoryUsage::CpuToGpu;
+            vd.frame_upload = true;
             vertex_ring_ = device->createBuffer(vd);
 
             pending_.assign(slot_count_, Pending());

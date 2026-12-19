@@ -1,0 +1,167 @@
+"""Mobile packaging regression tests; no SDK or connected device required."""
+import contextlib
+import io
+import json
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    from PIL import Image
+except ImportError:
+    if __name__ == "__main__":
+        print("Mobile export tests require Pillow")
+        sys.exit(77)
+    raise unittest.SkipTest("Mobile export tests require Pillow")
+
+import genesis_mobile as mobile
+from genesis_pack import read_package, write_package
+from mobile_assets import prepare_package
+
+
+class MobileExportTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.package = self.root / "old #3.gpkg"
+        self.copy = self.root / "converted.gpkg"
+        self.icon = self.root / "test.png"
+        Image.new("RGBA", (64, 64), "red").save(self.icon)
+
+    def make(self, components, **extra):
+        scene = {"name": "中文 & Test", "entities": [{"components": components}]}
+        files = {"scenes/level.scene.json": json.dumps(scene).encode(),
+                 "textures/sheet.png": self.icon.read_bytes(),
+                 "scripts/game.lua": b"-- untouched"}
+        meta = {"entry_scene": "scenes/level.scene.json", "name": "Test",
+                "files": [{"path": k, "size": len(v)} for k, v in files.items()], **extra}
+        with contextlib.redirect_stdout(io.StringIO()):
+            write_package(self.package, meta, files.items())
+
+    def cli(self, *args, success=True):
+        result = subprocess.run([sys.executable, "-B", mobile.ROOT / "tools/genesis_cli.py",
+                                 "export-mobile", self.package, "--platform", "android", "--check-only", *args],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
+        return json.loads(result.stdout) if success else result.stderr
+
+    def test_migration_is_lossless_and_idempotent(self):
+        self.make({"sprite_animation": {"size": [10, 20], "columns": 2, "texture": "res://textures/sheet.png"},
+                   "ui_layout": {"size": [100, 200]}})
+        original = self.package.read_bytes()
+        path, title, app_id, changes = prepare_package(self.package, self.copy)
+        self.assertEqual(path, self.copy)
+        self.assertEqual(title, "中文 & Test")
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(original, self.package.read_bytes())
+        manifest, entries, data = read_package(path)
+        sizes = {f["path"]: f["size"] for f in json.loads(manifest)["files"]}
+        blobs = {}
+        for name, off, stored, raw, crc, method in entries:
+            blob = data[off:off + stored]
+            blobs[name] = zlib.decompress(blob) if method else blob
+            self.assertEqual(len(blobs[name]), sizes[name])
+            self.assertEqual(zlib.crc32(blobs[name]), crc)
+        c = json.loads(blobs["scenes/level.scene.json"])["entities"][0]["components"]
+        self.assertEqual(c["sprite_animation"]["size"], 10)
+        self.assertEqual(c["ui_layout"]["size"], [100, 200])
+        self.assertEqual(blobs["scripts/game.lua"], b"-- untouched")
+        self.assertEqual(prepare_package(self.copy, self.root / "unused"), (path, title, app_id, []))
+
+    def test_ambiguous_size_or_missing_texture_fails_early(self):
+        for size in ([1, 2], [True, 1], [-1, -1], [1], "2", 1e60):
+            self.make({"sprite": {"size": size, "texture": "textures/sheet.png"}})
+            with self.assertRaisesRegex(ValueError, "sprite.size"):
+                prepare_package(self.package, self.copy)
+        self.make({"sprite": {"width": [1, 1], "texture": "absent.png"}})
+        with self.assertRaisesRegex(ValueError, "sprite.width"):
+            prepare_package(self.package, self.copy)
+        self.assertFalse(self.copy.exists())
+
+    def test_incompatible_scripts_media_and_bad_crc(self):
+        self.make({}, script_language="javascript")
+        with self.assertRaisesRegex(ValueError, "V8"):
+            prepare_package(self.package, self.copy)
+        self.make({"video_player": "media/a.mp4"})
+        with self.assertRaisesRegex(ValueError, "FFmpeg"):
+            prepare_package(self.package, self.copy)
+        self.make({})
+        raw = bytearray(self.package.read_bytes())
+        raw[-1] ^= 1
+        self.package.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            prepare_package(self.package, self.copy)
+
+    def test_cli_defaults_and_overrides_without_native_sdk(self):
+        self.make({})
+        defaults = self.cli()
+        explicit = self.cli("--app-name", "另一个名字", "--icon", self.icon)
+        self.assertEqual(defaults["app_id"], explicit["app_id"])
+        self.assertEqual(defaults["app_name"], "中文 & Test")
+        self.assertEqual(explicit["app_name"], "另一个名字")
+        self.assertEqual(self.cli("--app-id", "org.example.game")["app_id"], "org.example.game")
+        self.assertIn("Invalid application ID", self.cli("--app-id", "bad id", success=False))
+        self.assertIn("--install", self.cli("--install", success=False))
+        self.assertIn("--device", self.cli("--device", "serial", success=False))
+
+    def test_project_and_package_identity_and_preservation(self):
+        project = self.root / "Game #1"
+        for folder in ("scenes", "scripts", "textures"):
+            (project / folder).mkdir(parents=True)
+        (project / "genesis.project.json").write_text(json.dumps({
+            "name": "draft", "entry_scene": "scenes/main.scene.json", "storage_namespace": "unique_game"
+        }))
+        (project / "scripts/main.lua").write_text("function tick() end")
+        (project / "textures/icon.png").write_bytes(self.icon.read_bytes())
+        scene = project / "scenes/main.scene.json"
+        raw = json.dumps({"name": "游戏", "entities": [{"components": {
+            "sprite": {"texture": "textures/icon.png", "size": [2, 2]}}}]}).encode()
+        scene.write_bytes(raw)
+        cli = [sys.executable, "-B", mobile.ROOT / "tools/genesis_cli.py"]
+        subprocess.run([*cli, "pack", project, "-o", self.package], check=True, capture_output=True)
+        saved = self.package.read_bytes()
+        from_project = json.loads(subprocess.check_output(
+            [*cli, "export-mobile", project, "--platform", "ios", "--check-only"]))
+        from_package = self.cli()
+        for field in ("app_id", "app_name", "migrations"):
+            self.assertEqual(from_project[field], from_package[field])
+        self.assertEqual(len(from_project["migrations"]), 1)
+        self.assertEqual(scene.read_bytes(), raw)
+        self.assertEqual(self.package.read_bytes(), saved)
+
+    def test_launcher_name_icon_and_xml_escaping(self):
+        title = '苹果 & "测试"'
+        icon = mobile.load_icon(self.icon)
+        with patch.object(mobile, "run") as build:
+            mobile.android_resources(self.root, self.root, title, icon)
+            build.assert_called_once()
+        app = ET.parse(self.root / "AndroidManifest.xml").find("application")
+        self.assertEqual(app.get("{http://schemas.android.com/apk/res/android}label"), title)
+        self.assertTrue((self.root / "res/mipmap-xxxhdpi/game_icon.png").is_file())
+        (self.root / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.game"}))
+        mobile.ios_resources(self.root, title, icon)
+        info = plistlib.loads((self.root / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleDisplayName"], title)
+        self.assertEqual(info["CFBundleIdentifier"], "org.example.game")
+        self.assertIn("CFBundleIcons~ipad", info)
+
+    def test_install_requires_unambiguous_target_and_never_uninstalls(self):
+        with patch.object(subprocess, "check_output", return_value="a\tdevice\nb\tdevice\nc\toffline\n"):
+            with self.assertRaisesRegex(ValueError, "Select one"):
+                mobile.installation_target("android", None, self.root)
+            self.assertEqual(mobile.installation_target("android", "b", self.root), "b")
+        with patch.object(mobile, "run", side_effect=OSError("install declined")) as run:
+            with self.assertRaises(OSError):
+                mobile.install("android", self.root, "b", self.package, "org.example.game")
+            run.assert_called_once_with(self.root / "platform-tools/adb", "-s", "b", "install", "-r", self.package)
+
+
+if __name__ == "__main__":
+    unittest.main()

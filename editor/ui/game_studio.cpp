@@ -14,6 +14,7 @@ namespace Genesis::Editor
 
     void EditorApp::bindStudioProject(bool keep_game_scene)
     {
+        game_center_.cancelMobileExport();
         if (game_scene_ && !keep_game_scene) preview_playback_.onGameReplaced(engine_);
         auto &s = studio_;
         if (s.task && s.running.valid() &&
@@ -143,6 +144,12 @@ namespace Genesis::Editor
 
     void EditorApp::drawGameStudio()
     {
+        if (game_center_.exportingMobile())
+        {
+            ImGui::TextWrapped("Wait for mobile export to finish or cancel it in Game Center.");
+            if (ImGui::Button("Game Center")) workspace_ = WorkspaceTab::GameLibrary;
+            return;
+        }
         auto &s = studio_;
         if (!s.parent[0] && !ImGui::GetIO().WantTextInput)
         {

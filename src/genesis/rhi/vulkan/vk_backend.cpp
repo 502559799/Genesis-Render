@@ -379,6 +379,7 @@ namespace Genesis
             info_.max_uniform_buffer_range = props.limits.maxUniformBufferRange;
             info_.min_uniform_buffer_offset_alignment = props.limits.minUniformBufferOffsetAlignment;
             info_.non_coherent_atom_size = props.limits.nonCoherentAtomSize;
+            unified_memory_ = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
             info_.max_push_constant_size = props.limits.maxPushConstantsSize;
             VkPhysicalDeviceFeatures device_features{};
             vkGetPhysicalDeviceFeatures(physical_device_, &device_features);
@@ -1082,6 +1083,12 @@ namespace Genesis
                 ci.pQueueFamilyIndices = families;
             }
             ci.preTransform = caps.currentTransform;
+#if defined(__ANDROID__)
+            // SDL supplies the oriented drawable. Leave display rotation to
+            // SurfaceFlinger, since the render passes do not pre-rotate vertices.
+            if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#endif
             ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
             ci.presentMode = present_mode_;
             ci.clipped = VK_TRUE;
@@ -1400,7 +1407,13 @@ namespace Genesis
             pi.pImageIndices = &image_index_;
 
             VkResult res = Profile::measure(GS_PROFILE_SITE(Present), [&] { return vkQueuePresentKHR(present_queue_, &pi); });
-            if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR || framebuffer_resized_)
+            // Android can report SUBOPTIMAL continuously for compositor rotation.
+            // SDL resize events and OUT_OF_DATE still trigger recreation.
+            if (res == VK_ERROR_OUT_OF_DATE_KHR || framebuffer_resized_
+#if !defined(__ANDROID__)
+                || res == VK_SUBOPTIMAL_KHR
+#endif
+            )
             {
                 framebuffer_resized_ = false;
                 int w = 0, h = 0;
@@ -1549,6 +1562,10 @@ namespace Genesis
             case MemoryUsage::CpuToGpu:
                 aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
                 aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+                // On integrated GPUs prefer coherent streaming memory over
+                // device locality. Preserve discrete GPU and static asset placement.
+                if (unified_memory_ && isStreamingUpload(desc))
+                    aci.preferredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
                 break;
             case MemoryUsage::GpuToCpu:
                 aci.usage = VMA_MEMORY_USAGE_GPU_TO_CPU;
@@ -1558,6 +1575,7 @@ namespace Genesis
 
             VkBufferRHI *buf = new VkBufferRHI();
             buf->desc_ = desc;
+            buf->desc_.frame_upload = canBatchFrameUpload(desc);
             VmaAllocationInfo alloc_info;
             VmaAllocation buffer_allocation = VK_NULL_HANDLE;
             VkResult res = vmaCreateBuffer(vmaAlloc(vma_allocator_), &bci, &aci,
@@ -1573,6 +1591,9 @@ namespace Genesis
             {
                 buf->mapped = alloc_info.pMappedData;
                 buf->persistently_mapped = true;
+                VkMemoryPropertyFlags properties = 0;
+                vmaGetAllocationMemoryProperties(vmaAlloc(vma_allocator_), buffer_allocation, &properties);
+                buf->host_coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
             }
             if (desc.initial_data && desc.initial_data_size > 0)
             {
@@ -1586,7 +1607,9 @@ namespace Genesis
                 if (dst)
                 {
                     std::memcpy(dst, desc.initial_data, (size_t)std::min<uint64_t>(desc.initial_data_size, desc.size));
-                    vmaFlushAllocation(vmaAlloc(vma_allocator_), vmaAllocOf(buf->allocation), 0, (VkDeviceSize)desc.size);
+                    if (!buf->host_coherent)
+                        vmaFlushAllocation(vmaAlloc(vma_allocator_), buffer_allocation, 0,
+                                           std::min(desc.initial_data_size, desc.size));
                 }
                 if (need_unmap)
                     vmaUnmapMemory(vmaAlloc(vma_allocator_), vmaAllocOf(buf->allocation));
@@ -2326,6 +2349,7 @@ namespace Genesis
         {
             VkBufferRHI *b = static_cast<VkBufferRHI *>(p);
             if (!b || !vkErase(buffers_, b)) return;
+            if (b->desc_.frame_upload) frame_writes_.discard(b->allocation);
             vmaDestroyBuffer(vmaAlloc(vma_allocator_), b->buffer, vmaAllocOf(b->allocation));
             delete b;
         }
@@ -2437,7 +2461,8 @@ namespace Genesis
             si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             si.commandBufferCount = 1;
             si.pCommandBuffers = &cmd;
-            vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE);
+            if (flushFrameWrites() == VK_SUCCESS)
+                vkQueueSubmit(graphics_queue_, 1, &si, VK_NULL_HANDLE);
             Profile::measure(GS_PROFILE_SITE(TransferWait), [&] { vkQueueWaitIdle(graphics_queue_); });
             vkFreeCommandBuffers(device_, transient_pool_, 1, &cmd);
         }
@@ -2535,15 +2560,56 @@ namespace Genesis
             return UINT32_MAX;
         }
 
+        VkResult VkDeviceRHI::flushFrameWrites()
+        {
+            const auto &ranges = frame_writes_.ranges();
+            if (ranges.empty()) return VK_SUCCESS;
+            GS_PROFILE_SCOPE(Upload);
+            // Usually one uniform and one vertex ring. No per-submit allocation.
+            constexpr size_t capacity = 8;
+            VmaAllocation allocations[capacity];
+            VkDeviceSize offsets[capacity], sizes[capacity];
+            for (size_t base = 0; base < ranges.size(); base += capacity)
+            {
+                const auto count = std::min(capacity, ranges.size() - base);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const auto &r = ranges[base + i];
+                    allocations[i] = vmaAllocOf(r.allocation);
+                    offsets[i] = r.begin;
+                    sizes[i] = r.end - r.begin;
+                }
+                VkResult result = vmaFlushAllocations(vmaAlloc(vma_allocator_), uint32_t(count),
+                                                      allocations, offsets, sizes);
+                if (result != VK_SUCCESS)
+                {
+                    GEN_LOG_ERROR("[VK] frame buffer flush failed: %d", int(result));
+                    submit_failed_ = true;
+                    return result;
+                }
+            }
+            frame_writes_.clear();
+            return VK_SUCCESS;
+        }
+
         void VkDeviceRHI::writeBuffer(RHIBuffer *buffer, const void *data, uint64_t size, uint64_t offset)
         {
             Profile::Scope timing(GS_PROFILE_SITE(Upload), size);
             VkBufferRHI *b = static_cast<VkBufferRHI *>(buffer);
             if (!b || !data || size == 0) return;
+            if (offset > b->desc_.size || size > b->desc_.size - offset)
+            {
+                GEN_LOG_ERROR("[VK] write exceeds buffer '%s'", b->name().c_str());
+                return;
+            }
             if (b->mapped && !std::getenv("GENESIS_VK_STAGING_WRITES"))
             {
                 std::memcpy(reinterpret_cast<uint8_t *>(b->mapped) + offset, data, (size_t)size);
-                vmaFlushAllocation(vmaAlloc(vma_allocator_), vmaAllocOf(b->allocation), (VkDeviceSize)offset, (VkDeviceSize)size);
+                if (b->host_coherent) return;
+                if (in_frame_ && b->desc_.frame_upload)
+                    frame_writes_.add(b->allocation, offset, size);
+                else
+                    vmaFlushAllocation(vmaAlloc(vma_allocator_), vmaAllocOf(b->allocation), offset, size);
                 return;
             }
 

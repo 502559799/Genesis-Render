@@ -38,7 +38,7 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 # headers, V8).  Keeping it outside the source tree lets a checkout build
 # without system packages while still preferring normal system installs.
 # Guard against Linux ELF ../deps/prefix accidentally polluting macOS builds.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix" AND NOT APPLE)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix" AND NOT APPLE AND NOT ANDROID)
     list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../deps/prefix")
 endif()
 
@@ -106,6 +106,10 @@ if(EMSCRIPTEN)
         "emcc flag enabling the WebGPU (emdawnwebgpu) port")
 endif()
 
+if(IOS OR ANDROID)
+    include(GenesisMobile)
+endif()
+
 if(NOT GENESIS_BACKEND_OPENGL AND NOT GENESIS_BACKEND_VULKAN AND NOT GENESIS_BACKEND_METAL
    AND NOT GENESIS_BACKEND_WEBGPU)
     message(FATAL_ERROR "At least one rendering backend must be enabled")
@@ -120,7 +124,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(GENESIS_PLATFORM_MACOS TRUE)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(GENESIS_PLATFORM_LINUX TRUE)
-else()
+elseif(NOT IOS AND NOT ANDROID)
     message(WARNING "Genesis Render is validated on Linux and macOS; building for ${CMAKE_SYSTEM_NAME}")
 endif()
 
@@ -147,6 +151,10 @@ if(EMSCRIPTEN)
         "-sUSE_SDL=2" "-sUSE_ZLIB=1" "${GENESIS_EM_WEBGPU_FLAG}")
     set(GENESIS_SDL_TARGET GenesisEmPorts)
     message(STATUS "Emscripten ports: SDL2 + zlib + ${GENESIS_EM_WEBGPU_FLAG}")
+elseif(IOS OR ANDROID)
+    find_package(Threads REQUIRED)
+    find_package(ZLIB REQUIRED)
+    set(GENESIS_SDL_TARGET SDL2::SDL2)
 else()
 
 find_package(Threads REQUIRED)
@@ -405,6 +413,11 @@ if(GENESIS_BACKEND_OPENGL)
 endif()
 if(GENESIS_BACKEND_VULKAN)
     list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_VK_SOURCES})
+    if(ANDROID)
+        # API 28 lacks core 1.3 maintenance4 entry points. Keep VMA's ABI
+        # consistent across every file, capped at the engine's 1.2 ceiling.
+        set_property(SOURCE ${GENESIS_VK_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS VMA_VULKAN_VERSION=1002000)
+    endif()
 endif()
 if(GENESIS_BACKEND_WEBGPU)
     list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_WGPU_SOURCES})
@@ -429,9 +442,8 @@ add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} 
 # Compile the native Vulkan RT provider. The logical device negotiates AS,
 # inline query and TraceRays at runtime before initializing this provider.
 if(GENESIS_BACKEND_VULKAN)
-    set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/vulkan/vk_raytracing.cpp
-        PROPERTIES COMPILE_DEFINITIONS GENESIS_VULKAN_RT_DEVICE_ENABLED=1)
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/rhi/vulkan/vk_raytracing.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_VULKAN_RT_DEVICE_ENABLED=1)
 endif()
 
 # The Metal backend is Objective-C++ with ARC: every Metal object lives in a
@@ -629,6 +641,10 @@ set_source_files_properties(${IMGUI_SOURCES} ${LUA_SOURCES} PROPERTIES COMPILE_F
 # ---------------------------------------------------------------------------
 # Demo
 # ---------------------------------------------------------------------------
+if(IOS OR ANDROID)
+    add_subdirectory(mobile)
+endif()
+
 if(GENESIS_BUILD_DEMO)
     file(GLOB GENESIS_DEMO_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/demo/*.cpp)
     if(GENESIS_DEMO_SOURCES)
@@ -805,6 +821,9 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
         set_target_properties(GenesisGameLibraryTests PROPERTIES OUTPUT_NAME "genesis_game_library_tests")
         add_test(NAME genesis_game_library_tests COMMAND $<TARGET_FILE:GenesisGameLibraryTests>)
         if(GENESIS_BUILD_TOOLS AND Python3_Interpreter_FOUND)
+            add_test(NAME genesis_mobile_export_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_export.py")
+            set_tests_properties(genesis_mobile_export_tests PROPERTIES SKIP_RETURN_CODE 77)
             add_executable(GenesisAgentTests editor/tests/test_studio_agent.cpp)
             target_link_libraries(GenesisAgentTests PRIVATE GenesisEditorCore)
             set_target_properties(GenesisAgentTests PROPERTIES OUTPUT_NAME "genesis_agent_tests")

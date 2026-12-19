@@ -16,6 +16,7 @@
 #include "scene/prefab.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
+#include "platform_layer/mobile_viewport.hpp"
 #include "renderer/render_system.hpp"
 #include "resource/procedural_mesh.hpp"
 
@@ -1378,12 +1379,28 @@ namespace Genesis
                     .enumProperty("pipeline", names({"forward", "custom"}), [](S &s) { return (int)s.pipeline_mode; },
                                   [](S &s, int v) { s.pipeline_mode = (Render::PipelineMode)v; });
 
+                using Area = Platform::SafeArea;
+                registerClass<Area>("SafeArea", "Logical insets and usable extent; does not change layout")
+                    .readonly("available", [](Area &a) { return a.available; })
+                    .readonly("left", [](Area &a) { return a.left; })
+                    .readonly("top", [](Area &a) { return a.top; })
+                    .readonly("right", [](Area &a) { return a.right; })
+                    .readonly("bottom", [](Area &a) { return a.bottom; })
+                    .readonly("width", [](Area &a) { return a.width; })
+                    .readonly("height", [](Area &a) { return a.height; });
+
                 using RS = Render::RenderSystem;
                 registerClass<RS>("Renderer", "The render system: materials, meshes, render textures, command buffers")
                     .readonly("settings", [](RS &r) { return &r.settings(); })
                     .readonly("backend", [](RS &r) { return std::string(RHI::backendTypeName(r.device()->backend())); })
                     .readonly("width", [](RS &r) { return (int64_t)r.logicalWidth(); })
                     .readonly("height", [](RS &r) { return (int64_t)r.logicalHeight(); })
+                    .readonly("safe_area", [](RS &r) {
+                        const Platform::MobileViewport canvas{r.logicalWidth(), r.logicalHeight()};
+                        const auto &ctx = context();
+                        auto *window = ctx.engine && ctx.render == &r ? ctx.engine->window().handle() : nullptr;
+                        return std::make_shared<Area>(canvas.safeArea(window));
+                    }, "SafeArea snapshot; full logical viewport with available=false if unavailable")
                     .readonly("ibl_ready", [](RS &r) { return r.iblReady(); })
                     .readonly("material_count", [](RS &r) { return (int64_t)r.scene().materialCount(); })
                     .readonly("draw_calls", [](RS &r) { return (int64_t)r.stats().draw_calls; })
@@ -1730,6 +1747,9 @@ namespace Genesis
                     .readonly("widget_count", [](GUI &u) { return (int64_t)u.widgetCount(); })
                     .method("begin", [](GUI &u) { u.begin(); }, "begins a UI frame and snapshots pointer state")
                     .method("clear", [](GUI &u) { u.clear(); }, "clears all UI draw commands and widgets")
+                    .method("joystick", [](GUI &u, std::string id, float x, float y, float radius, Value dead_zone) {
+                        return u.joystick(id, x, y, radius, floatArg(dead_zone, .12f));
+                    }, "(id, center_x, center_y, radius, [dead_zone=0.12]) -> vec2, unit disk, positive y down")
                     .method("panel", [](GUI &u, float x, float y, float w, float h, Value bg, Value border, Value border_px)
                             {
                                 u.panel(x, y, w, h,
@@ -1794,8 +1814,27 @@ namespace Genesis
                     .method("widgetsJson", [](GUI &u) { return u.widgetsJson(); },
                             "JSON snapshot for playtest; sheet_fallback and contrast_fallback appear only when applied.");
 
+                using Touch = Platform::TouchPoint;
+                registerClass<Touch>("TouchPoint", "One contact in logical canvas coordinates")
+                    .readonly("touch_id", [](Touch &p) { return p.touch_id; })
+                    .readonly("finger_id", [](Touch &p) { return p.finger_id; })
+                    .readonly("start", [](Touch &p) { return p.start; })
+                    .readonly("position", [](Touch &p) { return p.position; })
+                    .readonly("delta", [](Touch &p) { return p.delta; }, "net movement this frame")
+                    .readonly("down", [](Touch &p) { return p.down; })
+                    .readonly("pressed", [](Touch &p) { return p.pressed; })
+                    .readonly("moved", [](Touch &p) { return p.moved; })
+                    .readonly("released", [](Touch &p) { return p.released; })
+                    .readonly("cancelled", [](Touch &p) { return p.cancelled; });
+
                 using In = Platform::InputSystem;
-                registerClass<In>("Input", "Keyboard / mouse state of the current frame")
+                registerClass<In>("Input", "Keyboard / mouse / touch state of the current frame")
+                    .readonly("touches", [](In &i) {
+                        std::vector<std::shared_ptr<Touch>> points;
+                        points.reserve(i.touches().size());
+                        for (const auto &p : i.touches()) points.push_back(std::make_shared<Touch>(p));
+                        return points;
+                    }, "TouchPoint snapshots in press order, including contacts released this frame")
                     .readonly("mouse", [](In &i) { return i.gameplayMousePosition(); }, "window or Game-viewport local points")
                     .readonly("mouse_delta", [](In &i) { return i.mouseDelta(); })
                     .readonly("wheel", [](In &i) { return i.wheelDelta(); })

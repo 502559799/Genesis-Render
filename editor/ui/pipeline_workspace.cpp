@@ -477,10 +477,21 @@ namespace Genesis::Editor
             ImGui::Text("Opaque path: %s", frame.vrs.path);
             if (frame.vrs.active)
                 ImGui::TextDisabled("Raster storage %u x %u", frame.vrs.physical_width, frame.vrs.physical_height);
-            changed |= ImGui::Checkbox("Dynamic resolution", &rsettings.dynamic_resolution);
+            const auto preset = engine_.config().resolution_preset;
+            bool inherit = rsettings.inheritsResolution(preset);
+            if (ImGui::Checkbox("Use Player resolution defaults", &inherit))
+            {
+                if (inherit) rsettings.setResolutionDefaults(preset, false);
+                else rsettings.resolution_authored = true;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Inherit the export preset on mobile. Editing the scale or mode pins it to this scene.");
+            bool edited = ImGui::Checkbox("Dynamic resolution", &rsettings.dynamic_resolution);
             ImGui::SetNextItemWidth(140.f);
-            changed |= ImGui::SliderFloat(rsettings.dynamic_resolution ? "Scale ceiling" : "Scene scale",
-                                          &rsettings.render_scale, 0.5f, 1.f, "%.2f");
+            edited |= ImGui::SliderFloat(rsettings.dynamic_resolution ? "Scale ceiling" : "Scene scale",
+                                         &rsettings.render_scale, 0.5f, 1.f, "%.2f");
+            if (edited) rsettings.resolution_authored = changed = true;
             if (rsettings.dynamic_resolution)
             {
                 ImGui::SetNextItemWidth(140.f);

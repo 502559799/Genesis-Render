@@ -994,10 +994,10 @@ namespace Genesis
                 settings.taa_variance_gamma = defaults.taa_variance_gamma;
                 settings.taa_sharpen = defaults.taa_sharpen;
                 settings.vrs_enabled = defaults.vrs_enabled;
-                settings.dynamic_resolution = defaults.dynamic_resolution;
-                settings.render_scale = defaults.render_scale;
-                settings.min_render_scale = defaults.min_render_scale;
-                settings.target_gpu_ms = defaults.target_gpu_ms;
+                const auto render_json = document.find("render");
+                const bool authored = render_json != document.end() &&
+                    (render_json->contains("render_scale") || render_json->contains("dynamic_resolution"));
+                settings.setResolutionDefaults(engine.config().resolution_preset, authored);
                 settings.async_compute = defaults.async_compute;
                 settings.gpu_driven_enabled = defaults.gpu_driven_enabled;
                 settings.gpu_cull_enabled = defaults.gpu_cull_enabled;
@@ -1072,6 +1072,9 @@ namespace Genesis
                 settings.vrs_enabled = b(j, "vrs", settings.vrs_enabled);
                 settings.dynamic_resolution = b(j, "dynamic_resolution", settings.dynamic_resolution);
                 settings.render_scale = std::clamp(f(j, "render_scale", settings.render_scale), 0.5f, 1.f);
+                // An explicit desktop default can differ from the mobile Quality preset.
+                settings.resolution_floor_authored = j.contains("min_render_scale");
+                settings.resolution_budget_authored = j.contains("target_gpu_ms");
                 settings.min_render_scale = std::clamp(f(j, "min_render_scale", settings.min_render_scale), 0.5f, 1.f);
                 settings.target_gpu_ms = std::clamp(f(j, "target_gpu_ms", settings.target_gpu_ms), 0.25f, 100.f);
                 settings.async_compute = b(j, "async_compute", settings.async_compute);
@@ -1491,10 +1494,20 @@ namespace Genesis
             rj["taa_variance_gamma"] = rs.taa_variance_gamma;
             rj["taa_sharpen"] = rs.taa_sharpen;
             rj["vrs"] = rs.vrs_enabled;
-            rj["dynamic_resolution"] = rs.dynamic_resolution;
-            rj["render_scale"] = rs.render_scale;
-            rj["min_render_scale"] = rs.min_render_scale;
-            rj["target_gpu_ms"] = rs.target_gpu_ms;
+            // Do not bake the desktop Player's 1x default into a mobile package.
+            // A floor or a budget alone does not opt out of adapting.
+            const auto preset = engine.config().resolution_preset;
+            const bool inherit = rs.inheritsResolution(preset);
+            const auto policy = Render::ResolutionDefaults::forScene(preset, false);
+            if (!inherit)
+            {
+                rj["dynamic_resolution"] = rs.dynamic_resolution;
+                rj["render_scale"] = rs.render_scale;
+            }
+            if (!inherit || rs.resolution_floor_authored || rs.min_render_scale != policy.floor)
+                rj["min_render_scale"] = rs.min_render_scale;
+            if (!inherit || rs.resolution_budget_authored || rs.target_gpu_ms != policy.target_ms)
+                rj["target_gpu_ms"] = rs.target_gpu_ms;
             rj["async_compute"] = rs.async_compute;
             rj["gpu_driven"] = rs.gpu_driven_enabled;
             rj["gpu_cull"] = rs.gpu_cull_enabled;

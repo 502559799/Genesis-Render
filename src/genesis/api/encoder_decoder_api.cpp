@@ -79,6 +79,12 @@ namespace Genesis
             };
 
 #if GENESIS_ENABLE_FFMPEG
+#if GENESIS_PLATFORM_LINUX
+            constexpr const char *kVaapiDevice = "/dev/dri/renderD128";
+#else
+            constexpr const char *kVaapiDevice = nullptr;
+#endif
+
             std::string avErrorString(int code)
             {
                 char buffer[AV_ERROR_MAX_STRING_SIZE] = {0};
@@ -125,7 +131,6 @@ namespace Genesis
         {
             codecs_.clear();
             ffmpeg_available_ = GENESIS_ENABLE_FFMPEG != 0;
-            has_dri_ = std::filesystem::exists("/dev/dri/renderD128");
 
             codecs_.push_back({"raw", false, true, "zlib-compressed RGBA sequence (.gseq)"});
             codecs_.push_back({"png", false, true, "lossless PNG frames (.gseq)"});
@@ -137,8 +142,11 @@ namespace Genesis
             };
             add("libx264", false, avcodec_find_encoder_by_name("libx264") != nullptr, "software H.264");
             {
-                std::string detail;
-                const bool usable = has_dri_ && hwDeviceUsable(AV_HWDEVICE_TYPE_VAAPI, "/dev/dri/renderD128", detail);
+                // Let FFmpeg report access errors. A stat of a Linux DRM node
+                // can itself be forbidden on sandboxed systems such as Android.
+                std::string detail = "requires Linux DRM";
+                const bool usable = kVaapiDevice && avcodec_find_encoder_by_name("h264_vaapi") &&
+                                    hwDeviceUsable(AV_HWDEVICE_TYPE_VAAPI, kVaapiDevice, detail);
                 add("h264_vaapi", true, usable, usable ? "VA-API" : detail);
             }
             {
@@ -494,7 +502,7 @@ namespace Genesis
             if (vaapi)
             {
                 ret = av_hwdevice_ctx_create(&hw_device, AV_HWDEVICE_TYPE_VAAPI,
-                                             has_dri_ ? "/dev/dri/renderD128" : nullptr, nullptr, 0);
+                                             kVaapiDevice, nullptr, 0);
                 if (ret < 0)
                 {
                     if (error) *error = "VA-API device: " + avErrorString(ret);

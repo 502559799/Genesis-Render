@@ -20,4 +20,9 @@ namespace Genesis::Editor::Studio
                    const std::function<std::string(const std::string &)> &on_line,
                    const std::atomic_bool &cancel, std::string &error,
                    std::chrono::minutes timeout = workerTimeout);
+
+    // One-shot CLI, not the agent's line protocol. Drain both streams, retaining
+    // the JSON document and (only on failure) the tail of the toolchain log.
+    bool runMobileCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
+                      std::string &output, std::string &error);
 }

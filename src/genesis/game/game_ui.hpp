@@ -70,6 +70,8 @@ namespace Genesis
             void label(const std::string &text, float x, float y, float size = 22.0f,
                        const Math::Color &color = Math::Color::white(),
                        Text::TextAlign align = Text::TextAlign::Left, float outline = 0.12f);
+            // First contact starting inside the pad owns it until release.
+            Math::Vec2 joystick(const std::string &id, float x, float y, float radius, float dead_zone = 0.12f);
             bool button(const std::string &id, const std::string &text, float x, float y, float w, float h,
                         const Math::Color &bg = Math::Color(0.16f, 0.24f, 0.38f, 0.94f),
                         const Math::Color &hover_bg = Math::Color(0.24f, 0.38f, 0.58f, 0.98f),
@@ -109,6 +111,7 @@ namespace Genesis
             Render::CommandBufferPtr cb_;
 
             Math::Vec2 mouse_pos_ = Math::Vec2(-1.0f, -1.0f);
+            std::string mouse_stick_;
             bool mouse_down_ = false;
             bool mouse_pressed_ = false;
             bool viewport_override_enabled_ = false;

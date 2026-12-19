@@ -14,6 +14,7 @@
 
 #include "debug/frame_profile.hpp"
 #include "rhi/rhi.hpp"
+#include "rhi/vulkan/vk_upload.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -50,6 +51,7 @@ namespace Genesis
             BufferDesc desc_;
             void *mapped = nullptr;
             bool persistently_mapped = false;
+            bool host_coherent = false;
 
             ~VkBufferRHI() override {}
             uint64_t size() const override { return desc_.size; }
@@ -380,6 +382,9 @@ namespace Genesis
             bool createSyncObjects();
             bool setupDebugMessenger();
             void destroySwapchainObjects();
+            VkResult flushFrameWrites();
+            PendingFrameWrites frame_writes_;
+            bool unified_memory_ = false;
 
             DeviceDesc desc_;
             DeviceInfo info_;

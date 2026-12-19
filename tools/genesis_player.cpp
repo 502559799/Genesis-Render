@@ -34,6 +34,12 @@
 #include "external/json.hpp"
 
 #include <SDL2/SDL.h>
+#if defined(GENESIS_MOBILE)
+#include "mobile_boot.hpp"
+#if GENESIS_MOBILE_PROFILE
+#include "mobile_profile.hpp"
+#endif
+#endif
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 #endif
@@ -525,10 +531,14 @@ namespace
                 if (input.keyPressed(SDL_SCANCODE_R)) gomoku.restart();
                 if (input.keyPressed(SDL_SCANCODE_U) || input.keyPressed(SDL_SCANCODE_Z)) gomoku.undo();
                 const Math::Vec2 mouse = input.mousePosition();
+#if defined(GENESIS_MOBILE)
+                const float mx = mouse.x, my = mouse.y;
+#else
                 const float sx = engine->window().width() > 0 ? (float)w / (float)engine->window().width() : 1.0f;
                 const float sy = engine->window().height() > 0 ? (float)h / (float)engine->window().height() : 1.0f;
                 const float mx = mouse.x * sx;
                 const float my = mouse.y * sy;
+#endif
                 uint32_t row = 0, col = 0;
                 const bool on_board = gomoku.screenToBoard(mx, my, w, h, row, col);
                 if (on_board) gomoku.setHover((int)row, (int)col);
@@ -606,6 +616,12 @@ namespace
             if (asset_root.empty()) asset_root = GENESIS_ASSET_DIR;
 
             EngineConfig cfg;
+#if defined(GENESIS_MOBILE)
+            const std::string quality = GENESIS_MOBILE_QUALITY;
+            if (quality == "adaptive") cfg.resolution_preset = Render::ResolutionPreset::Adaptive;
+            if (quality == "quality") cfg.resolution_preset = Render::ResolutionPreset::Quality;
+            if (quality == "performance") cfg.resolution_preset = Render::ResolutionPreset::Performance;
+#endif
             cfg.app_name = app_name;
             cfg.quit_on_escape = quit_on_escape;
             cfg.asset_dir = asset_root;
@@ -739,8 +755,12 @@ namespace
                         if (engine->hasStorage())
                         {
                             const std::string ns = pm.storage_namespace.empty() ? pm.name : pm.storage_namespace;
+#if defined(GENESIS_MOBILE)
+                            // The extraction cache is replaced at every launch.
+                            engine->storage().configure(asset_root, ns);
+#else
                             engine->storage().configure(root, ns);
-                            engine->storage().load();
+#endif
                         }
                     }
                 }
@@ -1416,6 +1436,39 @@ extern "C" EMSCRIPTEN_KEEPALIVE int genesis_web_load_package(const char *vfs_pat
 
 int main(int argc, char **argv)
 {
+#if defined(GENESIS_MOBILE)
+    std::string root;
+#if defined(__ANDROID__)
+    Logger::instance().setCallback([](LogLevel level, const char *message) {
+        if (level >= LogLevel::Warn)
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", message);
+    });
+#endif
+    if (!Mobile::prepare(root))
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Cannot stage game package: %s", SDL_GetError());
+        return 1;
+    }
+    PlayerSession session;
+    session.backend = defaultBackend();
+    std::string error;
+    if (!session.open(Json{{"asset_root", root}, {"package", root + "/boot.gpkg"},
+                           {"headless", false}, {"fixed_dt", 0.f}}, error))
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Genesis startup failed: %s", error.c_str());
+        return 1;
+    }
+    SDL_Log("Genesis ready: %s %ux%u", RHI::backendTypeName(session.backend),
+            session.engine->render().width(), session.engine->render().height());
+#if GENESIS_MOBILE_PROFILE
+    Mobile::PlayerProfile profiler;
+    while (profiler.tick(*session.engine, [&] { return session.tickOnce(); })) {}
+#else
+    while (session.tickOnce()) {}
+#endif
+    session.close();
+    return 0;
+#else
     bool dump_schema = false;
     std::string dump_path;
     bool playtest_ipc = false;
@@ -1539,4 +1592,5 @@ int main(int argc, char **argv)
         return 1;
     }
     return 0;
+#endif
 }

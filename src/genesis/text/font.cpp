@@ -181,6 +181,10 @@ namespace Genesis
 #elif defined(_WIN32)
             faces.push_back({"C:/Windows/Fonts/msyh.ttc"});
             faces.push_back({"C:/Windows/Fonts/seguisym.ttf"});
+#elif defined(__ANDROID__)
+            faces.push_back({"/system/fonts/NotoSansCJK-Regular.ttc"});
+            faces.push_back({"/system/fonts/NotoSansSC-Regular.otf"});
+            faces.push_back({"/system/fonts/DroidSansFallback.ttf"});
 #elif defined(__linux__) && !defined(__EMSCRIPTEN__)
             faces.push_back({"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"});
             faces.push_back({"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"});

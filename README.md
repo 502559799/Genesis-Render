@@ -1,6 +1,14 @@
 # Genesis Render
 
-> **最新更新 — [Ion Overpass：原生 3D 高架竞速示例](docs/ION_OVERPASS.md)**
+> **最新更新 — [Android / iOS 原生 Player 与移动端性能验收](docs/P31_MOBILE.md)**
+>
+> 重编后打开 `Game Center → Export mobile...`，选 Android、iOS 模拟器或 iOS 真机。`Build only` 只生成产物；Android 和模拟器可另选 `Build and install...` 并确认安装。默认按游戏生成独立应用 ID，支持自定义名称和图标。覆盖旧包须沿用原 ID 和签名。
+>
+> `python3 tools/genesis_cli.py export-mobile games/ion_overpass --platform android --check-only` 可先离线检查工程或 `.gpkg`；将 `--check-only` 换成 `-o build/mobile/ion-check` 即可构建。旧精灵尺寸仅在可验证宽高比匹配时在导出副本中转换。触屏游戏可使用 `input.touches`、`renderer.safe_area`、`game_ui:joystick`，不会自动改写游戏脚本。
+>
+> 移动端默认按 GPU 耗时调整 3D 分辨率，HUD 保持输出分辨率；可用 `--quality scene|adaptive|quality|performance` 选择策略，`--profile` 查看真机采样。已指定分辨率的场景优先；在 Editor 的 `Scene resolution / VRS` 勾选 `Use Player resolution defaults` 后重新导出可恢复继承。桌面默认画质不变。
+>
+> **[Ion Overpass：原生 3D 高架竞速示例](docs/ION_OVERPASS.md)**
 >
 > 重新构建并启动 Editor，打开 `Game Center → Ion Overpass → Preview`，或运行 `./build/bin/genesis_player --project games/ion_overpass --backend metal`。空格起跑，A/D 转向，按住 W 增压，近距离超车回能。车辆、桥段、材质、灯光与碰撞体均可在工程中查看。Editor 现在保留导入模型的原始多材质，导出游戏入口场景时也保留按键与存档配置。
 >

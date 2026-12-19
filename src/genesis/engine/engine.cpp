@@ -3,6 +3,9 @@
  */
 #include "debug/frame_profile.hpp"
 #include "engine/engine.hpp"
+#if defined(GENESIS_MOBILE)
+#include "platform_layer/mobile_viewport.hpp"
+#endif
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
 #include "animation/ragdoll.hpp"
@@ -78,7 +81,12 @@ namespace Genesis
         // Offscreen renders (tests, screenshots) must produce exactly the
         // requested pixel size, so Retina backing scale is only used on screen.
         wdesc.high_dpi = !config_.headless;
+#if defined(GENESIS_MOBILE)
+        wdesc.resizable = false;
+        wdesc.fullscreen = true;
+#else
         wdesc.resizable = true;
+#endif
         if (!window_.initialize(wdesc))
         {
             GEN_LOG_ERROR("[Engine] window initialisation failed");
@@ -122,7 +130,12 @@ namespace Genesis
         {
             Assets::AssetPipelineConfig pcfg;
             pcfg.asset_root = config_.asset_dir;
+#if defined(GENESIS_MOBILE)
+            // Packaged assets cannot change during a session.
+            pcfg.auto_reimport = false;
+#else
             pcfg.auto_reimport = true;
+#endif
             pcfg.poll_interval_seconds = 0.75f;
             pcfg.install_io_hooks = true;
             assets_->initialize(pcfg);
@@ -150,6 +163,11 @@ namespace Genesis
             return false;
         }
 
+#if defined(GENESIS_MOBILE)
+        const auto viewport = Platform::MobileViewport::fit(render_->width(), render_->height());
+        render_->setLogicalViewportSize(viewport.width, viewport.height);
+        input_.setTouchViewport(viewport.width, viewport.height);
+#endif
         // The four public APIs.  Rendering/Compute are available immediately;
         // ray tracing and codecs initialise lazily but are reported here.
         rendering_ = std::make_unique<API::RenderingAPI>();
@@ -369,7 +387,46 @@ namespace Genesis
             window_.pollEvents([this](const SDL_Event &event)
                                {
                 if (config_.enable_ui) ui_.processEvent(event);
-                input_.processEvent(event); });
+#if defined(GENESIS_MOBILE)
+                if (event.type == SDL_APP_LOWMEMORY && hasAssets()) assets_->trimCpuCaches(0);
+                if (event.type == SDL_APP_WILLENTERBACKGROUND || event.type == SDL_APP_DIDENTERBACKGROUND)
+                {
+                    if (!in_background_)
+                    {
+                        resume_simulation_ = !simulationSuspended();
+                        setSimulationSuspended(true);
+                        if (hasStorage() && storage().dirty()) storage().flush();
+#if defined(__ANDROID__)
+                        // The Activity can lose its ANativeWindow while the game is paused.
+                        device_->destroySwapchain();
+#else
+                        device_->waitIdle();
+#endif
+                        in_background_ = true;
+                        SDL_Log("Genesis suspended");
+                    }
+                }
+                if (event.type == SDL_APP_DIDENTERFOREGROUND && in_background_)
+                {
+#if defined(__ANDROID__)
+                    window_.refreshDrawableSize();
+                    if (!device_->createSwapchain(window_.handle(), window_.drawableWidth(), window_.drawableHeight()))
+                    {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not recreate Android surface");
+                        requestQuit();
+                        return;
+                    }
+#endif
+                    if (resume_simulation_) setSimulationSuspended(false);
+                    in_background_ = false;
+                    SDL_Log("Genesis resumed");
+                }
+                const Platform::MobileViewport viewport{render_->logicalWidth(), render_->logicalHeight()};
+                input_.processEvent(viewport.map(event, window_.width(), window_.height()));
+#else
+                input_.processEvent(event);
+#endif
+            });
             input_.flushSyntheticEvents();
         }
 
@@ -377,6 +434,9 @@ namespace Genesis
         if (config_.quit_on_escape && input_.escapePressed() && !input_.ui_wants_keyboard) return false;
 
         // ---- resize -----------------------------------------------------
+#if defined(GENESIS_MOBILE)
+        if (in_background_) { SDL_Delay(16); return true; }
+#endif
         if (!config_.headless && window_.isMinimized())
         {
             SDL_Delay(8);
@@ -448,6 +508,11 @@ namespace Genesis
         {
             render_->resize(device_->swapchainWidth(), device_->swapchainHeight());
         }
+#if defined(GENESIS_MOBILE)
+        const auto viewport = Platform::MobileViewport::fit(render_->width(), render_->height());
+        render_->setLogicalViewportSize(viewport.width, viewport.height);
+        input_.setTouchViewport(viewport.width, viewport.height);
+#endif
         if (pending_scene_load_.pending && !simulationSuspended())
         {
             GS_PROFILE_SCOPE(SceneLoad);

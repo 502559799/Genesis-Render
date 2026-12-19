@@ -972,6 +972,16 @@ def export_web_bundle(
     }
 
 
+def cmd_export_mobile(args: argparse.Namespace) -> int:
+    from genesis_mobile import export
+    try:
+        print(json.dumps(export(args), indent=2, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError, struct.error) as exc:
+        print(f"Mobile export failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_export_web(args: argparse.Namespace) -> int:
     res = export_web_bundle(
         Path(args.target),
@@ -1023,6 +1033,23 @@ def main() -> int:
     p_pack.add_argument("project", help="Project directory containing genesis.project.json")
     p_pack.add_argument("-o", "--output", default=None, help="Output .gpkg file path")
     p_pack.set_defaults(func=cmd_pack)
+
+    mobile = sub.add_parser("export-mobile", help="Build a native iOS app or Android debug APK")
+    mobile.add_argument("target", help="Genesis project directory or .gpkg")
+    mobile.add_argument("--platform", choices=("ios", "ios-simulator", "android"), required=True)
+    mobile.add_argument("-o", "--output", help="Product directory (required unless --check-only)")
+    mobile.add_argument("--app-id", help="Explicit bundle/package ID; otherwise derive a stable per-game ID")
+    mobile.add_argument("--app-name", help="Launcher title (defaults to entry scene or package name)")
+    mobile.add_argument("--icon", help="Square PNG launcher artwork")
+    mobile.add_argument("--check-only", action="store_true", help="Validate the game before requiring native tools")
+    mobile.add_argument("--install", action="store_true", help="Install and launch on Android or a booted iOS simulator")
+    mobile.add_argument("--device", help="Android serial or booted simulator UDID for --install")
+    mobile.add_argument("--quality", choices=("scene", "adaptive", "quality", "performance"), default="adaptive",
+                        help="Default 3D resolution policy for scenes without explicit scaling settings")
+    mobile.add_argument("--profile", action="store_true", help="Log periodic CPU, GPU and upload samples")
+    mobile.add_argument("--sdl-source", help="SDL2 2.32.10 source directory")
+    mobile.add_argument("--build-dir", help="Per-platform CMake build cache")
+    mobile.set_defaults(func=cmd_export_mobile)
 
     p_web = sub.add_parser("export-web", help="Publish a Genesis project or .gpkg as a zero-recompile WebGPU web bundle")
     p_web.add_argument("target", help="Project directory or .gpkg package")
