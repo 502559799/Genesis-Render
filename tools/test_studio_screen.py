@@ -37,6 +37,19 @@ class ScreenTest(unittest.TestCase):
     def check(self, *sprites):
         return check_screen(self.frame, dict(screen_sprites=list(sprites)), self.textures)
 
+    def test_planned_sheet_rejects_whole_strip_wrong_grid_and_implicit_fallback(self):
+        self.frame.paste("red", (16, 12, 32, 28))
+        def sample(uv, fallback=False):
+            actor = dict(self.actor, uv=uv, sheet_fallback=fallback)
+            return check_screen(self.frame, dict(screen_sprites=[actor]), self.textures, sheets={"runner.png": 2})
+        for uv in ([0, 0, 1, 1], [0, 0, .25, 1], [.1, 0, .6, 1], [0, 0, .5, .5]):
+            with self.assertRaisesRegex(ValueError, "aligned cell"):
+                sample(uv)
+        with self.assertRaisesRegex(ValueError, "aligned cell"):
+            sample([0, 0, .5, 1], True)
+        for uv in ([0, 0, .5, 1], [63.5/128, .5/64, .5/128, 63.5/64]):
+            self.assertEqual(sample(uv)["sprites_matched"], 1)
+
     def test_generation_gets_real_property_types(self):
         server = Mock()
         props = [dict(name="size", type="number"), dict(name="screen_position", type="vec3")]

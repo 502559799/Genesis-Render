@@ -9,6 +9,7 @@
 #include "json.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "scene/scene_loader.hpp"
+#include "scene/vision_json.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
@@ -59,6 +60,8 @@ namespace Genesis
                         if (!entity.is_object()) throw std::runtime_error("Invalid scene entity");
                         if (entity.contains("hinge_other") && !entity["hinge_other"].is_number())
                             throw std::runtime_error("Invalid hinge_other");
+                        // Reject invalid capture requests before replacing the current document.
+                        if (entity.contains("components")) Scene::VisionJson::validate(entity["components"]);
                         const Json &mesh = entity.contains("mesh") ? entity["mesh"] :
                             entity.contains("components") && entity["components"].contains("mesh") ?
                                 entity["components"]["mesh"] : entity;
@@ -317,6 +320,12 @@ namespace Genesis
                         // The standalone loader has no editor tree. Bake the effective
                         // visibility into the package only, retaining local switches for re-import.
                         const bool visible_in_tree = isVisibleInTree(world, e);
+                        if (!visible_in_tree && ej.contains("components") && ej["components"].contains("camera_capture"))
+                        {
+                            auto &capture = ej["components"]["camera_capture"];
+                            nodes_meta[ename]["capture_enabled"] = capture.at("enabled");
+                            capture["enabled"] = false;
+                        }
                         bool has_world2d = false;
                         for (const auto *key : {"tilemap", "physics2d", "camera2d", "ui_layout"})
                         {
@@ -650,6 +659,9 @@ namespace Genesis
                         world.addComponent<EditorMetaComponent>(e, meta);
 
                         const auto &node = doc["editor"]["nodes"][ename];
+                        if (auto *capture = world.getComponent<ECS::CameraCaptureComponent>(e);
+                            capture && node.contains("capture_enabled") && node["capture_enabled"].is_boolean())
+                            capture->enabled = node["capture_enabled"].get<bool>();
                         if (node.contains("world2d_visible"))
                         {
                             const auto &v = node["world2d_visible"];

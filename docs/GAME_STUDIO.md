@@ -30,13 +30,24 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 `GENESIS_STUDIO_PYTHON` 为可选的解释器绝对路径，默认使用构建时找到的 Python。生成玩法复用编辑器的 `LlmClient` 配置。也可在启动前设置 `GENESIS_LLM_BASE_URL`、`GENESIS_LLM_MODEL`、`GENESIS_LLM_API_KEY`，不要将密钥写进工程。打开页签不会发起生成请求。
 
 1. 新建时填 `Project name` 和父目录，目标文件夹必须不存在。已有工程可从 Game Center 点 `Continue editing`，选择 `Game Agent`。先用 `Cmd+S` 保存当前场景。
-2. 输入“做一款星空躲避游戏，按 E 开启持续 1 秒的护盾，冷却 3 秒，右上角显示冷却进度”，点 **`Generate & Test`**。已有游戏可以直接描述要改什么。等待模型时可查看阶段、模型名称和文本生成进度；`Cancel draft` 会停止本地请求并放弃临时工程，不能保证服务端停止计费。
+2. 输入“做一款星空躲避游戏，按 E 开启持续 1 秒的护盾，冷却 3 秒，右上角显示冷却进度”，点 **`Review design`**。已有游戏可以直接描述要改什么。核对[设计和验收条件](#结构化设计审阅)，点 **`Generate & Test`** 继续。等待模型时可查看阶段、模型名称和文本生成进度；`Cancel draft` 会停止本地请求并放弃临时工程，不能保证服务端停止计费。
 3. 如果有外部素材，先[确认任务与成本](#外部素材与费用确认)。工作区显示设计、写入、验证、修复、打包和回放进度。成功后看试玩截图、`Files & test results` 和文本差异。**`Apply & Play`** 才会写入目标目录并切到 `Game`；`Discard draft` 不改源文件。审阅期间如果外部修改了原工程，应用会被拒绝。
 4. 再打开 `AI Game Studio → Game Agent`，可在 `Conversation` 看已应用的对话。输入“护盾结束时播放提示音”继续修改。`Restore previous` 可撤销同一工程最近一次已应用的更新（含封面和包），不删除新建工程；如果要恢复的文件已被外部修改，会停止以免覆盖。
 
 **测试范围**：[`tools/studio_agent.py`](../tools/studio_agent.py) 读取仓库 [Genesis Game Studio 工作流](../skills/genesis-game-studio/SKILL.md)，通过 `GenesisMcpServer` 调用现有 CLI、引擎 API 反射、Asset Hub 和 Player。初次实现后最多再修复两轮。使用当前后端，固定步长与随机种子，在临时副本中发送输入，检查 Lua 错误、`__GENESIS_PLAYTEST__.snapshot()` 状态变化及非空截图。再在独立目录回放 `.gpkg`，校验输入前后快照与工程一致。可勾选 `Also run four-backend Bench`，此时还要求四后端画面一致性检查通过、评分至少 85 分。自动检查不能证明玩法完全符合描述，应用后还需亲自试玩。
 
-**数据与限制**：只对信任的工程和模型使用。`Generate & Test` 会把描述、最近最多 6 轮记录、设计、相关 Lua 和场景文本、资源名与帧规格、引擎 API 以及必要的诊断发给配置的模型。Player 在确认写入前就会本地运行草稿。支持以工程根目录为 `asset_root`，包含 `genesis.project.json`、`scenes/main.scene.json`、`scripts/main.lua` 的标准 Lua 工程。模型能改入口脚本、`scripts/lib` 模块和场景，不能直接执行终端命令。默认本地制作图片和音频，不调用外部生图或 3D 服务。
+**数据与限制**：只对信任的工程和模型使用。从 `Review design` 开始，设计与实现阶段会把描述、最近最多 6 轮记录、设计、相关 Lua 和场景文本、资源名与帧规格、引擎 API 以及必要的诊断发给配置的模型。Player 在确认写入前就会本地运行草稿。支持以工程根目录为 `asset_root`，包含 `genesis.project.json`、`scenes/main.scene.json`、`scripts/main.lua` 的标准 Lua 工程。模型能改入口脚本、`scripts/lib` 模块和场景，不能直接执行终端命令。默认本地制作图片和音频，不调用外部生图或 3D 服务。
+
+### 结构化设计审阅
+
+1. **对照原文。** `Review design` 用现有设计请求同时生成玩法目标、核心循环、操作、结算、视角与画风、额外假设及素材清单。原文按换行和标点拆成 `#1` 等片段，超过 16 段时尾部合并。每段至少关联一项 `R1` 等验收条件，最多 24 项。缺段、无效字段或同一字段互相矛盾的比较会要求模型修正一次，仍无效则停止。编号齐全不等于语义正确，请核对数字、禁止项和模型假设。
+2. **先审后做。** 此时仅有临时工程和计划，尚未生成计划中的素材、报价、写入玩法或发布。`REWRITE` 表示将替换入口玩法。`Revise prompt` 丢弃计划并保留输入，修改后需重新选择外部选项。`Generate & Test` 复用已确认的设计；它不等于批准素材费用，也不等于应用工程。外部素材仍要单独确认报价。
+3. **区分自动与人工验收。** `increase / decrease` 检查数值增减，`changed` 检查同类型标量是否改变，`becomes` 检查从不同值变为指定值。只比较一组输入前后的 `__GENESIS_PLAYTEST__.snapshot()` 顶层字段。工程和独立包均需通过，失败时携带条件编号修复，不会仅因计时器变化而放过未触发的护盾。`manual` 不计入自动通过项。所有条件均为 `manual` 时仍只做原有技术检查。
+4. **复验。** 查看 `Design & acceptance criteria` 和 `Files & test results`。`Apply & Play` 后 `GAME_DESIGN.md` 保留设计和条件，`.studio/chat.json` 保存本轮结构化设计。`Verify & Cover` 离线复用最近一次应用的输入与条件，不叠加前面所有轮次；旧工程没有条件时保持原流程。变更验收要求需重新审阅，不能靠改玩法代码取消条件。
+
+**Mac 验收示例**：重编并重启，进入 `AI Game Studio → Game Agent`，用上面的护盾需求核对四个原文片段。可要求模型在开始游戏后按 E，立即检查 `shield_active becomes true`。右上角位置、持续 1 秒和冷却 3 秒需实际试玩，不应因一次状态检查通过就视为全部完成。先试一次 `Revise prompt` 确认没有落盘，再生成、应用和离线复验。
+
+**无需付费的回归**：`cmake --build build --target GenesisEditor GenesisAgentTests GenesisPlayer -j 6` 后执行 `SDL_AUDIODRIVER=dummy ./build/bin/genesis_agent_tests`。使用本地模型回复样本、真实 Player 和独立包，检查向右移动得分变为 42、手工检查项、撤销和重新验证。`PYTHONPATH=tools python3 -B -m unittest test_studio_brief test_studio_resume` 覆盖缺段、冲突条件、费用分离及中断续作。
 
 ### 屏幕精灵与离线画面检查
 
@@ -45,7 +56,7 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 - 静态图使用 `columns=1, rows=1, frame_count=1`。`playing=false` 冻结当前帧，隐藏用 `visible=false`。场景 `size:[w,h]` 会在 CLI 校验和场景加载时报告实体与字段，Lua 中 `sp.size=vec2(w,h)` 会报告脚本行和实际类型，旧值不会被写成 0。
 - 合成顺序为场景及后处理、按 `z_index` 排序的屏幕精灵与视频、`after_post` 特效、屏幕文字、`Overlay`（含 GameUI）。全屏背景的层级应低于角色。屏幕 PNG 默认保留显示色，世界空间材质继续参与线性光照。
 - `Generate & Test` 和 `Verify & Cover` 都会做本地画面检查，无需开启 `Visual review`。在相同后端、随机种子和 1/60 秒步长下，工程与独立包各执行一次相同输入。输入结束后截取封面，约 100 ms 后再截一帧。第二帧仅用于本地检查，不保存为封面或发送给模型。
-- 新建或整体重做 2D 游戏时，素材计划的 `sprite.role` 为 `actor`（默认角色）、`target`（交互目标）、`effect`（短时特效）或 `variant`（替代造型、后续关卡）。在两帧实际游戏中，每张新生成的角色和目标图都须独立匹配；有背景时至少匹配其中一张。本地和外部绘图使用相同规则。请把测试动作结束点选在角色可见、无遮挡的游玩状态。特效和替代图无需同时出现。该轮的 `screen_art` 随输入保存在本地历史，`Verify & Cover` 复用最近一轮的规则。无此记录的旧工程仍做可采样图片检查，不猜测哪张是主角。
+- 新建、整体重做或经设计审阅增量修改 2D 游戏时，素材计划的 `sprite.role` 为 `actor`（默认角色）、`target`（交互目标）、`effect`（短时特效）或 `variant`（替代造型、后续关卡）。在两帧实际游戏中，每张新生成的角色和目标图都须独立匹配；有背景时至少匹配其中一张。本地和外部绘图使用相同规则。请把测试动作结束点选在角色可见、无遮挡的游玩状态。特效和替代图无需同时出现。该轮的 `screen_art` 随输入保存在本地历史，`Verify & Cover` 复用最近一轮的规则。无此记录的旧工程仍做可采样图片检查，不猜测哪张是主角。
 - Player 提供 `screen_sprites` 的提交状态以及 GameUI 图片实际使用的 UV 和颜色。Studio 将截图与 PNG 对应帧的不透明部分比对，考虑逻辑视口、旋转、翻转、裁剪与调色。只提交绘制命令、只露出一列像素，或球出现但必需角色被遮住，均不能作为通过依据。可见区域至少为 4×4 像素，且要有至少 16 个像素匹配。对必需图片，过度透明、同名歧义或无法采样也会要求修正。每帧最多记录 256 个 ECS 精灵，优先抽样计划内的图片，最多 16 种 PNG，每种最多尝试两个实例。`PNG pixel matches` 为封面匹配图片数/可采样图片数，不是像素百分比。
 - 两组回放逐帧比对 Lua 快照和匹配的图片身份。任一对截图的 RGB 任一通道平均绝对误差超过 12（满值 255），或超过 10% 的像素有通道相差大于 32，会以 `Package replay` 报错并停止发布。较小漂移（最差通道均差超过 2）仅提示。若有差异，检查资源是否打包、随机数与特效是否依赖系统时间。双帧抽样不能证明所有动作、关卡或玩法还原度。
 
@@ -65,7 +76,7 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 1. **查看配置**：点 `Check providers`。语言模型取自 Editor 的本地配置，不发测试提示词。图片与模型复用 `~/.config/genesis-render/providers.local.json` 中的 `image.cmd`、`3d.cmd`（可信 CLI 的命令数组），可分别设 `capability`、`max_credits`。CLI 自行管理登录。查询会调用 `quota` 和 `capabilities`，可能联网；不提交生成，不发送工程或游戏描述。相同命令只查一次、合并计算额度。`Provider status` 为查询时的快照，不代表服务已接受任务。
 2. **选择素材**：`External artwork` 用 `gen-image` 生成角色、图集、特效、背景或概念图；音频仍在本地合成。`External 3D` 用 `gen-3d` 请求带材质的 GLB；不选外部图片时使用文字描述。`Auto-rig (humanoids)` 允许为适合的人形角色请求 `--rig`，道具无需绑定。已有工程会把可复用的模型路径提供给设计阶段，不强制重新生成。
-3. **检查清单**：点 `Generate & Test`，语言模型先设计玩法和素材，**文本费用从此时就可能产生**。如果计划包含外部素材，`REVIEW ASSET COSTS` 会列出相对路径、素材描述、概念图上传关系、模型、绑定、预计费用及扣费上限。没有外部任务就直接进行实现和试玩。发现计划不符可 `Discard draft` 后修改描述。
+3. **检查清单**：点 `Review design`，语言模型先设计玩法和素材，**文本费用从此时就可能产生**。核对后点 `Generate & Test`。如果计划包含外部素材，`REVIEW ASSET COSTS` 会列出相对路径、素材描述、概念图上传关系、模型、绑定、预计费用及扣费上限。没有外部任务就直接进行实现和试玩。发现计划不符可 `Discard draft` 后修改描述。
 4. **授权一次**：`Approve & continue` 会重新查价。若模型、相关报价、配置或素材计划改变，需重新确认；已知余额不足或超出单项预算会停止。仅经批准的待办项会实际提交。批准不等于写入工程，仍需通过试玩并手动 `Apply & Play`。
 5. **中断和重试**：已验证的素材保留在临时草稿中。素材失败时按下方步骤查原任务或重新报价；后续玩法实现中断时，`Resume draft` 只重试文字步骤。关闭编辑器、放弃草稿或切换工程会清理临时副本。
 
@@ -77,6 +88,22 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 - 3D：勾选 `External artwork`、`External 3D` 和 `Auto-rig`，输入“做一个原创 3D 跳跃游戏。先画黄衣信使的全身正面 A 姿概念图，用它生成带骨骼的角色。角色静止待机，A/D 移动切换走路，空格跳跃。”检查报价中包含概念图、模型和绑定。实际批准后，检查 `Files & test results` 中的 `textures/*.png`、`models/*.glb` 和入口场景，应用后检查角色材质与移动时的动作。
 
 只允许将当前草稿新生成并校验过的概念图作为 3D 输入，不会上传已有工程图片。模型生成后会检查可绘制网格、内嵌资源、所需蒙皮和实际动画，并要求入口场景中有使用它的具名、可见、非零缩放实体。这些检查不能保证角色一定在镜头内、风格匹配或手感理想。
+
+### 素材装配验收
+
+`Review design` 先列出本轮新素材。确认后复用 Asset Hub 的本地生成器、外部 CLI、报价和任务恢复流程。成功后，试玩截图下的 **`Asset assembly`** 按文件显示 `local` / `external`、用途与检查结果。`Files & test results` 的 `assembly` 提供逐项数据。没申请新素材时不会显示空清单。
+
+- **文件和引用**：将实际生成的文件与独立 `.gpkg` 内同名条目逐项核对大小、CRC 和解压后内容摘要。缺失、重复路径或内容不符均不能应用。不同路径内容相同会提示核对。场景组件或可达 Lua 必须使用本轮图片与音频的字面路径；不把设计文档、注释或未引用模块当作装配。概念图只供模型生成，不能拿来当游戏精灵。
+- **2D**：`PNG pixel match (2/2)` 表示工程和独立包的两次截图都匹配。已提交的多帧图集必须取一个对齐的单元格，允许翻转和 ECS 半像素内缩。整条图集、错误网格、隐式回退首帧均不通过。短时特效等若未出现在采样帧，只标 `reference only`，请触发后自行检查。
+- **3D**：`main-view bounds (2/2)` 表示两次截图都在主相机绘制列表中找到了对应 GLB，且至少一个网格的包围盒投影与视口重叠不小于 4×4 像素。指定 `anchor` 时须为该枢轴的直接子实体，其他装饰副本不算。检查使用运行时变换与动画包围盒，仅在请求模型诊断的试玩截图时执行。它不证明最终像素未被遮挡，也不能判断造型、镜头方向或交互手感是否正确。
+- **音频**：`WAV and reference` 只表示 PCM 文件可读且存在字面引用。请实际检查音量、触发次数、循环和离开游戏后是否停止。引用检查不能证明相应代码分支已执行。
+- **复验与恢复**：`Apply & Play` 后 `.studio/chat.json` 保存本轮装配要求，不保存素材报价和提交凭据。`Verify & Cover` 用最近一次应用的记录重新读取本地素材、测量 GLB、打包和回放，不会重新提交素材。后续轮次不会自动叠加此前的清单，旧工程没有记录时沿用旧检查。装配错误进入原有玩法修复流程，复用已生成素材；若包内文件不一致或 Player 缺少 GLB 诊断，则暂停草稿，排查后 `Resume draft` 用原文件重新校验。
+
+**Mac 验收**：执行 `cmake --build build --target GenesisEditor GenesisPlayer GenesisAgentTests -j 6`，重启 `./build/bin/genesis_editor --backend metal --workspace agent`。
+
+1. 保持外部素材关闭。输入“做一款 2D 星空收集游戏，本地生成星空背景、四帧飞船和一枚星星。A/D 移动，拾取加分并播放一次金币音效。试玩结束时飞船和下一枚星星都在画面里。”检查 `Review design` 清单包含这些素材，再 `Generate & Test`。文本模型仍可能计费。
+2. 对照 `Asset assembly` 和截图，检查飞船不是一整条图集。`Apply & Play` 后试玩，再 `Verify & Cover` 对照结果。可用 `./build/bin/genesis_player --package "/完整路径/packages/studio-verified.gpkg" --backend metal` 单独试玩。
+3. 无需外部费用的 3D 回归：`PYTHONPATH=tools GENESIS_STUDIO_GPU=metal SDL_AUDIODRIVER=dummy python3 -B -m unittest test_studio_asset_jobs.AssetWorkflowTest.test_concept_through_asset_hub_to_real_player_and_standalone_package`。本地模拟服务回复，用仓库骨骼模型和真实 Player，先让 Lua 把交互角色移出镜头、保留可见副本，确认失败后只修复游戏，再回放并离线复验。将 `metal` 换成 `gl`、`vulkan` 或 `webgpu` 可验证其他后端。
 
 ### 3D 资产装配与镜头检查
 
@@ -103,15 +130,26 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 **进度和等待上限**：支持的 Python `aistudio_provider.py` 适配器在收到任务回执后显示阶段、任务 ID、服务返回的百分比和本次耗时，约每 5 秒刷新。其他 CLI 至少显示耗时，不保证提供任务 ID。`Provider timed out` 表示适配器报告超时；`Local CLI time limit reached` 表示本机进程达到上限。图片、普通模型、含绑定模型的进程上限分别为 600、900、1650 秒，含准备、轮询和下载；原任务查询及下载上限为 240 秒。这些上限不改变服务端排队时间。剩余时间不足时，工作进程会在提交下一项之前暂停，请复核剩余费用后继续。
 
+### 摄像头与视觉交互
+
+物理摄像头 `CameraCapture` 和场景视角 `Camera` 是不同组件。重编并重启 Editor 和 Player 后，在 `Inspector → Add Component → Vision & Interaction` 添加采集、人脸或手部追踪组件。每个场景同时启用一个采集源，多个追踪器可以复用。具体字段、坐标和推理配置见 [Vision](VISION.md#游戏运行时)。
+
+1. 在 `Game Center` 打开工程并试玩，点 `Game` 视口上方的 `Enable camera`，首次使用需允许 macOS 摄像头权限。独立 Player 通过交互确认框授权。无授权、设备或模型时，查看采集组件的 `status`，不要把鼠标、触摸或数字键操作当作识别成功。
+2. 以吹蜡烛游戏为例：确认有随人移动的镜像背景，蜡烛、火苗和 HUD 在前景。左右移动脸部或转头，确认瞄准环跟随并只选择一根。正常张嘴不应代替撅嘴；持续撅嘴约 0.6 秒熄灭选中的一根，出现白烟和彩带。松开嘴唇再换目标。测试追踪丢失、中断、全部熄灭、重新开始。
+3. 点 `Stop camera` 或离开 `Game`，确认系统摄像头指示灯关闭（其他应用未使用时）。拒绝权限时验证明确提示和可选替代输入。用相同 Player 再打开独立 `.gpkg` 重复验收。
+
+Game Agent 规划时读取 Player 反射接口，检查实际组件、追踪来源和 Lua 中读取的信号。`Verify & Cover`、自动截图和 IPC 试玩都不请求真实相机。`vision_face` 只回放**识别后的数据**，校验脚本响应和包一致性，渐变背景是测试色卡。`live_verified=false` 表示镜像、模型识别精度与真人操作尚需人工确认，即使其他玩法状态检查全部通过也是如此。
+
 ### 外部精灵图集与本地重试
 
-Game Agent 和 Asset Hub 共用外部 PNG 处理逻辑。对于启用去底的多帧精灵，标准比例的横图沿用原有处理；非标准画布按以下规则适配，不依赖具体模型、游戏题材、角色颜色或文件名：
+Game Agent 和 Asset Hub 共用外部 PNG 处理逻辑。对于启用去底的多帧精灵，优先请求原生透明图，其次是与主体有对比的纯色底。首次下载与从草稿恢复都使用相同规则：
 
-- 保留原生透明度。对于不透明的纯色底或浅色棋盘格，估计边缘底色，只清理与画布边缘连通的相近像素，保留轮廓包围的高光。
-- 按透明间隔识别横排、竖排或规则网格，按从左到右、从上到下的顺序读帧。整组共用一个缩放比例，同一行保留相对高度，整理成每格 64×64 的透明横图。Game Agent 支持 2–8 帧动画。
+- 保留原生透明度。对于无透明通道、底色近似均匀的低对比图（例如烟雾、柔光），根据边缘噪声和主体与底色的色差估算透明度。所有帧共用一条映射曲线，保留帧间淡入淡出；这不能精确还原原始 Alpha。其他非标准画布沿用边缘连通去底，保留轮廓内高光。
+- 标准比例横图保留原有帧位置。非标准画布按透明间隔识别横排、竖排或规则网格，估算透明度时忽略姿态内部的微小断缝。按从左到右、从上到下的顺序读帧，整组共用一个缩放比例，同一行保留相对高度，整理成每格 64×64 的透明横图。Game Agent 支持 2–8 帧动画。
+- 若独立亮片、火星等小细节使分段数超出预期，只有在细节相对主体足够小、与主体之间的间隙明显小于帧间留白时，才将其与主体一起裁切，保留相对位置。不会为了凑帧数丢弃亮片或合并两个相近大小的主体。
 - 要求原图有清晰间隔、每行帧数相同、总数与请求一致。主体粘连、被裁断、底色过于复杂或无法可靠分割时不猜测缺帧。最终仍检查透明边距、有效内容和帧间变化，不保证动作语义或循环衔接。
 
-如果 PNG 已通过文件和解码检查，但本地处理或验收失败，工作进程会在工程外的临时草稿中保留当前失败项的原始 PNG 和可用的任务回执。它们不会进入 `.gpkg`。点 `Check original task` 时先检查素材描述和文件摘要，再在副本中重试，不重新生成图片；剩余任务仍需联网查价。若仍无法验收，清单会明确显示 `New submission`，批准后才会重新提交。关闭 Editor 或放弃草稿会清理临时副本。
+如果 PNG 已通过文件和解码检查，但本地处理或验收失败，工作进程会在工程外的临时草稿中保留当前失败项的原始 PNG 和可用的任务回执。它们不会进入 `.gpkg`。**保留当前 Editor 窗口**，点 `Check original task`，工作进程会检查素材描述和文件摘要，再在副本中重试，不重新生成图片；剩余任务仍需联网查价。确认已恢复的图片列在 `Already verified, no new charge` 下，再决定是否批准剩余任务。若仍无法验收，清单会明确显示 `New submission`，批准后才会重新提交。关闭 Editor 或放弃草稿会清理临时副本。
 
 ### 素材与视觉复核
 
@@ -191,7 +229,7 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 
 `Palette` 支持 `neon`、`ocean`、`sunset`、`forest`。`Speed` 和 `Difficulty` 范围均为 0.5–2 倍，`Reward` 为 1–100 的整数。离线模式识别中英文关键词、相对变化和明确数值；没有识别到变化时会保留当前设置。
 
-`Apply prompt` 只预览参数。如果要求超出参数范围，界面会明确提示没有变化，描述会保留，可直接切到 `Game Agent` 再点 `Generate & Test`。模型不可用时会显示错误，不会把原模板当成生成结果。
+`Apply prompt` 只预览参数。如果要求超出参数范围，界面会明确提示没有变化，描述会保留，可直接切到 `Game Agent` 再点 `Review design`。模型不可用时会显示错误，不会把原模板当成生成结果。
 
 ## 继续编辑与打包
 

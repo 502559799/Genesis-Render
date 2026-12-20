@@ -44,11 +44,12 @@ namespace Genesis::Editor
         s.error = false;
         s.message.clear();
         const bool local_background = op == Op::LocalBackground;
-        const bool resume = op == Op::Resume || local_background || op == Op::Approve;
+        const bool resume = op == Op::Resume || local_background || op == Op::Approve || op == Op::AcceptDesign;
         if (op == Op::Apply || resume)
         {
             if (!s.task || !s.review) return;
-            const auto next = !s.review->approval.empty() ? Op::Approve :
+            const auto next = !s.review->design_review.empty() ? Op::AcceptDesign :
+                              !s.review->approval.empty() ? Op::Approve :
                               s.review->resumable ? Op::Resume : Op::Apply;
             if (local_background && !s.review->can_local_background) return;
             if ((local_background ? Op::Resume : op) != next || (op == Op::Apply && s.review->files.empty())) return;
@@ -82,7 +83,7 @@ namespace Genesis::Editor
         }
 
         // Treat continuations as generation for cancellation (including shutdown).
-        s.op = resume ? Op::Generate : op;
+        s.op = (resume || op == Op::Plan) ? Op::Generate : op;
         try
         {
             s.running = std::async(std::launch::async,
@@ -127,7 +128,9 @@ namespace Genesis::Editor
         if (s.op == Op::Generate || s.op == Op::Verify)
         {
             s.review = std::move(result);
-            if (!s.review->approval.empty())
+            if (!s.review->design_review.empty())
+                bottom_panels_.addLog(LogSeverity::Info, "Studio: review the design before building.");
+            else if (!s.review->approval.empty())
                 bottom_panels_.addLog(LogSeverity::Info, "Studio: review asset costs in AI Game Studio.");
             else
                 bottom_panels_.addLog(LogSeverity::Success, "Studio: tests passed. Review the draft in AI Game Studio.");
@@ -226,6 +229,32 @@ namespace Genesis::Editor
         if (s.review)
         {
             const auto &r = *s.review;
+            if (!r.design_review.empty())
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "REVIEW GAME DESIGN");
+                ImGui::TextWrapped("Compare each requirement with your prompt. Snapshot checks run on the project "
+                                   "and package; manual checks still need your review.");
+                ImGui::BeginChild("##design_review", ImVec2(0, 300), true);
+                wrappedText(r.design_review);
+                ImGui::EndChild();
+                ImGui::TextWrapped("Continue with this design. External assets still require separate cost approval.");
+                ImGui::BeginDisabled(dirty);
+                const bool build = ImGui::Button("Generate & Test", ImVec2(166, 34));
+                ImGui::EndDisabled();
+                if (build)
+                {
+                    startAgent(Op::AcceptDesign);
+                    return;
+                }
+                if (width > 340.f) ImGui::SameLine();
+                if (ImGui::Button("Revise prompt", ImVec2(145, 34)))
+                {
+                    s.task.reset();
+                    s.review.reset();
+                    s.message = "Design discarded. Edit the prompt and reselect any external options.";
+                }
+                return;
+            }
             const bool quote = !r.approval.empty();
             if (quote || r.resumable)
             {
@@ -275,6 +304,10 @@ namespace Genesis::Editor
             ImGui::TextWrapped("%s", r.summary.c_str());
             game_center_.drawDraftPreview(engine_, r.preview);
             if (!r.quality.empty()) ImGui::TextWrapped("%s", r.quality.c_str());
+            if (!r.criteria.empty() && ImGui::CollapsingHeader("Design & acceptance criteria"))
+                wrappedText(r.criteria);
+            if (!r.assembly.empty() && ImGui::CollapsingHeader("Asset assembly", ImGuiTreeNodeFlags_DefaultOpen))
+                wrappedText(r.assembly);
             if (!r.files.empty())
             {
                 ImGui::BeginDisabled(dirty);
@@ -308,8 +341,8 @@ namespace Genesis::Editor
         }
         ImGui::TextUnformatted(s.editing ? "What should change?" : "What do you want to play?");
         ImGui::InputTextMultiline("##game_request", s.prompt, sizeof(s.prompt), ImVec2(-1, 82));
-        ImGui::TextWrapped("Generate sends this brief, recent turns, game design, Lua and scene text to your configured model. "
-                           "Model billing starts with design, before any asset quote. Player tests locally before you apply files.");
+        ImGui::TextWrapped("Review design sends this brief, recent turns, game design, Lua and scene text to your model. "
+                           "Text billing starts here. You review the plan before assets, implementation and playtests.");
         ImGui::Checkbox("Also run four-backend Bench", &s.benchmark);
         ImGui::Checkbox("External artwork (may cost extra)", &s.external_art);
         if (s.external_art)
@@ -331,7 +364,7 @@ namespace Genesis::Editor
         ImGui::BeginDisabled(dirty);
         ImGui::BeginDisabled(!s.prompt[0]);
         ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
-        if (ImGui::Button("Generate & Test", ImVec2(166, 34))) startAgent(Op::Generate);
+        if (ImGui::Button("Review design", ImVec2(166, 34))) startAgent(Op::Plan);
         ImGui::PopStyleColor();
         ImGui::EndDisabled();
         if (s.editing)

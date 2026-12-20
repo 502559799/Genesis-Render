@@ -120,7 +120,7 @@ namespace Genesis
             // Loaded file / embedded textures (defaults excluded), for editors.
             std::vector<GpuTexture> list() const;
             void setFrameStamp(uint64_t frame) { current_frame_ = frame; }
-            uint64_t gpuBytes() const;
+            uint64_t gpuBytes() const { return resident_bytes_; }
             void collectMemoryStats(Assets::MemoryCategoryStats &out_stats,
                                     const std::unordered_set<RHI::RHITexture *> *pinned = nullptr,
                                     std::vector<Assets::ResidentResourceInfo> *out_items = nullptr) const;
@@ -136,14 +136,15 @@ namespace Genesis
         private:
             RHI::RHISampler *samplerFor(bool mipmap, RHI::AddressMode address,
                                         RHI::FilterMode filter = RHI::FilterMode::Linear);
-            void updatePeakBytes();
+            void trackBytes(const std::string &key, uint64_t bytes);
+            void forgetBytes(const std::string &key);
 
             RHI::RHIDevice *device_ = nullptr;
             std::unordered_map<std::string, GpuTexture> cache_;
             std::unordered_map<std::string, uint64_t> bytes_by_key_;
             mutable std::unordered_map<std::string, uint64_t> last_used_by_key_;
             mutable uint64_t current_frame_ = 1;
-            uint64_t peak_bytes_ = 0;
+            uint64_t resident_bytes_ = 0, peak_bytes_ = 0;
             size_t evicted_items_ = 0;
             uint64_t evicted_bytes_ = 0;
             // Canonical path + caller srgb -> active cache_ key for fast dedup across aliases.

@@ -151,8 +151,10 @@ namespace Genesis::Editor::Studio
         Result result;
         const bool approve = op == Op::Approve;
         const bool local_background = op == Op::LocalBackground;
-        const bool resume = op == Op::Resume || local_background || approve;
-        const bool generate = op == Op::Generate || resume;
+        const bool plan = op == Op::Plan;
+        const bool accept_design = op == Op::AcceptDesign;
+        const bool resume = op == Op::Resume || local_background || approve || accept_design;
+        const bool generate = op == Op::Generate || plan || resume;
         const bool query = op == Op::Providers;
         const bool allowed = local_background ? next_.op == Op::Resume && next_.can_local_background : next_.op == op;
         if ((resume || op == Op::Apply) && !allowed)
@@ -218,6 +220,7 @@ namespace Genesis::Editor::Studio
             const char *action;
             switch (op)
             {
+            case Op::Plan: case Op::AcceptDesign:
             case Op::Generate: case Op::Resume: case Op::LocalBackground: case Op::Approve: action = "generate"; break;
             case Op::Verify: action = "verify"; break;
             case Op::Apply: action = "apply"; break;
@@ -226,6 +229,7 @@ namespace Genesis::Editor::Studio
             default: throw std::runtime_error("Unknown Studio operation.");
             }
             Json request = {{"op", action}, {"resume", resume}, {"approve_assets", approve},
+                            {"review_design", plan}, {"accept_design", accept_design},
                             {"local_background", local_background},
                             {"image_provider", generate && external_art_ ? "external" : "procedural"},
                             {"visual_review", generate && visual_review_}, {"external_3d", generate && external_3d_},
@@ -290,6 +294,13 @@ namespace Genesis::Editor::Studio
                 else if (kind == "ready")
                 {
                     finished = true;
+                    if (plan || msg.contains("design_review"))
+                    {
+                        if (!plan || msg.size() != 2 || !msg.contains("design_review"))
+                            throw std::runtime_error("Expected a design review before generation. Check the Studio worker.");
+                        result.design_review = reviewText(msg, "design_review");
+                        return {};
+                    }
                     if (query || msg.contains("providers"))
                     {
                         if (!query || msg.contains("approval")) throw std::runtime_error("Unexpected provider status.");
@@ -308,6 +319,8 @@ namespace Genesis::Editor::Studio
                     result.diff = msg.value("diff", "");
                     result.test = msg.value("test", "");
                     result.quality = msg.value("quality", "");
+                    result.criteria = msg.value("criteria", "");
+                    result.assembly = msg.value("assembly", "");
                     result.files = msg.value("files", std::vector<std::string>{});
                     if (generate || op == Op::Verify)
                         result.preview = (fs::canonical(work_) / "project/.studio/preview.png").string();
@@ -344,6 +357,7 @@ namespace Genesis::Editor::Studio
             result.error = query ? "Provider query cancelled." : "Draft cancelled. No changes applied.";
         }
         else if (query) result.model = configuredModel();
+        else if (!result.design_review.empty()) next_ = {Op::AcceptDesign};
         else if (result.resumable) next_ = {Op::Resume, result.can_local_background, result.check_original};
         else if (!result.approval.empty()) next_ = {Op::Approve};
         else if (result.error.empty() && (generate || op == Op::Verify)) next_ = {Op::Apply};

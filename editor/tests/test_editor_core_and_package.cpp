@@ -38,6 +38,7 @@
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
 #include "script/js_system.hpp"
+#include "vision/vision_components.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -343,8 +344,11 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 26);
+        ED_CHECK(descs.size() == 29);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
+        ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
+        ED_CHECK(findComponentDescriptor("FaceTrackerComponent") == findComponentDescriptor("face_tracker"));
+        ED_CHECK(findComponentDescriptor("HandTracker") == findComponentDescriptor("hand_tracker"));
         ED_CHECK(findComponentDescriptor("frame_animation") == findComponentDescriptor("sprite"));
         ED_CHECK(findComponentDescriptor("video_player") == findComponentDescriptor("video"));
 
@@ -360,6 +364,71 @@ int main()
             ED_CHECK(d.has(engine, host));
             d.remove(engine, host);
             ED_CHECK(!d.has(engine, host));
+        }
+    }
+
+    // Vision components share a node without opening a device. Only the request survives reload.
+    {
+        using Json = nlohmann::json;
+        const auto text = R"({"entities":[
+            {"name":"Rig","components":{
+                "CameraCapture":{"device":2,"width":640,"height":480,"fps":24,"inference_fps":12,
+                    "mirror":false,"background":false,"live":true,"tree_visible":false},
+                "FaceTrackerComponent":{"source":"Rig","pucker_threshold":0.625,"tracked":true},
+                "HandTracker":{"hand_index":1,"gesture":"ignored"}}}
+        ]})";
+        ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, asset_root, uids));
+        auto &world = engine.world();
+        auto rig = world.findEntity("Rig");
+        auto *capture = world.getComponent<ECS::CameraCaptureComponent>(rig);
+        auto *face = world.getComponent<ECS::FaceTrackerComponent>(rig);
+        auto *hand = world.getComponent<ECS::HandTrackerComponent>(rig);
+        ED_CHECK(capture && face && hand);
+        if (capture && face && hand)
+        {
+            ED_CHECK(capture->tree_visible && !capture->live && !face->tracked && hand->gesture.empty());
+            capture->frame_id = 99;
+            face->landmarks.emplace_back();
+            hand->gesture = "pinch";
+            undo.clear();
+            ED_CHECK(editProperty(engine, undo, rig, "face_tracker.pucker_threshold", 0.25));
+            ED_CHECK(undo.undo() && face->pucker_threshold == 0.625f);
+            ED_CHECK(undo.redo() && face->pucker_threshold == 0.25f && face->landmarks.size() == 1);
+            ED_CHECK(!editProperty(engine, undo, rig, "hand_tracker.hand_index", 2));
+            ED_CHECK(!editProperty(engine, undo, rig, "camera_capture.live", true));
+            ED_CHECK(editProperty(engine, undo, rig, "node.visible", false));
+            ED_CHECK(!capture->tree_visible && capture->enabled);
+            const auto saved = SceneIoBridge::serializeSceneToText(engine, "Vision", asset_root);
+            const auto components = Json::parse(saved).at("entities").at(0).at("components");
+            const Json expected = {{"enabled", true}, {"device", 2}, {"width", 640}, {"height", 480},
+                                   {"fps", 24}, {"inference_fps", 12}, {"mirror", false}, {"background", false}};
+            ED_CHECK(components.at("camera_capture") == expected);
+            ED_CHECK(components.at("face_tracker") == Json({{"enabled", true}, {"source", "Rig"}, {"pucker_threshold", 0.25}}));
+            ED_CHECK(components.at("hand_tracker") == Json({{"enabled", true}, {"source", ""}, {"hand_index", 1}}));
+            ED_CHECK(SceneIoBridge::loadSceneFromText(engine, saved, asset_root, uids));
+            rig = world.findEntity("Rig");
+            capture = world.getComponent<ECS::CameraCaptureComponent>(rig);
+            face = world.getComponent<ECS::FaceTrackerComponent>(rig);
+            hand = world.getComponent<ECS::HandTrackerComponent>(rig);
+            ED_CHECK(capture && capture->enabled && !capture->tree_visible && !capture->frame_id);
+            ED_CHECK(face && face->source == "Rig" && face->pucker_threshold == 0.25f && face->landmarks.empty());
+            ED_CHECK(hand && hand->source.empty() && hand->hand_index == 1 && hand->gesture.empty());
+            const auto baked = SceneIoBridge::serializeSceneToText(engine, "Vision", asset_root, nullptr, true);
+            ED_CHECK(Json::parse(baked)["entities"][0]["components"]["camera_capture"]["enabled"] == false);
+            ED_CHECK(SceneIoBridge::loadSceneFromText(engine, baked, asset_root, uids));
+            rig = world.findEntity("Rig");
+            capture = world.getComponent<ECS::CameraCaptureComponent>(rig);
+            ED_CHECK(capture && capture->enabled && !capture->tree_visible);
+            undo.clear();
+        }
+        for (const char *invalid : {R"({"camera_capture":{"width":-1}})", R"({"CameraCapture":{"device":0.5}})",
+                                    R"({"face_tracker":{"pucker_threshold":1.01}})", R"({"HandTracker":{"hand_index":2}})",
+                                    R"({"face_tracker":{"source":false}})"})
+        {
+            const std::string bad = std::string(R"({"entities":[{"components":)") + invalid + "}]}";
+            ED_CHECK(!Scene::loadFromText(engine, bad, asset_root, "invalid_vision").ok);
+            ED_CHECK(!SceneIoBridge::loadSceneFromText(engine, bad, asset_root, uids));
+            ED_CHECK(world.findEntity("Rig") == rig);
         }
     }
 

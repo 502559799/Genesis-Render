@@ -1,6 +1,32 @@
 # Genesis Render
 
-> **最新更新 — [Android / iOS 原生 Player 与移动端性能验收](docs/P31_MOBILE.md)**
+> **最新更新 — [游戏摄像头与人脸、手势交互（P5-3，Mac 真人吹蜡烛已验收）](docs/GAME_STUDIO.md#摄像头与视觉交互)**
+>
+> 重编并重启 Editor / Player。`Inspector → Add Component → Vision & Interaction` 添加 `CameraCapture`、`FaceTracker`、`HandTracker`，在 `Game` 视口点 `Enable camera` 授权本次预览。退出预览释放设备。独立 Player 也会先询问。场景与包只保存配置，识别模型由宿主的 `assets/vision` 提供。
+>
+> Game Agent 从 Player 读取接口并检查接线。自动试玩可以回放归一化嘴部位置与撅嘴系数，不打开摄像头；镜像、真人识别与操作手感必须单独验收。详见 [Vision 组件说明](docs/VISION.md#游戏运行时)。
+>
+> **[Game Agent 素材装配验收（P5-2，待人工验收）](docs/GAME_STUDIO.md#素材装配验收)**
+>
+> 重新构建 Editor 和 Player。通过 `AI Game Studio → Game Agent → Review design → Generate & Test` 生成素材，在试玩结果的 `Asset assembly` 查看本轮每项素材的来源、工程与独立包内容比对、画面或引用检查。应用后可用 `Verify & Cover` 离线复验。
+>
+> 2D 检查角色和目标的截图像素与图集取帧；3D 检查运行中模型是否进入主相机视野，指定枢轴时只认对应实例。遮挡、朝向和音效触发时机仍需人工确认。外部素材仍需单独授权。
+>
+> **[Game Agent 结构化设计审阅（P5-1，已验收）](docs/GAME_STUDIO.md#结构化设计审阅)**
+>
+> 重新构建并启动 Editor，在 `AI Game Studio → Game Agent → Review design` 对照原文检查操作、画面、模型假设和逐条验收条件。需要调整时点 `Revise prompt`，确认后点 `Generate & Test`。外部素材费用仍需单独批准。
+>
+> 工程和独立 `.gpkg` 都会回放同一组输入并检查约定的游戏状态。画风、手感、持续时间等标为 `manual`，需要人工试玩。应用后可用 `Verify & Cover` 离线复验最近一轮。
+>
+> **[移动端持续性能和热管理（P3-2，已验收）](docs/P32_MOBILE_PERFORMANCE.md)**
+>
+> Redmi Note 9 Pro 上，Ion P32 前台运行 15 分钟，平均提交 59.63 FPS，2 个间隔超过 33.33 ms，PSS 未持续增长。测试为 USB 供电，不能推算续航。冷启动与后台恢复后的输出尺寸不同，详见实测记录。
+>
+> `adaptive` 会结合系统热状态限制继承默认设置的 3D 场景分辨率，保留 HUD 和触摸坐标。移动端低内存时额外回收闲置音频和冷纹理。纹理预算检查改为直接读取缓存总量。
+>
+> 导出时开启 `--profile`，手动启动诊断包后运行 `python3 tools/genesis_cli.py profile-mobile --app-id org.genesis.ioncheck --seconds 900 -o ion-run.json`。命令只采集已运行的 Android 游戏，不安装或启动应用。iOS 控制台日志可用 `profile-mobile --log ios.log` 离线分析。
+>
+> **[Android / iOS 原生 Player 与移动端导出](docs/P31_MOBILE.md)**
 >
 > 重编后打开 `Game Center → Export mobile...`，选 Android、iOS 模拟器或 iOS 真机。`Build only` 只生成产物；Android 和模拟器可另选 `Build and install...` 并确认安装。默认按游戏生成独立应用 ID，支持自定义名称和图标。覆盖旧包须沿用原 ID 和签名。
 >
@@ -22,7 +48,7 @@
 >
 > **[Game Agent：自动整理外部精灵图集](docs/GAME_STUDIO.md#外部精灵图集与本地重试)**
 >
-> 外部服务返回的画布不必严格符合帧数比例。Studio 可把边界清晰的横排、竖排或规则网格整理为 2–8 帧透明横图。若本地校验失败，草稿会保留已解码的原图和可用回执。点 `Check original task` 优先本地处理；看到 `New submission` 表示批准后仍会重新付费提交。
+> Studio 可把边界清晰的横排、竖排或规则网格整理为 2–8 帧透明横图，保留主体附近可明确归属的独立亮片、火星等细节。对均匀底色上的低对比烟雾、柔光等图集，整组估算透明度以保留淡入淡出。若本地校验失败，草稿会保留已解码的原图和可用回执。保持 Editor 打开，点 `Check original task` 优先本地重试；`Already verified, no new charge` 表示无需重复生成，`New submission` 表示批准后会重新付费提交。
 >
 > **[Game Agent：找回已生成的 AI Studio 图片](docs/GAME_STUDIO.md#素材超时与原任务查询)**
 >
@@ -38,13 +64,13 @@
 >
 > **[素材超时与本地背景](docs/GAME_STUDIO.md#素材超时与原任务查询)**：有未完成的草稿时不要重启 Editor。支持的 AI Studio 适配器会显示任务 ID、耗时和服务返回的进度。超时后用 `Check original task` 查回原结果；独立背景失败也可选 `Use local background`。已打开的旧窗口仍用 `Review retry cost`，旧断点缺少任务 ID 时，先核对清单中的 `LOCAL background (0 credits)` 和剩余外部任务。
 >
-> **[模型与费用确认](docs/GAME_STUDIO.md#外部素材与费用确认)**：在 `AI Game Studio → Game Agent → Check providers` 查看语言模型、素材能力、单价和余额。默认不生成外部素材。`External artwork`、`External 3D` 和 `Auto-rig` 复用本机 Asset Hub CLI。`Generate & Test` 可能先产生文本费用；核对素材、上传内容和费用上限后，点 `Approve & continue` 才会提交清单中的付费任务。超时不等于未扣费。
+> **[模型与费用确认](docs/GAME_STUDIO.md#外部素材与费用确认)**：在 `AI Game Studio → Game Agent → Check providers` 查看语言模型、素材能力、单价和余额。默认不生成外部素材。`External artwork`、`External 3D` 和 `Auto-rig` 复用本机 Asset Hub CLI。`Review design` 起就可能产生文本费用；核对素材、上传内容和费用上限后，点 `Approve & continue` 才会提交清单中的付费任务。超时不等于未扣费。
 >
 > **已有游戏**：重新构建并重启 Editor，打开 `Game Center → Preview`。游戏文字按需加载字形并尝试本机中文字体；按钮会针对缺省或误传的文字色自动调整对比度。旧版误绘的部分横向图集会显示首帧，动画用 `game_ui:spriteFrame`。旧封面需重新执行 `Verify & Cover`，详见[游戏文字与图集](docs/GAME_STUDIO.md#游戏文字与图集)。
 >
 > **生成质量**：复杂游戏可分场景、玩法、HUD 三步实现。技术试玩、缺字与图集检查、画面和需求匹配度分开显示。`Visual review` 每份草稿单独选择，默认关闭，可能额外计费。[查看发送内容与验收范围](docs/GAME_STUDIO.md#素材与视觉复核)。
 >
-> **生成或修改玩法**：`AI Game Studio → Game Agent`，输入“给霓虹躲避加一个按 E 触发、冷却 3 秒的护盾，显示剩余时间”，点 `Generate & Test`。编辑器复用仓库 Skill、CLI、MCP 与 Player，在临时工程中修改 Lua 和场景，校验并回放独立 `.gpkg`。看过试玩截图和差异后点 `Apply & Play`。需配置模型及 Python，见[环境与数据说明](docs/GAME_STUDIO.md#game-agent)。
+> **生成或修改玩法**：`AI Game Studio → Game Agent`，输入“给霓虹躲避加一个按 E 触发、冷却 3 秒的护盾，显示剩余时间”，点 `Review design`，确认设计后点 `Generate & Test`。编辑器复用仓库 Skill、CLI、MCP 与 Player，在临时工程中修改 Lua 和场景，校验并回放独立 `.gpkg`。看过试玩截图和差异后点 `Apply & Play`。需配置模型及 Python，见[环境与数据说明](docs/GAME_STUDIO.md#game-agent)。
 >
 > **查看进度与续作**：生成时显示模型名、首段文本耗时、已生成字符数和最近一次输出时间。收到流式完成事件后立即进入下一步；若中断，点 `Resume draft` 重试当前阶段。仅当前编辑器会话保留临时草稿，详见[模型请求与续作](docs/GAME_STUDIO.md#模型请求与续作)。
 >

@@ -5,6 +5,7 @@
 #include "scene/world_2d_json.hpp"
 #include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
+#include "scene/vision_json.hpp"
 #include "scene/prefab.hpp"
 
 #include "animation/animation_system.hpp"
@@ -160,6 +161,7 @@ namespace Genesis
                         if (c->contains("physics2d")) (void)c->at("physics2d").get<ECS::Body2DComponent>();
                         if (c->contains("ui_layout")) (void)c->at("ui_layout").get<ECS::UILayoutComponent>();
                         if (c->contains("ui_widget")) (void)c->at("ui_widget").get<ECS::UIWidgetComponent>();
+                        VisionJson::validate(*c);
                     }
                     catch (const std::exception &ex)
                     {
@@ -487,6 +489,9 @@ namespace Genesis
                     }
                     if (c.contains("camera2d"))
                         world.addComponent<ECS::Camera2DComponent>(entity, c.at("camera2d").get<ECS::Camera2DComponent>());
+                    VisionJson::visit(c, [&](auto component) {
+                        world.addComponent<decltype(component)>(entity, std::move(component));
+                    });
                     if (c.contains("ui_layout"))
                         world.addComponent<ECS::UILayoutComponent>(entity, c.at("ui_layout").get<ECS::UILayoutComponent>());
                     if (c.contains("ui_widget"))
@@ -1834,6 +1839,12 @@ namespace Genesis
                 }
                 if (const auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
                     comps["camera2d"] = *camera;
+                if (const auto *capture = world.getComponent<ECS::CameraCaptureComponent>(e))
+                    comps["camera_capture"] = *capture;
+                if (const auto *face = world.getComponent<ECS::FaceTrackerComponent>(e))
+                    comps["face_tracker"] = *face;
+                if (const auto *hand = world.getComponent<ECS::HandTrackerComponent>(e))
+                    comps["hand_tracker"] = *hand;
                 if (const auto *uil = world.getComponent<ECS::UILayoutComponent>(e))
                     comps["ui_layout"] = *uil;
                 if (const auto *uiw = world.getComponent<ECS::UIWidgetComponent>(e))

@@ -190,6 +190,14 @@ namespace Genesis
                        render_scale == policy.ceiling;
             }
 
+            float resolutionCeiling(float adaptive_cap) const
+            {
+                if (pipeline_mode == PipelineMode::Custom) return 1.f;
+                if (adaptive_cap >= 1.f || !inheritsResolution(ResolutionPreset::Adaptive))
+                    return render_scale;
+                return std::max(ResolutionController::clampScale(min_render_scale), adaptive_cap);
+            }
+
             bool async_compute = false;          // opt in to a second queue for independent compute batches
 
             // P1-6: Mesh / Task Shader & Meshlet rendering pipeline
@@ -356,6 +364,7 @@ namespace Genesis
                 missing_timings_ = 0;
             }
             void sampleResolution(const std::shared_ptr<Profile::GPU> &gpu);
+            void setAdaptiveCap(float cap) { adaptive_cap_ = ResolutionController::clampScale(cap); }
             void renderFrame(ECS::World &world, float delta_time, bool present_to_swapchain);
             // Renders into an internal RGBA8 target and reads it back
             // (row 0 = top of the image).  Used by tests and screenshots.
@@ -369,6 +378,14 @@ namespace Genesis
             RenderStats &stats() { return stats_; }
             const RenderStats &stats() const { return stats_; }
             CameraState &camera() { return camera_; }
+            // Inspect the last main-view gather synchronously. GPU-driven draws
+            // can defer culling; these bounds are not proof of visible pixels.
+            template <class Visitor>
+            void visitMainViewBounds(Visitor &&visit) const
+            {
+                for (const auto &item : opaque_items_) visit(item.entity, item.world_bounds);
+                for (const auto &item : transparent_items_) visit(item.entity, item.world_bounds);
+            }
             RHI::RHIDevice *device() { return device_; }
             FrameAllocator &frames() { return frames_; }
             PipelineCache &pipelines() { return pipelines_; }
@@ -502,6 +519,13 @@ namespace Genesis
             // Per-frame immediate buffers (cleared after each frame).
             CommandBuffer &immediate(CameraEvent event) { return immediate_[(size_t)event]; }
 
+            // Persistent scene underlay. Supply tightly packed top-down sRGB RGBA8
+            // before renderFrame; the source pixels can be reused immediately.
+            bool updateSceneBackground(const std::vector<uint8_t> &rgba, uint32_t width, uint32_t height, bool mirror);
+            void clearSceneBackground();
+            // Borrowed, uncropped and unmirrored. Rebind on size change or clear.
+            RHI::RHITexture *sceneBackgroundTexture() const { return background_.texture; }
+
             // Replace this frame's z-sorted ECS sprite/video layer. It is drawn
             // after scene post-processing, before AfterPost and the Overlay HUD,
             // independently of script registrations and immediate().clear().
@@ -633,6 +657,7 @@ namespace Genesis
             // Targets
             void prepareResolution(RHI::RHICommandBuffer *cmd, const TargetRef &output);
             ResolutionController resolution_;
+            float adaptive_cap_ = 1.f;
             std::deque<std::shared_ptr<Profile::GPU>> resolution_pending_;
             double resolution_ms_ = 0;
             unsigned missing_timings_ = 0;
@@ -748,6 +773,15 @@ namespace Genesis
             RHI::RHIBuffer *quad_vb_ = nullptr;
             RHI::RHITexture *white_ = nullptr;         // 1x1 white for untextured batches
             RHI::RHITexture *soft_particle_ = nullptr; // 64x64 procedural radial soft disc
+
+            struct SceneBackground
+            {
+                RHI::RHITexture *texture = nullptr;
+                std::vector<RHI::RHIBuffer *> uploads;
+                RHI::RHIBuffer *pending = nullptr;
+                bool mirror = false;
+            } background_;
+            void uploadSceneBackground(RHI::RHICommandBuffer *cmd);
 
             // Draw lists of the main camera
             std::vector<RenderItem> opaque_items_;

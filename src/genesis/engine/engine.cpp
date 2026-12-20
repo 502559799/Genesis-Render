@@ -29,6 +29,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "scene/scene_loader.hpp"
 #include "script/js_system.hpp"
+#include "vision/vision_system.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,6 +69,11 @@ namespace Genesis
     {
         config_ = config;
         timer_.reset();
+#if defined(GENESIS_MOBILE)
+        in_background_ = resume_simulation_ = false;
+        resume_count_ = 0;
+        thermal_policy_ = {};
+#endif
         sim_time_ = frame_start_seconds_ = suspended_seconds_ = last_pause_change_ = 0.0;
         simulation_delta_ = 0.0f;
 
@@ -190,6 +196,8 @@ namespace Genesis
         world_->scheduler().addSystem<Game::World2DSystem>(render_);
         world_->scheduler().addSystem<Game::UIInputSystem>(this, render_, &input_);
         world_->scheduler().addSystem<Game::UIRenderSystem>(this, render_);
+        vision_ = world_->scheduler().addSystem<Vision::VisionSystem>(
+            render_, !config_.headless && config_.fixed_delta_time <= 0.f);
 
         animation_ = world_->scheduler().addSystem<Animation::AnimationSystem>();
         animation_->initialize(device_, render_, compute_.get());
@@ -295,6 +303,8 @@ namespace Genesis
 
         // RenderSystem must release its GPU objects before the device dies.
         graph_ray_sources_.reset();
+        if (vision_) vision_->stop(*world_);
+        vision_ = nullptr;
         if (animation_) animation_->shutdown();
         if (render_) render_->shutdown();
         if (script_) script_->shutdown();
@@ -363,7 +373,10 @@ namespace Genesis
     bool Engine::tick()
     {
         if (!initialized_) return false;
-        const bool sample_resolution = render_->settings().dynamic_resolution && frame_count_ % 4 == 0;
+        bool sample_resolution = render_->settings().dynamic_resolution && frame_count_ % 4 == 0;
+#if defined(GENESIS_MOBILE)
+        if (in_background_) sample_resolution = false;
+#endif
         Profile::Capture frame(sample_resolution && !Profile::current ? std::make_shared<Profile::Frame>() : nullptr);
         GS_ZONE_N("Engine::tick");
 
@@ -388,7 +401,17 @@ namespace Genesis
                                {
                 if (config_.enable_ui) ui_.processEvent(event);
 #if defined(GENESIS_MOBILE)
-                if (event.type == SDL_APP_LOWMEMORY && hasAssets()) assets_->trimCpuCaches(0);
+                if (event.type == SDL_APP_LOWMEMORY)
+                {
+                    Assets::EvictionResult cpu, audio;
+                    if (hasAssets()) cpu = assets_->trimCpuCaches(0);
+                    if (hasAudio()) audio = audio_server_->trimStreamCache(0);
+                    // Keep recent textures and use the normal deferred release path.
+                    const auto gpu = render_->enforceGpuTextureBudget(0, 120);
+                    SDL_Log("Genesis pressure cpu_bytes=%llu audio_bytes=%llu gpu_retired_bytes=%llu",
+                            (unsigned long long)cpu.evicted_bytes, (unsigned long long)audio.evicted_bytes,
+                            (unsigned long long)gpu.evicted_bytes);
+                }
                 if (event.type == SDL_APP_WILLENTERBACKGROUND || event.type == SDL_APP_DIDENTERBACKGROUND)
                 {
                     if (!in_background_)
@@ -419,6 +442,9 @@ namespace Genesis
 #endif
                     if (resume_simulation_) setSimulationSuspended(false);
                     in_background_ = false;
+                    ++resume_count_;
+                    fps_frames_ = 0;
+                    fps_accumulator_ = 0;
                     SDL_Log("Genesis resumed");
                 }
                 const Platform::MobileViewport viewport{render_->logicalWidth(), render_->logicalHeight()};
@@ -435,7 +461,14 @@ namespace Genesis
 
         // ---- resize -----------------------------------------------------
 #if defined(GENESIS_MOBILE)
-        if (in_background_) { SDL_Delay(16); return true; }
+        if (in_background_) { SDL_Delay(64); return true; }
+        const auto now_ms = SDL_GetTicks64();
+        if (thermal_policy_.due(now_ms))
+        {
+            thermal_policy_.update(now_ms, Platform::readThermalState());
+            if (config_.resolution_preset == Render::ResolutionPreset::Adaptive)
+                render_->setAdaptiveCap(thermal_policy_.ceiling());
+        }
 #endif
         if (!config_.headless && window_.isMinimized())
         {
@@ -568,6 +601,7 @@ namespace Genesis
         last_pause_change_ = now;
         simulation_delta_ = 0.0f;
         world_->setSimulationSuspended(suspended);
+        if (suspended && vision_) vision_->stop(*world_);
         if (hasAudio()) audio_server_->setSimulationSuspended(suspended);
     }
 

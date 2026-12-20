@@ -362,33 +362,52 @@ int main(int argc, char **argv)
 #endif
         check(argc == 1, "unsupported test arguments or platform");
         int calls = 0;
-        auto model = [&](const std::string &system, const std::string &user) {
+        auto model = [&](const std::string &system, const std::string &user) -> std::string {
             const auto task = Json::parse(user);
             check(system.find("Genesis Game Studio Skill") != std::string::npos, "missing game skill");
             ++calls;
             if (!task.contains("api"))
-                return Json{{"design", "# Star trail\nMove right to collect a bonus. Dodge the waves."},
-                            {"archetype", "2d_top_down"}, {"assets", Json::array({
-                            {{"path", "audio/bonus.wav"}, {"kind", "sfx"}, {"preset", "coin"}}})}}.dump();
+            {
+                check(task.at("request_parts").at(0).at("text") == "向右移动获得额外分数", "missing source text");
+                return R"({"design":"Move right to collect a bonus. Dodge the waves.","archetype":"2d_top_down",
+                    "brief":{"goal":"收集奖励","loop":"向右移动","controls":"按 D","outcome":"加分",
+                    "visuals":"星空","assumptions":["奖励 42 分"],"requirements":[
+                    {"source":1,"acceptance":"向右获得 42 分","check":{"field":"score","op":"becomes","value":42}},
+                    {"source":1,"acceptance":"分数可见","check":null}]},
+                    "assets":[{"path":"audio/bonus.wav","kind":"sfx","preset":"coin"}]})";
+            }
+            check(task.at("brief").at("goal") == "收集奖励", "lost approved requirements");
             check(task.at("api").at("globals").contains("game_ui"), "missing reflected schema");
             check(task.at("files").contains("scripts/main.lua"), "missing sources");
             const auto active = calls == 2 ? "physics:unknownMethod()" :
-                "if input:key('d') then score = score + require('lib.bonus') end";
+                "if x > w * .5 then score = score + require('lib.bonus') end";
             if (calls == 3) check(task.contains("diagnostic"), "no repair feedback");
             const std::string score = "score = math.floor(elapsed) * cfg.points";
             Json edits = Json::array();
             edits.push_back({{"path", "scripts/main.lua"},
                              {"old", calls == 2 ? score : std::string("physics:unknownMethod()")},
-                             {"new", calls == 2 ? score + "\n    " + active : std::string(active)}});
+                             {"new", calls == 2 ? score +
+                                "\n    if score == 0 and x > w * .5 then audio:playFile('audio/bonus.wav', -8) end\n    " + active
+                                : std::string(active)}});
             edits.push_back({{"path", "scripts/lib/bonus.lua"}, {"content", "return 42\n"}});
             return Json{{"summary", "向右移动获得额外分数"}, {"edits", edits},
                         {"actions", Json::array({{{"type","press"},{"key","space"},{"frames",2}},
                                                 {{"type","press"},{"key","d"},{"frames",8}}})}}.dump();
         };
         AgentTask job(root.string(), true, backend);
-        auto draft = job.run(Op::Generate, "向右移动获得额外分数", "2d_top_down", false, model);
+        auto draft = job.run(Op::Plan, "向右移动获得额外分数", "2d_top_down", false, model);
+        check(draft.error.empty() && draft.design_review.find("score becomes 42") != std::string::npos &&
+              draft.preview.empty() && calls == 1 && !fs::exists(root), "expected design gate: " + draft.error);
+        for (auto op : {Op::Resume, Op::Approve, Op::Apply})
+            check(!job.run(op).error.empty(), "skipped design approval");
+        draft = job.run(Op::AcceptDesign, "向右移动获得额外分数", "2d_top_down", false, model);
         for (const auto &msg : job.progress()) std::printf("[agent] %s\n", msg.c_str());
         check(draft.error.empty(), "generation: " + draft.error);
+        const auto results = Json::parse(draft.test);
+        check(results.at("snapshot_checks") == Json::array({"R1"}) && results.at("manual_checks") == Json::array({"R2"})
+              && !draft.criteria.empty(), "incorrect design verification");
+        check(draft.assembly.find("audio/bonus.wav") != std::string::npos &&
+              results.at("assembly").at(0).at("package_match") == true, "missing audio assembly evidence");
         check(fs::file_size(draft.preview) > 100, "no real playtest preview during review");
         check(!fs::exists(root) && calls == 3 && draft.diff.find("lib.bonus") != std::string::npos,
               "unexpected write, missing diff or wrong repair count");
@@ -427,6 +446,8 @@ int main(int argc, char **argv)
         AgentTask local(root.string(), false, backend);
         draft = local.run(Op::Verify);
         check(draft.error.empty() && fs::file_size(draft.preview) > 100, "verify: " + draft.error);
+        check(Json::parse(draft.test).at("snapshot_checks") == Json::array({"R1"}), "lost offline checks after undo");
+        check(draft.assembly.find("audio/bonus.wav") != std::string::npos, "lost asset checks after undo");
         std::printf("[agent] PASS: generation, repair, review, package replay, iteration, conflict, rollback, offline verify\n");
     }
     catch (const std::exception &e)

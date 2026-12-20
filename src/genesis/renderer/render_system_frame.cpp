@@ -2299,6 +2299,25 @@ namespace Genesis
                 rs_.stats_.taa_history_frames = rs_.taa_history_frames_;
             }
 
+            void drawSceneBackground()
+            {
+                const auto &bg = rs_.background_;
+                float x, y, w, h;
+                viewportRect(x, y, w, h);
+                if (w <= 0 || h <= 0) return;
+                // Crop to the displayed aspect, even when the HDR attachment is
+                // rounded for dynamic resolution. pixelToClip handles row order.
+                const float aspect = !custom_viewport_ && present_.height
+                    ? float(present_.width) / present_.height : w / h;
+                const float source = float(bg.texture->width()) / bg.texture->height();
+                float du = 0.5f * std::min(1.f, aspect / source);
+                const float dv = 0.5f * std::min(1.f, source / aspect);
+                if (bg.mirror) du = -du;
+                rect2DUV(x, y, w, h, {0.5f - du, 0.5f - dv}, {0.5f + du, 0.5f + dv},
+                         Math::Color::white(), bg.texture, rs_.linear_clamp_, BlendPreset::Opaque);
+                flushBatch(); // no depth writes; finish before any geometry (including indirect draws)
+            }
+
             void drawSceneOpaque(const TargetRef &camera, bool sky, bool opaque)
             {
                 setTarget(camera);
@@ -2307,7 +2326,8 @@ namespace Genesis
                 const bool request = rs_.settings_.vrs_enabled && rs_.device_->info().supports_vrs && (sky || opaque);
                 if (request) rate = {"rate_setup_failed"};
                 clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.f, request ? &rate : nullptr);
-                if (sky) drawSkybox();
+                if (rs_.background_.texture) drawSceneBackground();
+                else if (sky) drawSkybox();
                 if (opaque) drawOpaqueList(rs_.opaque_items_, true);
                 // Resolve color and depth before arbitrary camera hooks, alpha,
                 // temporal history or screen-space post processing can read them.
@@ -4059,7 +4079,7 @@ namespace Genesis
         {
             const bool custom = settings_.pipeline_mode == PipelineMode::Custom;
             const bool automatic = !custom && settings_.dynamic_resolution;
-            if (resolution_.configure(automatic, custom ? 1.f : settings_.render_scale,
+            if (resolution_.configure(automatic, settings_.resolutionCeiling(adaptive_cap_),
                                       settings_.min_render_scale, settings_.target_gpu_ms))
             {
                 resolution_pending_.clear();
@@ -4104,6 +4124,7 @@ namespace Genesis
             uint64_t keep_frame = stats_.frame_index;
             stats_ = RenderStats();
             stats_.frame_index = keep_frame;
+            uploadSceneBackground(cmd);
             prepareResolution(cmd, game_view_target_ && game_view_target_->valid() ? game_view_target_->target() : present);
             terrain_.sync(world, *device_, scene_->textures(), frames_);
             stats_.terrain_tiles = terrain_.tileCount();

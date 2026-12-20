@@ -2,6 +2,28 @@
 
 本文档说明 `src/genesis/vision` 算法子系统、macOS 摄像头采集层、双交互粒子动效以及 `demo/vision_fx_studio.*`（`--scene vision`）的完整架构设计与验证方法。
 
+## 游戏运行时
+
+Editor 和 Player 使用 `VisionSystem`，不依赖 Demo 的工作台。场景只声明输入需求，**加载 JSON、脚本和包不等于授权**。Editor 的 `Enable camera` 和独立 Player 的确认框授予本场景访问权限，macOS 还会独立检查系统权限。暂停、停止、移除或更换采集节点、切换设备和退出预览时撤销访问。无摄像头时不会悄悄切到 Demo 的合成演员。`GENESIS_DISABLE_CAMERA=1` 可禁用物理设备。
+
+例如一个节点的 `components` 可以写成：
+
+```json
+{
+  "camera_capture": {"device":0, "width":1280, "height":720, "fps":30, "inference_fps":20, "mirror":true, "background":true},
+  "face_tracker": {"source":"", "pucker_threshold":0.45},
+  "hand_tracker": {"source":"", "hand_index":0}
+}
+```
+
+- `CameraCapture`：同一世界只允许一个启用且在树中可见的源。`source` 留空时使用它，也可以指定采集实体名称。`width/height/fps` 是请求值，实际尺寸看 `frame_width/frame_height`。`background` 控制是否在不透明 3D 几何体之前绘制动态纹理；关闭后仍可追踪。`live` 只表示真实相机已出帧，未必检测到有效人脸。
+- `FaceTracker`：`tracked`、`confidence`、`mouth_position`、`face_direction`、`pucker`、`puckering`、`jaw_open`、`blink` 等。`face:blendshape("mouthPucker")` 读取模型系数，不能用张嘴代替撅嘴。朝向是基于人脸关键点估计的法向，不是精确的气流方向。
+- `HandTracker`：`hand_index` 选择检测结果 0 或 1，并非持久人物 ID。读取 `index_tip`、`velocity`、`handedness`、`gesture`、`pinch`、`openness`。两类追踪器都可用 `:landmark(index)` 按零起始索引取单点，不可用时返回 `nil`。
+- 坐标按镜像及居中裁切后的视口归一化，左上角是原点，向右、向下为正，裁切外可超过 `[0,1]`。脚本不要重复镜像。只在 `tracked` 为真时使用数据。采集、推理和渲染分开运行，只保留最新样本。系统顺序为 Vision 40、Lua 50，超过 250 ms 未收到推理结果则清除追踪状态。
+- 游戏打包不包含相机授权、采集画面或运行时识别值。Mac 桌面宿主使用引擎 `assets/vision` 下的 MediaPipe 模型，独立包也需要配套宿主和模型目录；不同渲染后端共用这条输入路径，不意味着每个平台都实现了硬件采集。
+
+自动化使用独立 Player 的 `--playtest-ipc`，以 `headless:true` 打开含采集源的场景。`act` 的 `{"type":"vision_face","tracked":true,"x":0.62,"y":0.32,"pucker":0.9,"frames":40}` 输入未镜像的传感器归一化坐标；`{"type":"vision_face","tracked":false,"frames":2}` 模拟丢失。`inspect.vision.status` 为 `replay` 且 `live=false`。这不是原始图像推理测试，不会打开设备。真实验收请参阅 [Game Studio](GAME_STUDIO.md#摄像头与视觉交互)。
+
 ---
 
 ## 1. 设计目标与架构总览

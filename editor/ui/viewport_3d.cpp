@@ -769,7 +769,8 @@ namespace Genesis
                 }
             }
 
-            if (showStatsOverlay)
+            // The bottom edge is frequently the game's instruction or consent bar.
+            if (showStatsOverlay && !has_game_overlay)
             {
                 uint32_t alive_particles = 0;
                 engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &pe) {

@@ -12,10 +12,15 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 if __package__:
+    from . import studio_assembly, studio_vision
     from .genesis_cli import collect_scene_asset_refs
+    from .studio_brief import evaluate
     from .studio_screen import check_screen, screen_textures
 else:
+    import studio_assembly
+    import studio_vision
     from genesis_cli import collect_scene_asset_refs
+    from studio_brief import evaluate
     from studio_screen import check_screen, screen_textures
 
 
@@ -26,6 +31,7 @@ _FIELDS = {
     "click_button": {"type", "id"},
     "click": {"type", "x", "y", "button", "frames"},
     "drag": {"type", "x", "y", "to_x", "to_y", "button", "frames"},
+    "vision_face": {"type", "tracked", "x", "y", "pucker", "frames"},
 }
 _KEY = re.compile(r"[a-z0-9]|(?:arrow)?(?:left|right|up|down)|space|enter|return|esc|escape|tab|backspace|shift|ctrl|alt")
 PLAYTEST_RULES = f"""The headless playtest viewport is {_WIDTH}x{_HEIGHT} pixels, origin top left.
@@ -152,7 +158,7 @@ def _pixel(value, size, field):
     return value
 
 
-def playtest_actions(actions, archetype):
+def playtest_actions(actions, archetype, *, vision=()):
     if not isinstance(actions, list) or len(actions) > 24:
         raise ValueError("actions must be an array of at most 24 inputs")
     total = 0
@@ -162,7 +168,18 @@ def playtest_actions(actions, archetype):
         if not isinstance(kind, str) or kind not in _FIELDS or action.keys() - _FIELDS[kind]:
             raise ValueError("Only press, wait, click_button, click and drag inputs are allowed")
         action = dict(action)
-        if kind == "press":
+        if kind == "vision_face":
+            if "FaceTracker" not in vision or type(action.get("tracked")) is not bool:
+                raise ValueError("vision_face requires FaceTracker and a boolean tracked flag.")
+            for key in ("x", "y", "pucker"):
+                value = action.get(key)
+                if action["tracked"]:
+                    if type(value) not in (int, float) or not 0 <= value <= 1:
+                        raise ValueError(f"vision_face.{key} must be a number in 0..1.")
+                elif key in action:
+                    raise ValueError("Use only tracked:false and frames for a lost face.")
+            action.setdefault("frames", 1)
+        elif kind == "press":
             key = action.get("key")
             if not isinstance(key, str) or not key.isascii() or not _KEY.fullmatch(key.lower()):
                 raise ValueError("Invalid press key")
@@ -177,7 +194,8 @@ def playtest_actions(actions, archetype):
                     action[field] = _pixel(action.get(field), size, f"Playtest input {index}: {kind}.{field}")
             _integer(action.get("button", 0), 0, 2, f"{kind}.button")
         frames = action.get("frames", {"press": 2, "click": 1, "click_button": 1, "drag": 6}.get(kind))
-        total += _integer(frames, 2 if kind == "drag" else 1, 180, "frames") + int(kind != "wait")  # release tick
+        total += _integer(frames, 2 if kind == "drag" else 1, 180, "frames")
+        total += int(kind not in ("wait", "vision_face"))  # release tick
         checked.append(action)
     if total > 360:
         raise ValueError("Playtest inputs exceed 360 frames including key/button releases")
@@ -185,6 +203,9 @@ def playtest_actions(actions, archetype):
 
 
 def _check_runtime(result):
+    vision = result.get("vision")
+    if isinstance(vision, dict) and (vision.get("live") or vision.get("status") == "live"):
+        raise RuntimeError("Unexpected live camera in a headless playtest. Stopping without publishing frames.")
     error = result.get("script_errors") or result.get("snapshot_error") or result.get("last_scene_error")
     if error:
         raise ValueError(f"Player: {_detail(error)}")
@@ -236,7 +257,7 @@ class _Frame:
     matched: set
 
 
-def _play(server, backend, actions, capture, *, textures=None, required=None, **target):
+def _play(server, backend, actions, capture, *, textures=None, required=None, models=(), sheets=None, **target):
     opened = _call(server, "genesis_playtest_open", **target, backend=backend, headless=True,
                    width=_WIDTH, height=_HEIGHT, fixed_dt=1 / 60, seed=42)
     sid = opened.get("session_id")
@@ -248,6 +269,10 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, **
         _check_runtime(acted)
         inspected = _call(server, "genesis_playtest_inspect", session_id=sid)
         after = _snapshot(inspected)
+        if any(a["type"] == "vision_face" for a in actions):
+            vision = inspected.get("vision")
+            if not isinstance(vision, dict) or vision.get("status") != "replay" or vision.get("live") is not False:
+                raise ValueError("Player did not confirm synthetic Vision replay. Check FaceTracker and Player support.")
         if before == after:
             raise ValueError("Lua snapshot unchanged after input; check controls and snapshot fields")
         frames, diagnostics = [], [opened, acted, inspected]
@@ -256,8 +281,17 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, **
         target_frame = None
         for path in (capture, capture.with_suffix(".follow.png")):
             advance = {} if target_frame is None else {"frame": target_frame}
+            if models:
+                advance["model_assets"] = models
             frame = _call(server, "genesis_playtest_capture", session_id=sid, path=str(path), **advance)
             _check_runtime(frame)
+            if models:
+                if not isinstance(frame.get("models_in_view"), list):
+                    raise studio_assembly.VerificationError("Rebuild GenesisPlayer for GLB main-view checks.")
+                missing = [name for name in models if name not in frame["models_in_view"]]
+                if missing:
+                    raise ValueError(f"GLB outside main view at capture {len(frames) + 1}: {', '.join(missing)}. "
+                                     "Check camera, Lua visibility, motion, mesh scale and test actions.")
             final = _call(server, "genesis_playtest_inspect", session_id=sid)
             _check_runtime(final)
             if frame.get("is_blank") is not False or not path.is_file():
@@ -274,7 +308,7 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, **
                 image = png.convert("RGB")
             if not any(lo != hi for lo, hi in image.getextrema()):
                 raise ValueError("Player capture is not a nonblank PNG")
-            stats = check_screen(image, final, textures or {}, required, matched_assets=matched)
+            stats = check_screen(image, final, textures or {}, required, matched_assets=matched, sheets=sheets)
             frames.append(_Frame(image, state, stats, matched))
         visual = _visual_checks(*diagnostics)
         visual.update(frames[0].stats, frames_checked=len(frames))
@@ -326,15 +360,18 @@ def _stage(project, dest):
         raise ValueError("manifest.scenes must be an object")
     for path in scenes.values():
         _check_relative(path)
+    vision = set()
     for scene in dest.rglob("*.scene.json"):
         data = json.loads(scene.read_text(encoding="utf-8"))
+        # Include secondary scenes and projects without Studio chat metadata.
+        vision.update(studio_vision.scene_types(data))
         for _, path in collect_scene_asset_refs(data):
             _check_relative(path)
-    return manifest.get("archetype")
+    return manifest.get("archetype"), sorted(vision)
 
 
 def verify(server, project: Path, work: Path, backend: str, actions: list, report, *, benchmark=False,
-           required=None) -> dict:
+           required=None, brief=None, assembly=()) -> dict:
     """Check an isolated project, then replay its package and publish verified outputs."""
     if backend not in ("gl", "vulkan", "metal", "webgpu"):
         raise ValueError("Invalid playtest backend")
@@ -346,28 +383,41 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             root = Path(temp).resolve()
             clean, run, standalone = root / "clean", root / "run", root / "standalone"
             report("Validating project")
-            inputs = playtest_actions(actions, _stage(project, clean))
+            archetype, vision = _stage(project, clean)
+            if vision:
+                report("Vision: headless technical replay only. Live camera input requires manual review.")
+                if actions == []:
+                    actions = [{"type": "wait", "frames": 30}]
+                brief = studio_vision.manual_brief(brief, [])
+            inputs = playtest_actions(actions, archetype, vision=vision)
             validation = _call(server, "genesis_validate_project", target=str(clean))
             for warning in validation.get("warnings", []):
                 if "[SCRIPT_ASSET_MISSING]" in warning:
                     raise ValueError(_detail(warning))
 
             report(f"Playtesting project on {backend}")
-            art = dict(textures=screen_textures(clean, required), required=required)
+            art = dict(textures=screen_textures(clean, required), required=required,
+                       sheets={Path(a["path"]).name: a["frames"] for a in assembly if a.get("frames", 1) > 1},
+                       models={a["path"]: a.get("anchor", "") for a in assembly if a["kind"] == "model"})
             shutil.copytree(clean, run)
             preview = root / "preview.png"
             before, after, visual, frames = _play(server, backend, inputs, preview, project=str(run), **art)
+            passed = evaluate(brief, before, after)
             report("Packing game.gpkg")
             standalone.mkdir()
             package = standalone / "game.gpkg"
             _call(server, "genesis_pack_gpkg", project=str(clean), output=str(package))
             if not package.is_file() or not package.stat().st_size:
                 raise ValueError("Packager did not produce game.gpkg")
+            if assembly:
+                report("Checking generated asset bytes in the standalone package")
+                digests = studio_assembly.check_package(clean, package, assembly)
             report("Replaying standalone package")
             try:
                 replay_path = root / "replay.png"
                 start, end, diagnostics, replay = _play(server, backend, inputs, replay_path, package=str(package),
                                                          asset_root=str(standalone), **art)
+                evaluate(brief, start, end)
                 # Same backend, fixed seed and timestep. Compare full snapshots locally,
                 # including custom fields that are never sent back to the editor.
                 if (start, end) != (before, after):
@@ -377,6 +427,8 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
                 visual["font_checked"] &= diagnostics["font_checked"]
                 for key in ("sheet_fallback", "contrast_fallback"):
                     visual[key] |= diagnostics[key]
+            except studio_assembly.VerificationError:
+                raise
             except ValueError as exc:
                 raise ValueError(f"Package replay: {exc}") from None
 
@@ -393,7 +445,18 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             start, end = _summary(before), _summary(after)
             if start == end:
                 end["other_state_changed"] = True
-            return {"before": start, "after": end, "score": score, "visual_checks": visual}
+            result = {"before": start, "after": end, "score": score, "visual_checks": visual}
+            if vision:
+                result["vision"] = dict(components=vision, headless=True, live_verified=False,
+                                        manual_review_required=True,
+                                        synthetic_face_replay=any(a["type"] == "vision_face" for a in inputs))
+            if assembly:
+                result["assembly"] = studio_assembly.evidence(assembly, frames, digests)
+            if brief:
+                result["snapshot_checks"] = passed
+                result["manual_checks"] = [f"R{i}" for i, req in enumerate(brief["requirements"], 1)
+                                           if req["check"] is None]
+            return result
     except (OSError, json.JSONDecodeError, UnicodeError, AttributeError, TypeError) as exc:
         raise ValueError(f"Project check: {_detail(exc)}") from None
 

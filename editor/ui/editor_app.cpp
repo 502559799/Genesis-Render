@@ -19,6 +19,7 @@
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
 #include "resource/resource_types.hpp"
+#include "vision/vision_system.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -112,6 +113,8 @@ namespace Genesis
 
         void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const
         {
+            if (workspace != WorkspaceTab::GamePreview && engine.vision().cameraAllowed())
+                engine.vision().stop(engine.world());
             engine.setSimulationSuspended(workspace != WorkspaceTab::GamePreview &&
                                           (game_scene || Game::hasWorld2D(engine.world()) || Game::hasUICanvas(engine.world())));
             // The timeline controls automatic stepping only. Scrubbing is
@@ -123,6 +126,7 @@ namespace Genesis
 
         void GamePreviewPlayback::onGameReplaced(Engine &engine) const
         {
+            engine.vision().stop(engine.world());
             // A deferred load or a script's physics pause belongs to the old
             // game. Leave the new scene's authored physics settings intact.
             engine.cancelPendingSceneLoad();
@@ -1224,6 +1228,7 @@ namespace Genesis
             if (!open || workspace_ != WorkspaceTab::Space3D) viewport_3d_.clearPreviewCommands();
             if (!open)
             {
+                if (engine_.vision().cameraAllowed()) engine_.vision().stop(engine_.world());
                 ImGui::End();
                 return;
             }
@@ -1242,7 +1247,27 @@ namespace Genesis
                                                          !benchmark_legacy_main_ && ImGui::IsWindowDocked());
             }
             else if (workspace_ == WorkspaceTab::GamePreview)
-                viewport_3d_.draw(avail, /*game_preview_mode=*/true);
+            {
+                auto &vision = engine_.vision();
+                auto &world = engine_.world();
+                if (auto *camera = Vision::VisionSystem::requested(world))
+                {
+                    if (vision.cameraAllowed())
+                    {
+                        if (ImGui::Button("Stop camera")) vision.stop(world);
+                        ImGui::SameLine();
+                        ImGui::Text("Camera: %s", camera->status.c_str());
+                    }
+                    else
+                    {
+                        if (ImGui::Button("Enable camera"))
+                            vision.allowCamera(world, ResourceIO::joinPath(GENESIS_ASSET_DIR, "vision"));
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("Local face / hand tracking for this preview only");
+                    }
+                }
+                viewport_3d_.draw(ImGui::GetContentRegionAvail(), /*game_preview_mode=*/true);
+            }
             else if (workspace_ == WorkspaceTab::Space2D || workspace_ >= WorkspaceTab::GameStudio)
             {
                 if (workspace_ == WorkspaceTab::GameStudio) drawGameStudio();

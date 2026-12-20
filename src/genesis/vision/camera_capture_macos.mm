@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -57,7 +58,7 @@ using Genesis::Vision::CameraDevice;
     if (!pixelBuffer) return;
     if (CVPixelBufferGetPixelFormatType(pixelBuffer) != kCVPixelFormatType_32BGRA) return;
 
-    CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
     const uint8_t *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(pixelBuffer));
     const size_t width = CVPixelBufferGetWidth(pixelBuffer);
     const size_t height = CVPixelBufferGetHeight(pixelBuffer);
@@ -127,8 +128,7 @@ namespace Genesis
             return devices;
         }
 
-        bool cameraPlatformOpen(CameraCapture::Impl *impl, int device_index, const CameraConfig &config,
-                                std::string *error)
+        bool cameraMacPermission(bool prompt, const std::atomic<bool> *stop, std::string *error)
         {
             if (const char *disable = std::getenv("GENESIS_DISABLE_CAMERA"))
             {
@@ -151,13 +151,23 @@ namespace Genesis
                             *error = "macOS camera permission denied (System Settings > Privacy & Security > Camera)";
                         return false;
                     }
+                    // Without a usage description TCC can terminate the whole process.
+                    id usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSCameraUsageDescription"];
+                    if (![usage isKindOfClass:NSString.class] || ![usage length])
+                    {
+                        if (error) *error = "macOS camera permission requires NSCameraUsageDescription";
+                        return false;
+                    }
                     if (status == AVAuthorizationStatusNotDetermined)
                     {
-                        if (!config.allow_permission_prompt)
+                        if (!prompt)
                         {
-                            if (error) *error = "camera permission not yet granted (headless non-blocking fallback)";
+                            if (error) *error = "macOS camera permission not yet granted";
                             return false;
                         }
+                        if (stop && stop->load()) return false;
+                        // The completion may outlive a cancelled stream. Capture only
+                        // block-owned state, never the camera or cancellation token.
                         __block BOOL granted = NO;
                         dispatch_semaphore_t sema = dispatch_semaphore_create(0);
                         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
@@ -165,17 +175,34 @@ namespace Genesis
                                                      granted = authorized;
                                                      dispatch_semaphore_signal(sema);
                                                  }];
-                        // Wait up to 15s for interactive user approval; never deadlock forever.
-                        const long wait_rc = dispatch_semaphore_wait(
-                            sema, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC));
-                        if (wait_rc != 0 || !granted)
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                        while (dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)))
                         {
-                            if (error) *error = "camera permission denied or timed out";
+                            if (stop && stop->load()) return false;
+                            if (std::chrono::steady_clock::now() >= deadline)
+                            {
+                                if (error) *error = "macOS camera permission request timed out";
+                                return false;
+                            }
+                        }
+                        if (!granted)
+                        {
+                            if (error) *error = "macOS camera permission denied";
                             return false;
                         }
                     }
                 }
+                return true;
+            }
+        }
 
+        bool cameraPlatformOpen(CameraCapture::Impl *impl, int device_index, const CameraConfig &config,
+                                std::string *error)
+        {
+            if (!cameraMacPermission(config.allow_permission_prompt, nullptr, error)) return false;
+
+            @autoreleasepool
+            {
                 NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray arrayWithObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
 #if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
                 if (@available(macOS 14.0, *))
@@ -201,16 +228,12 @@ namespace Genesis
                     if (error) *error = "no video camera device detected";
                     return false;
                 }
-                AVCaptureDevice *device = nil;
-                if (device_index >= 0 && static_cast<NSUInteger>(device_index) < devices.count)
-                    device = devices[static_cast<NSUInteger>(device_index)];
-                else
-                    device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-                if (!device)
+                if (device_index < 0 || static_cast<NSUInteger>(device_index) >= devices.count)
                 {
-                    if (error) *error = "no default camera device found";
+                    if (error) *error = "camera device index out of range";
                     return false;
                 }
+                AVCaptureDevice *device = devices[static_cast<NSUInteger>(device_index)];
 
                 auto *native = new MacCamera();
                 native->session = [[AVCaptureSession alloc] init];
@@ -260,7 +283,6 @@ namespace Genesis
                 delegate.impl = impl;
 
                 native->queue = dispatch_queue_create("genesis.vision.camera.capture", DISPATCH_QUEUE_SERIAL);
-                [native->output setSampleBufferDelegate:delegate queue:native->queue];
                 if (![native->session canAddOutput:native->output])
                 {
                     if (error) *error = "camera output rejected by AVCaptureSession";
@@ -269,13 +291,28 @@ namespace Genesis
                 }
                 [native->session addOutput:native->output];
                 native->delegate = delegate;
+                [native->output setSampleBufferDelegate:delegate queue:native->queue];
+                AVCaptureConnection *connection = [native->output connectionWithMediaType:AVMediaTypeVideo];
+                if (connection.isVideoMirroringSupported)
+                {
+                    connection.automaticallyAdjustsVideoMirroring = NO;
+                    connection.videoMirrored = NO;
+                }
 
                 NSError *lockErr = nil;
                 if ([device lockForConfiguration:&lockErr])
                 {
-                    const double fps = config.fps > 0 ? static_cast<double>(config.fps) : 30.0;
-                    device.activeVideoMinFrameDuration = CMTimeMake(1, static_cast<int32_t>(std::max(1.0, fps)));
-                    device.activeVideoMaxFrameDuration = CMTimeMake(1, static_cast<int32_t>(std::max(1.0, fps)));
+                    // Unsupported durations raise NSInvalidArgumentException; leave
+                    // the preset's native cadence intact when fps is unavailable.
+                    const CMTime duration = CMTimeMake(1, config.fps > 0 ? config.fps : 30);
+                    for (AVFrameRateRange *range in device.activeFormat.videoSupportedFrameRateRanges)
+                    {
+                        if (CMTimeCompare(duration, range.minFrameDuration) < 0 ||
+                            CMTimeCompare(duration, range.maxFrameDuration) > 0) continue;
+                        device.activeVideoMinFrameDuration = duration;
+                        device.activeVideoMaxFrameDuration = duration;
+                        break;
+                    }
                     [device unlockForConfiguration];
                 }
 
@@ -285,6 +322,12 @@ namespace Genesis
                     impl->name = device.localizedName ? [device.localizedName UTF8String] : "Mac Camera";
                 }
                 [native->session startRunning];
+                if (!native->session.isRunning)
+                {
+                    if (error) *error = "camera device failed to start AVFoundation capture";
+                    cameraPlatformClose(impl);
+                    return false;
+                }
                 return true;
             }
         }
@@ -295,18 +338,18 @@ namespace Genesis
             auto *native = static_cast<MacCamera *>(impl->native);
             @autoreleasepool
             {
-                if (native->delegate)
-                {
-                    static_cast<GenesisCameraDelegate *>(native->delegate).impl = nullptr;
-                }
                 if (native->output)
                     [native->output setSampleBufferDelegate:nil queue:nil];
-                if (native->session && [native->session isRunning])
-                    [native->session stopRunning];
                 if (native->queue)
                 {
-                    dispatch_sync(native->queue, ^{});
+                    // Serialize the nonatomic pointer write with all callbacks.
+                    // This drains any publisher still using the old CameraCapture.
+                    dispatch_sync(native->queue, ^{
+                        static_cast<GenesisCameraDelegate *>(native->delegate).impl = nullptr;
+                    });
                 }
+                if (native->session && [native->session isRunning])
+                    [native->session stopRunning];
                 if (native->session)
                 {
                     if (native->input) [native->session removeInput:native->input];

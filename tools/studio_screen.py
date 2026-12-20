@@ -120,10 +120,26 @@ def _ui_images(sample, textures, logical):
             continue
         x, y, w, h = rect
         if w > 0 and h > 0 and x < logical[0] and y < logical[1] and x + w > 0 and y + h > 0:
-            yield dict(asset=name, rect=rect, rotation=0, uv=widget.get("uv"), tint=widget.get("tint"))
+            yield dict(asset=name, rect=rect, rotation=0, uv=widget.get("uv"), tint=widget.get("tint"),
+                       sheet_fallback=widget.get("sheet_fallback"))
 
 
-def check_screen(frame, sample, textures, required=None, *, matched_assets=None):
+def _check_cell(item, frames):
+    # A pixel match against the wrong crop (even the whole strip) is still a bad binding.
+    uv = item.get("uv")
+    if isinstance(uv, list) and len(uv) == 4 and all(type(v) in (int, float) and 0 <= v <= 1 for v in uv):
+        left, right = sorted((uv[0] * frames, uv[2] * frames))
+        # ECS insets each 64px cell by half a texel. GameUI uses exact edges.
+        tolerance = 0.5 / 64 + 1e-5
+        top, bottom = sorted((uv[1], uv[3]))
+        if (not item.get("sheet_fallback") and abs(left - round(left)) <= tolerance and
+                abs(right - round(left) - 1) <= tolerance and top <= tolerance and 1 - bottom <= tolerance):
+            return
+    raise ValueError(f'{item["asset"]}: show one aligned cell of the {frames}-frame sheet. '
+                     f'Use sprite columns={frames}, rows=1 and frame_count={frames}, or game_ui:spriteFrame.')
+
+
+def check_screen(frame, sample, textures, required=None, *, matched_assets=None, sheets=None):
     if "screen_sprites" not in sample and textures:
         raise ValueError("Rebuild GenesisPlayer for screen sprite diagnostics before verifying this project.")
     items = sample.get("screen_sprites", [])
@@ -156,6 +172,8 @@ def check_screen(frame, sample, textures, required=None, *, matched_assets=None)
     for item in submitted:
         name = item["asset"]
         if textures.get(name):
+            if sheets and name in sheets:
+                _check_cell(item, sheets[name])
             groups.setdefault(name, []).append(item)
     matched, foreground = set(), set()
     for name in sorted(groups, key=lambda n: n not in planned)[:16]:

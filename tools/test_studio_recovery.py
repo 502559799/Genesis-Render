@@ -205,10 +205,14 @@ class RecoveryTest(unittest.TestCase):
             self.assertEqual(image.size, (640, 360))
 
     def test_completed_sheet_kept_until_final_validation_and_reprocessed_offline(self):
+        from PIL import ImageDraw
         from test_studio_sheets import grid
         actor = dict(kind="sprite", path="textures/poses.png", prompt="Spinning gems", frames=4)
         self.status.write_text("image")
-        grid(2, 2, "white").save(self.artifact, "PNG")
+        sheet = grid(2, 2, "white")
+        # A detached highlight is part of the first pose, not a third column.
+        ImageDraw.Draw(sheet).rectangle((11, 51, 17, 57), fill="blue")
+        sheet.save(self.artifact, "PNG")
         self.assertIn("approval", self.f.worker(dict(PLAN, assets=[actor, BACKGROUND])))
         with patch("studio_checks._check_asset_image", side_effect=ValueError("Rejected during local validation")):
             result = self.approve()
@@ -230,6 +234,28 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.saved()["task"]["asset_specs"][-1]["frame_width"], 64)
         with Image.open(self.project / actor["path"]) as image:
             self.assertEqual(image.size, (256, 64))
+
+    def test_cached_low_contrast_effect_survives_worker_update_without_resubmission(self):
+        from test_studio_sheets import faint_strip
+
+        effect = dict(kind="sprite", role="effect", path="textures/glow.png", prompt="Fading glow", frames=6)
+        self.status.write_text("image")
+        faint_strip().save(self.artifact, "PNG")
+        self.assertIn("approval", self.f.worker(dict(PLAN, assets=[effect, BACKGROUND])))
+        # Reproduce a checkpoint from the old, fixed-threshold worker.
+        with patch.object(asset_hub.studio_sheets, "_soft_matte", return_value=None):
+            self.assertTrue(self.approve()["check_original"])
+        previous = self.calls()
+        self.quote.reset_mock()
+        result = self.f.worker(resume=True)
+        self.assertIn("Already verified, no new charge: textures/glow.png", result["approval"])
+        self.assertEqual(self.calls(), previous)
+        self.assertEqual(self.quote.call_args.args[0], [BACKGROUND])
+        self.assertEqual(rev.digest(self.f.work / "original-image.png"), rev.digest(self.artifact))
+        self.assertFalse(self.saved()["source_image"])
+        self.assertEqual(self.saved()["task"]["asset_specs"][-1]["frames"], 6)
+        with Image.open(self.project / effect["path"]) as image:
+            self.assertEqual((image.mode, image.size), ("RGBA", (384, 64)))
 
     def test_ambiguous_download_retries_locally_then_needs_an_explicit_new_approval(self):
         from test_studio_sheets import grid

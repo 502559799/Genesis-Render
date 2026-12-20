@@ -318,13 +318,26 @@ tripo3d.rigging v1.1 10 credits'''}[sys.argv[1]])
 
         def answer(system, task, *, stage):
             if stage == "Game design":
-                return PLAN
+                model, *rest = PLAN["assets"]
+                return dict(PLAN, brief=fixture.BRIEF, assets=[dict(model, anchor="HeroPivot"), *rest])
+            if "diagnostic" in task:
+                self.assertIn("GLB outside main view", task["diagnostic"])
+                return dict(summary="Keep the courier in view", edits=[
+                    dict(path=rev.MAIN, old="vec3(9999,", new="vec3(state.x,")])
             scene = json.loads(task["files"][rev.SCENE])
             hero = next(e for e in scene["entities"] if e["name"] == "Hero")
             hero["mesh"] = MESH
+            hero["parent"] = "HeroPivot"
+            hero["transform"]["position"] = [0, 0, 0]
+            scene["entities"].insert(0, dict(name="HeroPivot", transform=dict(position=[0, 0, 0])))
+            # The decorative copy remains in view. It must not satisfy the pivot check.
+            scene["entities"].append(dict(name="Bystander", mesh=MESH, transform=dict(position=[2, 0, 0])))
             return dict(summary="Jump with the courier", edits=[
                 dict(path=rev.SCENE, content=json.dumps(scene)),
-                dict(path=rev.MAIN, old="state.score + studio.points", new="state.score + 17")])
+                dict(path=rev.MAIN, old="state.score + studio.points",
+                     new='state.score + 17; audio:playFile("audio/jump.wav", -8)'),
+                # Static placement is valid, but Lua moves the rig out of view.
+                dict(path=rev.MAIN, old="vec3(state.x,", new="vec3(9999,")])
 
         server = GenesisMcpServer()
         self.addCleanup(server.shutdown)
@@ -336,12 +349,24 @@ tripo3d.rigging v1.1 10 credits'''}[sys.argv[1]])
         with patch.object(agent, "ask", side_effect=answer), \
                 patch.object(asset_hub, "_load_external_provider_cfg", return_value=dict(cmd=[sys.executable, *probe])), \
                 patch.object(asset_hub, "_run_external_provider", side_effect=provider) as cli:
-            self.assertIn("Total quote: 45 credits; spending cap: 65 credits", run()["approval"])
+            self.assertIn("design_review", run(review_design=True))
+            self.assertIn("Total quote: 45 credits; spending cap: 65 credits", run(resume=True, accept_design=True)["approval"])
             cli.assert_not_called()
             result = run(resume=True, approve_assets=True)
         self.assertEqual([call.args[1][0] for call in cli.call_args_list], ["gen-image", "gen-3d"])
         check = json.loads(result["test"])
         self.assertEqual(check["after"]["score"], 17)
+        self.assertIn("main-view bounds (2/2)", result["assembly"])
+        self.assertIn("reference only for models/courier.glb", result["assembly"])
+        self.assertEqual(len(check["assembly"]), 3)
+        self.assertTrue(all(item["package_match"] for item in check["assembly"]))
+        self.assertTrue(any("GLB outside main view" in str(call) for call in report.call_args_list))
         self.assertLessEqual(check["visual_checks"]["package_frame_delta"], 2)
         self.assertIn(HERO["path"], [name for name, *_ in read_package(self.project / rev.PACKAGE)[1]])
         self.assertFalse(self.f.root.exists() or server.sessions)
+        rev.apply(self.f.root, self.f.work)
+        verify_work = self.f.work / "offline"
+        verify_work.mkdir()
+        with patch.object(agent, "ask", side_effect=AssertionError("offline verify requested a model")):
+            verified = agent.prepare(dict(request, op="verify", new=False), self.f.root, verify_work, server)
+        self.assertEqual(result["assembly"], verified["assembly"])

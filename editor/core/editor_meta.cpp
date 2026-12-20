@@ -5,6 +5,7 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "vision/vision_components.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -381,6 +382,7 @@ namespace Genesis
             if (auto *txt = world.getComponent<ECS::TextComponent>(root)) txt->visible = vis;
             if (auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(root)) sp->tree_visible = vis;
             if (auto *vid = world.getComponent<ECS::VideoComponent>(root)) vid->tree_visible = vis;
+            if (auto *capture = world.getComponent<ECS::CameraCaptureComponent>(root)) capture->tree_visible = vis;
             if (auto *t = world.getComponent<ECS::Terrain3DComponent>(root)) t->tree_visible = vis;
             if (auto *m = world.getComponent<ECS::TileMapComponent>(root)) m->tree_visible = vis;
             if (auto *b = world.getComponent<ECS::Body2DComponent>(root)) b->tree_visible = vis;

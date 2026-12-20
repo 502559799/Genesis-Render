@@ -122,6 +122,7 @@ namespace Genesis
                 if (kv.second.texture) device_->destroyTexture(kv.second.texture);
             cache_.clear();
             bytes_by_key_.clear();
+            resident_bytes_ = 0;
             last_used_by_key_.clear();
             path_lookup_.clear();
             embedded_sources_.clear();
@@ -159,7 +160,7 @@ namespace Genesis
                     {
                         retired.push_back(it->second.texture);
                     }
-                    bytes_by_key_.erase(it->first);
+                    forgetBytes(it->first);
                     last_used_by_key_.erase(it->first);
                     it = cache_.erase(it);
                 }
@@ -262,9 +263,8 @@ namespace Genesis
             out.sampler = samplerFor(eff_mipmap, eff_address, eff_filter);
             cache_[key] = out;
             const uint64_t base_bytes = (uint64_t)desc.width * desc.height * 4ull;
-            bytes_by_key_[key] = (desc.mip_levels > 1) ? (base_bytes + base_bytes / 3ull) : base_bytes;
+            trackBytes(key, (desc.mip_levels > 1) ? (base_bytes + base_bytes / 3ull) : base_bytes);
             last_used_by_key_[key] = current_frame_;
-            updatePeakBytes();
             return out;
         }
 
@@ -317,8 +317,7 @@ namespace Genesis
                     cache_[id] = texture;
                     path_lookup_[lookup_key] = id;
                     last_used_by_key_[id] = current_frame_;
-                    bytes_by_key_[id] = uint64_t(texture.width) * texture.height * 4;
-                    updatePeakBytes();
+                    trackBytes(id, uint64_t(texture.width) * texture.height * 4);
                     return texture;
                 }
                 if (!image) image = ResourceIO::loadImage(ref.path);
@@ -420,22 +419,27 @@ namespace Genesis
             black_cube_.key = desc.name;
             black_cube_.width = black_cube_.height = 1;
             cache_[desc.name] = black_cube_;
-            bytes_by_key_[desc.name] = 6ull * 4ull;
+            trackBytes(desc.name, 6ull * 4ull);
             last_used_by_key_[desc.name] = current_frame_;
             return black_cube_;
         }
 
-        void TextureCache::updatePeakBytes()
+        // The frame loop checks this budget on every submission. Charge at
+        // mutation time, including replacements, instead of walking every key.
+        void TextureCache::trackBytes(const std::string &key, uint64_t bytes)
         {
-            const uint64_t cur = gpuBytes();
-            if (cur > peak_bytes_) peak_bytes_ = cur;
+            auto &previous = bytes_by_key_[key];
+            resident_bytes_ = resident_bytes_ - previous + bytes;
+            previous = bytes;
+            peak_bytes_ = std::max(peak_bytes_, resident_bytes_);
         }
 
-        uint64_t TextureCache::gpuBytes() const
+        void TextureCache::forgetBytes(const std::string &key)
         {
-            uint64_t total = 0;
-            for (const auto &kv : bytes_by_key_) total += kv.second;
-            return total;
+            auto it = bytes_by_key_.find(key);
+            if (it == bytes_by_key_.end()) return;
+            resident_bytes_ -= it->second;
+            bytes_by_key_.erase(it);
         }
 
         void TextureCache::collectMemoryStats(Assets::MemoryCategoryStats &out_stats,
@@ -514,7 +518,7 @@ namespace Genesis
                     embedded_sources_.erase(cit->second.key);
                     cache_.erase(cit);
                 }
-                bytes_by_key_.erase(c.key);
+                forgetBytes(c.key);
                 last_used_by_key_.erase(c.key);
                 if (c.tex && std::find(retired.begin(), retired.end(), c.tex) == retired.end())
                     retired.push_back(c.tex);

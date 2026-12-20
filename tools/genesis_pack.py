@@ -276,6 +276,12 @@ def write_package(out: Path, manifest: dict, contents, level: int = 9) -> None:
 
 def read_package(path: Path):
     raw = path.read_bytes()
+    manifest, entries, cursor, data_size = package_index(raw, path)
+    return manifest, entries, raw[cursor : cursor + data_size]
+
+
+def package_index(raw, path: Path):
+    """Read the table from bytes or a read-only mmap without copying the payload."""
     if len(raw) < 20 or raw[:8] != MAGIC:
         raise SystemExit(f"{path}: not a Genesis package")
     version, count, manifest_size = struct.unpack_from("<III", raw, 8)
@@ -297,8 +303,7 @@ def read_package(path: Path):
         entries.append((name, offset, stored, raw_size, crc, compression))
     (data_size,) = struct.unpack_from("<I", raw, cursor)
     cursor += 4
-    data = raw[cursor : cursor + data_size]
-    return manifest, entries, data
+    return manifest, entries, cursor, data_size
 
 
 def cmd_list(path: Path) -> None:

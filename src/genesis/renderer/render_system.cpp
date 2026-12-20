@@ -217,6 +217,7 @@ namespace Genesis
             if (!device_) return;
             device_->waitIdle();
 
+            clearSceneBackground();
             setEditorViewCommands({});
             clearCommandBuffers();
             for (auto &cb : immediate_) cb.clear();
@@ -777,6 +778,94 @@ namespace Genesis
             device_->writeTexture(light_grid_tex_, rgba.data(), rgba.size(), grid_w, grid_h, 0, 0, 1);
             light_grid_last_bytes_ = rgba;
             return true;
+        }
+
+        bool RenderSystem::updateSceneBackground(const std::vector<uint8_t> &rgba, uint32_t width,
+                                                  uint32_t height, bool mirror)
+        {
+            if (!initialized_ || !width || !height || width > device_->info().max_texture_size ||
+                height > device_->info().max_texture_size || rgba.size() != uint64_t(width) * height * 4)
+                return false;
+
+            auto &bg = background_;
+            if (!bg.texture || bg.texture->width() != width || bg.texture->height() != height)
+            {
+                RHI::TextureDesc desc;
+                desc.name = "scene.background";
+                desc.width = width;
+                desc.height = height;
+                desc.format = RHI::PixelFormat::RGBA8_SRGB; // sample in linear space before HDR composition
+                desc.usage = uint32_t(RHI::TextureUsageFlagBits::Sampled) | uint32_t(RHI::TextureUsageFlagBits::TransferDst);
+                auto *texture = device_->createTexture(desc);
+                if (!texture) return false; // keep displaying the last complete frame
+                forgetTexture(bg.texture);
+                frames_.release(bg.texture);
+                bg.texture = texture;
+                resetTaaHistory();
+            }
+            if (bg.mirror != mirror) resetTaaHistory();
+            bg.mirror = mirror;
+            bg.pending = nullptr;
+
+            // As for video playback, avoid synchronous writeTexture on Metal/Vulkan.
+            // The device has acquired this slot, but FrameAllocator still points at
+            // the previous frame during simulation. Only record the copy at render
+            // time so a second update or stop in this tick can safely supersede it.
+            if (device_->currentCommandBuffer() && (device_->backend() == RHI::BackendType::Metal ||
+                                                     device_->backend() == RHI::BackendType::Vulkan))
+            {
+                const auto slot = device_->currentFrameIndex();
+                if (slot >= bg.uploads.size()) bg.uploads.resize(slot + 1);
+                auto *&buffer = bg.uploads[slot];
+                if (!buffer || buffer->size() < rgba.size())
+                {
+                    RHI::BufferDesc desc;
+                    desc.name = "scene.background.upload";
+                    desc.size = rgba.size();
+                    desc.memory_usage = RHI::MemoryUsage::CpuToGpu;
+                    desc.usage = uint32_t(RHI::BufferUsageFlagBits::TransferSrc);
+                    frames_.release(buffer);
+                    buffer = device_->createBuffer(desc);
+                }
+                if (buffer)
+                {
+                    device_->writeBuffer(buffer, rgba.data(), rgba.size());
+                    bg.pending = buffer;
+                    return true;
+                }
+            }
+            // GL/WebGPU queue writes, or offscreen capture outside beginFrame.
+            device_->writeTexture(bg.texture, rgba.data(), rgba.size(), width, height);
+            return true;
+        }
+
+        void RenderSystem::uploadSceneBackground(RHI::RHICommandBuffer *cmd)
+        {
+            auto &bg = background_;
+            if (!bg.pending) return;
+            RHI::TextureBarrier barrier;
+            barrier.texture = bg.texture;
+            barrier.old_layout = bg.texture->currentLayout();
+            barrier.new_layout = RHI::TextureLayout::TransferDstOptimal;
+            cmd->pipelineBarrier(&barrier, 1);
+            RHI::BufferImageCopy copy;
+            copy.width = bg.texture->width();
+            copy.height = bg.texture->height();
+            cmd->copyBufferToImage(bg.pending, bg.texture, copy);
+            barrier.old_layout = barrier.new_layout;
+            barrier.new_layout = RHI::TextureLayout::ShaderReadOnlyOptimal;
+            cmd->pipelineBarrier(&barrier, 1);
+            bg.pending = nullptr;
+        }
+
+        void RenderSystem::clearSceneBackground()
+        {
+            if (!background_.texture) return;
+            forgetTexture(background_.texture);
+            frames_.release(background_.texture);
+            for (auto *buffer : background_.uploads) frames_.release(buffer);
+            background_ = {};
+            resetTaaHistory();
         }
 
         void RenderSystem::resetTaaHistory()

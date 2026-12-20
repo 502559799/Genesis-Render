@@ -16,11 +16,11 @@ namespace Genesis::Editor::Studio
     class AgentTask
     {
     public:
-        enum class Op { Generate, Verify, Apply, Undo, Resume, Approve, Providers, LocalBackground };
+        enum class Op { Generate, Verify, Apply, Undo, Resume, Approve, Providers, LocalBackground, Plan, AcceptDesign };
         struct Result
         {
             std::string error, summary, diff, test, preview, quality;
-            std::string approval, providers, model;
+            std::string design_review, criteria, assembly, approval, providers, model;
             std::vector<std::string> files;
             bool resumable = false, asset_retry = false;
             bool can_local_background = false, check_original = false;

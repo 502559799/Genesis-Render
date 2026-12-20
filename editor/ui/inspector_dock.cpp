@@ -10,6 +10,7 @@
 #include "scene/world_2d_json.hpp"
 #include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
+#include "scene/vision_json.hpp"
 #include "scene/prefab.hpp"
 #include "scene/skeleton_json.hpp"
 
@@ -977,6 +978,74 @@ namespace Genesis
                 ImGui::DragFloat("Near Plane", &c->near_plane, 0.01f, 0.005f, 50.0f); track();
                 ImGui::DragFloat("Far Plane", &c->far_plane, 1.0f, 1.0f, 10000.0f); track();
                 ImGui::DragFloat("Exposure", &c->exposure, 0.05f, 0.05f, 10.0f); track();
+            }
+            else if (desc.id == "camera_capture")
+            {
+                using namespace Scene::VisionJson;
+                const auto &c = *world.getComponent<ECS::CameraCaptureComponent>(entity);
+                auto toggle = [&](const char *label, const char *path, bool value) {
+                    if (ImGui::Checkbox(label, &value)) edit(entity, path, value);
+                };
+                auto number = [&](const char *label, const char *path, int value, int lo, int hi) {
+                    if (ImGui::DragInt(label, &value, 1, lo, hi, "%d", ImGuiSliderFlags_AlwaysClamp))
+                        edit(entity, path, value);
+                };
+                toggle("Enabled", "camera_capture.enabled", c.enabled);
+                number("Device", "camera_capture.device", c.device, 0, max_device);
+                number("Width", "camera_capture.width", c.width, min_width, max_width);
+                number("Height", "camera_capture.height", c.height, min_height, max_height);
+                number("Capture FPS", "camera_capture.fps", c.fps, 1, max_fps);
+                number("Inference FPS", "camera_capture.inference_fps", c.inference_fps, 1, max_fps);
+                toggle("Mirror", "camera_capture.mirror", c.mirror);
+                toggle("Background", "camera_capture.background", c.background);
+                if (!c.tree_visible) ImGui::TextDisabled("Hidden by scene tree");
+                ImGui::TextWrapped("%s: %s", c.live ? "Live" : "Offline", c.status.c_str());
+                ImGui::Text("Frame %llu  (%d x %d)", (unsigned long long)c.frame_id, c.frame_width, c.frame_height);
+            }
+            else if (desc.id == "face_tracker" || desc.id == "hand_tracker")
+            {
+                auto settings = [&](const auto &tracker) {
+                    bool enabled = tracker.enabled;
+                    if (ImGui::Checkbox("Enabled", &enabled)) edit(entity, (desc.id + ".enabled").c_str(), enabled);
+                    auto source = tracker.source;
+                    if (mediaText("Camera source", source)) edit(entity, (desc.id + ".source").c_str(), source);
+                    ImGui::TextDisabled("Empty = the scene's only active camera");
+                };
+                auto status = [](const auto &tracker) {
+                    ImGui::Text("%s  |  Confidence %.2f", tracker.tracked ? "Tracked" : "Not tracked", tracker.confidence);
+                    ImGui::Text("Frame %llu  |  %zu landmarks", (unsigned long long)tracker.frame_id, tracker.landmarks.size());
+                };
+                auto vector = [](const char *label, const Math::Vec3 &v) {
+                    ImGui::Text("%s  %.3f, %.3f, %.3f", label, v.x, v.y, v.z);
+                };
+                if (desc.id == "face_tracker")
+                {
+                    const auto &f = *world.getComponent<ECS::FaceTrackerComponent>(entity);
+                    settings(f);
+                    float threshold = f.pucker_threshold;
+                    if (ImGui::SliderFloat("Pucker threshold", &threshold, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+                        edit(entity, "face_tracker.pucker_threshold", threshold);
+                    status(f);
+                    ImGui::Text("%zu blendshapes", f.blendshapes.size());
+                    ImGui::Text("Pucker %.2f (%s)  |  Funnel %.2f", f.pucker, f.puckering ? "on" : "off", f.funnel);
+                    ImGui::Text("Jaw %.2f (%s)  |  Smile %.2f", f.jaw_open, f.mouth_open ? "open" : "closed", f.smile);
+                    ImGui::Text("Blink: %s", f.blink ? "yes" : "no");
+                    vector("Mouth", f.mouth_position);
+                    vector("Direction", f.face_direction);
+                }
+                else
+                {
+                    const auto &h = *world.getComponent<ECS::HandTrackerComponent>(entity);
+                    settings(h);
+                    int index = h.hand_index;
+                    if (ImGui::SliderInt("Hand index", &index, 0, 1, "%d", ImGuiSliderFlags_AlwaysClamp))
+                        edit(entity, "hand_tracker.hand_index", index);
+                    status(h);
+                    ImGui::Text("Hand: %s  |  Gesture: %s", h.handedness.c_str(), h.gesture.c_str());
+                    ImGui::Text("Pinch %.2f  |  Openness %.2f", h.pinch, h.openness);
+                    vector("Index tip", h.index_tip);
+                    vector("Velocity", h.velocity);
+                }
             }
             else if (desc.id == "camera_controller")
             {

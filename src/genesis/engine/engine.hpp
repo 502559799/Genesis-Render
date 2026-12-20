@@ -17,6 +17,9 @@
 #include "ecs/components.hpp"
 #include "ecs/systems.hpp"
 #include "platform_layer/input_system.hpp"
+#if defined(GENESIS_MOBILE)
+#include "platform_layer/mobile_performance.hpp"
+#endif
 #include "physics/physics.hpp"
 #include "platform_layer/window_system.hpp"
 #include "renderer/render_system.hpp"
@@ -53,6 +56,7 @@ namespace Genesis
         class RagdollPoseSystem;
     }
     namespace Particles { class ParticleSystem; }
+    namespace Vision { class VisionSystem; }
     namespace Audio
     {
         class AudioServer;
@@ -152,6 +156,7 @@ namespace Genesis
         const Audio::AudioServer &audio() const { return *audio_server_; }
         bool hasAudio() const;
         Audio::AudioSystem *audioSystem() { return audio_system_; }
+        Vision::VisionSystem &vision() { return *vision_; }
         Assets::AssetPipeline &assets() { return *assets_; }
         const Assets::AssetPipeline &assets() const { return *assets_; }
         bool hasAssets() const;
@@ -178,6 +183,11 @@ namespace Genesis
         float fps() const { return config_.fixed_delta_time > 0.0f ? 1.0f / config_.fixed_delta_time : fps_; }
         double frameTimeMs() const { return config_.fixed_delta_time > 0.0f ? config_.fixed_delta_time * 1000.0 : frame_ms_; }
         uint64_t frameCount() const { return frame_count_; }
+#if defined(GENESIS_MOBILE)
+        bool inBackground() const { return in_background_; }
+        uint64_t resumeCount() const { return resume_count_; }
+        const Platform::ThermalPolicy &thermalPolicy() const { return thermal_policy_; }
+#endif
         double uptimeSeconds() const;
 
         // Offscreen capture (RGBA8, row 0 == top of the image).
@@ -235,6 +245,7 @@ namespace Genesis
         Animation::RagdollPoseSystem *ragdoll_pose_system_ = nullptr;
         Particles::ParticleSystem *particles_ = nullptr;
         Audio::AudioSystem *audio_system_ = nullptr;
+        Vision::VisionSystem *vision_ = nullptr;
         std::unique_ptr<Audio::AudioServer> audio_server_;
         std::unique_ptr<Assets::AssetPipeline> assets_;
         std::unique_ptr<Game::GameStorage> storage_;
@@ -267,6 +278,8 @@ namespace Genesis
 #if defined(GENESIS_MOBILE)
         bool in_background_ = false;
         bool resume_simulation_ = false;
+        uint64_t resume_count_ = 0;
+        Platform::ThermalPolicy thermal_policy_;
 #endif
         bool quit_requested_ = false;
         uint64_t frame_count_ = 0;

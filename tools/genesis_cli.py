@@ -339,6 +339,18 @@ _LUA_NON_CODE = re.compile(
     r'''|"(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z)''', re.DOTALL)
 
 
+def lua_literals(src: str):
+    """Yield literal strings and whether they are direct require arguments, excluding comments."""
+    previous = 0
+    for token in _LUA_NON_CODE.finditer(src):
+        value = token[0]
+        if not value.startswith("--"):
+            pad = len(token[1]) + 2 if token[1] is not None else 1
+            module = re.search(r"\brequire\s*\(?\s*$", src[previous:token.start()]) is not None
+            yield value[pad:-pad], module
+        previous = token.end()
+
+
 def strip_lua_comments_and_strings(src: str) -> str:
     # Scan once so a "--" inside a string cannot hide real code. Preserve both
     # line numbers and offsets for diagnostics and Studio's targeted repairs.
@@ -972,6 +984,11 @@ def export_web_bundle(
     }
 
 
+def cmd_profile_mobile(args: argparse.Namespace) -> int:
+    from mobile_profile import run
+    return run(args)
+
+
 def cmd_export_mobile(args: argparse.Namespace) -> int:
     from genesis_mobile import export
     try:
@@ -1046,10 +1063,19 @@ def main() -> int:
     mobile.add_argument("--device", help="Android serial or booted simulator UDID for --install")
     mobile.add_argument("--quality", choices=("scene", "adaptive", "quality", "performance"), default="adaptive",
                         help="Default 3D resolution policy for scenes without explicit scaling settings")
-    mobile.add_argument("--profile", action="store_true", help="Log periodic CPU, GPU and upload samples")
+    mobile.add_argument("--profile", action="store_true", help="Log frame pacing, thermal, memory and CPU/GPU samples")
     mobile.add_argument("--sdl-source", help="SDL2 2.32.10 source directory")
     mobile.add_argument("--build-dir", help="Per-platform CMake build cache")
     mobile.set_defaults(func=cmd_export_mobile)
+
+    profile = sub.add_parser("profile-mobile", help="Collect Android performance data or summarize a Player log")
+    source = profile.add_mutually_exclusive_group(required=True)
+    source.add_argument("--app-id", help="Already running Android --profile build (never installs or launches)")
+    source.add_argument("--log", help="Offline iOS or Android Player console log")
+    profile.add_argument("--device", help="Android serial, required when multiple devices are connected")
+    profile.add_argument("--seconds", type=int, default=60, help="Android capture duration (default 60)")
+    profile.add_argument("-o", "--output", help="New JSON report file; existing files are not overwritten")
+    profile.set_defaults(func=cmd_profile_mobile)
 
     p_web = sub.add_parser("export-web", help="Publish a Genesis project or .gpkg as a zero-recompile WebGPU web bundle")
     p_web.add_argument("target", help="Project directory or .gpkg package")

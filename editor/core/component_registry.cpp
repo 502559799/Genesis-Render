@@ -12,6 +12,7 @@
 #include "scene/world_2d_json.hpp"
 #include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
+#include "scene/vision_json.hpp"
 #include "scene/prefab.hpp"
 #include "reflection/engine_bindings.hpp"
 
@@ -395,13 +396,16 @@ namespace Genesis
             eng.world().addComponent<ECS::SpriteAnimationComponent>(e, s);
         }
 
-        template<class T>
+        template<class T, bool HasTreeVisibility = true>
         static ComponentDescriptor worldComponent(const char *id, const char *description, const char *category = "2D & UI")
         {
             return {id, T::kComponentName, category, description,
                 [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<T>(e); },
                 [](Engine &eng, ECS::Entity e) {
-                    eng.world().addComponent<T>(e).tree_visible = isVisibleInTree(eng.world(), e);
+                    if constexpr (HasTreeVisibility)
+                        eng.world().addComponent<T>(e).tree_visible = isVisibleInTree(eng.world(), e);
+                    else
+                        eng.world().addComponent<T>(e);
                 },
                 [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<T>(e); },
                 [](const Engine &eng, ECS::Entity e) -> Json {
@@ -410,8 +414,8 @@ namespace Genesis
                 },
                 [](Engine &eng, ECS::Entity e, const Json &j) {
                     auto value = j.get<T>();
-                    value.tree_visible = isVisibleInTree(eng.world(), e);
-                    eng.world().addComponent<T>(e, value);
+                    if constexpr (HasTreeVisibility) value.tree_visible = isVisibleInTree(eng.world(), e);
+                    eng.world().addComponent<T>(e, std::move(value));
                 }};
         }
 
@@ -457,6 +461,12 @@ namespace Genesis
                 list.push_back(worldComponent<ECS::TileMapComponent>("tilemap", "Paintable tile atlas with optional solid cells."));
                 list.push_back(worldComponent<ECS::Camera2DComponent>("camera2d", "World camera with target tracking and bounds."));
                 list.push_back(worldComponent<ECS::Body2DComponent>("physics2d", "Static or dynamic box with sprite and sensor support."));
+                list.push_back(worldComponent<ECS::CameraCaptureComponent>("camera_capture",
+                    "Request camera input and an optional background during play.", "Vision & Interaction"));
+                list.push_back(worldComponent<ECS::FaceTrackerComponent, false>("face_tracker",
+                    "Track facial landmarks, expressions and mouth position.", "Vision & Interaction"));
+                list.push_back(worldComponent<ECS::HandTrackerComponent, false>("hand_tracker",
+                    "Track hand gestures, fingertips and motion.", "Vision & Interaction"));
 
                 // 1. MeshComponent (+ Material)
                 list.push_back({
@@ -1121,6 +1131,12 @@ namespace Genesis
                 canonical = "sprite";
             else if (id == "video_player" || id == "video_component")
                 canonical = "video";
+            else if (id == ECS::CameraCaptureComponent::kComponentName || id == "CameraCaptureComponent")
+                canonical = "camera_capture";
+            else if (id == ECS::FaceTrackerComponent::kComponentName || id == "FaceTrackerComponent")
+                canonical = "face_tracker";
+            else if (id == ECS::HandTrackerComponent::kComponentName || id == "HandTrackerComponent")
+                canonical = "hand_tracker";
             if (canonical != id)
             {
                 for (const auto &desc : allComponentDescriptors())

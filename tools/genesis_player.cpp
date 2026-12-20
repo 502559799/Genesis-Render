@@ -30,6 +30,7 @@
 #include "scene/scene_loader.hpp"
 #include "script/js_system.hpp"
 #include "script/script_system.hpp"
+#include "vision/vision_system.hpp"
 
 #include "external/json.hpp"
 
@@ -493,6 +494,23 @@ namespace
             }
         }
 
+        void requestCameraConsent()
+        {
+            if (!engine || headless || fixed_dt > 0 || !Vision::VisionSystem::requested(engine->world())) return;
+            const SDL_MessageBoxButtonData buttons[] = {
+                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Play without camera"},
+                {0, 1, "Enable camera"}
+            };
+            const SDL_MessageBoxData dialog = {
+                SDL_MESSAGEBOX_INFORMATION, nullptr, "Genesis Player - Camera",
+                "Allow this game to use the camera for a live image and local tracking?\n"
+                "Only enable this for games you trust. Access ends when you leave the scene.",
+                2, buttons, nullptr};
+            int response = 0;
+            if (SDL_ShowMessageBox(&dialog, &response) == 0 && response == 1)
+                engine->vision().allowCamera(engine->world(), ResourceIO::joinPath(GENESIS_ASSET_DIR, "vision"));
+        }
+
         void resetRenderStateForScene()
         {
             if (!engine) return;
@@ -558,6 +576,16 @@ namespace
         bool tickOnce()
         {
             if (!engine) return false;
+#if defined(GENESIS_MOBILE)
+            if (engine->inBackground())
+            {
+                // SDL still needs to deliver foreground events, but built-in
+                // games advance outside Engine::updateSimulation.
+                const bool alive = engine->tick();
+                builtin_timer.tick();
+                return alive;
+            }
+#endif
             const float dt = fixed_dt > 0.0f ? fixed_dt : std::clamp((float)builtin_timer.tick(), 0.001f, 0.05f);
             if (builtin_mode != BuiltinMode::None)
                 stepBuiltinGame(dt);
@@ -851,6 +879,54 @@ namespace
             return sprites;
         }
 
+        // Capture-only diagnostic. Use the actual gathered bounds (including
+        // animation), not authoring transforms or an arbitrary list of entities.
+        Json modelsInView(const Json &requested, uint32_t width, uint32_t height)
+        {
+            Json found = Json::array();
+            if (!requested.is_object() || requested.size() > 8) return found;
+            auto &render = engine->render();
+            const auto &vp = render.camera().view_projection;
+            const auto frustum = Math::Frustum::fromViewProjection(vp);
+            render.visitMainViewBounds([&](ECS::Entity e, const Math::AABB &bounds)
+            {
+                if (found.size() == requested.size() || !bounds.valid || !frustum.intersectsAABB(bounds)) return;
+                const auto *mesh = engine->world().getComponent<ECS::MeshComponent>(e);
+                if (!mesh || !mesh->model || !mesh->visible || mesh->source_kind != "model") return;
+                const auto &source = mesh->source_path;
+                const auto &loaded = mesh->model->source_path;
+                auto it = requested.find(source.compare(0, 2, "./") == 0 ? source.substr(2) : source);
+                if (it == requested.end() || !it->is_string()) return;
+                const auto &path = it.key();
+                const auto &anchor = it->get_ref<const std::string &>();
+                if (path.size() > 64 || path.compare(0, 7, "models/") ||
+                    std::find(found.begin(), found.end(), path) != found.end()) return;
+                // SceneLoader retains the requested name even on fallback.
+                if (loaded.size() < path.size()) return;
+                const auto offset = loaded.size() - path.size();
+                if ((offset && loaded[offset - 1] != '/') || loaded.compare(offset, path.size(), path)) return;
+                if (!anchor.empty())
+                {
+                    const auto parent = engine->world().parentOf(e);
+                    if (!parent.valid() || engine->world().entityName(parent) != anchor) return;
+                }
+                Math::AABB projected;
+                for (int i = 0; i < 8; ++i)
+                {
+                    const auto &lo = bounds.minPoint, &hi = bounds.maxPoint;
+                    const auto clip = vp * Math::Vec4(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y,
+                                                      i & 4 ? hi.z : lo.z, 1.f);
+                    if (clip.w <= 1e-5f) continue;
+                    const float x = clip.x / clip.w, y = clip.y / clip.w;
+                    if (std::isfinite(x) && std::isfinite(y))
+                        projected.expand(Math::Vec3(std::clamp(x, -1.f, 1.f), std::clamp(y, -1.f, 1.f), 0.f));
+                }
+                if (projected.valid && projected.size().x * width >= 8 && projected.size().y * height >= 8)
+                    found.push_back(path); // at least 4x4 px in the clipped NDC rectangle
+            });
+            return found;
+        }
+
         Json buildInspectJson()
         {
             Json out;
@@ -871,6 +947,9 @@ namespace
             out["font_ready"] = font != nullptr;
             out["missing_glyphs"] = font ? font->missingGlyphCount() : 0;
             out["screen_sprites"] = screenSprites();
+            if (const auto *c = Vision::VisionSystem::requested(engine->world()))
+                out["vision"] = {{"status", c->status}, {"live", c->live}, {"frame", c->frame_id},
+                                 {"width", c->frame_width}, {"height", c->frame_height}};
             Json widgets_arr = Json::array();
             if (engine->hasGameUI())
             {
@@ -939,6 +1018,46 @@ namespace
             return out;
         }
 
+        // Unmirrored normalized detector output, not a cursor or a gameplay
+        // command. Only the headless IPC test harness may inject samples.
+        bool replayFace(const Json &a)
+        {
+            if (!headless || !Vision::VisionSystem::requested(engine->world())) return false;
+            if (!a.contains("tracked") || !a["tracked"].is_boolean()) return false;
+            Vision::VisionResult result;
+            if (a["tracked"].get<bool>())
+            {
+                for (const char *key : {"x", "y", "pucker"})
+                    if (!a.contains(key) || !a[key].is_number() || a[key] < 0 || a[key] > 1) return false;
+                auto &face = result.faces.emplace_back();
+                result.has_face = face.valid = face.mouth_observed = true;
+                face.presence = 1;
+                face.mouth_center = {a["x"].get<float>(), a["y"].get<float>()};
+                face.blendshapes.resize(Vision::kBlendshapeCount);
+                face.blendshapes[Vision::kBlendshapeMouthPucker] = a["pucker"].get<float>();
+            }
+            // An asymmetric calibration chart makes an incorrect mirror or
+            // missing background detectable without recording anyone.
+            Vision::CameraFrame chart;
+            chart.width = 160;
+            chart.height = 90;
+            chart.rgba.resize(chart.width * chart.height * 4, 255);
+            for (unsigned y = 0; y < chart.height; ++y)
+                for (unsigned x = 0; x < chart.width; ++x)
+                {
+                    auto *px = &chart.rgba[4 * (y * chart.width + x)];
+                    px[0] = 196 - x;
+                    px[1] = 40 + y;
+                    px[2] = 58 + x;
+                }
+            if (a.contains("frames") && !a["frames"].is_number_integer()) return false;
+            const int frames = a.value("frames", 1);
+            if (frames <= 0 || frames > 600) return false;
+            for (int i = 0; i < frames; ++i)
+                if (!engine->vision().submitReplay(chart, result) || !engine->tick()) return false;
+            return true;
+        }
+
         Json executeActions(const Json &actions)
         {
             Json out;
@@ -950,7 +1069,11 @@ namespace
             {
                 if (!a.is_object()) continue;
                 const std::string type = a.value("type", std::string());
-                if (type == "press")
+                if (type == "vision_face")
+                {
+                    if (!replayFace(a)) return Json{{"ok", false}, {"error", "Invalid headless vision_face sample"}};
+                }
+                else if (type == "press")
                 {
                     const SDL_Scancode sc = parseScancode(a.value("key", std::string()));
                     int hold_frames = std::max(1, a.value("frames", 2));
@@ -1187,6 +1310,8 @@ namespace
                         {"non_black_ratio", st.non_black_ratio},
                         {"is_blank", st.is_blank},
                     };
+                    if (st.ok && params.contains("model_assets"))
+                        resp["models_in_view"] = session.modelsInView(params["model_assets"], st.width, st.height);
                 }
             }
             else if (op == "reset")
@@ -1570,6 +1695,7 @@ int main(int argc, char **argv)
     }
     else if (!open_params.value("headless", false))
     {
+        if (screenshot_path.empty()) session.requestCameraConsent();
         while (session.tickOnce()) {}
     }
 

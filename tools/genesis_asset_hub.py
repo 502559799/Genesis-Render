@@ -604,7 +604,8 @@ def _external_png(cfg, prompt, width, height, kind, frames, capability, max_cred
     """One CLI job per image (including a whole strip), never one job per frame."""
     limit = _provider_credit_limit("image", cfg, max_credits)
     if kind == "sprite":
-        matte = ("Flat solid white background, no checkerboard" if frames > 1 and remove_bg
+        matte = ("Use true transparent alpha if available; otherwise a flat solid contrasting background, "
+                 "no checkerboard" if frames > 1 and remove_bg
                  else "Transparent background or solid white")
         layout = (f"Exactly {frames} evenly spaced poses in one horizontal row, each centered in its own "
                   f"{width // frames}x{height} cell. Keep the same scale and baseline. Leave clear margins "
@@ -648,13 +649,17 @@ def normalize_external_png(path, width, height, kind, frames, *, remove_bg=True)
     image.info.clear()  # Drop provider metadata, including embedded text and profiles.
     studio_provider_run.remember_image(path)
     size = (width, height)
-    if frames > 1 and (image.width % frames or image.width * height != image.height * width):
+    if frames > 1:
+        aligned = image.width % frames == 0 and image.width * height == image.height * width
+        if aligned and (image.width < width or image.height < height):
+            raise _ProviderError("invalid_png")
         if kind == "sprite" and remove_bg:
             try:
-                return studio_sheets.repack(image, size, frames)
+                return studio_sheets.repack(image, size, frames, aligned=aligned)
             except ValueError:
-                pass
-        raise _ProviderError("sheet_layout")
+                raise _ProviderError("sheet_layout") from None
+        if not aligned:
+            raise _ProviderError("sheet_layout")
     if image.width < width or image.height < height:
         raise _ProviderError("invalid_png")
     if image.size == size:

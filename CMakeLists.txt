@@ -660,6 +660,8 @@ if(GENESIS_BUILD_DEMO)
 
         if(GENESIS_PLATFORM_MACOS AND NOT EMSCRIPTEN)
             set(GENESIS_MACOS_BUNDLE_ID "com.genesis.render.demo" CACHE STRING "macOS bundle identifier")
+            set(GENESIS_MACOS_EXECUTABLE "genesis_demo")
+            set(GENESIS_MACOS_NAME "Genesis Render")
             set(_genesis_plist "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
             configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/Info.plist.in" "${_genesis_plist}" @ONLY)
             target_link_options(GenesisDemo PRIVATE
@@ -765,6 +767,18 @@ endif()
 # ---------------------------------------------------------------------------
 # Standalone Godot 4 Style Editor (`editor/` — strictly decoupled from `src/genesis/`)
 # ---------------------------------------------------------------------------
+function(genesis_camera_usage target suffix label)
+    if(GENESIS_PLATFORM_MACOS AND NOT EMSCRIPTEN)
+        set(GENESIS_MACOS_BUNDLE_ID "com.genesis.render.${suffix}")
+        get_target_property(GENESIS_MACOS_EXECUTABLE ${target} OUTPUT_NAME)
+        set(GENESIS_MACOS_NAME "${label}")
+        set(plist "${CMAKE_CURRENT_BINARY_DIR}/${target}-Info.plist")
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/Info.plist.in" "${plist}" @ONLY)
+        target_link_options(${target} PRIVATE "-Wl,-sectcreate,__TEXT,__info_plist,${plist}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${plist}")
+    endif()
+endfunction()
+
 if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
     file(GLOB GENESIS_EDITOR_CORE_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/editor/core/*.cpp
@@ -804,6 +818,7 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
     add_executable(GenesisEditor ${CMAKE_CURRENT_SOURCE_DIR}/editor/main.cpp)
     target_link_libraries(GenesisEditor PRIVATE GenesisEditorCore)
     set_target_properties(GenesisEditor PROPERTIES OUTPUT_NAME "genesis_editor")
+    genesis_camera_usage(GenesisEditor editor "Genesis Editor")
 
     if(GENESIS_BUILD_TESTS)
         add_executable(GenesisEditorTests
@@ -824,6 +839,8 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
             add_test(NAME genesis_mobile_export_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_export.py")
             set_tests_properties(genesis_mobile_export_tests PROPERTIES SKIP_RETURN_CODE 77)
+            add_test(NAME genesis_mobile_profile_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_profile.py")
             add_executable(GenesisAgentTests editor/tests/test_studio_agent.cpp)
             target_link_libraries(GenesisAgentTests PRIVATE GenesisEditorCore)
             set_target_properties(GenesisAgentTests PROPERTIES OUTPUT_NAME "genesis_agent_tests")
@@ -855,6 +872,7 @@ if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
     target_compile_definitions(GenesisPlayer PRIVATE
         GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
     set_target_properties(GenesisPlayer PROPERTIES OUTPUT_NAME "genesis_player")
+    genesis_camera_usage(GenesisPlayer player "Genesis Player")
     if(TARGET GenesisEditor)
         add_dependencies(GenesisEditor GenesisPlayer)
     endif()

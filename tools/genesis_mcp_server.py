@@ -165,6 +165,11 @@ TOOLS: List[Dict[str, Any]] = [
                 "session_id": {"type": "string"},
                 "path": {"type": "string", "description": "Optional output PNG path"},
                 "frame": {"type": "integer", "description": "Optional target frame to advance to before capture"},
+                "model_assets": {"type": "object", "maxProperties": 8,
+                                 "propertyNames": {"pattern": "^models/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\\.glb$"},
+                                 "additionalProperties": {"type": "string", "maxLength": 48},
+                                 "description": "Map GLB paths to required parent names (empty for any). "
+                                                "Checks main-view bounds, not occlusion."},
             },
             "additionalProperties": False,
         },
@@ -550,6 +555,8 @@ class GenesisMcpServer:
                     req["path"] = args["path"]
                 if args.get("frame"):
                     req["frame"] = int(args["frame"])
+                if args.get("model_assets"):
+                    req["model_assets"] = args["model_assets"]
                 return self._send_ipc(proc, req)
 
         if name == "genesis_generate_image":

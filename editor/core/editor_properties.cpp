@@ -3,6 +3,7 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "scene/vision_json.hpp"
 
 #include <type_traits>
 
@@ -15,6 +16,8 @@ namespace Genesis::Editor
         using Transform = ECS::TransformComponent;
         using Light = ECS::LightComponent;
         using Camera = ECS::CameraComponent;
+        using Capture = ECS::CameraCaptureComponent;
+        namespace Limits = Scene::VisionJson;
 
         Json number(double lo, double hi, const char *type = "number")
         {
@@ -75,6 +78,20 @@ namespace Genesis::Editor
             field("camera.fov", &Camera::fov_degrees, number(15, 130)),
             field("camera.orthographic", &Camera::orthographic),
             field("camera.ortho_size", &Camera::ortho_size, number(0.1, 500)),
+            field("camera_capture.enabled", &Capture::enabled),
+            field("camera_capture.device", &Capture::device, number(0, Limits::max_device, "integer")),
+            field("camera_capture.width", &Capture::width, number(Limits::min_width, Limits::max_width, "integer")),
+            field("camera_capture.height", &Capture::height, number(Limits::min_height, Limits::max_height, "integer")),
+            field("camera_capture.fps", &Capture::fps, number(1, Limits::max_fps, "integer")),
+            field("camera_capture.inference_fps", &Capture::inference_fps, number(1, Limits::max_fps, "integer")),
+            field("camera_capture.mirror", &Capture::mirror),
+            field("camera_capture.background", &Capture::background),
+            field("face_tracker.enabled", &ECS::FaceTrackerComponent::enabled),
+            field("face_tracker.source", &ECS::FaceTrackerComponent::source, {{"type", "string"}, {"maxBytes", Limits::max_source_bytes}}),
+            field("face_tracker.pucker_threshold", &ECS::FaceTrackerComponent::pucker_threshold, number(0, 1)),
+            field("hand_tracker.enabled", &ECS::HandTrackerComponent::enabled),
+            field("hand_tracker.source", &ECS::HandTrackerComponent::source, {{"type", "string"}, {"maxBytes", Limits::max_source_bytes}}),
+            field("hand_tracker.hand_index", &ECS::HandTrackerComponent::hand_index, number(0, 1, "integer")),
             field("canvas.position", &Meta::canvas_pos, vectorRule(2, -1e7, 1e7)),
             field("terrain3d.enabled", &ECS::Terrain3DComponent::enabled),
             field("terrain3d.collision", &ECS::Terrain3DComponent::collision),

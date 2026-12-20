@@ -19,6 +19,8 @@
 #include "platform_layer/mobile_viewport.hpp"
 #include "renderer/render_system.hpp"
 #include "resource/procedural_mesh.hpp"
+#include "vision/vision_components.hpp"
+#include "vision/vision_types.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -1113,6 +1115,83 @@ namespace Genesis
                 bindComponent<AR>();
             }
 
+            template <typename Tracker>
+            Value trackerLandmark(const Tracker &tracker, const Value &index)
+            {
+                // Validate before narrowing: a missing argument must not turn into index 0.
+                if (!index.isNumber()) return {};
+                const double i = index.asFloat();
+                if (!(i >= 0 && i < tracker.landmarks.size() && i == std::floor(i))) return {};
+                return tracker.landmarks[static_cast<size_t>(i)];
+            }
+
+            void registerVision()
+            {
+                using Capture = ECS::CameraCaptureComponent;
+                registerClass<Capture>(Capture::kComponentName, "Camera capture request and host-reported status")
+                    .property("enabled", &Capture::enabled, "Requests capture; the host controls device access")
+                    .property("device", &Capture::device)
+                    .property("width", &Capture::width)
+                    .property("height", &Capture::height)
+                    .property("fps", &Capture::fps)
+                    .property("inference_fps", &Capture::inference_fps)
+                    .property("mirror", &Capture::mirror)
+                    .property("background", &Capture::background)
+                    .readonly("tree_visible", [](const Capture &c) { return c.tree_visible; })
+                    .readonly("live", [](const Capture &c) { return c.live; })
+                    .readonly("status", [](const Capture &c) { return c.status; })
+                    .readonly("frame_id", [](const Capture &c) { return c.frame_id; })
+                    .readonly("frame_width", [](const Capture &c) { return c.frame_width; })
+                    .readonly("frame_height", [](const Capture &c) { return c.frame_height; });
+                bindComponent<Capture>();
+
+                using Face = ECS::FaceTrackerComponent;
+                registerClass<Face>(Face::kComponentName, "Face landmarks, expressions and blendshape coefficients")
+                    .property("enabled", &Face::enabled)
+                    .property("source", &Face::source)
+                    .property("pucker_threshold", &Face::pucker_threshold).range(0.0f, 1.0f)
+                    .readonly("tracked", [](const Face &f) { return f.tracked; })
+                    .readonly("puckering", [](const Face &f) { return f.puckering; })
+                    .readonly("mouth_open", [](const Face &f) { return f.mouth_open; })
+                    .readonly("blink", [](const Face &f) { return f.blink; })
+                    .readonly("confidence", [](const Face &f) { return f.confidence; })
+                    .readonly("pucker", [](const Face &f) { return f.pucker; })
+                    .readonly("funnel", [](const Face &f) { return f.funnel; })
+                    .readonly("jaw_open", [](const Face &f) { return f.jaw_open; })
+                    .readonly("smile", [](const Face &f) { return f.smile; })
+                    .readonly("mouth_position", [](const Face &f) { return f.mouth_position; })
+                    .readonly("face_direction", [](const Face &f) { return f.face_direction; })
+                    .readonly("landmarks", [](const Face &f) -> const auto & { return f.landmarks; })
+                    .readonly("blendshapes", [](const Face &f) -> const auto & { return f.blendshapes; })
+                    .readonly("frame_id", [](const Face &f) { return f.frame_id; })
+                    .method("blendshape", [](const Face &f, const std::string &name) -> Value
+                            {
+                                for (int i = 0; i < Vision::kBlendshapeCount && static_cast<size_t>(i) < f.blendshapes.size(); ++i)
+                                    if (name == Vision::blendshapeName(i)) return f.blendshapes[i];
+                                return {};
+                            }, "Returns the coefficient by name (e.g. mouthPucker), or nil if unavailable")
+                    .method("landmark", trackerLandmark<Face>, "Returns a vec3 by zero-based index, or nil if unavailable");
+                bindComponent<Face>();
+
+                using Hand = ECS::HandTrackerComponent;
+                registerClass<Hand>(Hand::kComponentName, "Hand landmarks, gestures and motion")
+                    .property("enabled", &Hand::enabled)
+                    .property("source", &Hand::source)
+                    .property("hand_index", &Hand::hand_index)
+                    .readonly("tracked", [](const Hand &h) { return h.tracked; })
+                    .readonly("confidence", [](const Hand &h) { return h.confidence; })
+                    .readonly("pinch", [](const Hand &h) { return h.pinch; })
+                    .readonly("openness", [](const Hand &h) { return h.openness; })
+                    .readonly("gesture", [](const Hand &h) { return h.gesture; })
+                    .readonly("handedness", [](const Hand &h) { return h.handedness; })
+                    .readonly("index_tip", [](const Hand &h) { return h.index_tip; })
+                    .readonly("velocity", [](const Hand &h) { return h.velocity; })
+                    .readonly("landmarks", [](const Hand &h) -> const auto & { return h.landmarks; })
+                    .readonly("frame_id", [](const Hand &h) { return h.frame_id; })
+                    .method("landmark", trackerLandmark<Hand>, "Returns a vec3 by zero-based index, or nil if unavailable");
+                bindComponent<Hand>();
+            }
+
             void registerRendering()
             {
                 using Mat = Render::Material;
@@ -1858,6 +1937,7 @@ namespace Genesis
             done = true;
             registerMath();
             registerEcs();
+            registerVision();
             registerRendering();
             registerEngine();
         }

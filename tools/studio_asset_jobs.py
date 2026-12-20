@@ -169,6 +169,10 @@ def _stage_image(project, item, record, output):
 
 def _complete(draft, spec, project, report):
     name = spec["path"]
+    if name == draft.local_background:
+        for item in draft.assembly:
+            if item["path"] == name:
+                item["provider"] = "local"
     if spec["kind"] != "model":
         draft.remaining_media_bytes -= rev.local(project, name).stat().st_size
     else:

@@ -1,5 +1,6 @@
 """Offline worker protocol tests. Simulate model and MCP replies except for the CLI seed smoke test."""
 
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -7,15 +8,21 @@ import shutil
 import sys
 import tempfile
 import unittest
+import wave
 from unittest.mock import Mock, patch
 
 from PIL import Image
 
+import genesis_pack
 import studio_agent as agent
 import studio_revision as rev
 
 
 PLAN = dict(archetype="2d_arcade", design="Collect stars.", assets=[dict(kind="sfx", path="audio/star.wav")])
+BRIEF = dict(goal="收集星星", loop="移动拾取", controls="D", outcome="拾取加分", visuals="星空",
+             assumptions=["每颗一分"], requirements=[
+                 dict(source=1, acceptance="得分增加", check=dict(field="score", op="increase")),
+                 dict(source=1, acceptance="星星可见", check=None)])
 DISCONNECT = dict(error="Model response timed out.", retryable=True)
 ACTIONS = [dict(type="press", key="d", frames=5)]
 SCENE_EDIT = dict(summary="Runner scene", edits=[dict(path=rev.SCENE, old='"stars"', new='"runner"')])
@@ -68,7 +75,9 @@ class StudioResumeTest(unittest.TestCase):
             image.save(args["out_path"])
             return dict(ok=True, provider=args["provider"])
         elif name == "genesis_generate_audio":
-            Path(args["out_wav"]).write_bytes(b"local fixture")
+            with wave.open(args["out_wav"], "wb") as wav:
+                wav.setparams((1, 2, 22050, 0, "NONE", ""))
+                wav.writeframes(b"\0\1" * 128)
         elif name == "genesis_validate_project":
             if "broken" in (Path(args["target"]) / rev.MAIN).read_text():
                 return dict(ok=False, error="broken gameplay")
@@ -95,7 +104,10 @@ class StudioResumeTest(unittest.TestCase):
             image.save(args["path"])
             return dict(ok=True, is_blank=False, frame=args.get("frame", 10))
         elif name == "genesis_pack_gpkg":
-            Path(args["output"]).write_bytes(b"verified")
+            root = Path(args["project"])
+            files = ((f.relative_to(root).as_posix(), f.read_bytes()) for f in genesis_pack.collect_files(root))
+            with contextlib.redirect_stdout(io.StringIO()):
+                genesis_pack.write_package(Path(args["output"]), {}, files)
         elif name == "genesis_bench_evaluate":
             return dict(ok=True, score=91, dimensions={"backend_parity": {"passed": True}})
         elif name != "genesis_playtest_close":
@@ -113,6 +125,82 @@ class StudioResumeTest(unittest.TestCase):
         messages = [json.loads(line) for line in output.getvalue().splitlines()]
         self.models = [m for m in messages if m["kind"] == "model"]
         return messages[-1]
+
+    def test_review_before_work_and_resume_without_replanning(self):
+        result = self.worker(PLAN, dict(PLAN, brief=BRIEF), review_design=True)
+        self.assertIn("score increase", result["design_review"])
+        self.assertIn("audio/star.wav  preset=coin", result["design_review"])
+        self.assertEqual([m["stage"] for m in self.models], ["Game design", "Design repair"])
+        self.assertNotIn("genesis_generate_audio", self.tools)
+        self.assertFalse(self.root.exists())
+        for override in ({}, {"approve_assets": True}, {"accept_design": True, "approve_assets": True},
+                         {"accept_design": True, "prompt": "changed"}):
+            self.assertEqual(self.worker(resume=True, **override)["kind"], "error")
+            self.assertFalse(self.models)
+        self.assertTrue(self.worker(DISCONNECT, resume=True, accept_design=True)["resumable"])
+        first = self.models[0]
+        self.assertEqual(json.loads(first["user"])["brief"], BRIEF)
+        self.assertEqual(self.worker(resume=True, accept_design=True)["kind"], "error")
+        result = self.worker(edit("0", '1\naudio:playFile("audio/star.wav", -8)', actions=ACTIONS), resume=True)
+        self.assertEqual(self.models, [first])
+        self.assertIn("audio/star.wav", result["assembly"])
+        self.assertEqual(self.tools.count("genesis_generate_audio"), 1)
+        self.assertEqual(json.loads(result["test"])["snapshot_checks"], ["R1"])
+        self.assertEqual(json.loads(result["test"])["manual_checks"], ["R2"])
+        self.assertIn("#1  收集星星", result["criteria"])
+        self.assertIn("星星可见", result["criteria"])
+        self.assertEqual(self.worker(op="apply")["kind"], "ready")
+        self.assertIn("score increase", (self.root / "GAME_DESIGN.md").read_text())
+        self.assertEqual(json.loads((self.root / rev.CHAT).read_text())[-1]["brief"], BRIEF)
+
+    def test_manual_only_review_identifies_sprites_and_model_parts(self):
+        self.request.update(external_3d=True)
+        manual = dict(BRIEF, requirements=BRIEF["requirements"][1:])
+        plan = dict(PLAN, brief=manual, assets=[
+            dict(kind="sprite", path="star.png", role="target", frames=4),
+            dict(kind="model", path="gate.glb", parts=["gate"], anchor="GatePivot", prompt="Star gate")])
+        review = self.worker(plan, review_design=True)["design_review"]
+        self.assertIn("All criteria are manual", review)
+        self.assertIn("role=target frames=4", review)
+        self.assertIn("parts=['gate'] anchor=GatePivot", review)
+        self.assertNotIn("genesis_generate_image", self.tools)
+
+    def test_failed_requirement_repaired_not_silently_dropped(self):
+        self.worker(dict(PLAN, brief=BRIEF, assets=[]), review_design=True)
+        def stalled(name, args):
+            result = self.tool(name, args)
+            if name == "genesis_playtest_inspect" and len(self.played) == 1:
+                result["snapshot"] = {"clock": 1, "score": 0}
+            return result
+        self.server.call_tool.side_effect = stalled
+        result = self.worker(edit("0", "1", actions=ACTIONS), edit("1", "2", actions=ACTIONS),
+                             resume=True, accept_design=True)
+        self.assertEqual(result["kind"], "ready", result)
+        repair = json.loads(self.models[-1]["user"])
+        self.assertIn("R1 failed", repair["diagnostic"])
+        self.assertEqual(repair["brief"], BRIEF)
+        self.assertEqual(self.tools.count("genesis_pack_gpkg"), 1)
+
+    def test_design_confirmation_never_approves_paid_assets(self):
+        self.request.update(image_provider="external")
+        plan = dict(PLAN, brief=BRIEF, assets=[dict(kind="background", path="sky.png")])
+        calls = {"textures/sky.png": dict(capability="fixture", max_credits=10)}
+        with patch("studio_providers.quote", return_value=dict(text="10 credits", fingerprint="cli", calls=calls)) as quote:
+            self.assertIn("External", self.worker(plan, review_design=True)["design_review"])
+            quote.assert_not_called()
+            result = self.worker(resume=True, accept_design=True)
+            self.assertIn("10 credits", result["approval"])
+            self.assertEqual(self.models, [])
+            self.assertNotIn("genesis_generate_image", self.tools)
+            self.assertEqual(self.worker(resume=True, accept_design=True)["kind"], "error")
+
+    def test_invalid_review_stops_before_scaffold_or_assets(self):
+        self.request["prompt"] = "收集星星。不要敌人。"
+        plan = dict(PLAN, brief=BRIEF)
+        result = self.worker(plan, plan, review_design=True)
+        self.assertIn("Missing acceptance", result["text"])
+        self.assertEqual(self.tools, ["genesis_get_api_schema"])
+        self.assertFalse((self.work / "resume.json").exists())
 
     def test_second_request_explicit_resume_only(self):
         result = self.worker(PLAN, DISCONNECT)
