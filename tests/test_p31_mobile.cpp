@@ -173,11 +173,24 @@ TEST(p31_mobile, simultaneous_stick_and_button_with_editor_mouse_preview)
     ui.begin();
     CHECK(stick() == Math::Vec2(1, 0));
     CHECK(!boost()); // the dragging finger cannot trigger a button by crossing it
+    CHECK(!ui.buttonDown("boost"));
+    input.processEvent(fingerEvent(SDL_FINGERDOWN, 1, .9f, .5f));
+    ui.begin();
+    CHECK(boost() && ui.buttonDown("boost"));
+    input.beginFrame();
+    ui.begin();
+    CHECK(!ui.buttonDown("boost")); // not drawn this frame
+    CHECK(stick() == Math::Vec2(1, 0));
+    CHECK(!boost() && ui.buttonDown("boost"));
+    input.processEvent(fingerEvent(SDL_FINGERUP, 1, .9f, .5f));
+    ui.begin();
+    CHECK(!boost() && !ui.buttonDown("boost"));
+    input.beginFrame();
     input.processEvent(fingerEvent(SDL_FINGERDOWN, 1, .9f, .5f));
     input.processEvent(fingerEvent(SDL_FINGERUP, 1, .9f, .5f));
     ui.begin();
     CHECK(stick() == Math::Vec2(1, 0));
-    CHECK(boost());
+    CHECK(boost() && !ui.buttonDown("boost")); // quick tap
     input.processEvent(fingerEvent(SDL_FINGERUP, 0, .9f, .5f));
     input.beginFrame();
     ui.begin();
@@ -209,6 +222,7 @@ TEST(p31_mobile, lua_touch_snapshots_and_safe_area)
     Reflect::context() = saved;
     CHECK(ok);
     if (!ok) return;
+    CHECK(script.executeString("assert(input.touch_enabled and #input.touches == 0)"));
     input.processEvent(fingerEvent(SDL_FINGERDOWN, 9007199254740993LL, .25f, .5f));
     input.processEvent(fingerEvent(SDL_FINGERUP, 9007199254740993LL, .5f, .5f));
     CHECK(script.executeString(R"(
@@ -224,6 +238,8 @@ TEST(p31_mobile, lua_touch_snapshots_and_safe_area)
     input.beginFrame();
     render.setLogicalViewportSize(1171, 540);
     CHECK(script.executeString("assert(#input.touches == 0 and tap.released and renderer.safe_area.width == 1171)"));
+    input.setTouchViewport(0, 0);
+    CHECK(script.executeString("assert(input.touch_enabled == false)"));
 }
 
 TEST(p31_mobile, noncoherent_frame_writes_are_isolated_by_allocation_and_submit)

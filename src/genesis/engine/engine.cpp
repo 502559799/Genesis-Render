@@ -91,7 +91,7 @@ namespace Genesis
         wdesc.resizable = false;
         wdesc.fullscreen = true;
 #else
-        wdesc.resizable = true;
+        wdesc.resizable = config_.resizable;
 #endif
         if (!window_.initialize(wdesc))
         {

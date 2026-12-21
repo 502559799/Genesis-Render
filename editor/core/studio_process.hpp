@@ -23,6 +23,6 @@ namespace Genesis::Editor::Studio
 
     // One-shot CLI, not the agent's line protocol. Drain both streams, retaining
     // the JSON document and (only on failure) the tail of the toolchain log.
-    bool runMobileCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
+    bool runExportCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
                       std::string &output, std::string &error);
 }

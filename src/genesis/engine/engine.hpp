@@ -101,6 +101,7 @@ namespace Genesis
         uint32_t max_frames = 0;        // 0 == run until the window closes
         std::string sdf_font_path;      // TTF for SDF text; "" disables text/overlay
         Render::ResolutionPreset resolution_preset = Render::ResolutionPreset::Scene;
+        bool resizable = true;
     };
 
     struct GraphRaySources;

@@ -43,16 +43,41 @@ class GameTemplatesTest(unittest.TestCase):
             modules["studio.lua"].decode("utf-8").strip(),
             "return { speed = 1.0, difficulty = 1.0, points = 10, theme = 'neon' }",
         )
-        for archetype in ("2d_top_down", "2d_arcade", "2d_platformer", "2d_ui_card", "3d_physics_arcade"):
+        catalog = json.loads(self.cli("templates", "--json"))
+        self.assertEqual({m + ".lua" for m in catalog["modules"]}, set(modules))
+        self.assertEqual({t["id"] for t in catalog["templates"]}, {p.stem for p in TEMPLATES.glob("*.lua")})
+        for entry in catalog["templates"]:
+            archetype = entry["id"]
             with self.subTest(archetype=archetype):
                 project = self.init_project(archetype, "--archetype", archetype)
                 scripts = project / "scripts"
                 main = (scripts / "main.lua").read_bytes()
                 self.assertEqual(main, (TEMPLATES / f"{archetype}.lua").read_bytes())
                 self.assertIn("__GENESIS_PLAYTEST__", main.decode("utf-8"))
-                self.assertEqual({p.name: p.read_bytes() for p in (scripts / "lib").glob("*.lua")}, modules)
+                deps = re.findall(r"""require\(["']lib\.(\w+)["']\)""", main.decode())
+                self.assertCountEqual(deps, entry["modules"])
+                copied = {p.name: p.read_bytes() for p in (scripts / "lib").glob("*.lua")}
+                header, defaults = copied.pop("studio.lua").split(b"\n", 1)
+                self.assertEqual(defaults, modules["studio.lua"])
+                self.assertEqual(json.loads(header.removeprefix(b"-- Genesis Studio v1 "))["archetype"], archetype)
+                self.assertEqual(copied, {m+".lua": modules[m+".lua"] for m in deps if m != "studio"})
                 if archetype == "2d_platformer":
                     self.check_level(project, modules["level1_data.lua"].decode("utf-8"))
+
+    def test_optional_modules_and_conflict(self):
+        project = self.init_project("extra", "--archetype", "2d_top_down", "--module", "round",
+                                    "--module", "pattern")
+        lib = project / "scripts/lib"
+        self.assertEqual({f.stem for f in lib.glob("*.lua")}, {"studio", "round", "pattern"})
+        path = lib / "round.lua"
+        path.write_text("custom")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cli("init", project, "--archetype", "2d_reflex")
+        self.assertEqual(path.read_text(), "custom")
+        for bad in ("../escape", "studio", "unknown"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.cli("init", self.root / "bad", "--module", bad)
+            self.assertFalse((self.root / "bad").exists())
 
     def check_level(self, project, lua):
         # The editor loads the static Lua level; the CLI also exports a JSON map via Asset Hub.

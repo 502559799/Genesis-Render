@@ -1,10 +1,44 @@
 # Genesis Render
 
-> **最新更新 — [游戏摄像头与人脸、手势交互（P5-3，Mac 真人吹蜡烛已验收）](docs/GAME_STUDIO.md#摄像头与视觉交互)**
+> **最新更新 — [移动端短视频、音频与纹理适配（P3-5，待人工验收）](docs/P35_MOBILE_MEDIA.md)**
+>
+> `Game Center → Export mobile...` 自动在副本中转换短视频、静态 WebP、AAC/M4A、Ogg/Opus 和 FLAC，按需无损重压 PNG。视频使用导出机上的 FFmpeg，手机端通过原生组件异步播放。独立视频帧可能增大包体，`--check-only` 可查看转换前后的实际大小。原工程和桌面包不变。
+>
+> **[Android AAB / iOS IPA 本地签名导出（P3-4）](docs/P34_RELEASE.md)**
+>
+> 在 `Game Center → Export mobile...` 选择 `Android AAB (signed)` 或 `iOS IPA (signed)`，指定应用 ID、版本、构建号与外部签名配置，确认后才构建并签名。导出不会安装或上传。原 APK、模拟器和未签名真机 `.app` 入口保留。
+>
+> Android 已用临时测试密钥验签并还原通用 APK。iOS 已验证真机编译、图标、临时本地签名和归档解包；正式分发仍需匹配的 Apple Distribution 身份和描述文件实测。
+>
+> **[WebAssembly / WebGPU 网页游戏发布（P3-3，已验收）](docs/P33_WEB.md)**
+>
+> 用 `bash scripts/build_web_player.sh` 构建一次通用 Web Player。重启新版 Editor，在 `Game Center → Export Web... → Export Web` 导出已保存的工程或 `.gpkg`，点 `Preview in browser` 本机试玩，结束时点 `Stop preview`。只生成本地静态站，不会自动上传。
+>
+> Web 版运行同一套引擎和 Lua 游戏脚本。游戏内容变化只需重新导出。需要支持 WebGPU 的浏览器和 localhost 或 HTTPS；不支持实时摄像头、V8 和视频解码。
+>
+> **[七种游戏模板与可复用玩法模块（P5-5，已验收）](docs/GAME_STUDIO.md#模板与参数)**
+>
+> 重编后进入 `AI Game Studio → Local templates`，选择 **Signal Rush**（限时反应）或 **Echo Circuit**（序列记忆），点 `Create & Play`。按空格开局，用数字键 1–4 或点击方块。`Template modules` 列出模板使用的 Lua 模块。本地创建不需要模型或 Python。
+>
+> Editor、CLI、MCP 和 Game Agent 共用模板清单。`python3 tools/genesis_cli.py templates --json` 可查看操作、默认回放和依赖；`init` 的 `--module round` 可为其他 Lua 模板加装回合、生命和连击计分模块。
+>
+> **[Game Agent 多轮增量编辑（P5-4，已验收）](docs/GAME_STUDIO.md#多轮增量编辑)**
+>
+> 重启新版 Editor，在 `Game Center → Continue editing → Game Agent` 修改已有游戏。默认开启 `Keep previous checks`：除了新需求，还会在新工程和同一个独立包上分别回放最多前三轮操作，检查原有规则和素材。要替换旧规则时可取消勾选，在设计里确认 `RESET`。
+>
+> `Restore previous` / `Redo update` 可跨重启撤销和重做最近 8 步已应用的 Studio 更新。回退后应用新草稿会清空重做记录。离线 `Verify & Cover` 也会复验已保留的操作。
+>
+> **[游戏摄像头与人脸、手势交互（P5-3，Mac 真人吹蜡烛已验收）](docs/GAME_STUDIO.md#摄像头与视觉交互)**
 >
 > 重编并重启 Editor / Player。`Inspector → Add Component → Vision & Interaction` 添加 `CameraCapture`、`FaceTracker`、`HandTracker`，在 `Game` 视口点 `Enable camera` 授权本次预览。退出预览释放设备。独立 Player 也会先询问。场景与包只保存配置，识别模型由宿主的 `assets/vision` 提供。
 >
 > Game Agent 从 Player 读取接口并检查接线。自动试玩可以回放归一化嘴部位置与撅嘴系数，不打开摄像头；镜像、真人识别与操作手感必须单独验收。详见 [Vision 组件说明](docs/VISION.md#游戏运行时)。
+>
+> **[Game Agent 双帧装配复核与修复（P5-2.1，待人工验收）](docs/GAME_STUDIO.md#双帧装配复核与修复)**
+>
+> 重编并重启 Editor / Player。在 `Game Agent` 勾选 `Visual review → Compare frames & assets`，再执行 `Review design → Generate & Test`。当前模型会收到两帧试玩画面、本轮新生成的图片缩略图和装配信息，可能额外计费。两项均默认关闭，摄像头场景与离线验证跳过复核。
+>
+> 在 `Frames & assets` 核对实际画面与素材。两帧重复出现的同一问题可触发一次修订；采用后可用 `Before repair` 对照。没有改善或改变已验证的玩法快照时保留首版。
 >
 > **[Game Agent 素材装配验收（P5-2，待人工验收）](docs/GAME_STUDIO.md#素材装配验收)**
 >
@@ -16,7 +50,7 @@
 >
 > 重新构建并启动 Editor，在 `AI Game Studio → Game Agent → Review design` 对照原文检查操作、画面、模型假设和逐条验收条件。需要调整时点 `Revise prompt`，确认后点 `Generate & Test`。外部素材费用仍需单独批准。
 >
-> 工程和独立 `.gpkg` 都会回放同一组输入并检查约定的游戏状态。画风、手感、持续时间等标为 `manual`，需要人工试玩。应用后可用 `Verify & Cover` 离线复验最近一轮。
+> 工程和独立 `.gpkg` 都会回放同一组输入并检查约定的游戏状态。画风、手感、持续时间等标为 `manual`，需要人工试玩。应用后可用 `Verify & Cover` 离线复验。
 >
 > **[移动端持续性能和热管理（P3-2，已验收）](docs/P32_MOBILE_PERFORMANCE.md)**
 >
@@ -30,7 +64,7 @@
 >
 > 重编后打开 `Game Center → Export mobile...`，选 Android、iOS 模拟器或 iOS 真机。`Build only` 只生成产物；Android 和模拟器可另选 `Build and install...` 并确认安装。默认按游戏生成独立应用 ID，支持自定义名称和图标。覆盖旧包须沿用原 ID 和签名。
 >
-> `python3 tools/genesis_cli.py export-mobile games/ion_overpass --platform android --check-only` 可先离线检查工程或 `.gpkg`；将 `--check-only` 换成 `-o build/mobile/ion-check` 即可构建。旧精灵尺寸仅在可验证宽高比匹配时在导出副本中转换。触屏游戏可使用 `input.touches`、`renderer.safe_area`、`game_ui:joystick`，不会自动改写游戏脚本。
+> `python3 tools/genesis_cli.py export-mobile games/ion_overpass --platform android --check-only` 可先离线检查工程或 `.gpkg`；将 `--check-only` 换成 `-o build/mobile/ion-check` 即可构建。旧精灵尺寸仅在可验证宽高比匹配时在导出副本中转换。`2d_top_down` 模板在手机上显示摇杆，桌面保留键盘。其他游戏可用 `input.touch_enabled`、`renderer.safe_area`、`game_ui:joystick` 和 `game_ui:buttonDown` [接入多指操作与长按](docs/P31_MOBILE.md#触摸和安全区)；导出不会自动改写旧脚本。
 >
 > 移动端默认按 GPU 耗时调整 3D 分辨率，HUD 保持输出分辨率；可用 `--quality scene|adaptive|quality|performance` 选择策略，`--profile` 查看真机采样。已指定分辨率的场景优先；在 Editor 的 `Scene resolution / VRS` 勾选 `Use Player resolution defaults` 后重新导出可恢复继承。桌面默认画质不变。
 >
@@ -78,11 +112,11 @@
 >
 > **[试玩音频](docs/GAME_STUDIO.md#game-center)**：全局、2D、3D 的非循环音效每次触发只播放一次。切出 `Game` 时暂停游戏脚本和音频，切回后背景音乐从原进度继续；游戏内已暂停的声音不会被强制恢复。已有工程重启新版 Editor 即可生效。
 >
-> **不用模型**：在 `AI Game Studio → Local templates` 选择躲避、收集、平台跳跃、卡牌或 3D 街机模板，点 `Create & Play`。`Apply prompt` 只预览参数，`Update & Play` 应用，`Cmd+E` 导出 `.gpkg`。
+> **不用模型**：在 `AI Game Studio → Local templates` 选择躲避、收集、平台跳跃、卡牌、3D 街机、反应或记忆模板，点 `Create & Play`。`Apply prompt` 只预览参数，`Update & Play` 应用，`Cmd+E` 导出 `.gpkg`。
 >
 > **[视频与序列帧](docs/VIDEO_SPRITE.md) · [macOS 验收步骤](docs/MEDIA_MAC_ACCEPTANCE.md) · [性能分析与优化方案](docs/MEDIA_PERFORMANCE.md)**
 >
-> 在 Editor 的 `+ Add Component... → 2D & UI` 添加 `Video Player` 或 `Sprite / Sequence Animation`，从 `FileSystem` 拖入素材，编辑初始帧、速度、循环和分层，在 `Game` 核对后导出 `.gpkg`。视频异步解码，可实时开关 `Audio`、调节音量和混音总线；序列帧支持规则图集、散图和变帧时长。运行 `./build/bin/genesis_demo --scene video_sprite` 体验示例。原生四后端使用 FFmpeg，浏览器或无 FFmpeg 构建仅显示可用海报。
+> 在 Editor 的 `+ Add Component... → 2D & UI` 添加 `Video Player` 或 `Sprite / Sequence Animation`，从 `FileSystem` 拖入素材，编辑初始帧、速度、循环和分层，在 `Game` 核对后导出 `.gpkg`。视频异步解码，可实时开关 `Audio`、调节音量和混音总线；序列帧支持规则图集、散图和变帧时长。运行 `./build/bin/genesis_demo --scene video_sprite` 体验示例。桌面四后端可用 FFmpeg；原生 Player 无 FFmpeg 时可播放已转换的移动短视频，浏览器仅显示可用海报。
 >
 > 优化了编辑器重复渲染、视口缩放和资源列表刷新；修复视频换源时旧纹理失效、树显隐、媒体导出布局不一致和跨场景材质混入。性能报告提供同一二进制的 A/B 命令和测量范围。
 >

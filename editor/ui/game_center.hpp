@@ -24,8 +24,8 @@ namespace Genesis
             Action draw(Engine &engine, const std::string &current_scene, bool can_switch);
             void drawDraftPreview(Engine &engine, const std::string &png);
             void remember(const std::string &scene_or_package);
-            bool exportingMobile();
-            void cancelMobileExport();
+            bool exporting();
+            void cancelExport();
             // Call before Engine::shutdown, even when the library was never shown.
             void shutdown(Engine &engine);
 

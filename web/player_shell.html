@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>Genesis WebGPU Player</title>
+  <meta name="genesis-web-player" content="1">
+  <link rel="icon" href="data:,">
   <style>
     :root {
       --bg: #070b14;
@@ -21,9 +23,12 @@
       color: var(--text);
       font-family: "Space Grotesk", "Avenir Next", "Segoe UI", system-ui, sans-serif;
     }
+    body { display: grid; place-items: center; }
+    /* SDL maps pointer coordinates against the element, including any object-fit bars. */
     #canvas {
-      display: block; width: 100vw; height: 100vh; outline: none;
-      touch-action: none; object-fit: contain; background: #000;
+      display: block; outline: none; touch-action: none; background: #000;
+      width: min(100vw, calc(100vh * var(--ratio))) !important;
+      height: min(100vh, calc(100vw / var(--ratio))) !important;
     }
     .overlay {
       position: fixed; inset: 0; display: flex; flex-direction: column;
@@ -105,6 +110,7 @@
   <script>
     window.__genesisError = null;
     function setStatus(msg) {
+      if (window.__genesisError) return;
       var el = document.getElementById('status');
       if (el) el.textContent = String(msg || '');
     }
@@ -113,10 +119,14 @@
       if (el) el.textContent = 'WebGPU · ' + name;
     }
     function recordFatal(msg) {
+      if (window.__genesisError) return;
+      setStatus('Runtime error:\n' + msg);
       window.__genesisError = String(msg || 'unknown error');
       window.__genesisPlayer = window.__genesisPlayer || {};
       window.__genesisPlayer.error = window.__genesisError;
-      setStatus('Runtime error:\n' + window.__genesisError);
+      window.__genesisPlayer.loading = false;
+      document.getElementById('spinner').hidden = true;
+      document.getElementById('drop-overlay').classList.add('hidden');
       var l = document.getElementById('loading');
       if (l) l.classList.remove('hidden');
     }
@@ -127,14 +137,21 @@
     });
 
     var query = new URLSearchParams(location.search);
-    var pkgUrl = query.get('pkg') || window.GENESIS_DEFAULT_PACKAGE || '';
-    var bootW = query.get('width') || window.GENESIS_DEFAULT_WIDTH || '960';
-    var bootH = query.get('height') || window.GENESIS_DEFAULT_HEIGHT || '540';
+    var published = !!window.GENESIS_DEFAULT_PACKAGE;
+    var pkgUrl = window.GENESIS_DEFAULT_PACKAGE || query.get('pkg') || '';
+    var bootW = Number(window.GENESIS_DEFAULT_WIDTH || query.get('width') || 960);
+    var bootH = Number(window.GENESIS_DEFAULT_HEIGHT || query.get('height') || 540);
+    if (published) {
+      document.getElementById('hud-bar').style.display = 'none';
+      document.getElementById('title').textContent = document.title;
+    }
+    document.documentElement.style.setProperty('--ratio', String(bootW / bootH));
     var bootArgs = ['--width', String(bootW), '--height', String(bootH)];
     if (pkgUrl) bootArgs.push('--package', '/tmp/boot.gpkg');
 
     function loadPackageBytes(bytes, label) {
-      if (!window.Module || !Module.FS || !Module.ccall) {
+      if (published || window.__genesisPlayer?.loading) return false;
+      if (!window.__genesisPlayer?.ready) {
         recordFatal('Engine runtime not ready yet');
         return false;
       }
@@ -144,6 +161,8 @@
         Module.FS.writeFile(target, bytes);
         window.__genesisPlayer = window.__genesisPlayer || {};
         window.__genesisPlayer.loading = true;
+        window.__genesisPlayer.presented = false;
+        window.__genesisError = null;
         window.__genesisPlayer.error = null;
         setStatus('Loading ' + (label || 'game.gpkg') + '...');
         var l = document.getElementById('loading');
@@ -165,7 +184,7 @@
     }
 
     function handleFile(file) {
-      if (!file) return;
+      if (published || !file) return;
       setStatus('Loading ' + file.name + '...');
       file.arrayBuffer().then(function (buf) {
         loadPackageBytes(new Uint8Array(buf), file.name);
@@ -182,7 +201,7 @@
       if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
       e.target.value = '';
     });
-    window.addEventListener('dragover', function (e) { e.preventDefault(); document.body.classList.add('drag-over'); });
+    window.addEventListener('dragover', function (e) { e.preventDefault(); if (!published) document.body.classList.add('drag-over'); });
     window.addEventListener('dragleave', function () { document.body.classList.remove('drag-over'); });
     window.addEventListener('drop', function (e) {
       e.preventDefault();
@@ -198,8 +217,33 @@
       print: function (t) { console.log('[genesis]', t); },
       printErr: function (t) { console.warn('[genesis]', t); },
       setStatus: setStatus,
+      onAbort: recordFatal,
       preRun: [function () {
+        if (location.protocol === 'file:' || !window.isSecureContext || !navigator.gpu ||
+            ![bootW, bootH].every(n => Number.isInteger(n) && n >= 1 && n <= 8192)) {
+          Module.addRunDependency('invalid-environment');
+          recordFatal('Use HTTPS or serve.sh on localhost with a WebGPU browser and valid dimensions (1–8192).');
+          return;
+        }
         if (!pkgUrl) return;
+        if (published) {
+          Module.addRunDependency('saves');
+          var fs = Module.FS;
+          fs.mkdir('/saves');
+          var mounted = false;
+          function loaded(err) {
+            if (err) {
+              console.warn('Persistent storage unavailable; using memory only.', err);
+              if (mounted) fs.unmount('/saves');
+            }
+            Module.removeRunDependency('saves');
+          }
+          try {
+            fs.mount(Module.IDBFS, {autoPersist:true}, '/saves');
+            mounted = true;
+            fs.syncfs(true, loaded);
+          } catch (err) { loaded(err); }
+        }
         Module.addRunDependency('boot-gpkg');
         setStatus('Fetching ' + pkgUrl + '...');
         fetch(pkgUrl).then(function (res) {
@@ -212,7 +256,7 @@
           Module.removeRunDependency('boot-gpkg');
         }).catch(function (err) {
           recordFatal(err && err.message ? err.message : String(err));
-          Module.removeRunDependency('boot-gpkg');
+          // Leave main blocked: a failed download must never open the generic picker.
         });
       }],
       onRuntimeInitialized: function () {
@@ -220,6 +264,10 @@
         window.__genesisLoadPackageBytes = loadPackageBytes;
       }
     };
+    if (location.protocol === 'file:') recordFatal('Start serve.sh and open the localhost URL, not index.html directly.');
+    document.addEventListener('error', function (e) {
+      if (e.target.tagName === 'SCRIPT') recordFatal('Failed to load Web Player JavaScript.');
+    }, true);
   </script>
   {{{ SCRIPT }}}
 </body>

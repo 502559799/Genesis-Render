@@ -673,6 +673,8 @@ namespace
                 engine.reset();
                 return false;
             }
+            if (headless && params.value("touch", false))
+                engine->input().setTouchViewport(engine->render().logicalWidth(), engine->render().logicalHeight());
             if (!storage_namespace.empty() && engine->hasStorage())
                 engine->storage().configure(asset_root, storage_namespace);
             if (!audio_bus_layout.empty() && engine->hasAudio())
@@ -783,7 +785,9 @@ namespace
                         if (engine->hasStorage())
                         {
                             const std::string ns = pm.storage_namespace.empty() ? pm.name : pm.storage_namespace;
-#if defined(GENESIS_MOBILE)
+#if defined(__EMSCRIPTEN__)
+                            engine->storage().configure("/saves", ns);
+#elif defined(GENESIS_MOBILE)
                             // The extraction cache is replaced at every launch.
                             engine->storage().configure(asset_root, ns);
 #else
@@ -881,7 +885,7 @@ namespace
 
         // Capture-only diagnostic. Use the actual gathered bounds (including
         // animation), not authoring transforms or an arbitrary list of entities.
-        Json modelsInView(const Json &requested, uint32_t width, uint32_t height)
+        Json modelsInView(const Json &requested, uint32_t width, uint32_t height, Json &rects)
         {
             Json found = Json::array();
             if (!requested.is_object() || requested.size() > 8) return found;
@@ -922,7 +926,14 @@ namespace
                         projected.expand(Math::Vec3(std::clamp(x, -1.f, 1.f), std::clamp(y, -1.f, 1.f), 0.f));
                 }
                 if (projected.valid && projected.size().x * width >= 8 && projected.size().y * height >= 8)
+                {
                     found.push_back(path); // at least 4x4 px in the clipped NDC rectangle
+                    // Top-left origin. This locates a candidate, not proof of unoccluded pixels.
+                    rects[path] = {std::lround((1.f + projected.minPoint.x) * width * .5f),
+                                   std::lround((1.f - projected.maxPoint.y) * height * .5f),
+                                   std::lround((1.f + projected.maxPoint.x) * width * .5f),
+                                   std::lround((1.f - projected.minPoint.y) * height * .5f)};
+                }
             });
             return found;
         }
@@ -1072,6 +1083,22 @@ namespace
                 if (type == "vision_face")
                 {
                     if (!replayFace(a)) return Json{{"ok", false}, {"error", "Invalid headless vision_face sample"}};
+                }
+                else if (type == "touch_down" || type == "touch_move" || type == "touch_up")
+                {
+                    if (!headless || !engine->input().touchEnabled() || !a.contains("finger") ||
+                        !a["finger"].is_number_integer() || !a.contains("x") || !a["x"].is_number() ||
+                        !a.contains("y") || !a["y"].is_number())
+                        return Json{{"ok", false}, {"error", "Use headless touch mode and supply finger, x, y"}};
+                    SDL_Event event{};
+                    event.type = type == "touch_down" ? SDL_FINGERDOWN : type == "touch_move" ? SDL_FINGERMOTION : SDL_FINGERUP;
+                    event.tfinger.touchId = 1;
+                    event.tfinger.fingerId = a["finger"].get<SDL_FingerID>();
+                    event.tfinger.x = a["x"].get<float>() / engine->render().logicalWidth();
+                    event.tfinger.y = a["y"].get<float>() / engine->render().logicalHeight();
+                    if (!(event.tfinger.x >= 0 && event.tfinger.x <= 1 && event.tfinger.y >= 0 && event.tfinger.y <= 1) ||
+                        SDL_PushEvent(&event) != 1 || !engine->tick())
+                        return Json{{"ok", false}, {"error", "Invalid or undelivered touch event"}};
                 }
                 else if (type == "press")
                 {
@@ -1311,7 +1338,11 @@ namespace
                         {"is_blank", st.is_blank},
                     };
                     if (st.ok && params.contains("model_assets"))
-                        resp["models_in_view"] = session.modelsInView(params["model_assets"], st.width, st.height);
+                    {
+                        Json rects = Json::object();
+                        resp["models_in_view"] = session.modelsInView(params["model_assets"], st.width, st.height, rects);
+                        resp["model_rects"] = std::move(rects);
+                    }
                 }
             }
             else if (op == "reset")
@@ -1370,24 +1401,6 @@ namespace
     std::string g_web_pending_pkg;
     bool g_web_loading_pkg = false;
 
-    std::string webJsEscape(const std::string &s)
-    {
-        std::string out = "\"";
-        for (char c : s)
-        {
-            switch (c)
-            {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': break;
-            default: out += c; break;
-            }
-        }
-        out += "\"";
-        return out;
-    }
-
     bool webLoadPackageInternal(const std::string &vfs_path, std::string &err_out)
     {
         if (!g_web_session || !g_web_session->engine)
@@ -1423,12 +1436,16 @@ namespace
             return false;
         }
         g_web_has_content = true;
-        const std::string js =
-            "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{};"
-            "p.package=" + webJsEscape(vfs_path) + ";p.hasPackage=true;p.loading=false;p.error=null;"
-            "var d=document.getElementById('drop-overlay');if(d)d.classList.add('hidden');"
-            "var l=document.getElementById('loading');if(l)l.classList.add('hidden');})();";
-        emscripten_run_script(js.c_str());
+        EM_ASM({
+            const p = window.__genesisPlayer;
+            p.package = UTF8ToString($0);
+            p.hasPackage = true;
+            p.loading = false;
+            p.error = window.__genesisError = null;
+            document.title = document.getElementById('title').textContent;
+            document.getElementById('drop-overlay').classList.add('hidden');
+            document.getElementById('canvas').focus();
+        }, vfs_path.c_str());
         return true;
     }
 
@@ -1451,34 +1468,37 @@ namespace
             if (!ok)
             {
                 GEN_LOG_ERROR("[web_player] deferred load('%s') failed: %s", next_pkg.c_str(), err.c_str());
-                const std::string ejs =
-                    "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{};"
-                    "p.loading=false;p.error=" + webJsEscape(err) + ";"
-                    "var s=document.getElementById('status');if(s)s.textContent='Package error: '+" +
-                    webJsEscape(err) + ";"
-                    "var l=document.getElementById('loading');if(l)l.classList.remove('hidden');})();";
-                emscripten_run_script(ejs.c_str());
+                EM_ASM({ window.recordFatal('Package error: ' + UTF8ToString($0)); }, err.c_str());
             }
         }
         const bool alive = g_web_session->tickOnce();
         if (!alive)
         {
-            emscripten_run_script(
-                "(function(){window.__genesisPlayer=window.__genesisPlayer||{};"
-                "window.__genesisPlayer.alive=false;})();");
+            EM_ASM({ window.__genesisPlayer.alive = false; });
             emscripten_cancel_main_loop();
             return;
         }
         const unsigned long long n = g_web_session->engine->frameCount();
         const size_t errs = g_web_session->engine->collectScriptErrors().size();
-        char js[512];
-        std::snprintf(
-            js, sizeof(js),
-            "(function(){var p=window.__genesisPlayer=window.__genesisPlayer||{ready:true};"
-            "p.alive=true;p.frames=%llu;p.scriptErrorCount=%zu;p.hasPackage=%s;"
-            "if(%llu>1 && %s && !p.loading){var l=document.getElementById('loading');if(l)l.classList.add('hidden');}})();",
-            n, errs, g_web_has_content ? "true" : "false", n, g_web_has_content ? "true" : "false");
-        emscripten_run_script(js);
+        // No per-frame JS parsing, and inspect only on demand at a safe frame boundary.
+        if (EM_ASM_INT({
+            const p = window.__genesisPlayer;
+            p.frames = $0;
+            p.scriptErrorCount = $1;
+            p.hasPackage = !!$2;
+            if (p.hasPackage && !p.loading && !p.error && !p.presented) {
+                p.presented = true;
+                document.getElementById('loading').classList.add('hidden');
+            }
+            return p.inspectRequested && p.hasPackage && !p.loading ? 1 : 0;
+        }, double(n), errs, int(g_web_has_content)))
+        {
+            const auto state = g_web_session->buildInspectJson().dump(-1, ' ', false, Json::error_handler_t::replace);
+            EM_ASM({
+                window.__genesisPlayer.inspection = JSON.parse(UTF8ToString($0));
+                window.__genesisPlayer.inspectRequested = false;
+            }, state.c_str());
+        }
     }
 
     int runEmscriptenPlayer(Json open_params)
@@ -1496,6 +1516,8 @@ namespace
         cfg.asset_dir = "/assets";
         cfg.width = g_web_session->width;
         cfg.height = g_web_session->height;
+        // SDL's resizable canvas adopts the CSS size, overriding the game's logical viewport.
+        cfg.resizable = false;
         cfg.backend = RHI::BackendType::WebGPU;
         cfg.headless = false;
         cfg.enable_ui = false;
@@ -1508,18 +1530,16 @@ namespace
         g_web_session->engine = std::make_unique<Engine>();
         if (!g_web_session->engine->initialize(cfg))
         {
-            emscripten_run_script(
-                "(function(){window.__genesisPlayer={ready:false,error:'WebGPU engine init failed'};"
-                "var s=document.getElementById('status');if(s)s.textContent='WebGPU engine init failed';})();");
+            EM_ASM({ window.recordFatal('WebGPU engine init failed'); });
             return 1;
         }
 
         std::string dev_name;
         if (auto *dev = g_web_session->engine->device()) dev_name = dev->info().device_name;
-        const std::string init_js =
-            "(function(){window.__genesisPlayer={ready:true,alive:true,frames:0,backend:'webgpu',"
-            "device:" + webJsEscape(dev_name) + ",hasPackage:false,package:null,error:null};})();";
-        emscripten_run_script(init_js.c_str());
+        EM_ASM({
+            window.__genesisPlayer = ({ready:true, alive:true, frames:0, backend:'webgpu',
+                device:UTF8ToString($0), hasPackage:false, package:null, error:null});
+        }, dev_name.c_str());
 
         const std::string boot_pkg = open_params.value("package", std::string());
         if (!boot_pkg.empty() && ResourceIO::fileExists(boot_pkg))
@@ -1528,18 +1548,15 @@ namespace
             if (!webLoadPackageInternal(boot_pkg, err))
             {
                 GEN_LOG_ERROR("[web_player] failed to load '%s': %s", boot_pkg.c_str(), err.c_str());
-                const std::string ejs =
-                    "(function(){window.__genesisPlayer.error=" + webJsEscape(err) + ";"
-                    "var s=document.getElementById('status');if(s)s.textContent='Package error: '+" +
-                    webJsEscape(err) + ";})();";
-                emscripten_run_script(ejs.c_str());
+                EM_ASM({ window.recordFatal('Package error: ' + UTF8ToString($0)); }, err.c_str());
             }
         }
         else
         {
-            emscripten_run_script(
-                "(function(){var l=document.getElementById('loading');if(l)l.classList.add('hidden');"
-                "var d=document.getElementById('drop-overlay');if(d)d.classList.remove('hidden');})();");
+            EM_ASM({
+                document.getElementById('loading').classList.add('hidden');
+                document.getElementById('drop-overlay').classList.remove('hidden');
+            });
         }
 
         emscripten_set_main_loop_arg(webPlayerFrame, nullptr, 0, 1);

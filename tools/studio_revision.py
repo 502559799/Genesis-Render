@@ -20,6 +20,7 @@ CHAT = ".studio/chat.json"
 COVER = ".studio/preview.png"
 PACKAGE = "packages/studio-verified.gpkg"
 UNDO = ".studio/undo.json"
+HISTORY_LIMIT = 8
 OUTPUTS = (COVER, PACKAGE, CHAT)
 FOLDERS = {"scripts", "scenes", "textures", "audio", "maps", "models", "materials", "config",
            "fonts", "media", "animations", "shaders", "data", "sprites"}
@@ -161,18 +162,51 @@ def replace_file(src, dest):
         temp.unlink(missing_ok=True)
 
 
-def retire_backup(root, previous):
-    """Only remove unchanged files owned by the obsolete one-step restore point."""
-    if not previous:
-        return
-    with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError):
-        info = json.loads(previous)
-        if not re.fullmatch("[a-f0-9]{32}", info["token"]):
-            return
-        backup = local(root, ".studio/" + info["token"])
-        index = local(backup, "index.json")
-        if index.read_bytes() != previous:
-            return
+def history(root):
+    """One atomic pointer for both stacks. Existing single-step backups migrate on write."""
+    pointer = local(root, UNDO)
+    if not pointer.exists():
+        return {"undo": [], "redo": []}
+    raw = pointer.read_bytes()
+    stacks = json.loads(raw)
+    if isinstance(stacks, dict) and "token" in stacks:
+        stacks = {"undo": [[stacks["token"], hashlib.sha256(raw).hexdigest()]], "redo": []}
+    if (not isinstance(stacks, dict) or set(stacks) != {"undo", "redo"}
+            or any(not isinstance(s, list) for s in stacks.values())):
+        raise ValueError("Invalid Studio history.")
+    refs = stacks["undo"] + stacks["redo"]
+    seen = set()
+    for ref in refs:
+        if (not isinstance(ref, list) or len(ref) != 2 or not all(isinstance(x, str) for x in ref)
+                or not re.fullmatch("[a-f0-9]{32}", ref[0]) or not re.fullmatch("[a-f0-9]{64}", ref[1])
+                or ref[0] in seen or len(refs) > HISTORY_LIMIT):
+            raise ValueError("Invalid Studio history entry.")
+        seen.add(ref[0])
+    return stacks
+
+
+def restore_point(root, ref):
+    token, checksum = ref
+    backup = local(root, ".studio/" + token)
+    index = local(backup, "index.json")
+    raw = index.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError("Studio restore index changed.")
+    info = json.loads(raw)
+    if (not isinstance(info, dict) or info.get("token") != token
+            or not isinstance(info.get("before"), dict) or not isinstance(info.get("after"), dict)
+            or not info["before"] or info["before"].keys() != info["after"].keys()
+            or not all(allowed_change(name) for name in info["before"])
+            or any(h is not None and (not isinstance(h, str) or not re.fullmatch("[a-f0-9]{64}", h))
+                   for side in ("before", "after") for h in info[side].values())):
+        raise ValueError("Invalid Studio restore point.")
+    return backup, info
+
+
+def retire_backup(root, ref):
+    """Only remove unchanged files owned by a retired restore point."""
+    with contextlib.suppress(OSError, ValueError):
+        backup, info = restore_point(root, ref)
         for name, expected in info["before"].items():
             if not expected or not allowed_change(name):
                 continue
@@ -185,16 +219,23 @@ def retire_backup(root, previous):
                     break
                 with contextlib.suppress(OSError):
                     parent.rmdir()
-        index.unlink()
+        local(backup, "index.json").unlink()
         backup.rmdir()
 
 
-def publish_changes(root, incoming, expected, changes, save_undo):
-    # Store only replaced files, never the user's entire project or save data.
+def publish_changes(root, incoming, expected, changes, stacks, direction="apply"):
+    # Undo/redo save the inverse delta, including absent files. Commit the new
+    # pointer last, before retiring any superseded backup or abandoned branch.
     folder = local(root, ".studio")
     folder.mkdir(exist_ok=True)
     pointer = local(root, UNDO)
-    previous = pointer.read_bytes() if pointer.is_file() else None
+    if direction == "apply":
+        retired, stacks["redo"] = stacks["redo"], []
+    else:
+        retired = [stacks[direction].pop()]
+    dest_stack = stacks["redo" if direction == "undo" else "undo"]
+    if len(dest_stack) == HISTORY_LIMIT:
+        retired.append(dest_stack.pop(0))
     token = uuid.uuid4().hex
     backup = folder / token
     backup.mkdir()
@@ -213,21 +254,20 @@ def publish_changes(root, incoming, expected, changes, save_undo):
                 raise ValueError(f"Staged file changed: {name}. Create a new draft.")
             replace_file(src, dest)
             done.append(name)
-        if save_undo:
-            before = {key: expected.get(key) for key in changes}
-            undo = dict(token=token, before=before, after=changes)
-            (backup / "index.json").write_text(dump(undo), encoding="utf-8")
-            replace_file(backup / "index.json", pointer)
-        else:
-            pointer.unlink()
+        before = {key: expected.get(key) for key in changes}
+        index = backup / "index.json"
+        index.write_text(dump(dict(token=token, before=before, after=changes)), encoding="utf-8")
+        dest_stack.append([token, digest(index)])
+        pending = backup / "pending.json"
+        pending.write_text(dump(stacks), encoding="utf-8")
+        os.replace(pending, pointer)
     except Exception:
         for name in reversed(done):
             replace_file(local(backup, name) if expected.get(name) else None, local(root, name))
         shutil.rmtree(backup, ignore_errors=True)
         raise
-    if not save_undo:
-        shutil.rmtree(backup, ignore_errors=True)
-    retire_backup(root, previous)
+    for ref in retired:
+        retire_backup(root, ref)
 
 
 @contextlib.contextmanager
@@ -273,13 +313,14 @@ def apply(root, work):
         with exclusive(root):
             if snapshot(root) != record["base"]:
                 raise ValueError("Project changed since review. Discard this draft and regenerate.")
-            publish_changes(root, source, record["base"], record["changes"], True)
+            publish_changes(root, source, record["base"], record["changes"], history(root))
 
 
-def undo(root):
+def undo(root, *, redo=False):
+    direction = "redo" if redo else "undo"
     with exclusive(root):
-        info = json.loads(local(root, UNDO).read_text(encoding="utf-8"))
-        if not re.fullmatch("[a-f0-9]{32}", info["token"]) or info["before"].keys() != info["after"].keys():
-            raise ValueError("Invalid Studio restore point.")
-        backup = local(root, ".studio/" + info["token"])
-        publish_changes(root, backup, info["after"], info["before"], False)
+        stacks = history(root)
+        if not stacks[direction]:
+            raise ValueError(f"No Studio update to {direction}.")
+        backup, info = restore_point(root, stacks[direction][-1])
+        publish_changes(root, backup, info["after"], info["before"], stacks, direction)

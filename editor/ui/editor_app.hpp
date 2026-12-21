@@ -172,11 +172,14 @@ namespace Genesis
                 std::future<Studio::AgentTask::Result> running;
                 std::optional<Studio::AgentTask::Result> review, provider_status;
                 bool benchmark = false;
+                bool keep_checks = true;
                 bool external_art = false, visual_review = false, external_3d = false, auto_rig = false;
+                bool assembly_review = false;
 
                 void resetConsent()
                 {
-                    external_art = visual_review = external_3d = auto_rig = false;
+                    keep_checks = true;
+                    external_art = visual_review = assembly_review = external_3d = auto_rig = false;
                 }
 
                 bool pendingPrompt() const { return prompt[0] && applied_prompt != prompt; }

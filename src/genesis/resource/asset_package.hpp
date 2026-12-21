@@ -80,7 +80,9 @@ namespace Genesis
         std::string source_path_;
         std::string name_;
         std::string manifest_json_;
-        std::vector<uint8_t> blob_; // whole file (needed because entries reference it)
+        // Entries reference the package. On mobile the staged boot file is immutable
+        // until exit, so its pages can be reclaimed by the OS after extraction.
+        std::shared_ptr<const uint8_t> blob_;
         std::vector<PackageEntry> entries_;
         uint32_t data_offset_ = 0;
     };

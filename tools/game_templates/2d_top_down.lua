@@ -39,12 +39,20 @@ local function ring(cx, cy, radius, count, angle, speed)
     end
 end
 
-local function update(dt, w, h, scale)
+local function movement(h, scale, area)
+    if input.touch_enabled then
+        local stick = game_ui:joystick("move", area.left + 70 * scale, h - area.bottom - 66 * scale, 48 * scale)
+        if stick.x ~= 0 or stick.y ~= 0 then return stick.x, stick.y end
+    end
     local dx, dy = 0, 0
     if input:key("a") or input:key("left") then dx = dx - 1 end
     if input:key("d") or input:key("right") then dx = dx + 1 end
     if input:key("w") or input:key("up") then dy = dy - 1 end
     if input:key("s") or input:key("down") then dy = dy + 1 end
+    return dx, dy
+end
+
+local function update(dt, w, h, scale, dx, dy)
     local step = dt * 240 * cfg.speed * scale / math.max(1, math.sqrt(dx * dx + dy * dy))
     x = math.max(12, math.min(w - 12, x + dx * step))
     y = math.max(42, math.min(h - 12, y + dy * step))
@@ -85,11 +93,13 @@ function tick(dt, id)
     for i = 0, w, 36 do canvas:drawLine(i, 0, i, h, grid, 1) end
     for j = (clock * 18) % 36, h, 36 do canvas:drawLine(0, j, w, j, grid, 1) end
     game_ui:begin()
+    local area = renderer.safe_area
     if phase == "play" then
+        local dx, dy = movement(h, scale, area)
         -- Substep large deltas so a fast orb cannot jump across the player.
         local n = math.max(1, math.ceil(math.min(dt, .1) * 120))
         for _ = 1, n do
-            update(math.min(dt, .1) / n, w, h, scale)
+            update(math.min(dt, .1) / n, w, h, scale, dx, dy)
             if phase ~= "play" then break end
         end
     end
@@ -110,15 +120,17 @@ function tick(dt, id)
             canvas:drawRect(w*.5 + math.cos(a)*r*1.6, h*.5 + math.sin(a)*r, 4, 4, i%3 == 0 and accent or hazard)
         end
     end
-    game_ui:label(string.format("SCORE  %05d", score), 18, 12, 16, accent)
-    game_ui:label(string.format("BEST  %05d", best), w-18, 12, 16, muted, "right")
+    game_ui:label(string.format("SCORE  %05d", score), area.left+18, area.top+12, 16, accent)
+    game_ui:label(string.format("BEST  %05d", best), w-area.right-18, area.top+12, 16, muted, "right")
     if phase ~= "play" then
         local cx, cy = w*.5, h*.5
         canvas:drawRect(cx-161, cy-90, 322, 180, glass)
         canvas:drawRect(cx-161, cy-90, 322, 3, accent)
         game_ui:label(phase == "title" and "NEON DODGE" or "SIGNAL LOST", cx, cy-70, 31, white, "center")
-        game_ui:label("WASD / arrows to move. Avoid the waves.", cx, cy-25, 14, muted, "center")
-        if game_ui:button("launch", phase == "title" and "Start  [Space]" or "Retry  [Space]", cx-85, cy+13, 170, 43)
+        local hint = input.touch_enabled and "Drag the stick. Avoid the waves." or "WASD / arrows to move. Avoid the waves."
+        game_ui:label(hint, cx, cy-25, 14, muted, "center")
+        local caption = (phase == "title" and "Start" or "Retry") .. (input.touch_enabled and "" or "  [Space]")
+        if game_ui:button("launch", caption, cx-85, cy+13, 170, 43)
             or input:keyPressed("space") then reset() end
     end
 end

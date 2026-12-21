@@ -12,8 +12,8 @@
 
 namespace fs = std::filesystem;
 using Genesis::Editor::GameLibrary;
-using Genesis::Editor::MobileExport;
-using Genesis::Editor::MobileExportOptions;
+using Genesis::Editor::GameExport;
+using Genesis::Editor::GameExportOptions;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (false)
 
@@ -28,6 +28,21 @@ static void write(const fs::path &path, const std::string &data)
 // Stand in for Python, without touching any SDK, device or real project.
 static int fakeCli(int argc, char **argv)
 {
+    if (argc == 7 && std::string(argv[3]) == "export-web" && std::string(argv[5]) == "-o")
+    {
+        write(fs::path(argv[6]) / "index.html", "Web");
+        std::puts(R"({"ok":true,"product":"index.html","runtime_bundled":true,"serve_command":"sh serve.sh"})");
+        return 0;
+    }
+    if (argc >= 17 && std::string(argv[7]) == "--format" && std::string(argv[8]) == "aab")
+    {
+        if (std::string(argv[15]) != "-o") return 5;
+        const fs::path output(argv[16]);
+        write(output / "test.aab", "signed");
+        std::printf(R"({"ok":true,"product":"%s/test.aab","app_id":"test.game","version":"1.0","build_number":2,"format":"aab","signature_verified":%s})",
+                    output.c_str(), output.filename() == "unverified" ? "false" : "true");
+        return 0;
+    }
     if (argc != 9 || fs::path(argv[2]).filename() != "genesis_cli.py" ||
         std::string(argv[3]) != "export-mobile" || !fs::is_directory(argv[4]) ||
         std::string(argv[5]) != "--platform" || std::string(argv[6]) != "android" ||
@@ -56,8 +71,8 @@ static void testMobileJob(const fs::path &exe, const fs::path &root, const GameL
     const char *python = std::getenv("GENESIS_STUDIO_PYTHON");
     const std::string original = python ? python : "";
     CHECK(setenv("GENESIS_STUDIO_PYTHON", exe.c_str(), 1) == 0);
-    MobileExport job;
-    MobileExportOptions opts;
+    GameExport job;
+    GameExportOptions opts;
     auto run = [&](const std::string &name) {
         opts.output = (root / name).string();
         CHECK(job.start(game, opts));
@@ -75,6 +90,20 @@ static void testMobileJob(const fs::path &exe, const fs::path &root, const GameL
     CHECK(job.result().message.size() < 9000);
     run("invalid");
     CHECK(!job.result().ok && job.result().message.find("JSON") != std::string::npos);
+    opts.platform = "web";
+    run("Web output #1");
+    CHECK(job.result().ok && job.result().message.find("serve.sh") != std::string::npos);
+    opts.platform = "aab";
+    opts.signing_confirmed = true;
+    opts.signing_config = "/tmp/config.local.json";
+    opts.app_id = "test.game";
+    opts.version = "1.0";
+    opts.build_number = 2;
+    run("signed");
+    CHECK(job.result().ok && job.result().message.find("Signature verified") != std::string::npos);
+    run("unverified");
+    CHECK(!job.result().ok);
+    opts = {};
     opts.output = (root / "block").string();
     CHECK(job.start(game, opts));
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -89,7 +118,7 @@ static void testMobileJob(const fs::path &exe, const fs::path &root, const GameL
 
 static void testMobileOptions(const fs::path &home, const GameLibrary::Game &game, const GameLibrary::Game &package)
 {
-    MobileExportOptions opts;
+    GameExportOptions opts;
     CHECK(opts.target(game) == (home / "GenesisGames/First").string());
     CHECK(opts.target(package) == package.path);
     CHECK(opts.arguments(game).empty());
@@ -124,6 +153,33 @@ static void testMobileOptions(const fs::path &home, const GameLibrary::Game &gam
     const auto device = opts.arguments(package);
     CHECK(!device.empty() && std::find(device.begin(), device.end(), "--install") == device.end());
     CHECK(std::find(device.begin(), device.end(), "--device") == device.end());
+    opts.platform = "web";
+    opts.output = opts.defaultOutput(package, home);
+    const auto web = opts.arguments(package);
+    CHECK(web.size() == 7 && web[3] == "export-web" && web[4] == package.path &&
+          web[5] == "-o" && web[6] == opts.output && fs::path(web[6]).filename() == "web");
+    opts.preview_web = true;
+    const auto preview = opts.arguments(package);
+    CHECK(preview.size() == 6 && preview[3] == "preview-web" && preview[4] == opts.output &&
+          preview[5] == "--open-browser");
+    opts.install_confirmed = true;
+    CHECK(opts.arguments(package).empty());
+    opts = {};
+    opts.platform = "ipa";
+    opts.output = opts.defaultOutput(package, home);
+    opts.app_id = "com.example.game";
+    opts.version = "1.2.3";
+    opts.build_number = 42;
+    opts.signing_config = "/path with spaces/config.local.json";
+    opts.icon = "/tmp/icon.png";
+    CHECK(opts.arguments(package).empty());
+    opts.signing_confirmed = true;
+    const auto ipa = opts.arguments(package);
+    CHECK(ipa.size() >= 17 && ipa[6] == "ios" && ipa[7] == "--format" && ipa[8] == "ipa" &&
+          ipa[10] == opts.signing_config && ipa[12] == opts.version && ipa[14] == "42");
+    CHECK(std::find(ipa.begin(), ipa.end(), "--install") == ipa.end());
+    opts.install_confirmed = true;
+    CHECK(opts.arguments(package).empty());
 }
 
 static void test(const fs::path &root, const fs::path &exe)

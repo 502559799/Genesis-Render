@@ -1,7 +1,8 @@
 #include "media/video_queue.hpp"
 #include "media/media_player.hpp"
 
-#if GENESIS_ENABLE_FFMPEG && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
+#include "media/offline_video.hpp"
 #include "media/video_audio.hpp"
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,7 @@ namespace Genesis::Media
         uint32_t max_dimension = 0;
         std::shared_ptr<VideoAudioStream> audio; // worker only
         std::unique_ptr<MediaPlayer> player; // worker only
+        std::unique_ptr<OfflineVideo> offline; // worker only
         Frame result;
         double elapsed = 0;
         int64_t seek_frame = -1;
@@ -55,6 +57,14 @@ namespace Genesis::Media
         static Frame decode(Stream &s, double elapsed, bool loop, int64_t seek, bool audio_enabled)
         {
             Frame frame;
+            // Probe on the worker and keep the original extension. A recognized
+            // but malformed GVID must never fall through to another demuxer.
+            if (!s.player && !s.offline)
+            {
+                s.offline = OfflineVideo::open(s.source, s.max_dimension, frame.error);
+                if (!frame.error.empty()) return frame;
+            }
+            if (s.offline) return s.offline->advance(elapsed, loop, seek, audio_enabled);
             if (!s.player)
             {
                 s.player = std::make_unique<MediaPlayer>();
@@ -124,7 +134,12 @@ namespace Genesis::Media
             {
                 std::unique_lock lock(mutex);
                 wake.wait(lock, [&] { return stopping || !pending.empty(); });
-                if (stopping) return;
+                if (stopping)
+                {
+                    lock.unlock();
+                    pending.clear(); // release pending closes here, not on the caller joining us
+                    return;
+                }
                 Handle s = std::move(pending.front());
                 pending.pop_front();
                 s->queued = false;
@@ -192,7 +207,7 @@ namespace Genesis::Media
         if (!r.ended && r.error.empty() && (seek >= 0 || seconds > 0 || !s->started || audio != s->audio_enabled))
         {
             s->audio_enabled = audio;
-            if (std::isfinite(seconds) && seconds > 0) s->elapsed += seconds;
+            if (seconds > 0 && std::isfinite(s->elapsed + seconds)) s->elapsed += seconds;
             s->started = true;
             s->loop = loop;
             worker_->enqueue(s);

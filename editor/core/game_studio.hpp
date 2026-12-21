@@ -2,23 +2,18 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 namespace Genesis::Editor::Studio
 {
     struct Template
     {
-        const char *id;
-        const char *title;
-        const char *controls;
+        std::string id, title, controls;
+        std::vector<std::string> modules;
     };
 
-    inline constexpr std::array<Template, 5> templates{{
-        {"2d_top_down", "Neon Dodge", "Space to start / retry. Dodge the waves with WASD or the arrow keys."},
-        {"2d_arcade", "Arcade", "Space to start. Collect targets with WASD or the arrow keys."},
-        {"2d_platformer", "Platformer", "Run with A/D or the arrow keys. Jump with Space."},
-        {"2d_ui_card", "Card Duel", "Use the on-screen cards to attack, block or recover."},
-        {"3d_physics_arcade", "3D Arcade", "Move with A/D or the arrow keys. Jump with Space inside the moving zone to score."}
-    }};
+    extern const std::vector<Template> templates;
+    const std::string &moduleDescription(const std::string &name);
     inline constexpr std::array<const char *, 4> themes{"neon", "ocean", "sunset", "forest"};
 
     struct Design

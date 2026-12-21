@@ -1194,12 +1194,11 @@ namespace Genesis
             ++impl_->frame_index;
             out.stats.frame_index = impl_->frame_index;
 
-            const bool use_apple = (settings_.backend == VisionBackend::AppleVision) &&
-                                   isAppleVisionBackendAvailable();
-            out.stats.active_backend = use_apple ? VisionBackend::AppleVision : VisionBackend::MediaPipeTFLite;
-
-            if (use_apple)
+#if GENESIS_PLATFORM_MACOS
+            // Only macOS links the Objective-C++ Vision.framework provider.
+            if (settings_.backend == VisionBackend::AppleVision && isAppleVisionBackendAvailable())
             {
+                out.stats.active_backend = VisionBackend::AppleVision;
                 const bool apple_ok = runAppleVisionBackend(image, settings_, out.faces, out.hands, out.stats);
                 if (!apple_ok && impl_->loaded)
                 {
@@ -1233,7 +1232,9 @@ namespace Genesis
                 out.has_hand = !out.hands.empty();
             }
             else
+#endif
             {
+                out.stats.active_backend = VisionBackend::MediaPipeTFLite;
                 FaceResult face;
                 if (settings_.enable_face)
                     impl_->processFace(image, settings_, face, out.stats);

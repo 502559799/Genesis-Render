@@ -126,6 +126,13 @@ class StudioResumeTest(unittest.TestCase):
         self.models = [m for m in messages if m["kind"] == "model"]
         return messages[-1]
 
+    def assert_restored(self, before):
+        # The project is identical, but the history pointer now retains a redo.
+        current = rev.snapshot(self.root)
+        self.assertEqual(current, dict(before, **{rev.UNDO: current[rev.UNDO]}))
+        stacks = rev.history(self.root)
+        self.assertEqual((len(stacks["undo"]), len(stacks["redo"])), (0, 1))
+
     def test_review_before_work_and_resume_without_replanning(self):
         result = self.worker(PLAN, dict(PLAN, brief=BRIEF), review_design=True)
         self.assertIn("score increase", result["design_review"])
@@ -361,7 +368,7 @@ class StudioResumeTest(unittest.TestCase):
         self.assertEqual(followup["target_archetype"], "2d_ui_card")
         self.assertNotIn("scripts/lib/stars.lua", followup["files"])
         self.assertEqual(self.worker(op="undo")["kind"], "ready")
-        self.assertEqual(rev.snapshot(self.root), original)
+        self.assert_restored(original)
 
     def test_unconfirmed_or_incompatible_replan_suggests_new_game(self):
         init_project(self.root)
@@ -412,7 +419,7 @@ class StudioResumeTest(unittest.TestCase):
         self.assertEqual(sheets["textures/coin_sheet.png"]["frame_width"], 32)
         rev.apply(self.root, self.work)
         rev.undo(self.root)
-        self.assertEqual(rev.snapshot(self.root), base)
+        self.assert_restored(base)
 
     def test_three_steps_share_one_read_and_two_repairs(self):
         invalid = dict(PLAN, implementation_steps=3, assets=[dict(kind="unknown")])

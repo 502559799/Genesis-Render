@@ -39,6 +39,9 @@ int main()
         CHECK(Studio::propose("做一个霓虹弹幕躲避游戏", p.design, false).design.archetype == "2d_top_down");
         CHECK(Studio::propose("卡牌对战", {}, false).design.archetype == "2d_ui_card");
         CHECK(Studio::propose("2D arcade", {}, false).design.archetype == "2d_arcade");
+        CHECK(Studio::propose("记忆序列", {}, false).design.archetype == "2d_memory");
+        CHECK(Studio::propose("海洋反应训练", {}, false).design.archetype == "2d_reflex");
+        CHECK(Studio::propose("Echo Circuit", {}, true).design.archetype == "2d_top_down");
         Studio::Design d;
         CHECK(Studio::parseModelPlan(R"({"speed":2,"theme":"ocean","difficulty":1,"points":13,"archetype":"2d_ui_card"})", d));
         CHECK(d.points == 13 && d.speed == 2.f);
@@ -66,6 +69,13 @@ int main()
             CHECK(!manifest.storage_namespace.empty() && storage_ids.insert(manifest.storage_namespace).second);
             CHECK(contents(main).find("storage:setNamespace('" + manifest.storage_namespace + "')") == 0);
             CHECK(contents(main).find("lib.studio") != std::string::npos);
+            const auto lib = root / "scripts/lib";
+            CHECK(size_t(std::distance(fs::directory_iterator(lib), fs::directory_iterator())) == entry.modules.size());
+            for (const auto &name : entry.modules)
+            {
+                CHECK(fs::file_size(lib / (name + ".lua")) > 0);
+                CHECK(!Studio::moduleDescription(name).empty());
+            }
             std::ofstream(main, std::ios::app) << "\n-- user edits\n";
             const auto script = contents(main);
             Studio::Project stale;

@@ -45,7 +45,7 @@ namespace Genesis::Editor
         const char *category(const Entry &game)
         {
             for (const auto &item : Studio::templates)
-                if (game.archetype == item.id) return item.title;
+                if (game.archetype == item.id) return item.title.c_str();
             return game.package ? "Game package" : "Genesis project";
         }
 
@@ -232,27 +232,31 @@ namespace Genesis::Editor
             dl->AddText(pos, color, text.c_str(), end);
         }
 
-        struct MobileForm
+        struct ExportForm
         {
             Entry game;
             char output[4097]{}, app_id[256]{}, app_name[256]{}, icon[4097]{}, device[256]{}, build[4097]{};
+            char signing_config[4097]{}, version[32] = "1.0.0";
+            int build_number = 1;
             int platform = 0, quality = 0;
             bool open = false, profile = false, confirm = false, custom_output = false;
+            bool web = false, preview = false;
 
-            static constexpr const char *platforms[] = {"android", "ios-simulator", "ios"};
+            static constexpr const char *platforms[] = {"android", "ios-simulator", "ios", "aab", "ipa"};
+            bool release() const { return platform == 3 || platform == 4; }
             static constexpr const char *qualities[] = {"", "adaptive", "scene", "quality", "performance"};
 
             void suggestOutput()
             {
-                MobileExportOptions options;
-                options.platform = platforms[platform];
+                GameExportOptions options;
+                options.platform = web ? "web" : platforms[platform];
                 const auto path = options.defaultOutput(game, homeDirectory());
                 std::snprintf(output, sizeof(output), "%s", path.size() < sizeof(output) ? path.c_str() : "");
             }
 
-            void draw(MobileExport &job, bool can_export)
+            void draw(GameExport &job, bool can_export)
             {
-                constexpr char title[] = "Export mobile";
+                const char *title = web ? "Export Web" : "Export mobile";
                 if (open) { ImGui::OpenPopup(title); open = false; }
                 const auto size = ImGui::GetMainViewport()->WorkSize;
                 ImGui::SetNextWindowSize({std::min(580.f, size.x * .95f), 0});
@@ -260,10 +264,33 @@ namespace Genesis::Editor
                 if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
 
                 ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s", game.title.c_str());
-                ImGui::TextWrapped("%s", MobileExportOptions::target(game).c_str());
+                ImGui::TextWrapped("%s", GameExportOptions::target(game).c_str());
                 ImGui::Separator();
                 bool start = false;
-                if (confirm)
+                if (web)
+                {
+                    ImGui::TextWrapped("Create a local WebGPU site from the saved game. No upload. "
+                                       "Use an empty folder or replace a previous Web export.");
+                    ImGui::SetNextItemWidth(-90);
+                    ImGui::InputTextWithHint("Output", "Absolute folder outside the project", output, sizeof(output));
+                    ImGui::TextWrapped("Requires a built Web Player. Lua only; no live camera or video decoding.");
+                    ImGui::BeginDisabled(!can_export || !*output);
+                    start = ImGui::Button("Export Web");
+                    ImGui::EndDisabled();
+                }
+                else if (confirm && release())
+                {
+                    ImGui::TextWrapped("Sign %s: %s  %s (%d)", platforms[platform], app_id, version, build_number);
+                    ImGui::TextWrapped("Signing configuration: %s", signing_config);
+                    ImGui::TextWrapped("Output: %s", output);
+                    ImGui::TextWrapped("Only sign trusted games. This replaces a matching local build. No upload or install.");
+                    ImGui::BeginDisabled(!can_export);
+                    start = ImGui::Button("Confirm build and sign");
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Back")) confirm = false;
+                }
+                else if (confirm)
                 {
                     ImGui::TextWrapped("Install and launch on %s: %s", platforms[platform], *device ? device : "auto-detect one device");
                     ImGui::TextWrapped("App ID: %s", *app_id ? app_id : "generated from the game");
@@ -279,29 +306,51 @@ namespace Genesis::Editor
                 else
                 {
                     ImGui::PushItemWidth(-110);
-                    if (ImGui::Combo("Platform", &platform, "Android APK\0iOS Simulator\0iOS device\0"))
+                    if (ImGui::Combo("Platform", &platform,
+                                     "Android APK\0iOS Simulator\0iOS device\0Android AAB (signed)\0iOS IPA (signed)\0"))
                     {
-                        device[0] = build[0] = '\0';
+                        device[0] = build[0] = signing_config[0] = '\0';
+                        profile = false;
                         if (!custom_output) suggestOutput();
                     }
                     if (ImGui::InputTextWithHint("Output", "Required folder outside the project", output, sizeof(output)))
                         custom_output = true;
-                    ImGui::InputTextWithHint("App ID", "Auto from game", app_id, sizeof(app_id));
+                    ImGui::InputTextWithHint("App ID", release() ? "Required, e.g. com.example.game" : "Auto from game",
+                                             app_id, sizeof(app_id));
                     ImGui::InputTextWithHint("App name", "Auto from scene", app_name, sizeof(app_name));
-                    ImGui::InputTextWithHint("Icon", "Optional square PNG path", icon, sizeof(icon));
+                    ImGui::InputTextWithHint("Icon", platform == 4 ? "Required 1024x1024 PNG" : "Optional square PNG path",
+                                             icon, sizeof(icon));
                     ImGui::Combo("Quality", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
+                    ImGui::TextWrapped("Short clips (up to 120 s) are converted locally with FFmpeg. "
+                                       "The mobile copy can be larger. Source files stay unchanged.");
                     ImGui::InputTextWithHint("Build dir", "Default platform cache", build, sizeof(build));
-                    ImGui::Checkbox("Log performance samples", &profile);
-                    const bool installable = platform != 2;
+                    if (release())
+                    {
+                        ImGui::InputText("Version", version, sizeof(version));
+                        ImGui::InputInt("Build no.", &build_number);
+                        ImGui::InputTextWithHint("Signing", "Absolute path to external signing JSON", signing_config,
+                                                 sizeof(signing_config));
+                        ImGui::TextWrapped("%s", platform == 3 ?
+                            "Upload key and alias in JSON. Set GENESIS_ANDROID_STORE_PASSWORD before launching Editor." :
+                            "Distribution profile and exact Keychain identity in JSON. No automatic certificate selection.");
+                    }
+                    else ImGui::Checkbox("Log performance samples", &profile);
+                    const bool installable = platform == 0 || platform == 1;
                     if (installable)
                         ImGui::InputTextWithHint("Device", platform == 0 ? "Optional serial for install" : "Optional simulator UDID",
                                                  device, sizeof(device));
-                    else ImGui::TextWrapped("Build only. A physical iOS device requires signing and provisioning.");
+                    else if (!release()) ImGui::TextWrapped("Build only. A physical iOS device requires signing and provisioning.");
                     ImGui::PopItemWidth();
                     ImGui::Separator();
-                    ImGui::BeginDisabled(!can_export || !*output);
+                    ImGui::BeginDisabled(!can_export || !*output ||
+                        (release() && (!*app_id || !*version || build_number < 1 || !*signing_config ||
+                                       (platform == 4 && !*icon))));
                     ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
-                    start = ImGui::Button("Build only", {110, 0});
+                    if (release())
+                    {
+                        if (ImGui::Button("Build and sign...")) confirm = true;
+                    }
+                    else start = ImGui::Button("Build only", {110, 0});
                     ImGui::PopStyleColor();
                     if (installable)
                     {
@@ -314,8 +363,8 @@ namespace Genesis::Editor
                 if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
                 if (start)
                 {
-                    MobileExportOptions options;
-                    options.platform = platforms[platform];
+                    GameExportOptions options;
+                    options.platform = web ? "web" : platforms[platform];
                     options.output = output;
                     options.app_id = app_id;
                     options.app_name = app_name;
@@ -323,7 +372,11 @@ namespace Genesis::Editor
                     options.quality = qualities[quality];
                     options.profile = profile;
                     options.build_dir = build;
-                    options.install_confirmed = confirm;
+                    options.install_confirmed = confirm && !release();
+                    options.signing_confirmed = confirm && release();
+                    options.signing_config = signing_config;
+                    options.version = version;
+                    options.build_number = build_number;
                     options.device = device;
                     job.start(game, std::move(options));
                     ImGui::CloseCurrentPopup();
@@ -350,27 +403,44 @@ namespace Genesis::Editor
         std::string scene, error;
         int filter = 0, sort = 0, last_draw = -1, uploads = 0;
         bool folders = false, dirty = true, pending_settings = false, settings_error = false;
-        MobileExport mobile;
-        MobileForm form;
+        GameExport job;
+        ExportForm form;
 
-        void mobileStatus()
+        void exportStatus()
         {
-            if (mobile.busy())
+            if (job.busy())
             {
-                ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Building for %s...", form.platforms[form.platform]);
+                if (form.preview)
+                    ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Browser preview: http://127.0.0.1:8080/");
+                else
+                    ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Building for %s...",
+                                       form.web ? "WebGPU" : form.platforms[form.platform]);
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Cancel export")) mobile.cancel();
+                if (ImGui::SmallButton(form.preview ? "Stop preview" : "Cancel export")) job.cancel();
                 ImGui::TextWrapped("%s", form.game.title.c_str());
                 return;
             }
-            const auto &result = mobile.result();
+            const auto &result = job.result();
             if (result.message.empty()) return;
             ImGui::TextColored(Theme::vec4(result.ok ? Theme::kSuccess : Theme::kWarning),
-                               result.ok ? "Mobile export complete" : "Mobile export stopped");
+                               "%s export %s", form.web ? "Web" : "Mobile", result.ok ? "complete" : "stopped");
+            if (result.ok && form.web)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Preview in browser"))
+                {
+                    GameExportOptions options;
+                    options.platform = "web";
+                    options.output = form.output;
+                    options.preview_web = form.preview = true;
+                    job.start(form.game, std::move(options));
+                    return;
+                }
+            }
             ImGui::SameLine();
             if (ImGui::SmallButton("Copy result")) ImGui::SetClipboardText(result.message.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("Dismiss")) { mobile.dismiss(); return; }
+            if (ImGui::SmallButton("Dismiss")) { job.dismiss(); return; }
             if (!result.ok) ImGui::BeginChild("##mobile-error", {0, 92}, true);
             ImGui::PushTextWrapPos(0);
             ImGui::TextUnformatted(result.message.c_str());
@@ -538,16 +608,23 @@ namespace Genesis::Editor
             }
             ImGui::SetCursorScreenPos({at.x + 10, bottom.y - 37});
             ImGui::BeginDisabled(!game.package && game.project_file.empty());
-            if (ImGui::Button("Export mobile...", {width - 20, 27}))
+            const float mobile_width = std::floor((width - 28) * .54f);
+            const bool mobile = ImGui::Button(width >= 248 ? "Export mobile..." : "Mobile...", {mobile_width, 27});
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Build Android or iOS from a saved Genesis project or native .gpkg.");
+            ImGui::SameLine(0, 8);
+            const bool web = ImGui::Button(width >= 226 ? "Export Web..." : "Web...", {width - 28 - mobile_width, 27});
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Export a local WebGPU site from a saved project or .gpkg.");
+            if (mobile || web)
             {
                 form = {};
+                form.web = web;
                 form.game = game;
                 form.suggestOutput();
                 form.open = true;
-                mobile.dismiss();
+                job.dismiss();
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Build Android or iOS from a saved Genesis project or native .gpkg.");
             ImGui::EndDisabled();
             ImGui::EndDisabled();
             ImGui::PopID();
@@ -569,13 +646,13 @@ namespace Genesis::Editor
     GameCenter::GameCenter() : state_(std::make_unique<State>()) {}
     GameCenter::~GameCenter() = default;
 
-    bool GameCenter::exportingMobile()
+    bool GameCenter::exporting()
     {
-        state_->mobile.poll();
-        return state_->mobile.busy();
+        state_->job.poll();
+        return state_->job.busy();
     }
 
-    void GameCenter::cancelMobileExport() { state_->mobile.cancel(); }
+    void GameCenter::cancelExport() { state_->job.cancel(); }
 
     void GameCenter::remember(const std::string &scene_or_package)
     {
@@ -586,7 +663,7 @@ namespace Genesis::Editor
     void GameCenter::shutdown(Engine &engine)
     {
         auto &s = *state_;
-        s.mobile.shutdown();
+        s.job.shutdown();
         if (s.pending_settings) s.sync(engine);
         release(engine, s.draft.texture);
         s.draft = {};
@@ -616,7 +693,7 @@ namespace Genesis::Editor
     GameCenter::Action GameCenter::draw(Engine &engine, const std::string &current_scene, bool can_switch)
     {
         auto &s = *state_;
-        const bool exporting = exportingMobile();
+        const bool exporting = this->exporting();
         can_switch = can_switch && !exporting;
         Action action;
 #if defined(__APPLE__) || defined(__linux__)
@@ -694,7 +771,7 @@ namespace Genesis::Editor
         else if (!s.library.warning().empty()) ImGui::TextWrapped("%s", s.library.warning().c_str());
         if (s.settings_error) ImGui::TextWrapped("Game Center settings unavailable. Changes are kept for this session.");
         ImGui::PopStyleColor();
-        s.mobileStatus();
+        s.exportStatus();
         ImGui::Separator();
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -734,7 +811,7 @@ namespace Genesis::Editor
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
-        s.form.draw(s.mobile, can_switch);
+        s.form.draw(s.job, can_switch);
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         return can_switch ? action : Action{};

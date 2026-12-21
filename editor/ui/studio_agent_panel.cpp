@@ -78,7 +78,8 @@ namespace Genesis::Editor
             const char *backend = rhi == RHI::BackendType::Metal ? "metal" : rhi == RHI::BackendType::OpenGL ?
                                   "gl" : rhi == RHI::BackendType::Vulkan ? "vulkan" : "webgpu";
             s.task = std::make_shared<Studio::AgentTask>(root.string(), !s.editing, backend,
-                                                         s.external_art, s.visual_review, s.external_3d, s.auto_rig);
+                                                         s.external_art, s.visual_review, s.external_3d, s.auto_rig,
+                                                         s.keep_checks, s.assembly_review);
             s.resetConsent(); // Only this task retains the options across continuations.
         }
 
@@ -191,7 +192,7 @@ namespace Genesis::Editor
             if (!s.task) return;
             ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "%s",
                                s.op == Op::Apply ? "Applying reviewed files..." :
-                               s.op == Op::Undo ? "Restoring files..." : "Building a private draft...");
+                               s.op == Op::Undo || s.op == Op::Redo ? "Restoring files..." : "Building a private draft...");
             const auto lines = s.task->progress();
             const auto start = lines.size() > 4 ? lines.size() - 4 : 0;
             for (auto i = start; i < lines.size(); ++i) ImGui::TextWrapped("%s", lines[i].c_str());
@@ -302,14 +303,29 @@ namespace Genesis::Editor
             }
             ImGui::TextColored(Theme::vec4(Theme::kSuccess), "PLAYTEST PASSED   /   Gameplay states matched");
             ImGui::TextWrapped("%s", r.summary.c_str());
-            game_center_.drawDraftPreview(engine_, r.preview);
-            if (!r.quality.empty()) ImGui::TextWrapped("%s", r.quality.c_str());
+            if (r.comparison.empty())
+                game_center_.drawDraftPreview(engine_, r.preview);
+            else if (ImGui::BeginTabBar("##visual_evidence"))
+            {
+                auto previewTab = [&](const char *label, const std::string &path) {
+                    if (path.empty() || !ImGui::BeginTabItem(label)) return;
+                    game_center_.drawDraftPreview(engine_, path);
+                    ImGui::EndTabItem();
+                };
+                previewTab("Cover", r.preview);
+                previewTab("Frames & assets", r.comparison);
+                previewTab("Before repair", r.before);
+                ImGui::EndTabBar();
+            }
+            if (!r.quality.empty()) wrappedText(r.quality);
             if (!r.criteria.empty() && ImGui::CollapsingHeader("Design & acceptance criteria"))
                 wrappedText(r.criteria);
             if (!r.assembly.empty() && ImGui::CollapsingHeader("Asset assembly", ImGuiTreeNodeFlags_DefaultOpen))
                 wrappedText(r.assembly);
             if (!r.files.empty())
             {
+                if (s.editing && s.chat.redo_count)
+                    ImGui::TextWrapped("Applying this draft will clear %zu redo step(s).", s.chat.redo_count);
                 ImGui::BeginDisabled(dirty);
                 ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
                 if (ImGui::Button("Apply & Play", ImVec2(155, 33))) startAgent(Op::Apply);
@@ -343,6 +359,11 @@ namespace Genesis::Editor
         ImGui::InputTextMultiline("##game_request", s.prompt, sizeof(s.prompt), ImVec2(-1, 82));
         ImGui::TextWrapped("Review design sends this brief, recent turns, game design, Lua and scene text to your model. "
                            "Text billing starts here. You review the plan before assets, implementation and playtests.");
+        if (s.editing && !s.chat.turns.empty())
+        {
+            ImGui::Checkbox("Keep previous checks", &s.keep_checks);
+            ImGui::TextWrapped("Replay up to 3 earlier turns on this edit. Uncheck only when replacing old behavior.");
+        }
         ImGui::Checkbox("Also run four-backend Bench", &s.benchmark);
         ImGui::Checkbox("External artwork (may cost extra)", &s.external_art);
         if (s.external_art)
@@ -357,10 +378,17 @@ namespace Genesis::Editor
                                "concept images generated in this draft only. Rigging may cost extra.");
         if (s.external_art || s.external_3d)
             ImGui::TextWrapped("Paid assets require separate approval for this draft. Verify & Cover remains offline.");
-        ImGui::Checkbox("Visual review (may cost extra)", &s.visual_review);
+        if (ImGui::Checkbox("Visual review (may cost extra)", &s.visual_review) && !s.visual_review)
+            s.assembly_review = false;
         if (s.visual_review)
-            ImGui::TextWrapped("This draft sends the brief, design and playtest screenshot to your model. "
-                               "Up to two reviews and one targeted revision. Requires image input support.");
+        {
+            ImGui::Checkbox("Compare frames & assets", &s.assembly_review);
+            ImGui::TextWrapped("Sends the brief, design and %s to your image-capable model. "
+                               "Up to two reviews and one targeted revision. Skipped for camera games.",
+                               s.assembly_review ? "two gameplay frames, this draft's generated PNG thumbnails "
+                                                   "(including concepts), roles, parts and projected model bounds"
+                                                 : "one gameplay screenshot");
+        }
         ImGui::BeginDisabled(dirty);
         ImGui::BeginDisabled(!s.prompt[0]);
         ImGui::PushStyleColor(ImGuiCol_Button, Theme::kAccentDim);
@@ -373,22 +401,29 @@ namespace Genesis::Editor
             if (ImGui::Button("Verify & Cover", ImVec2(158, 34))) startAgent(Op::Verify);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Local only. Test the saved game, update its Game Center cover and verify a .gpkg.");
-            if (s.chat.can_undo)
-            {
-                if (width > 506.f) ImGui::SameLine();
-                if (ImGui::Button("Restore previous", ImVec2(154, 34))) ImGui::OpenPopup("Restore game?");
-                if (ImGui::BeginPopupModal("Restore game?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            auto restore = [&](Op op, size_t count, const char *label, const char *popup) {
+                if (!count) return;
+                if (ImGui::Button(label, ImVec2(154, 34))) ImGui::OpenPopup(popup);
+                if (ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
                 {
-                    ImGui::TextUnformatted("Restore the files from before the last Studio update?");
+                    ImGui::TextWrapped("%s one Studio update, including any changed assets, cover and package?",
+                                       op == Op::Undo ? "Undo" : "Redo");
                     if (ImGui::Button("Restore"))
                     {
-                        startAgent(Op::Undo);
+                        startAgent(op);
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::SameLine();
                     if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
+            };
+            if (s.chat.undo_count || s.chat.redo_count)
+            {
+                ImGui::TextDisabled("Studio history: %zu undo / %zu redo", s.chat.undo_count, s.chat.redo_count);
+                restore(Op::Undo, s.chat.undo_count, "Restore previous", "Undo Studio update?");
+                if (s.chat.undo_count && s.chat.redo_count && width > 326.f) ImGui::SameLine();
+                restore(Op::Redo, s.chat.redo_count, "Redo update", "Redo Studio update?");
             }
         }
         ImGui::EndDisabled();

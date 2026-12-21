@@ -93,6 +93,7 @@ class VisionTest(unittest.TestCase):
         self.assertEqual(len(self.f.models), 1)
 
     def test_manual_sources_survive_resume_and_reverify_without_image_upload(self):
+        self.f.request["assembly_review"] = True
         checks = [dict(source=i, acceptance=text, check=dict(field="score", op="increase"))
                   for i, text in enumerate(("显示背景", "发射", "点击开始"), 1)]
         brief = dict(fixture.BRIEF, requirements=checks)

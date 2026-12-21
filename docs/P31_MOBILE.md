@@ -8,7 +8,9 @@
 | `ios-simulator` | Apple Silicon 上的 arm64 模拟器，iOS 16 起，Metal | `GenesisMobile.app`，ad hoc 本地签名并校验 |
 | `ios` | arm64 真机，iOS 16 起，Metal | `GenesisMobile.app`，仍需开发者签名与匹配的 provisioning profile |
 
-C++ 均为 Release 构建。APK 名称中的 debug 指签名用途。命令不获取开发者证书、不生成上架用的 IPA 或 AAB。
+C++ 均为 Release 构建。APK 名称中的 debug 指签名用途。默认命令不获取开发者证书、不生成 IPA 或 AAB。显式选择 `--format aab` 或 `--format ipa` 的签名发布流程见 [P3-4](P34_RELEASE.md)。
+
+含视频、音频或 WebP 的工程见 [P3-5 媒体转换、体积与验收](P35_MOBILE_MEDIA.md)。设备不依赖 FFmpeg；构建主机负责短视频与额外音频格式的离线转换。`--check-only` 也会执行临时转换并报告实际包大小。
 
 ## 在 Game Center 导出
 
@@ -25,7 +27,7 @@ python3 -B tools/genesis_cli.py export-mobile /tmp/game.gpkg --platform ios-simu
 python3 -B tools/test_mobile_export.py -v
 ```
 
-`--check-only` 不要求 SDK、不调用设备，返回应用名、ID 和迁移清单。工程先临时打包，与旧 `.gpkg` 共用相同检查：入口、包路径、CRC、脚本语言、场景媒体组件。移动端没有 FFmpeg 或 V8，遇到场景视频组件、纯 JS 或声明 JS 的游戏会明确报错。预检不能发现任意脚本在运行时创建的组件。
+`--check-only` 不要求 SDK、不调用设备，返回应用名、ID 和迁移清单。工程先临时打包，与旧 `.gpkg` 共用相同检查：入口、包路径、CRC、脚本语言、场景媒体组件。视频源缺失、格式不支持、超出短片限制、纯 JS 或声明 JS 的游戏会明确报错。预检不能发现任意脚本在运行时创建的组件。
 
 旧精灵 `size: [宽, 高]` 只有在两维为正数、打包贴图可读且宽高比与图集单帧一致时，才在临时副本中转换为标量宽度；无法确认时报告具体文件和字段。不会修改原工程、原包、桌面校验规则、脚本和按键提示。旧版《果汁风暴》的 640×360 贴图对应 `[22, 12.375]`，可自动转换为 `22`。原游戏仍可能显示键鼠提示，作者应自行提供触屏文案。
 
@@ -148,6 +150,8 @@ Ion 在 GL、Vulkan、Metal、WebGPU 各通过 5 项工程和打包测试。另�
 
 ## 触摸和安全区
 
+`input.touch_enabled` 表示启用了触控画布，在首个触点出现前和所有手指离开后仍为真。用它选择操作提示和虚拟控件，不要用 `#input.touches` 判断设备类型。`2d_top_down` 模板已按此方式适配；已有工程需在游戏脚本中接入对应动作，导出不会猜测键位。
+
 `input.touches` 是按按下顺序排列的本帧快照。用 `touch_id` 和 `finger_id` 共同标识触点，读取 `start`、`position`、`delta`（逻辑画布单位）及 `pressed / moved / down / released / cancelled`。同帧按下抬起仍可见；失焦或切到后台取消触点。主指继续映射为鼠标，同一动作不要把两路事件叠加处理。
 
 `renderer.safe_area` 提供逻辑单位的四边 `left / top / right / bottom` 边距和可用 `width / height`。iOS 读取 UIKit；Android API 30+ 在窗口尺寸与 SDL 匹配时读取 WindowInsets。取不到时 `available=false`、边距为 0、可用范围为整个逻辑画布，包括 API 29 的 Redmi。安全区不强制改动已有布局。
@@ -155,11 +159,20 @@ Ion 在 GL、Vulkan、Metal、WebGPU 各通过 5 项工程和打包测试。另�
 在现有 UI 帧中可选用虚拟摇杆；返回单位圆内的 `vec2`，向右、向下为正，默认死区为半径的 12%。按下起点必须在摇杆范围内；第二根手指可以同时点击按钮。Editor 可用鼠标预览。示例不自动注入任何游戏：
 
 ```lua
-local area = renderer.safe_area
-local y = renderer.height - area.bottom - 88
-local move = game_ui:joystick("move", area.left + 88, y, 64)
-local boost = game_ui:button("boost", "Boost", renderer.width - area.right - 144, y - 28, 120, 56)
+-- 在本帧 game_ui:begin() 之后，物理子步之前调用一次
+if input.touch_enabled then
+    local area = renderer.safe_area
+    local y = renderer.height - area.bottom - 88
+    local move = game_ui:joystick("move", area.left + 88, y, 64)
+    local tap = game_ui:button("boost", "Boost", renderer.width - area.right - 144, y - 28, 120, 56)
+    local boost = tap or game_ui:buttonDown("boost")
+    -- 把 move 和 boost 传给与键盘共用的移动、加速逻辑
+end
 ```
+
+`button` 返回按下瞬间的点击，适合启动、开盾等单次动作。`buttonDown(id)` 查询本帧已经绘制的按钮，只有从该按钮内按下且仍在其范围内按住时才返回真（触屏）。持续射击等动作要合并两个结果，避免同帧按下并抬起时漏掉短点。
+
+桌面 Player `--playtest-ipc` 可用 `open` 的 `headless:true, touch:true` 启用触控回放。`act.actions` 中的 `touch_down`、`touch_move`、`touch_up` 接受整数 `finger` 和逻辑坐标 `x,y`，每个事件推进一帧。运行 `python3 tools/test_editor_game_studio.py --games 2d_top_down` 验证同一包的键盘与触摸路径；还需用手机检查安全区和操作手感。
 
 ## 人工验收
 

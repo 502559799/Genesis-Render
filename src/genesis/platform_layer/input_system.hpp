@@ -70,6 +70,7 @@ namespace Genesis
             // Opt in with a logical canvas. A contact survives its release frame;
             // a reused finger ID starts a new contact, even within that frame.
             void setTouchViewport(uint32_t width, uint32_t height);
+            bool touchEnabled() const { return touch_viewport_.x > 0 && touch_viewport_.y > 0; }
             const std::vector<TouchPoint> &touches() const { return touches_; }
 
             // Optional embedded viewport mouse remap (used by Editor Game Preview so

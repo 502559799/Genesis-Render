@@ -645,7 +645,7 @@ end
     @unittest.skipUnless(os.environ.get("GENESIS_STUDIO_GPU"), "opt-in real GPU test")
     @patch.dict(os.environ, GENESIS_IMAGE_PROVIDER="", GENESIS_IMAGE_API_URL="")
     def test_player_and_packages(self):
-        for name in ("2d_top_down", "2d_arcade", "2d_ui_card", "2d_platformer", "3d_physics_arcade"):
+        for name in studio_agent.TEMPLATES:
             with self.subTest(archetype=name):
                 project = self.work / name
                 init = self.server.call_tool("genesis_init_project", {"dir": str(project), "archetype": name})
@@ -654,6 +654,8 @@ end
                 result = verify(self.server, project, self.work, os.environ["GENESIS_STUDIO_GPU"],
                                 [], self.progress.append, benchmark=benchmark)
                 self.assertNotEqual(result["before"], result["after"])
+                if name in ("2d_reflex", "2d_memory"):
+                    self.assertEqual((result["after"]["hits"], result["after"]["score"]), (1, 10))
                 self.assertEqual(result["score"] is not None, benchmark)
                 self.assertFalse(self.server.sessions)
                 self.assertGreater((self.work / "preview.png").stat().st_size, 100)

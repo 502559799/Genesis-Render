@@ -32,7 +32,7 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 1. 新建时填 `Project name` 和父目录，目标文件夹必须不存在。已有工程可从 Game Center 点 `Continue editing`，选择 `Game Agent`。先用 `Cmd+S` 保存当前场景。
 2. 输入“做一款星空躲避游戏，按 E 开启持续 1 秒的护盾，冷却 3 秒，右上角显示冷却进度”，点 **`Review design`**。已有游戏可以直接描述要改什么。核对[设计和验收条件](#结构化设计审阅)，点 **`Generate & Test`** 继续。等待模型时可查看阶段、模型名称和文本生成进度；`Cancel draft` 会停止本地请求并放弃临时工程，不能保证服务端停止计费。
 3. 如果有外部素材，先[确认任务与成本](#外部素材与费用确认)。工作区显示设计、写入、验证、修复、打包和回放进度。成功后看试玩截图、`Files & test results` 和文本差异。**`Apply & Play`** 才会写入目标目录并切到 `Game`；`Discard draft` 不改源文件。审阅期间如果外部修改了原工程，应用会被拒绝。
-4. 再打开 `AI Game Studio → Game Agent`，可在 `Conversation` 看已应用的对话。输入“护盾结束时播放提示音”继续修改。`Restore previous` 可撤销同一工程最近一次已应用的更新（含封面和包），不删除新建工程；如果要恢复的文件已被外部修改，会停止以免覆盖。
+4. 再打开 `AI Game Studio → Game Agent`，可在 `Conversation` 看已应用的对话。输入“护盾结束时播放提示音”继续修改。参见[多轮增量编辑](#多轮增量编辑)保留旧玩法验收、撤销或重做。
 
 **测试范围**：[`tools/studio_agent.py`](../tools/studio_agent.py) 读取仓库 [Genesis Game Studio 工作流](../skills/genesis-game-studio/SKILL.md)，通过 `GenesisMcpServer` 调用现有 CLI、引擎 API 反射、Asset Hub 和 Player。初次实现后最多再修复两轮。使用当前后端，固定步长与随机种子，在临时副本中发送输入，检查 Lua 错误、`__GENESIS_PLAYTEST__.snapshot()` 状态变化及非空截图。再在独立目录回放 `.gpkg`，校验输入前后快照与工程一致。可勾选 `Also run four-backend Bench`，此时还要求四后端画面一致性检查通过、评分至少 85 分。自动检查不能证明玩法完全符合描述，应用后还需亲自试玩。
 
@@ -43,11 +43,27 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 1. **对照原文。** `Review design` 用现有设计请求同时生成玩法目标、核心循环、操作、结算、视角与画风、额外假设及素材清单。原文按换行和标点拆成 `#1` 等片段，超过 16 段时尾部合并。每段至少关联一项 `R1` 等验收条件，最多 24 项。缺段、无效字段或同一字段互相矛盾的比较会要求模型修正一次，仍无效则停止。编号齐全不等于语义正确，请核对数字、禁止项和模型假设。
 2. **先审后做。** 此时仅有临时工程和计划，尚未生成计划中的素材、报价、写入玩法或发布。`REWRITE` 表示将替换入口玩法。`Revise prompt` 丢弃计划并保留输入，修改后需重新选择外部选项。`Generate & Test` 复用已确认的设计；它不等于批准素材费用，也不等于应用工程。外部素材仍要单独确认报价。
 3. **区分自动与人工验收。** `increase / decrease` 检查数值增减，`changed` 检查同类型标量是否改变，`becomes` 检查从不同值变为指定值。只比较一组输入前后的 `__GENESIS_PLAYTEST__.snapshot()` 顶层字段。工程和独立包均需通过，失败时携带条件编号修复，不会仅因计时器变化而放过未触发的护盾。`manual` 不计入自动通过项。所有条件均为 `manual` 时仍只做原有技术检查。
-4. **复验。** 查看 `Design & acceptance criteria` 和 `Files & test results`。`Apply & Play` 后 `GAME_DESIGN.md` 保留设计和条件，`.studio/chat.json` 保存本轮结构化设计。`Verify & Cover` 离线复用最近一次应用的输入与条件，不叠加前面所有轮次；旧工程没有条件时保持原流程。变更验收要求需重新审阅，不能靠改玩法代码取消条件。
+4. **复验。** 查看 `Design & acceptance criteria` 和 `Files & test results`。`Apply & Play` 后 `GAME_DESIGN.md` 保留设计和条件，`.studio/chat.json` 保存本轮结构化设计。`Verify & Cover` 离线复用最近一次应用的输入与条件，以及本轮明确保留的回归测试。旧工程没有条件时保持原流程。
 
 **Mac 验收示例**：重编并重启，进入 `AI Game Studio → Game Agent`，用上面的护盾需求核对四个原文片段。可要求模型在开始游戏后按 E，立即检查 `shield_active becomes true`。右上角位置、持续 1 秒和冷却 3 秒需实际试玩，不应因一次状态检查通过就视为全部完成。先试一次 `Revise prompt` 确认没有落盘，再生成、应用和离线复验。
 
 **无需付费的回归**：`cmake --build build --target GenesisEditor GenesisAgentTests GenesisPlayer -j 6` 后执行 `SDL_AUDIODRIVER=dummy ./build/bin/genesis_agent_tests`。使用本地模型回复样本、真实 Player 和独立包，检查向右移动得分变为 42、手工检查项、撤销和重新验证。`PYTHONPATH=tools python3 -B -m unittest test_studio_brief test_studio_resume` 覆盖缺段、冲突条件、费用分离及中断续作。
+
+### 多轮增量编辑
+
+从 `Game Center → Continue editing → Game Agent` 打开已有工程，默认勾选 `Keep previous checks`。在 `Review design` 对照 `-1`（上轮）、`-2`、`-3` 的提示、快照比较和素材路径。以前只保存一轮检查的工程从最近一轮开始积累。若原来要求向右加 42 分，现在有意改为 84 分，请取消勾选，确认设计中的 `RESET`。整体重做 `REWRITE` 同样会重置旧检查。重置不删除对话，下一次增量修改从新规则开始。
+
+每个候选版本只打一次包。当前输入与保留的最多三组旧输入分别从干净的工程和独立包开始，互不继承存档。每组按原条件检查玩法、素材引用和两帧画面，不要求不同操作产生同一画面。旧规则失败会带上 `Previous turn -N` 进入原有修复流程；模型不能改写旧验收输入。视觉修订也须通过相同回归。结果页的 `Design & acceptance criteria` 和 `Asset assembly` 按轮次展示要求和证据；`manual` 仍须人工确认。未记录的操作和超出三轮的条件不会自动覆盖。
+
+`Studio history` 显示当前可撤销、可重做的步数。`Restore previous` 和 `Redo update` 每次回退或重做一步，合计保留最近 8 步已应用更新；包括实际发生变化的 Lua、场景、设计、素材、对话、封面及游戏包。新建工程本身不会被撤销。只生成、复验或放弃草稿不改变历史；在回退后应用新草稿（包括更新封面和包）会清空重做分支。恢复时校验索引及要替换的文件，遇到外部修改会停止。旧单步备份在首次写入时迁移。备份在工程 `.studio` 内，占用本地空间，不进入游戏包，不代替独立备份。
+
+**Mac 验收**：
+
+1. 构建并启动新版 Editor，建议用已验收工程的副本（复制时保留 `.studio`）。例如，打开生日游戏后要求“只将标题改为星光许愿派对，保留吹蜡烛和所有素材”，保留旧检查。核对设计，生成并应用。文本模型可能计费，无需勾选外部素材。
+2. 再要求“只将重新许愿按钮改为再许一个愿”。结果中应有 `Previous turn -1` 和 `Previous turn -2`，原游戏的六次撅嘴回放、胜利条件和素材仍需通过。应用后点 `Verify & Cover` 离线复验，查看结果后放弃草稿，避免产生额外历史步骤。摄像头效果仍需手动授权验证。
+3. 连续两次 `Restore previous` 检查按钮和标题先后恢复，重启后再两次 `Redo update`，确认对话与游戏一起恢复。最后可回退一步并应用其他改动，确认旧重做分支已清空。
+
+无模型费用的测试：`PYTHONPATH=tools python3 -B -m unittest test_studio_history`。另运行上文的 `genesis_agent_tests`，真实 Player 会在新加的左移 7 分通过、原右移 42 分被意外改为 43 分时拦截草稿，用固定回复修复后复验工程及包。
 
 ### 屏幕精灵与离线画面检查
 
@@ -55,7 +71,7 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 - 静态图使用 `columns=1, rows=1, frame_count=1`。`playing=false` 冻结当前帧，隐藏用 `visible=false`。场景 `size:[w,h]` 会在 CLI 校验和场景加载时报告实体与字段，Lua 中 `sp.size=vec2(w,h)` 会报告脚本行和实际类型，旧值不会被写成 0。
 - 合成顺序为场景及后处理、按 `z_index` 排序的屏幕精灵与视频、`after_post` 特效、屏幕文字、`Overlay`（含 GameUI）。全屏背景的层级应低于角色。屏幕 PNG 默认保留显示色，世界空间材质继续参与线性光照。
-- `Generate & Test` 和 `Verify & Cover` 都会做本地画面检查，无需开启 `Visual review`。在相同后端、随机种子和 1/60 秒步长下，工程与独立包各执行一次相同输入。输入结束后截取封面，约 100 ms 后再截一帧。第二帧仅用于本地检查，不保存为封面或发送给模型。
+- `Generate & Test` 和 `Verify & Cover` 都会做本地画面检查，无需开启 `Visual review`。在相同后端、随机种子和 1/60 秒步长下，工程与独立包各执行一次相同输入。输入结束后截取封面，约 100 ms 后再截一帧。第二帧不保存为封面，仅在生成时另行勾选 [Compare frames & assets](#双帧装配复核与修复) 才会参与模型复核。
 - 新建、整体重做或经设计审阅增量修改 2D 游戏时，素材计划的 `sprite.role` 为 `actor`（默认角色）、`target`（交互目标）、`effect`（短时特效）或 `variant`（替代造型、后续关卡）。在两帧实际游戏中，每张新生成的角色和目标图都须独立匹配；有背景时至少匹配其中一张。本地和外部绘图使用相同规则。请把测试动作结束点选在角色可见、无遮挡的游玩状态。特效和替代图无需同时出现。该轮的 `screen_art` 随输入保存在本地历史，`Verify & Cover` 复用最近一轮的规则。无此记录的旧工程仍做可采样图片检查，不猜测哪张是主角。
 - Player 提供 `screen_sprites` 的提交状态以及 GameUI 图片实际使用的 UV 和颜色。Studio 将截图与 PNG 对应帧的不透明部分比对，考虑逻辑视口、旋转、翻转、裁剪与调色。只提交绘制命令、只露出一列像素，或球出现但必需角色被遮住，均不能作为通过依据。可见区域至少为 4×4 像素，且要有至少 16 个像素匹配。对必需图片，过度透明、同名歧义或无法采样也会要求修正。每帧最多记录 256 个 ECS 精灵，优先抽样计划内的图片，最多 16 种 PNG，每种最多尝试两个实例。`PNG pixel matches` 为封面匹配图片数/可采样图片数，不是像素百分比。
 - 两组回放逐帧比对 Lua 快照和匹配的图片身份。任一对截图的 RGB 任一通道平均绝对误差超过 12（满值 255），或超过 10% 的像素有通道相差大于 32，会以 `Package replay` 报错并停止发布。较小漂移（最差通道均差超过 2）仅提示。若有差异，检查资源是否打包、随机数与特效是否依赖系统时间。双帧抽样不能证明所有动作、关卡或玩法还原度。
@@ -97,7 +113,7 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 - **2D**：`PNG pixel match (2/2)` 表示工程和独立包的两次截图都匹配。已提交的多帧图集必须取一个对齐的单元格，允许翻转和 ECS 半像素内缩。整条图集、错误网格、隐式回退首帧均不通过。短时特效等若未出现在采样帧，只标 `reference only`，请触发后自行检查。
 - **3D**：`main-view bounds (2/2)` 表示两次截图都在主相机绘制列表中找到了对应 GLB，且至少一个网格的包围盒投影与视口重叠不小于 4×4 像素。指定 `anchor` 时须为该枢轴的直接子实体，其他装饰副本不算。检查使用运行时变换与动画包围盒，仅在请求模型诊断的试玩截图时执行。它不证明最终像素未被遮挡，也不能判断造型、镜头方向或交互手感是否正确。
 - **音频**：`WAV and reference` 只表示 PCM 文件可读且存在字面引用。请实际检查音量、触发次数、循环和离开游戏后是否停止。引用检查不能证明相应代码分支已执行。
-- **复验与恢复**：`Apply & Play` 后 `.studio/chat.json` 保存本轮装配要求，不保存素材报价和提交凭据。`Verify & Cover` 用最近一次应用的记录重新读取本地素材、测量 GLB、打包和回放，不会重新提交素材。后续轮次不会自动叠加此前的清单，旧工程没有记录时沿用旧检查。装配错误进入原有玩法修复流程，复用已生成素材；若包内文件不一致或 Player 缺少 GLB 诊断，则暂停草稿，排查后 `Resume draft` 用原文件重新校验。
+- **复验与恢复**：`Apply & Play` 后 `.studio/chat.json` 保存本轮装配要求，不保存素材报价和提交凭据。`Verify & Cover` 逐轮按保留的记录重新读取本地素材、测量 GLB、打包和回放，不会重新提交素材。旧工程没有记录时沿用旧检查。装配错误进入原有玩法修复流程，复用已生成素材；若包内文件不一致或 Player 缺少 GLB 诊断，则暂停草稿，排查后 `Resume draft` 用原文件重新校验。
 
 **Mac 验收**：执行 `cmake --build build --target GenesisEditor GenesisPlayer GenesisAgentTests -j 6`，重启 `./build/bin/genesis_editor --backend metal --workspace agent`。
 
@@ -155,9 +171,19 @@ Game Agent 和 Asset Hub 共用外部 PNG 处理逻辑。对于启用去底的�
 
 每轮最多 8 项新素材。图片与音频合计不超过 8 MiB，最多 4 张外部图片（含概念图）；最多 3 个 GLB，每个不超过 64 MiB。精灵每帧 64×64、单行 1–8 帧，背景为不透明的 640×360 PNG，概念图是独立的 768×768 PNG。检查图片尺寸、透明边距、可见内容和多帧变化；实际文件名、帧数、单帧宽高与 GLB 动作名称会交给实现阶段。旧项目中直接引用、符合 Studio 规格的部分横向图集也可识别。程序绘图是有限的像素风素材库，不保证任意美术风格。
 
-`Visual review` 默认关闭，需要当前模型支持图片输入，可能单独计费。仅在工程和独立包试玩通过后，额外发送原始需求、本次设计及一张去除元数据的 640×360 试玩截图。`Visual` 和 `Brief match` 分别估计画面质量、可见需求匹配度。任一低于 75、有具体问题且还有修复预算时，最多尝试一次定向修订，按相同操作重新试玩并复评。两项估分均不降低且至少一项提高才考虑采用，否则保留首个验证版本。审核失败显示 `Review unavailable`，未开启显示 `Not assessed`。单张图不能验证操作手感、动画过程或全部关卡，请实际试玩。
+`Visual review` 默认关闭，需要当前模型支持图片输入，可能单独计费。只勾选这一项时，工程和独立包试玩通过后，额外发送原始需求、本次设计及一张去除元数据的 640×360 试玩截图。`Visual` 和 `Brief match` 分别估计画面质量、可见需求匹配度。任一低于 75、有具体问题且还有修复预算时，最多尝试一次定向修订，按相同操作重新试玩并复评。两项估分均不降低且至少一项提高才考虑采用，否则保留首个验证版本。审核失败显示 `Review unavailable`，未开启显示 `Not assessed`。单张图不能验证操作手感、动画过程或全部关卡，请实际试玩。
 
 `PLAYTEST PASSED` 只表示技术检查通过。`Technical Bench` 仅在勾选四后端测试时有分数。`Local checks` 检查试玩中记录的缺字和抽样界面里的图集、按钮回退；发现缺字会阻止通过，同后端工程与包截图任一 RGB 通道平均绝对差大于 2（0–255）会提示核对。`Files & test results` 可查看具体诊断和差异。不要用技术分替代游戏完成度。
+
+### 双帧装配复核与修复
+
+P5-2.1 在 `Visual review` 下增加 `Compare frames & assets`，每份草稿默认关闭。勾选后替代单帧复核，复用当前 Editor 配置的图片输入模型，不另选模型。**无需打开外部素材生成**。两次复核和一次修订是上限，修订与代码、输入修复共享两次预算，可能额外计费。
+
+1. **发送范围**：仅在工程和独立包验证通过后发送需求、设计、角色与部件等装配信息和一张去除元数据的对照图。左侧是当前回放的两帧，右侧是本轮新生成且已核对包内字节的精灵、背景、建模概念图缩略图。图集最多抽四个姿势。GLB 有主视图投影时提供两帧的屏幕矩形，不发送模型文件。高噪声图可能压缩为 256 色。旧素材可能出现在画面中，但不额外读取它们作为参考图。不发送旧轮次截图、Lua 快照或音频。摄像头场景、离线恢复及 `Verify & Cover` 不发起视觉复核。
+2. **判断依据**：`scene` 评估整体构图、需求和 HUD；`A1` 等标识对应本轮视觉素材。逐帧检查重复、缺失、遮挡、朝向、比例、布局、材质、光照或外观不符。只在同一对象的两帧报告相同缺陷时尝试修复，即使总分很高。单帧异常、`uncertain`、瞬时特效或备用素材未出现均不足以单独触发修订。没有新素材时只评整体场景。模型估计不能证明遮挡、精确朝向、物理接触或操作手感。
+3. **采用条件**：在单独副本中调整场景或 Lua，不重新生成素材。用原输入复测工程和独立包及保留的历史轮次。快照或本轮素材内容改变、技术检查失败、两帧中任一帧不足 16 个像素有通道差超过 4 时不复评。复评须至少消除一个双帧问题，两项总分均不下降、其他对象不新增问题或退化为不确定，才能替换草稿。超时、漏评或结果无效均保留首个通过技术检查的版本。最终仍由用户决定是否应用。
+
+**Mac 验收**：重编 Editor 和 Player 并重启 `./build/bin/genesis_editor --backend metal --workspace agent`。勾选两项复核，按[素材装配验收](#素材装配验收)的 2D 示例执行 `Review design → Generate & Test`。对照 `Frames & assets` 中的两帧和素材编号检查画面；如果采用了修订，切换 `Before repair` 对比原版。对照图只放在草稿临时目录，不写入游戏、封面或 `.gpkg`。也可从 `Game Center → Continue editing` 修改已有投篮游戏，要求保持玩法、消除重复篮球、让篮筐面向玩家，再实际投篮检查命中判定。用上文的 3D 回归命令可离线验证重复实例修复；该测试模拟模型判断，不衡量真实模型的识别准确率。
 
 **素材文件名**：无需在提示词里指定路径。编辑器会把模型建议的名称整理为 `audio/name.wav`、`textures/name.png` 或 `models/name.glb`，并将实际路径传给生成代码的模型。例如 `audio/ui/start sound.ogg` 会生成 `audio/start_sound.wav`。这是为新素材命名，不会转换或覆盖已有文件。若出现重名、不支持的音效预设或非法路径，编辑器会在生成素材前要求模型修正清单，最多重试两次。
 
@@ -186,7 +212,7 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 - `Model response timed out (total request limit)`：单次模型请求总上限默认 360 秒（`GENESIS_STUDIO_MODEL_TIMEOUT`，4–360 秒），持续有输出也受此限制。环境变量需要在启动 Editor 前设置。连接超时为 8 秒，普通工作进程总时限为 8 分钟，批准外部素材后的工作进程为 150 分钟（旧窗口仍为 60 分钟），末尾预留 5 秒保存中断进度。`HTTP 504` 是网关侧超时，本机延长等待不一定有效。
 - `HTTP 401/403` 检查模型服务的凭据和访问权限；`HTTP 429` 再检查限流或额度。排查时无需提供密钥。
 
-生成后 `GAME_DESIGN.md` 保存设计；`.studio/chat.json` 最多保留 20 轮对话与试玩输入；`.studio/preview.png` 为真实截图；`.studio/undo.json` 指向最近一次更新的备份。`packages/studio-verified.gpkg` 是独立回放通过的包。外部改动或离线调参后，要重新执行 `Verify & Cover` 才能更新这份快照。
+生成后 `GAME_DESIGN.md` 保存设计；`.studio/chat.json` 最多保留 20 轮对话与试玩输入；`.studio/preview.png` 为试玩截图；`.studio/undo.json` 指向可撤销及可重做的增量备份。`packages/studio-verified.gpkg` 是独立回放通过的包。外部改动或离线调参后，要重新执行 `Verify & Cover` 才能更新这份快照。
 
 ## Game Center
 
@@ -196,7 +222,9 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 - **试玩原生 3D 示例**：搜索 [Ion Overpass](ION_OVERPASS.md)，点 `Preview`，点击 `START RUN` 起跑。它是 `games/ion_overpass` 下的标准工程，不是 `Local templates` 生成器。`Continue editing` 直接编辑源工程，想保留原版请先复制。工程中 `input_actions` 显式声明 `escape` 或 `esc` 时，独立 Player 把按键交给游戏；未声明时仍按 Esc 退出。通过 Editor 导出标准工程入口场景时，会一并写入单场景清单、按键与存档命名空间。
 - 按标题、模板或路径搜索，按最近使用或名称排序。`All games` 中自动验证包跟源工程合并显示；切换 `Packages` 可找到独立的 `.gpkg`。`Projects` 只看源工程。无法打开的条目会标注原因。
 - `Preview` 打开工程并切到 `Game`，`Continue editing`（窄卡片为 `Edit`）继续编辑。`Preview package` 在编辑器中预览场景包；没有场景的内置运行包用 `Open in Player` 打开单独的 Player 窗口。只运行可信的游戏。
+- **[网页导出](P33_WEB.md)**：保存后点卡片 `Export Web...`（窄卡片为 `Web...`），确认输出目录，点 `Export Web`。完成后点 `Preview in browser`，用支持 WebGPU 的浏览器试玩。点 `Stop preview` 停止本机服务，再切换游戏。首次需要 `bash scripts/build_web_player.sh` 构建通用运行时。
 - **[移动端导出](P31_MOBILE.md)**：保存后点卡片的 `Export mobile...`，选择 Android APK、iOS Simulator 或 iOS device，按需设置名称、应用 ID、图标和画质。`Build only` 不操作设备；Android 和已启动的模拟器另有 `Build and install...`，必须二次确认，覆盖安装需相同应用 ID 和签名。默认产物位于 `~/GenesisExports/`。选择工程导出磁盘上已保存的版本；从 `Packages` 导出的是包内快照。
+- **[移动签名发布](P34_RELEASE.md)**：同一弹窗选择 `Android AAB (signed)` 或 `iOS IPA (signed)`，填写发布信息和外部签名配置文件路径。核对后点 `Confirm build and sign`；只有验签成功才显示成功，不会安装、上传或自动选证书。
 - **试玩暂停**：从 `Game` 切到其他工作区，编辑器冻结该游戏的运行时间、脚本、物理、动画、粒子和混音。视口仍能刷新编辑和截图。返回 `Game` 从原位置继续，不补算离开期间的时间，不改写游戏原有的暂停、禁用或 VFX 时间轴状态。打开另一款游戏会清理上一款的声音和待切场景请求。普通场景编辑和独立 Player 不受此工作区暂停控制。
 - **在 Mac 上复验**：从 `Preview` 进入游戏，触发一次短音效后松开按键，等待几秒确认没有重播。让刚体运动并播放背景音乐，切到 `Game Center`、`AI Game Studio` 或 `3D` 停留几秒，确认静音且刚体和动画停在原处。返回 `Game` 检查运动和音乐续播。游戏内先暂停后重复切换，确认暂停设置仍保留。
 - **给旧工程补封面**：打开已保存的标准 Lua 工程，进入 `Game Agent → Verify & Cover → Apply & Play`。不需要模型，需要 Python 和 Player。若产物已是最新，点 `Done` 即可。也可在工程根目录放置 `preview.png` 或 `cover.png`，或在游戏包旁放同名 `.png`。优先使用 `.studio/preview.png`，没有封面时显示分类插画。浏览列表本身不会执行游戏脚本。
@@ -221,15 +249,49 @@ Game Agent 从当前 `GenesisPlayer` 读取反射接口。实现和修复请求�
 
 ## 模板与参数
 
+Editor 内嵌与 CLI、MCP、Game Agent 相同的 [`catalog.json`](../tools/game_templates/catalog.json)。新建 Lua 工程只复制模板声明的模块及显式选装项，旧游戏不自动迁移。`Local templates` 的 `Template modules` 展示模板默认依赖，不是用户修改后工程的实时依赖扫描。
+
 - `2d_top_down` · **Neon Dodge**：空格开始或重开，WASD / 方向键移动。难度影响波次间隔和来袭速度，按存活秒数计分。
 - `2d_arcade` · **Arcade**：空格开始，WASD / 方向键收集目标。难度影响目标大小和拾取范围。
 - `2d_platformer` · **Platformer**：空格开始，A/D 或左右键移动，空格、W 或上键跳跃。捡金币并到达出口。创建时从 `assets/studio/platformer/` 复制配套图集、背景和音频。
 - `2d_ui_card` · **Card Duel**：点 `Start Duel`，用攻击、防御、治疗卡对战，按住空格也可连续攻击。速度影响自动出牌间隔，难度影响对手生命，胜利后获得奖励。
 - `3d_physics_arcade` · **3D Arcade**：A/D 或左右键控制方块，在左上角指示条的移动区域内按空格跳跃得分。
+- `2d_reflex` · **Signal Rush**：点 `Start` 或按空格开局，点亮起的方块或按数字键 1–4。命中后目标切换，时限逐渐缩短。默认命中 10 次胜利，难度调整目标数，速度调整时限。
+- `2d_memory` · **Echo Circuit**：`WATCH` 期间只观察，`YOUR TURN` 时按顺序点击或按数字键 1–4。每轮成功追加一个信号，错误时重播本轮。默认完成 5 轮胜利，难度调整轮数，速度调整演示节奏和答题时限。
+
+两个新模板均为 Lua 游戏。开局 3 条命，点错或超时扣 1 条并清空连击。连续命中奖励逐次累加到 5 倍，结算时保存最高分。重试会换序列；同一随机种子和相同重试次数下可重复回放。
 
 `Palette` 支持 `neon`、`ocean`、`sunset`、`forest`。`Speed` 和 `Difficulty` 范围均为 0.5–2 倍，`Reward` 为 1–100 的整数。离线模式识别中英文关键词、相对变化和明确数值；没有识别到变化时会保留当前设置。
 
 `Apply prompt` 只预览参数。如果要求超出参数范围，界面会明确提示没有变化，描述会保留，可直接切到 `Game Agent` 再点 `Review design`。模型不可用时会显示错误，不会把原模板当成生成结果。
+
+### 复用玩法模块
+
+`python3 tools/genesis_cli.py templates --json` 和 MCP `genesis_list_templates` 提供清单。新建其他 Lua 工程时可重复指定 `--module`，或向 MCP `genesis_init_project` 传 `modules` 数组。例如：
+
+```bash
+python3 tools/genesis_cli.py init build/combo-demo --archetype 2d_arcade --module round --module pattern
+```
+
+`--module` 只安装脚本，不会自动改变规则。脚本都在 `scripts/lib/` 中，通过字面量 `require("lib.round")` 引用，不依赖原仓库路径：
+
+- `round.new(goal, lives, points)` 创建独立回合。`:hit()` 增加命中数和连击、返回本次奖励；`:miss()` 扣命；`:arm(seconds)` 设置时限，`:tick(dt)` 到期时自动扣命且只返回一次 `true`，不要再调用 `:miss()`。`:reset()` 清空本局，`phase` 为 `play`、`victory` 或 `defeat`。
+- `pattern.new(seed, count):next()` 返回从 1 开始的编号。保留实例逐次取值，保证相邻编号不相同，不改变全局随机数。
+- `pads.draw(theme, lit, enabled)` 在 `game_ui:begin()` 后绘制四键面板。传入主题、亮起的编号或 `nil`、是否允许输入，返回本帧选择或 `nil`。可搭配 `palette`、`pads.header` 和 `pads.menu`。
+
+Game Agent 的设计阶段可提出 `reuse_modules`。`Review design` 会列出基础模板和额外模块。内置脚本先进入私有草稿，已有同名自定义脚本有冲突时停止。生成、应用后的 `Verify & Cover` 和保留旧检查的增量修改都会检查额外模块是否被场景可达的 Lua 引用。引用不能证明玩法正确，还需配套操作和快照断言。
+
+**Mac 验收**：重编后用 `./build/bin/genesis_editor --backend metal --workspace studio` 启动。选 `Local templates`，输入“海洋反应训练，每次奖励12分”，点 `Apply prompt`，确认选中 Signal Rush，检查模块后创建。首次连中两个应为 36 分。故意超时检查扣命，重试检查分数清零。另建“日落序列记忆游戏”，确认演示阶段按键不计分，成功后序列增长。分别导出 `.gpkg`，用 Player 打开检查结果。
+
+**无需模型费用的复验**：
+
+```bash
+python3 -B tools/test_game_templates.py
+PYTHONPATH=tools GENESIS_STUDIO_GPU=metal SDL_AUDIODRIVER=dummy python3 -B -m unittest test_studio_catalog
+SDL_AUDIODRIVER=dummy python3 -B tools/test_editor_game_studio.py --games 2d_reflex 2d_memory --backends metal,gl,vulkan,webgpu
+```
+
+第二项使用固定模型回复，给 Arcade 安装 `round`，连续拾取两次应得 30 分；最后一项用真实 Editor 创建工程并导出，移走源目录后用独立包验证完整胜负流程。
 
 ## 继续编辑与打包
 

@@ -1825,6 +1825,8 @@ namespace Genesis
                     .readonly("clicked_id", [](GUI &u) { return u.clickedId(); })
                     .readonly("widget_count", [](GUI &u) { return (int64_t)u.widgetCount(); })
                     .method("begin", [](GUI &u) { u.begin(); }, "begins a UI frame and snapshots pointer state")
+                    .method("buttonDown", [](GUI &u, std::string id) { return u.buttonDown(id); },
+                            "Call after button(id, ...) this frame: held inside the button. Combine with clicked for fast taps.")
                     .method("clear", [](GUI &u) { u.clear(); }, "clears all UI draw commands and widgets")
                     .method("joystick", [](GUI &u, std::string id, float x, float y, float radius, Value dead_zone) {
                         return u.joystick(id, x, y, radius, floatArg(dead_zone, .12f));
@@ -1908,6 +1910,8 @@ namespace Genesis
 
                 using In = Platform::InputSystem;
                 registerClass<In>("Input", "Keyboard / mouse / touch state of the current frame")
+                    .readonly("touch_enabled", [](In &i) { return i.touchEnabled(); },
+                              "Touch canvas active, even before the first contact or between touches")
                     .readonly("touches", [](In &i) {
                         std::vector<std::shared_ptr<Touch>> points;
                         points.reserve(i.touches().size());

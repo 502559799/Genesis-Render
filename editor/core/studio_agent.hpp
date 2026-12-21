@@ -16,10 +16,11 @@ namespace Genesis::Editor::Studio
     class AgentTask
     {
     public:
-        enum class Op { Generate, Verify, Apply, Undo, Resume, Approve, Providers, LocalBackground, Plan, AcceptDesign };
+        enum class Op { Generate, Verify, Apply, Undo, Redo, Resume, Approve, Providers, LocalBackground, Plan, AcceptDesign };
         struct Result
         {
             std::string error, summary, diff, test, preview, quality;
+            std::string comparison, before;
             std::string design_review, criteria, assembly, approval, providers, model;
             std::vector<std::string> files;
             bool resumable = false, asset_retry = false;
@@ -29,7 +30,8 @@ namespace Genesis::Editor::Studio
 
         AgentTask(std::string project, bool create, std::string backend,
                   bool external_art = false, bool visual_review = false,
-                  bool external_3d = false, bool auto_rig = false);
+                  bool external_3d = false, bool auto_rig = false, bool keep_checks = true,
+                  bool assembly_review = false);
         ~AgentTask();
         Result run(Op op, const std::string &prompt = {}, const std::string &base = {},
                    bool benchmark = false, const Complete &complete = {});
@@ -40,7 +42,7 @@ namespace Genesis::Editor::Studio
 
     private:
         std::string work_, backend_;
-        const bool external_art_, visual_review_, external_3d_, auto_rig_;
+        const bool external_art_, visual_review_, external_3d_, auto_rig_, keep_checks_, assembly_review_;
         // A retry offers one choice of continuation. Only a fresh quote enables Approve.
         struct Pending
         {
@@ -58,7 +60,7 @@ namespace Genesis::Editor::Studio
     struct Conversation
     {
         std::vector<std::pair<std::string, std::string>> turns;
-        bool can_undo = false;
+        size_t undo_count = 0, redo_count = 0;
     };
     Conversation conversation(const std::string &root);
 }

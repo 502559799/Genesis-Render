@@ -38,7 +38,8 @@ class AssemblyTests(unittest.TestCase):
 
         server = GenesisMcpServer()
         self.addCleanup(server.shutdown)
-        request = dict(self.f.request, backend=os.environ["GENESIS_STUDIO_GPU"], benchmark=False)
+        request = dict(self.f.request, backend=os.environ["GENESIS_STUDIO_GPU"], benchmark=False,
+                       visual_review=True, assembly_review=True)
         plan = dict(fixture.PLAN, brief=fixture.BRIEF, assets=[
             dict(kind="sprite", path="ship.png", frames=4, role="actor", prompt="blue spaceship"),
             dict(kind="sprite", path="star.png", role="target", prompt="gold star")])
@@ -48,9 +49,14 @@ class AssemblyTests(unittest.TestCase):
             dict(path=rev.MAIN, old="canvas:drawRect(state.tx - target_half, state.ty - target_half, "
                                     "target_half * 2, target_half * 2, palette.reward)",
                  new='game_ui:image("textures/star.png",state.tx-32,state.ty-32,64,64)')])
-        with patch.object(agent, "ask", side_effect=[plan, edit]):
+        verdict = dict(visual=87, brief_match=91, unverified=[], subjects={
+            key: dict(first="ok", second="ok", evidence="Visible") for key in ("scene", "A1", "A2")})
+        with patch.object(agent, "ask", side_effect=[plan, edit, verdict]) as ask:
             agent.prepare(dict(request, review_design=True), self.f.root, self.f.work, server)
             result = agent.prepare(dict(request, resume=True, accept_design=True), self.f.root, self.f.work, server)
+        self.assertEqual(ask.call_args.kwargs["stage"], "Assembly review")
+        self.assertEqual(ask.call_args.args[1]["subjects"]["A1"]["frames"], 4)
+        self.assertIn("textures/star.png [ok / ok]", result["quality"])
         self.assertEqual(result["assembly"].count("PNG pixel match (2/2)"), 2)
         self.assertEqual(json.loads(result["test"])["snapshot_checks"], ["R1"])
         self.assertFalse(server.sessions)

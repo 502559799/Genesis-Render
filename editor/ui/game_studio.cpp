@@ -14,7 +14,7 @@ namespace Genesis::Editor
 
     void EditorApp::bindStudioProject(bool keep_game_scene)
     {
-        game_center_.cancelMobileExport();
+        game_center_.cancelExport();
         if (game_scene_ && !keep_game_scene) preview_playback_.onGameReplaced(engine_);
         auto &s = studio_;
         if (s.task && s.running.valid() &&
@@ -144,9 +144,9 @@ namespace Genesis::Editor
 
     void EditorApp::drawGameStudio()
     {
-        if (game_center_.exportingMobile())
+        if (game_center_.exporting())
         {
-            ImGui::TextWrapped("Wait for mobile export to finish or cancel it in Game Center.");
+            ImGui::TextWrapped("Finish the export or stop the browser preview in Game Center.");
             if (ImGui::Button("Game Center")) workspace_ = WorkspaceTab::GameLibrary;
             return;
         }
@@ -256,12 +256,7 @@ namespace Genesis::Editor
         }
         ImGui::Spacing();
         // Leave room for the labels on narrow, docked viewports.
-        constexpr EditorIcon icons[] = {EditorIcon::Particles, EditorIcon::Sparkles, EditorIcon::Grid,
-                                        EditorIcon::Sprite2D, EditorIcon::Mesh};
-        constexpr ImU32 colors[] = {Theme::kNode2D, Theme::kNodeVfx, Theme::kNodeAudio,
-                                    Theme::kAccentBright, Theme::kNode3D};
-        static_assert(std::size(icons) == Studio::templates.size() && std::size(colors) == Studio::templates.size());
-        const char *controls = "";
+        const Studio::Template *selected = nullptr;
         const int columns = std::clamp(int((width + 9.f) / 133.f), 1, int(Studio::templates.size()));
         const float card_w = (width + 9.f) / columns - 9.f;
         for (size_t i = 0; i < Studio::templates.size(); ++i)
@@ -273,15 +268,31 @@ namespace Genesis::Editor
             auto origin = ImGui::GetCursorScreenPos();
             ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(.5f, .89f));
             ImGui::PushStyleColor(ImGuiCol_Button, active ? Theme::kSelection : Theme::kBgElevated);
-            if (ImGui::Button(t.title, ImVec2(card_w, 70.f))) s.draft.archetype = t.id;
-            Theme::drawIcon(ImGui::GetWindowDrawList(), icons[i], {origin.x + card_w * .5f, origin.y + 23.f},
-                            22.f, ImGui::GetColorU32(colors[i]));
+            if (ImGui::Button(t.title.c_str(), ImVec2(card_w, 70.f))) s.draft.archetype = t.id;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t.controls.c_str());
+            const bool spatial = t.id.rfind("3d_", 0) == 0;
+            const auto icon = spatial ? EditorIcon::Mesh : t.id == "2d_top_down" ? EditorIcon::Particles :
+                              t.id == "2d_memory" || t.id == "2d_platformer" ? EditorIcon::Grid :
+                              t.id == "2d_ui_card" ? EditorIcon::Sprite2D : EditorIcon::Sparkles;
+            const auto tint = spatial ? Theme::kNode3D : icon == EditorIcon::Sparkles ? Theme::kNodeVfx :
+                              icon == EditorIcon::Grid ? Theme::kNodeAudio : Theme::kAccentBright;
+            Theme::drawIcon(ImGui::GetWindowDrawList(), icon, {origin.x + card_w * .5f, origin.y + 23.f},
+                            22.f, ImGui::GetColorU32(tint));
             ImGui::PopStyleColor();
             ImGui::PopStyleVar();
             ImGui::EndDisabled();
-            if (s.draft.archetype == t.id) controls = t.controls;
+            if (s.draft.archetype == t.id) selected = &t;
         }
-        ImGui::TextWrapped("%s", controls);
+        if (selected)
+        {
+            ImGui::TextWrapped("%s", selected->controls.c_str());
+            if (ImGui::TreeNode("Template modules"))
+            {
+                for (const auto &name : selected->modules)
+                    ImGui::TextWrapped("lib.%s  /  %s", name.c_str(), Studio::moduleDescription(name).c_str());
+                ImGui::TreePop();
+            }
+        }
         ImGui::Spacing();
         if (ImGui::BeginTable("##settings", width >= 575.f ? 4 : (width > 300.f ? 2 : 1), ImGuiTableFlags_SizingStretchSame))
         {

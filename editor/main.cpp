@@ -22,7 +22,7 @@ namespace
             "  --scene <file.scene.json>            Open Schema v2 scene on startup\n"
             "  --editor-socket <absolute-path>      Enable local MCP in an owned 0700 directory (macOS/Linux)\n"
             "  --new-game <new-directory>           Create a playable Lua project and open Game preview\n"
-            "  --game-template <id>                 2d_top_down | 2d_arcade | 2d_platformer | 2d_ui_card | 3d_physics_arcade\n"
+            "  --game-template <id>                 Select a Lua template from the list below\n"
             "  --game-prompt <text>                 Apply a local description to a new game (no network)\n"
             "  --import-package <file.gpkg>         Import GENPKG01 package into Editor\n"
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
@@ -43,6 +43,8 @@ namespace
             "  --validation                         Enable GPU API validation layers\n"
             "  --help                               Show this help message\n",
             argv0);
+        for (const auto &t : Genesis::Editor::Studio::templates)
+            std::printf("  %-22s %s\n", t.id.c_str(), t.title.c_str());
     }
 
     Genesis::RHI::BackendType defaultPlatformBackend()

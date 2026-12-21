@@ -29,7 +29,8 @@ namespace Genesis
             bool isKnownArchetype(const std::string &a)
             {
                 return a == "custom" || a == "2d_platformer" || a == "2d_top_down" || a == "2d_ui_card" ||
-                       a == "2d_arcade" || a == "3d_physics_arcade" || a == "3d_character_action" ||
+                       a == "2d_arcade" || a == "2d_memory" || a == "2d_reflex" ||
+                       a == "3d_physics_arcade" || a == "3d_character_action" ||
                        a == "vision_audio_interactive";
             }
         } // namespace

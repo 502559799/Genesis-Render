@@ -3,7 +3,7 @@
 Stage 5 End-to-End Verification:
   1. Generic Emscripten/WebGPU .gpkg Browser Player artifacts (`genesis_web_player.{html,js,wasm,data}`)
      and zero-recompile `export-web` static bundle generation.
-  2. 19-tool MCP stdio server (`genesis_export_web`, `genesis_bench_evaluate`, `genesis_debug_protocol`).
+  2. MCP stdio server (`genesis_export_web`, `genesis_bench_evaluate`, `genesis_debug_protocol`).
   3. Self-Evolving Debug Protocol: proactive detection of intentional bugs (`CommandBuffer.new` in
      `tick()`, sandbox violations, missing assets), reactive diagnosis, and automatic rule promotion.
   4. Genesis-Bench 6-dimension automated playability suite across all 4 archetypes
@@ -92,8 +92,8 @@ def main() -> int:
             assert "result" in init
             tools = client.request("tools/list")["result"]["tools"]
             names = {t["name"] for t in tools}
-            assert len(tools) == 19, f"expected 19 MCP tools, got {len(tools)}: {sorted(names)}"
-            for req in ("genesis_export_web", "genesis_bench_evaluate", "genesis_debug_protocol"):
+            assert len(names) == len(tools), "duplicate MCP tool name"
+            for req in ("genesis_init_project", "genesis_export_web", "genesis_bench_evaluate", "genesis_debug_protocol"):
                 assert req in names, f"missing Stage 5 MCP tool: {req}"
             print(f"[PASS] MCP tools/list exposes all {len(tools)} studio tools")
 

@@ -24,6 +24,9 @@ namespace Genesis::Editor::Studio
         constexpr File files[] = {
 #include "studio_templates.inc"
         };
+        const auto catalog = Json::parse(
+#include "studio_catalog.inc"
+        );
 
         Json parameters(const Design &d)
         {
@@ -40,7 +43,9 @@ namespace Genesis::Editor::Studio
             };
             if (!locked)
             {
-                if (has({"躲避", "避开", "弹幕", "dodge", "bullet hell", "top_down"})) d.archetype = "2d_top_down";
+                if (has({"记忆", "复现序列", "memory", "echo circuit"})) d.archetype = "2d_memory";
+                else if (has({"反应训练", "反应力", "打地鼠", "reflex", "signal rush"})) d.archetype = "2d_reflex";
+                else if (has({"躲避", "避开", "弹幕", "dodge", "bullet hell", "top_down"})) d.archetype = "2d_top_down";
                 else if (has({"卡牌", "纸牌", "卡组", "card", "deck"})) d.archetype = "2d_ui_card";
                 else if (has({"3d", "三维", "立体", "物理", "physics"})) d.archetype = "3d_physics_arcade";
                 else if (has({"平台", "横版", "跳跃", "跑酷", "platform", "side-scroller"})) d.archetype = "2d_platformer";
@@ -97,7 +102,7 @@ namespace Genesis::Editor::Studio
 
         Json scene(const std::string &name, const Design &design)
         {
-            const bool spatial = design.archetype == "3d_physics_arcade";
+            const bool spatial = design.archetype.rfind("3d_", 0) == 0;
             Json camera = {{"name", "MainCamera"}, {"transform", {{"position", {0, 0, 5}}}},
                            {"components", {{"camera", {{"active", true}, {"fov", 50}, {"near", .1}, {"far", 200}}}}}};
             Json controller = {{"name", "GameController"}, {"transform", {{"position", {0, 0, 0}}}},
@@ -118,6 +123,19 @@ namespace Genesis::Editor::Studio
                     {"render", {{"tonemap", "aces"}, {"framegraph", false}, {"skybox", spatial}, {"ibl", spatial},
                                 {"shadows", spatial}, {"ssao", false}, {"bloom", false}}}};
         }
+    }
+
+    const std::vector<Template> templates = [] {
+        std::vector<Template> result;
+        for (const auto &item : catalog.at("templates"))
+            result.push_back({item.at("id"), item.at("title"), item.at("controls"),
+                              item.at("modules").get<std::vector<std::string>>()});
+        return result;
+    }();
+
+    const std::string &moduleDescription(const std::string &name)
+    {
+        return catalog.at("modules").at(name).get_ref<const std::string &>();
     }
 
     bool valid(const Design &d)
@@ -179,15 +197,18 @@ namespace Genesis::Editor::Studio
             // titles in different folders must not share a leaderboard.
             Game::ProjectManifest manifest;
             manifest.storage_namespace = "studio_" + Assets::hexUid64(Assets::fnv1a64String(root.generic_string()));
-            for (const auto &file : files)
-            {
-                if (file.path == d.archetype + ".lua")
-                    write(root / "scripts/main.lua", "storage:setNamespace('" + manifest.storage_namespace +
-                                                     "')\n" + std::string(file.source));
-                else if (file.path.substr(0, 4) == "lib/" && file.path != "lib/studio.lua")
-                    write(root / "scripts" / file.path, file.source);
-            }
-            if (!fs::is_regular_file(root / "scripts/main.lua")) throw std::runtime_error("Template not installed");
+            const auto &entry = *std::find_if(templates.begin(), templates.end(),
+                                               [&](const auto &t) { return t.id == d.archetype; });
+            auto source = [](const std::string &path) -> std::string_view {
+                for (const auto &file : files)
+                    if (file.path == path) return file.source;
+                throw std::runtime_error("Missing template file: " + path);
+            };
+            write(root / "scripts/main.lua", "storage:setNamespace('" + manifest.storage_namespace +
+                                             "')\n" + std::string(source(entry.id + ".lua")));
+            for (const auto &name : entry.modules)
+                if (name != "studio")
+                    write(root / "scripts/lib" / (name + ".lua"), source("lib/" + name + ".lua"));
             if (d.archetype == "2d_platformer")
             {
                 // Local Asset Hub output. Never contact a provider or run Python during creation.

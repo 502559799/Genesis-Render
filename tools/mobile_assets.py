@@ -8,7 +8,14 @@ import sys
 import zlib
 from pathlib import Path
 
-from genesis_pack import BUILTIN_GAME_FORMAT, read_package, validate_builtin_game, write_package
+if __package__:
+    from .genesis_pack import BUILTIN_GAME_FORMAT, read_package, validate_builtin_game, write_package
+    from .mobile_formats import adapt_formats
+    from .mobile_video import adapt_videos, video_source
+else:
+    from genesis_pack import BUILTIN_GAME_FORMAT, read_package, validate_builtin_game, write_package
+    from mobile_formats import adapt_formats
+    from mobile_video import adapt_videos, video_source
 
 
 def _object(raw, name):
@@ -25,7 +32,7 @@ def _width(value):
     return type(value) in (float, int) and abs(value) <= 3.4028234663852886e38
 
 
-def _migrate_scene(scene, path, read, changes):
+def _migrate_scene(scene, path, read, changes, videos):
     # Match selectMedia/mediaWidth in scene_loader.cpp. A nonuniformly
     # stretched rectangle is not representable by a width-only component.
     sprites = ("sprite", "frame_animation", "sequence_frame", "sprite_animation", "sequence_frame_animation")
@@ -43,7 +50,9 @@ def _migrate_scene(scene, path, read, changes):
             item = components[kind]
             where = f"{path}: entities[{i}].components.{kind}"
             if kind in ("video", "video_player"):
-                raise ValueError(f"{where}: native mobile Player has no FFmpeg video decoder")
+                source = video_source(item, where, read)
+                if source:
+                    videos.setdefault(source, where)
             if not isinstance(item, dict):
                 continue
             key = "size" if "size" in item else "width"
@@ -71,8 +80,8 @@ def _migrate_scene(scene, path, read, changes):
             changes.append(f"{where}: {size} -> {size[0]}")
 
 
-def prepare_package(source: Path, destination: Path):
-    """Inspect without extracting paths. Write only a migrated, private copy if needed."""
+def inspect_lua_package(source: Path, player: str, visit_scene):
+    """Read and validate the actual payload once, without extracting paths."""
     try:
         manifest, entries, payload = read_package(source)
     except SystemExit as exc:
@@ -80,6 +89,8 @@ def prepare_package(source: Path, destination: Path):
     meta = _object(manifest, "manifest")
     index = {}
     for name, offset, stored, raw, crc, method in entries:
+        if name.lower().endswith((".jks", ".keystore", ".p12", ".pfx", ".mobileprovision", ".p8")):
+            raise ValueError("Keep signing files outside the game package")
         if (name in index or any(p in ("", ".", "..") for p in name.split("/"))
                 or any(c in name for c in ("\\", ":", "\0"))):
             raise ValueError(f"Invalid or duplicate package path: {name!r}")
@@ -108,9 +119,8 @@ def prepare_package(source: Path, destination: Path):
     scripts = {Path(n).suffix.lower() for n in index if n.startswith("scripts/")}
     if (any(str(doc.get("script_language", "")).lower() in ("js", "javascript") for doc in (meta, project))
             or scripts.intersection({".js", ".mjs"}) and ".lua" not in scripts):
-        raise ValueError("The native mobile Player has Lua enabled and no V8 runtime")
+        raise ValueError(f"The {player} Player has Lua enabled and no V8 runtime")
 
-    changes, updated = [], {}
     scene_name = ""
     if meta.get("format") == BUILTIN_GAME_FORMAT:
         errors = validate_builtin_game(meta, {name: read(name) for name in index})
@@ -131,10 +141,24 @@ def prepare_package(source: Path, destination: Path):
             scene = _object(data, name)
             if name == entry:
                 scene_name = scene.get("name", "")
-            count = len(changes)
-            _migrate_scene(scene, name, read, changes)
-            if count != len(changes):
-                updated[name] = json.dumps(scene, ensure_ascii=False, allow_nan=False).encode()
+            visit_scene(scene, name, read)
+    return meta, project, scene_name, index, read
+
+
+def prepare_package(source: Path, destination: Path):
+    """Write only a migrated, private copy if needed."""
+    changes, updated, videos = [], {}, {}
+
+    def migrate(scene, name, read):
+        count = len(changes)
+        _migrate_scene(scene, name, read, changes, videos)
+        if count != len(changes):
+            updated[name] = json.dumps(scene, ensure_ascii=False, allow_nan=False).encode()
+
+    meta, project, scene_name, index, read = inspect_lua_package(source, "native mobile", migrate)
+    if meta.get("format") != BUILTIN_GAME_FORMAT:
+        adapt_videos(index, read, videos, updated, changes)
+        adapt_formats(index, read, updated, changes)
 
     if updated:
         if source.resolve() == destination.resolve():

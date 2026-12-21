@@ -747,7 +747,8 @@ if(GENESIS_BUILD_DEMO)
             "-sASYNCIFY=1"
             "-sASYNCIFY_STACK_SIZE=1048576"
             "-sEXPORTED_FUNCTIONS=['_main','_genesis_web_load_package']"
-            "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','UTF8ToString']"
+            "-lidbfs.js"
+            "-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','UTF8ToString','addRunDependency','removeRunDependency']"
             "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/web/player_shell.html"
         )
         set(GENESIS_WEB_PLAYER_STAGE "${CMAKE_BINARY_DIR}/web-player-stage" CACHE PATH
@@ -790,6 +791,10 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
     # Compile the same Lua sources used by genesis_cli init into the editor.
     # Creating a game must not depend on a Python installation or the current directory.
     set(_studio_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/game_templates")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_studio_dir}/catalog.json")
+    file(READ "${_studio_dir}/catalog.json" _studio_catalog)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/studio_catalog.inc"
+         CONTENT "R\"GENESIS_CATALOG(${_studio_catalog})GENESIS_CATALOG\"")
     file(GLOB _studio_scripts RELATIVE "${_studio_dir}" CONFIGURE_DEPENDS
         "${_studio_dir}/*.lua" "${_studio_dir}/lib/*.lua")
     set(_studio_sources "")
@@ -836,9 +841,18 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
         set_target_properties(GenesisGameLibraryTests PROPERTIES OUTPUT_NAME "genesis_game_library_tests")
         add_test(NAME genesis_game_library_tests COMMAND $<TARGET_FILE:GenesisGameLibraryTests>)
         if(GENESIS_BUILD_TOOLS AND Python3_Interpreter_FOUND)
+            add_test(NAME genesis_web_export_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_web_export.py")
             add_test(NAME genesis_mobile_export_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_export.py")
             set_tests_properties(genesis_mobile_export_tests PROPERTIES SKIP_RETURN_CODE 77)
+            add_test(NAME genesis_mobile_video_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_video.py")
+            add_test(NAME genesis_mobile_formats_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_formats.py")
+            set_tests_properties(genesis_mobile_formats_tests PROPERTIES SKIP_RETURN_CODE 77)
+            add_test(NAME genesis_mobile_release_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_release.py")
             add_test(NAME genesis_mobile_profile_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_mobile_profile.py")
             add_executable(GenesisAgentTests editor/tests/test_studio_agent.cpp)

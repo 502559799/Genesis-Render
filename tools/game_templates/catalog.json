@@ -1,0 +1,58 @@
+{
+  "modules": {
+    "studio": "Editor-owned speed, difficulty, points and theme.",
+    "palette": "Map a Studio theme to background, panel, accent, reward and tint colors.",
+    "math_util": "Clamp values to a range.",
+    "juice": "Camera shake and popup text feedback.",
+    "tilemap": "Tile map loading, drawing and collision.",
+    "sprite_anim": "Horizontal sprite sheet animation.",
+    "level1_data": "Built-in platformer level data.",
+    "round": "Timed rounds: new(goal,lives,points), hit(), miss(), arm(seconds), tick(dt), reset().",
+    "pattern": "Seeded cue sequence: new(seed,count), next() without adjacent repeats.",
+    "pads": "Four-pad GameUI input and feedback: draw(theme,lit,enabled); returns pad index or nil."
+  },
+  "templates": [
+    {
+      "id": "2d_top_down", "title": "Neon Dodge",
+      "controls": "Tap Start / Retry or press Space. Dodge the waves with the touch joystick, WASD or the arrow keys.",
+      "modules": ["studio"],
+      "actions": [{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":12},{"type":"wait","frames":60}]
+    },
+    {
+      "id": "2d_arcade", "title": "Arcade",
+      "controls": "Space to start. Collect targets with WASD or the arrow keys.",
+      "modules": ["studio", "palette", "math_util"],
+      "actions": [{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":12},{"type":"press","key":"space","frames":2}]
+    },
+    {
+      "id": "2d_platformer", "title": "Platformer",
+      "controls": "Run with A/D or the arrow keys. Jump with Space.",
+      "modules": ["studio", "palette", "sprite_anim", "tilemap", "juice", "level1_data"],
+      "actions": [{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":12},{"type":"press","key":"space","frames":2},{"type":"wait","frames":8}]
+    },
+    {
+      "id": "2d_ui_card", "title": "Card Duel",
+      "controls": "Use the on-screen cards to attack, block or recover.",
+      "modules": ["studio", "palette", "math_util"],
+      "actions": [{"type":"click_button","id":"start"},{"type":"click_button","id":"card_strike"}]
+    },
+    {
+      "id": "3d_physics_arcade", "title": "3D Arcade",
+      "controls": "Move with A/D or the arrow keys. Jump with Space inside the moving zone to score.",
+      "modules": ["studio", "palette", "math_util"],
+      "actions": [{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":12}]
+    },
+    {
+      "id": "2d_reflex", "title": "Signal Rush",
+      "controls": "Space to start. Click the lit pad or press 1-4 before time runs out. Chain hits for bonuses.",
+      "modules": ["studio", "palette", "round", "pattern", "pads"],
+      "actions": [{"type":"click_button","id":"start"},{"type":"click_button","id":"pad_3"}]
+    },
+    {
+      "id": "2d_memory", "title": "Echo Circuit",
+      "controls": "Watch the lights, then repeat the growing sequence by clicking pads or pressing 1-4.",
+      "modules": ["studio", "palette", "round", "pattern", "pads"],
+      "actions": [{"type":"press","key":"space","frames":2},{"type":"wait","frames":80},{"type":"press","key":"3","frames":2}]
+    }
+  ]
+}

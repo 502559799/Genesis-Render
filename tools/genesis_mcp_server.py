@@ -32,6 +32,7 @@ import genesis_asset_hub as asset_hub  # noqa: E402
 import genesis_bench  # noqa: E402
 import genesis_cli  # noqa: E402
 import genesis_editor_mcp  # noqa: E402
+import game_catalog  # noqa: E402
 
 
 TOOLS: List[Dict[str, Any]] = [
@@ -58,6 +59,11 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "genesis_list_templates",
+        "description": "List built-in Lua game templates, controls, default playtests and reusable modules.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "genesis_init_project",
         "description": "Scaffold a verified Genesis-Render game project from an archetype template.",
         "inputSchema": {
@@ -68,10 +74,12 @@ TOOLS: List[Dict[str, Any]] = [
                 "name": {"type": "string", "default": "GenesisGame"},
                 "archetype": {
                     "type": "string",
-                    "enum": ["2d_platformer", "2d_top_down", "2d_arcade", "2d_ui_card", "3d_physics_arcade"],
+                    "enum": list(game_catalog.TEMPLATES),
                     "default": "3d_physics_arcade",
                 },
                 "lang": {"type": "string", "enum": ["lua", "js"], "default": "lua"},
+                "modules": {"type": "array", "uniqueItems": True,
+                            "items": {"type": "string", "enum": list(game_catalog.REUSABLE)}},
             },
             "additionalProperties": False,
         },
@@ -169,7 +177,8 @@ TOOLS: List[Dict[str, Any]] = [
                                  "propertyNames": {"pattern": "^models/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\\.glb$"},
                                  "additionalProperties": {"type": "string", "maxLength": 48},
                                  "description": "Map GLB paths to required parent names (empty for any). "
-                                                "Checks main-view bounds, not occlusion."},
+                                                "Returns models_in_view and model_rects [left,top,right,bottom] "
+                                                "in capture pixels, not occlusion."},
             },
             "additionalProperties": False,
         },
@@ -463,7 +472,14 @@ class GenesisMcpServer:
                 schema["types"] = {k: v for k, v in schema.get("types", {}).items() if tf in k.lower()}
             return {"ok": True, "type_count": len(schema.get("types", {})), "schema": schema}
 
+        if name == "genesis_list_templates":
+            return {"ok": True, **game_catalog.CATALOG}
+
         if name == "genesis_init_project":
+            try:
+                modules = game_catalog.selected(args.get("modules", []))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             cmd = [
                 sys.executable,
                 str(CLI_PY),
@@ -476,6 +492,8 @@ class GenesisMcpServer:
                 "--lang",
                 args.get("lang", "lua"),
             ]
+            for module in modules:
+                cmd.extend(["--module", module])
             proc = subprocess.run(cmd, capture_output=True, text=True)
             return {"ok": proc.returncode == 0, "dir": args["dir"], "output": (proc.stdout + proc.stderr).strip()}
 

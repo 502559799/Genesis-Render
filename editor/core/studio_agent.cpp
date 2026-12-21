@@ -117,10 +117,11 @@ namespace Genesis::Editor::Studio
     }
 
     AgentTask::AgentTask(std::string project, bool is_new, std::string backend, bool external_art, bool visual_review,
-                         bool external_3d, bool auto_rig)
+                         bool external_3d, bool auto_rig, bool keep_checks, bool assembly_review)
         : root(std::move(project)), create(is_new), backend_(std::move(backend)),
           external_art_(external_art), visual_review_(visual_review), external_3d_(external_3d),
-          auto_rig_(external_3d && auto_rig) {}
+          auto_rig_(external_3d && auto_rig), keep_checks_(keep_checks),
+          assembly_review_(visual_review && assembly_review) {}
 
     AgentTask::~AgentTask()
     {
@@ -166,7 +167,7 @@ namespace Genesis::Editor::Studio
         }
         const bool quote_only = local_background || (op == Op::Resume && next_.check_original);
         // Consume both retry choices or the approval before dispatch, even on failure.
-        if (generate || op == Op::Verify || op == Op::Undo) next_ = {};
+        if (generate || op == Op::Verify || op == Op::Undo || op == Op::Redo) next_ = {};
         try
         {
             if (!fs::is_regular_file(GENESIS_STUDIO_WORKER))
@@ -225,6 +226,7 @@ namespace Genesis::Editor::Studio
             case Op::Verify: action = "verify"; break;
             case Op::Apply: action = "apply"; break;
             case Op::Undo: action = "undo"; break;
+            case Op::Redo: action = "redo"; break;
             case Op::Providers: action = "providers"; break;
             default: throw std::runtime_error("Unknown Studio operation.");
             }
@@ -233,7 +235,9 @@ namespace Genesis::Editor::Studio
                             {"local_background", local_background},
                             {"image_provider", generate && external_art_ ? "external" : "procedural"},
                             {"visual_review", generate && visual_review_}, {"external_3d", generate && external_3d_},
+                            {"assembly_review", generate && assembly_review_},
                             {"auto_rig", generate && auto_rig_}};
+            if (plan && !create) request["keep_checks"] = keep_checks_;
             if (!query)
                 request.update({{"work", work_}, {"root", root}, {"new", create}, {"template", base},
                                 {"prompt", prompt}, {"backend", backend_}, {"benchmark", benchmark},
@@ -253,12 +257,14 @@ namespace Genesis::Editor::Studio
                 else if (kind == "model")
                 {
                     if (quote_only) throw std::runtime_error("Unexpected model request during asset cost review.");
-                    const bool review = msg.value("stage", "") == "Visual review";
+                    const bool assembly = msg.value("stage", "") == "Assembly review";
+                    const bool review = assembly || msg.value("stage", "") == "Visual review";
                     const std::string png = msg.value("image_png", "");
                     if (!generate || cancelled_ || (review ? ++reviews > 2 : ++calls > 9))
                         return Json{{"error", "Generation stopped."}}.dump();
                     if (review != !png.empty() ||
-                        (review && (!visual_review_ || png.size() > 1400000 || png.rfind("iVBORw0KGgo", 0) != 0 ||
+                        (review && (!visual_review_ || assembly != assembly_review_ || plan ||
+                                    png.size() > 1400000 || png.rfind("iVBORw0KGgo", 0) != 0 ||
                                     png.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != std::string::npos)))
                         return Json{{"error", "Unexpected or invalid Studio screenshot."}}.dump();
                     const auto system = msg.at("system").get<std::string>();
@@ -323,7 +329,15 @@ namespace Genesis::Editor::Studio
                     result.assembly = msg.value("assembly", "");
                     result.files = msg.value("files", std::vector<std::string>{});
                     if (generate || op == Op::Verify)
-                        result.preview = (fs::canonical(work_) / "project/.studio/preview.png").string();
+                    {
+                        const auto dir = fs::canonical(work_);
+                        result.preview = (dir / "project/.studio/preview.png").string();
+                        if (generate && assembly_review_)
+                        {
+                            if (fs::is_regular_file(dir / "comparison.png")) result.comparison = (dir / "comparison.png").string();
+                            if (fs::is_regular_file(dir / "before.png")) result.before = (dir / "before.png").string();
+                        }
+                    }
                 }
                 else if (kind == "error")
                 {
@@ -371,7 +385,19 @@ namespace Genesis::Editor::Studio
         const auto dir = fs::path(root) / ".studio";
         std::error_code ec;
         if (!fs::is_directory(fs::symlink_status(dir, ec))) return out;
-        out.can_undo = fs::is_regular_file(fs::symlink_status(dir / "undo.json", ec));
+        const auto pointer = dir / "undo.json";
+        if (fs::is_regular_file(fs::symlink_status(pointer, ec)) && fs::file_size(pointer, ec) <= 1024 * 1024)
+        {
+            std::ifstream stream(pointer);
+            const auto stacks = Json::parse(stream, nullptr, false);
+            if (stacks.contains("token")) out.undo_count = 1; // Legacy single restore point.
+            else if (stacks.contains("undo") && stacks["undo"].is_array() &&
+                     stacks.contains("redo") && stacks["redo"].is_array())
+            {
+                out.undo_count = stacks["undo"].size();
+                out.redo_count = stacks["redo"].size();
+            }
+        }
         const auto path = dir / "chat.json";
         if (!fs::is_regular_file(fs::symlink_status(path, ec)) || fs::file_size(path, ec) > 1024 * 1024) return out;
         std::ifstream f(path);

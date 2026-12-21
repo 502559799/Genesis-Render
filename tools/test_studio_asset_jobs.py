@@ -1,5 +1,7 @@
 """Exercise the Editor/worker consent boundary without contacting any service."""
 
+import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -316,11 +318,31 @@ tripo3d.rigging v1.1 10 credits'''}[sys.argv[1]])
                 self.fail(args[0])
             return dict(ok=True, rigged=True)
 
-        def answer(system, task, *, stage):
+        reviews = []
+
+        def answer(system, task, *, stage, image_png=None):
             if stage == "Game design":
                 model, *rest = PLAN["assets"]
                 return dict(PLAN, brief=fixture.BRIEF, assets=[dict(model, anchor="HeroPivot"), *rest])
+            if stage == "Assembly review":
+                self.assertEqual(set(task["subjects"]), {"scene", "A1"})
+                hero = task["subjects"]["A1"]
+                self.assertEqual((hero["tile"], hero["kind"]), ("A1", "model"))
+                self.assertEqual(len(hero["bounds"]), 2)
+                with Image.open(io.BytesIO(base64.b64decode(image_png, validate=True))) as sheet:
+                    self.assertEqual(sheet.size, (820, 720))
+                    self.assertEqual(sheet.getpixel((730, 98)), (0, 0, 255))
+                issue = "duplicate" if not reviews else "ok"
+                reviews.append(issue)
+                return dict(visual=90, brief_match=87, unverified=[], subjects={
+                    "scene": dict(first="ok", second="ok", evidence="Clear HUD"),
+                    "A1": dict(first=issue, second=issue, evidence="Extra courier" if issue != "ok" else "One courier")})
             if "diagnostic" in task:
+                if reviews:
+                    self.assertIn("Extra courier", task["diagnostic"])
+                    scene = json.loads(task["files"][rev.SCENE])
+                    scene["entities"] = [e for e in scene["entities"] if e["name"] != "Bystander"]
+                    return dict(summary="Remove duplicate courier", edits=[dict(path=rev.SCENE, content=json.dumps(scene))])
                 self.assertIn("GLB outside main view", task["diagnostic"])
                 return dict(summary="Keep the courier in view", edits=[
                     dict(path=rev.MAIN, old="vec3(9999,", new="vec3(state.x,")])
@@ -341,7 +363,8 @@ tripo3d.rigging v1.1 10 credits'''}[sys.argv[1]])
 
         server = GenesisMcpServer()
         self.addCleanup(server.shutdown)
-        request = dict(self.f.request, backend=os.environ["GENESIS_STUDIO_GPU"], benchmark=False)
+        request = dict(self.f.request, backend=os.environ["GENESIS_STUDIO_GPU"], benchmark=False,
+                       visual_review=True, assembly_review=True)
 
         def run(**params):
             return agent.prepare(dict(request, **params), self.f.root, self.f.work, server)
@@ -354,6 +377,9 @@ tripo3d.rigging v1.1 10 credits'''}[sys.argv[1]])
             cli.assert_not_called()
             result = run(resume=True, approve_assets=True)
         self.assertEqual([call.args[1][0] for call in cli.call_args_list], ["gen-image", "gen-3d"])
+        self.assertEqual(reviews, ["duplicate", "ok"])
+        self.assertIn("Extra courier", result["quality"])
+        self.assertNotIn("Bystander", (self.project / rev.SCENE).read_text())
         check = json.loads(result["test"])
         self.assertEqual(check["after"]["score"], 17)
         self.assertIn("main-view bounds (2/2)", result["assembly"])

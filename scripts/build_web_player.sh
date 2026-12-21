@@ -5,8 +5,7 @@
 # Produces lightweight zero-recompile browser runtime artifacts under:
 #   <build-dir>/bin/genesis_web_player.{html,js,wasm,data}
 #
-# Once built, ANY Genesis AI-generated game (.gpkg) can be published to the
-# web in milliseconds with zero C++ recompilation:
+# Once built, compatible Lua games can be published without recompiling C++:
 #   python3 tools/genesis_cli.py export-web /path/to/game -o /path/to/web_dist
 # ============================================================================
 set -euo pipefail
@@ -37,12 +36,14 @@ if ! command -v emcc >/dev/null 2>&1; then
 fi
 echo "[build_web_player] emcc: $(emcc --version | head -1)"
 
-# Stage minimal runtime assets (~350 KB: SDF font + default audio bus layout)
+# Stage minimal runtime assets (SDF font + optional default audio bus layout).
+if [[ ! -s "$ROOT/assets/fonts/DejaVuSans.ttf" ]]; then
+    echo "[build_web_player] Missing assets/fonts/DejaVuSans.ttf" >&2
+    exit 1
+fi
 rm -rf "$STAGE_DIR/assets"
 mkdir -p "$STAGE_DIR/assets/fonts" "$STAGE_DIR/assets/audio"
-if [[ -f "$ROOT/assets/fonts/DejaVuSans.ttf" ]]; then
-    cp "$ROOT/assets/fonts/DejaVuSans.ttf" "$STAGE_DIR/assets/fonts/"
-fi
+cp "$ROOT/assets/fonts/DejaVuSans.ttf" "$STAGE_DIR/assets/fonts/"
 if [[ -f "$ROOT/assets/audio/default_bus_layout.json" ]]; then
     cp "$ROOT/assets/audio/default_bus_layout.json" "$STAGE_DIR/assets/audio/"
 fi
@@ -61,7 +62,18 @@ emcmake cmake -S "$ROOT" -B "$BUILD_DIR" \
     -DGENESIS_WEB_PLAYER_STAGE="$STAGE_DIR" \
     -DGENESIS_EM_WEBGPU_FLAG="$WEBGPU_FLAG"
 
+# Make tracks the HTML link target, not Emscripten's sibling artifacts.
+player="$BUILD_DIR/bin/genesis_web_player"
+for ext in js wasm data; do
+    if [[ ! -s "$player.$ext" ]]; then
+        rm -f "$player.html"
+        break
+    fi
+done
 cmake --build "$BUILD_DIR" --target GenesisWebPlayer -j"$JOBS"
+for ext in html js wasm data; do
+    [[ -s "$player.$ext" ]] || { echo "Missing $player.$ext" >&2; exit 1; }
+done
 
 echo
 echo "[build_web_player] done. Artifacts:"

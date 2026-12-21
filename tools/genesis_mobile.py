@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 from mobile_assets import prepare_package
+import mobile_release
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,10 +41,13 @@ def load_icon(path):
         return image.convert("RGBA")
 
 
-def android_resources(tmp, tools, title, icon):
+def android_resources(tmp, tools, title, icon, release=None):
     ns = "http://schemas.android.com/apk/res/android"
     ET.register_namespace("android", ns)
     manifest = ET.parse(ROOT / "mobile/AndroidManifest.xml")
+    if release:
+        manifest.getroot().set(f"{{{ns}}}versionCode", str(release["build_number"]))
+        manifest.getroot().set(f"{{{ns}}}versionName", release["version"])
     application = manifest.find("application")
     application.set(f"{{{ns}}}label", title)
     resources = []
@@ -72,7 +76,7 @@ def ios_resources(bundle, title, icon):
     path.write_bytes(plistlib.dumps(info))
 
 
-def android_package(sdk, ndk, sdl, build, out, app_id, title, icon):
+def android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release=None):
     tools = latest(sdk / "build-tools", "*")
     jar = sdk / "platforms/android-35/android.jar"
     strip = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/llvm-strip"), None)
@@ -88,15 +92,18 @@ def android_package(sdk, ndk, sdl, build, out, app_id, title, icon):
             "-d", classes, *sorted(java.glob("*.java")))
         run(tools / "d8", "--min-api", 28, "--lib", jar, "--output", tmp, *sorted(classes.rglob("*.class")))
         unsigned = tmp / "unsigned.apk"
-        resources = android_resources(tmp, tools, title, icon)
+        resources = android_resources(tmp, tools, title, icon, release)
         run(tools / "aapt2", "link", "-I", jar, "--manifest", tmp / "AndroidManifest.xml",
-            "--rename-manifest-package", app_id, "-o", unsigned, *resources)
+            "--rename-manifest-package", app_id, "-o", unsigned, *(["--proto-format"] if release else []), *resources)
+        for lib in ("libmain.so", "libSDL2.so"):
+            run(strip, "--strip-unneeded", "-o", tmp / lib, build / "lib" / lib)
+        if release:
+            return mobile_release.android_bundle(unsigned, tmp, build / "mobile/payload", out, release)
         with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
             apk.write(tmp / "classes.dex", "classes.dex")
             for asset in ("boot.gpkg", "DejaVuSans.ttf"):
                 apk.write(build / "mobile/payload" / asset, "assets/genesis/" + asset, zipfile.ZIP_STORED)
             for lib in ("libmain.so", "libSDL2.so"):
-                run(strip, "--strip-unneeded", "-o", tmp / lib, build / "lib" / lib)
                 apk.write(tmp / lib, "lib/arm64-v8a/" + lib)
         aligned = tmp / "aligned.apk"
         run(tools / "zipalign", "-f", "4", unsigned, aligned)
@@ -149,6 +156,7 @@ def export(args):
     source = Path(args.target).expanduser().resolve()
     if source.name == "genesis.project.json":
         source = source.parent
+    release = mobile_release.release_options(args, source)
     out = Path(args.output).expanduser().resolve() if args.output else None
     build = (Path(args.build_dir).expanduser() if args.build_dir else ROOT / "build-mobile" / args.platform).resolve()
     if source.is_dir() and any(d and (d == source or source in d.parents) for d in (build, out)):
@@ -158,6 +166,8 @@ def export(args):
             (out / "GenesisMobile.app/boot.gpkg").resolve()):
         raise ValueError("Choose separate build and output paths to preserve the input package")
     icon = load_icon(args.icon)
+    if args.format == "ipa" and (icon is None or icon.size != (1024, 1024)):
+        raise ValueError("Signed IPA requires --icon with a 1024x1024 PNG")
     with tempfile.TemporaryDirectory(prefix="genesis-mobile-") as work:
         package = source
         if source.is_dir():
@@ -171,7 +181,11 @@ def export(args):
         if not title or title.startswith(("@", "?")) or not title.isprintable():
             raise ValueError("Invalid application name")
         result = {"ok": True, "platform": args.platform, "app_id": app_id, "app_name": title,
-                  "quality": args.quality, "profile": args.profile, "migrations": changes}
+                  "quality": args.quality, "profile": args.profile, "migrations": changes,
+                  "source_package_bytes": package.stat().st_size, "mobile_package_bytes": gpkg.stat().st_size}
+        if release:
+            result.update(format=args.format, version=args.version, build_number=args.build_number,
+                          distribution=release.get("method", "android-upload"), signature_verified=False)
         for change in changes:
             print(f"Mobile export copy: {change}", file=sys.stderr)
         if args.check_only:
@@ -186,10 +200,10 @@ def export(args):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
                     raise ValueError(f"Another export is using {build}") from exc
-            return build_mobile(args, gpkg, build, out, result, icon)
+            return build_mobile(args, gpkg, build, out, result, icon, release)
 
 
-def build_mobile(args, gpkg, build, out, result, icon):
+def build_mobile(args, gpkg, build, out, result, icon, release=None):
     platform, app_id, title = args.platform, result["app_id"], result["app_name"]
     # GUI launches on macOS often do not inherit a developer's shell environment.
     config = ROOT / "build-mobile/toolchain.local.json"
@@ -230,8 +244,10 @@ def build_mobile(args, gpkg, build, out, result, icon):
     run("cmake", "-S", ROOT, "-B", build, "-G", "Ninja", *options)
     run("cmake", "--build", build, "--target", "GenesisMobile", "-j", os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or "8")
     if platform == "android":
-        product = android_package(sdk, ndk, sdl, build, out, app_id, title, icon)
-        signing = "debug"
+        if (build / "mobile/payload/boot.gpkg").read_bytes() != gpkg.read_bytes():
+            raise ValueError("Android package mismatch")
+        product = android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release)
+        signing = "upload-key" if release else "debug"
     else:
         product = out / "GenesisMobile.app"
         bundle = build / "bin/GenesisMobile.app"
@@ -239,12 +255,18 @@ def build_mobile(args, gpkg, build, out, result, icon):
             raise ValueError("App package mismatch")
         if product.resolve() == bundle.resolve():
             raise ValueError("Choose an iOS product directory outside the CMake bin directory")
-        run("ditto", bundle, product)
-        ios_resources(product, title, icon)
-        if platform == "ios-simulator":
-            run("codesign", "--force", "-s", "-", product)
-            run("codesign", "--verify", product)
-        signing = "simulator" if platform == "ios-simulator" else "requires_provisioning"
+        if release:
+            product = mobile_release.ios_release(bundle, gpkg, out, title, icon, release)
+            signing = "distribution"
+        else:
+            run("ditto", bundle, product)
+            ios_resources(product, title, icon)
+            if platform == "ios-simulator":
+                run("codesign", "--force", "-s", "-", product)
+                run("codesign", "--verify", product)
+            signing = "simulator" if platform == "ios-simulator" else "requires_provisioning"
+    if release:
+        result["signature_verified"] = True
     if device:
         install(platform, sdk, device, product, app_id)
     return dict(result, product=str(product), signing=signing, installed_device=device)

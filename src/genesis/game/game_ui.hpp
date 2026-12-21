@@ -45,6 +45,7 @@ namespace Genesis
             bool contrast_fallback = false;
             // Index into this frame's command stream; only images use it.
             size_t image_command = 0;
+            bool held = false;
         };
 
         class GameUI
@@ -93,6 +94,8 @@ namespace Genesis
                              const Math::Color &border = Math::Color(0.35f, 0.40f, 0.50f, 0.95f));
 
             bool hoveredAny() const { return hovered_any_; }
+            // Query after drawing the button in this UI frame, independent of other fingers.
+            bool buttonDown(const std::string &id) const;
             const std::string &clickedId() const { return clicked_id_; }
             size_t widgetCount() const { return widgets_.size(); }
             const std::vector<UiWidgetInfo> &widgets() const { return widgets_; }

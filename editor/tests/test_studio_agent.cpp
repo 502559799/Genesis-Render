@@ -55,13 +55,13 @@ static Json fixtureResponse(const Json &req)
     if (op != "generate")
     {
         check(!models && !rig && !resume && !approved && !local && req.at("image_provider") == "procedural" &&
-              req.at("visual_review") == false, "billable options outside generation");
+              req.at("visual_review") == false && req.at("assembly_review") == false, "billable options outside generation");
         if (op == "providers")
         {
             check(!req.contains("root") && !req.contains("prompt") && !req.contains("work"), "query leaked a draft");
             return {{"kind", "ready"}, {"providers", providerStatus}};
         }
-        check(op == "verify" || op == "apply" || op == "undo", "unknown operation");
+        check(op == "verify" || op == "apply" || op == "undo" || op == "redo", "unknown operation");
         return {{"kind", "ready"}, {"summary", op}};
     }
 
@@ -137,7 +137,7 @@ static void testProtocol(const fs::path &executable, const fs::path &home)
           !unsetenv("GENESIS_LLM_API_KEY") && !unsetenv("OPENAI_API_KEY") &&
           !setenv("GENESIS_IMAGE_API_KEY", "fixture-secret", 1) &&
           !setenv("GENESIS_3D_API_KEY", "fixture-secret", 1), "could not isolate fixture");
-    AgentTask query("", false, "", true, true, true, true);
+    AgentTask query("", false, "", true, true, true, true, true, true);
     auto result = query.run(Op::Providers, "private text");
     check(result.error.empty() && result.providers == providerStatus && result.preview.empty() &&
           result.model.find("test/model-1") != std::string::npos, "status query without project or LLM: " + result.error);
@@ -364,6 +364,13 @@ int main(int argc, char **argv)
         int calls = 0;
         auto model = [&](const std::string &system, const std::string &user) -> std::string {
             const auto task = Json::parse(user);
+            if (task.contains("subjects"))
+            {
+                check(calls == 3 && task.at("subjects").size() == 1 && task.at("subjects").contains("scene"),
+                      "expected only the scene for an audio-only asset plan");
+                return R"({"visual":88,"brief_match":90,"unverified":["Audio"],
+                    "subjects":{"scene":{"first":"ok","second":"ok","evidence":"HUD clear in both frames"}}})";
+            }
             check(system.find("Genesis Game Studio Skill") != std::string::npos, "missing game skill");
             ++calls;
             if (!task.contains("api"))
@@ -394,7 +401,7 @@ int main(int argc, char **argv)
                         {"actions", Json::array({{{"type","press"},{"key","space"},{"frames",2}},
                                                 {{"type","press"},{"key","d"},{"frames",8}}})}}.dump();
         };
-        AgentTask job(root.string(), true, backend);
+        AgentTask job(root.string(), true, backend, false, true, false, false, true, true);
         auto draft = job.run(Op::Plan, "向右移动获得额外分数", "2d_top_down", false, model);
         check(draft.error.empty() && draft.design_review.find("score becomes 42") != std::string::npos &&
               draft.preview.empty() && calls == 1 && !fs::exists(root), "expected design gate: " + draft.error);
@@ -403,6 +410,9 @@ int main(int argc, char **argv)
         draft = job.run(Op::AcceptDesign, "向右移动获得额外分数", "2d_top_down", false, model);
         for (const auto &msg : job.progress()) std::printf("[agent] %s\n", msg.c_str());
         check(draft.error.empty(), "generation: " + draft.error);
+        check(draft.quality.find("HUD clear in both frames") != std::string::npos,
+              "missing two-frame review: " + draft.quality);
+        check(fs::file_size(draft.comparison) > 100 && draft.before.empty(), "missing assembly comparison");
         const auto results = Json::parse(draft.test);
         check(results.at("snapshot_checks") == Json::array({"R1"}) && results.at("manual_checks") == Json::array({"R2"})
               && !draft.criteria.empty(), "incorrect design verification");
@@ -437,18 +447,56 @@ int main(int argc, char **argv)
         check(saved.error.empty() && read(bonus) == "return 84\n", "update: " + saved.error);
         check(Studio::conversation(root.string()).turns.size() == 2, "missing second turn");
         AgentTask undo(root.string(), false, backend);
-        const auto backup = root / ".studio" / Json::parse(read(root / ".studio/undo.json")).at("token").get<std::string>();
+        const auto backup = root / ".studio" /
+            Json::parse(read(root / ".studio/undo.json")).at("undo").back().at(0).get<std::string>();
         check(fs::is_regular_file(backup / "index.json"), "missing restore point");
         saved = undo.run(Op::Undo);
         check(saved.error.empty() && read(bonus) == "return 42\n" && initial == read(main), "undo: " + saved.error);
         check(!fs::exists(backup), "stale restore point after undo");
         check(Studio::conversation(root.string()).turns.size() == 1, "history was not restored");
+        check(Studio::conversation(root.string()).redo_count == 1, "missing redo after undo");
+        check(undo.run(Op::Redo).error.empty() && read(bonus) == "return 84\n", "redo failed");
+        check(undo.run(Op::Undo).error.empty() && read(bonus) == "return 42\n", "undo after redo failed");
         AgentTask local(root.string(), false, backend);
         draft = local.run(Op::Verify);
         check(draft.error.empty() && fs::file_size(draft.preview) > 100, "verify: " + draft.error);
         check(Json::parse(draft.test).at("snapshot_checks") == Json::array({"R1"}), "lost offline checks after undo");
         check(draft.assembly.find("audio/bonus.wav") != std::string::npos, "lost asset checks after undo");
-        std::printf("[agent] PASS: generation, repair, review, package replay, iteration, conflict, rollback, offline verify\n");
+
+        // The new A test passes immediately, but the first attempt breaks the D test.
+        int revisions = 0;
+        auto extend = [&](const std::string &, const std::string &content) -> std::string {
+            auto task = Json::parse(content);
+            check(task.at("preserve_checks").at(0).at("checks").at(0) == "score becomes 42", "lost prior contract");
+            if (!task.contains("api"))
+                return R"({"design":"Add a left bonus.","brief":{"goal":"Collect","loop":"Move","controls":"A",
+                    "outcome":"Bonus","visuals":"Stars","assumptions":[],"requirements":[{"source":1,
+                    "acceptance":"Left awards 7","check":{"field":"score","op":"becomes","value":7}}]}})";
+            if (++revisions == 1)
+                return R"json({"summary":"Add left bonus","edits":[{"path":"scripts/main.lua",
+                    "old":"score = score + require('lib.bonus') end",
+                    "new":"score = score + require('lib.bonus') + 1 elseif x < w * .5 then score = score + 7 end"}],
+                    "actions":[{"type":"press","key":"space","frames":2},{"type":"press","key":"a","frames":8}]})json";
+            check(task.at("diagnostic").get<std::string>().find("Previous turn -1: R1 failed") != std::string::npos,
+                  "missing previous turn failure: " + task.at("diagnostic").dump());
+            return R"json({"summary":"Retain right bonus","edits":[{"path":"scripts/main.lua",
+                "old":"require('lib.bonus') + 1","new":"require('lib.bonus')"}]})json";
+        };
+        AgentTask branch(root.string(), false, backend);
+        draft = branch.run(Op::Plan, "向左移动加七分", "", false, extend);
+        check(draft.design_review.find("Keep previous checks") != std::string::npos, "missing checks: " + draft.error);
+        draft = branch.run(Op::AcceptDesign, "向左移动加七分", "", false, extend);
+        check(draft.error.empty() && revisions == 2, "earlier behavior was not repaired: " + draft.error);
+        const auto updated = Json::parse(draft.test);
+        check(updated.at("after").at("score") == 7 && updated.at("previous").at(0).at("after").at("score") == 42,
+              "new and previous checks did not run independently");
+        check(branch.run(Op::Apply).error.empty() && Studio::conversation(root.string()).redo_count == 0,
+              "new branch kept abandoned redo");
+        AgentTask replay(root.string(), false, backend);
+        draft = replay.run(Op::Verify);
+        check(draft.error.empty() && Json::parse(draft.test).at("previous").at(0).at("assembly").size() == 1,
+              "offline replay lost the previous asset contract: " + draft.error);
+        std::printf("[agent] PASS: generation, repair, package, conflict, undo/redo, cross-turn repair, offline replay\n");
     }
     catch (const std::exception &e)
     {

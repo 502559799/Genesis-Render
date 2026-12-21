@@ -313,7 +313,16 @@ namespace Genesis
                           Text::TextAlign::Center, 0.14f, Math::Color(0.0f, 0.0f, 0.0f, 0.85f));
 
             widgets_.push_back(UiWidgetInfo{id, "button", text, x, y, w, h, hovered, clicked, false, corrected});
+            widgets_.back().held = pressed;
             return clicked;
+        }
+
+        bool GameUI::buttonDown(const std::string &id) const
+        {
+            if (id.empty()) return false;
+            for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it)
+                if (it->kind == "button" && it->id == id) return it->held;
+            return false;
         }
 
         void GameUI::image(const std::string &asset_path, float x, float y, float w, float h, const Math::Color &tint)
@@ -403,6 +412,7 @@ namespace Genesis
                 {
                     item["hovered"] = w.hovered;
                     item["clicked"] = w.clicked;
+                    item["held"] = w.held;
                 }
                 arr.push_back(std::move(item));
             }

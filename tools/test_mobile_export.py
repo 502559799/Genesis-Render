@@ -90,7 +90,7 @@ class MobileExportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "V8"):
             prepare_package(self.package, self.copy)
         self.make({"video_player": "media/a.mp4"})
-        with self.assertRaisesRegex(ValueError, "FFmpeg"):
+        with self.assertRaisesRegex(ValueError, "missing packaged video media/a.mp4"):
             prepare_package(self.package, self.copy)
         self.make({})
         raw = bytearray(self.package.read_bytes())

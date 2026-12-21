@@ -6,17 +6,18 @@ import os
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
 if __package__:
-    from . import studio_assembly, studio_vision
+    from . import game_catalog, studio_assembly, studio_vision
     from .genesis_cli import collect_scene_asset_refs
     from .studio_brief import evaluate
     from .studio_screen import check_screen, screen_textures
 else:
+    import game_catalog
     import studio_assembly
     import studio_vision
     from genesis_cli import collect_scene_asset_refs
@@ -130,19 +131,9 @@ def _integer(value, low, high, field):
 
 
 def _default_actions(archetype):
-    space = {"type": "press", "key": "space", "frames": 2}
-    right = {"type": "press", "key": "d", "frames": 12}
-    if archetype == "2d_ui_card":
-        return [{"type": "click_button", "id": button} for button in ("start", "card_strike")]
-    if archetype == "2d_top_down":
-        return [space, right, {"type": "wait", "frames": 60}]
-    if archetype == "2d_platformer":
-        return [space, right, space, {"type": "wait", "frames": 8}]
-    if archetype == "2d_arcade":
-        return [space, right, space]
-    if archetype == "3d_physics_arcade":
-        return [space, right]
-    raise ValueError("Provide playtest actions for this archetype")
+    if archetype not in game_catalog.TEMPLATES:
+        raise ValueError("Provide playtest actions for this archetype")
+    return game_catalog.TEMPLATES[archetype]["actions"]
 
 
 def _pixel(value, size, field):
@@ -255,6 +246,15 @@ class _Frame:
     state: dict
     stats: dict
     matched: set
+    model_rects: dict
+
+
+@dataclass
+class ReviewSamples:
+    """Private, opt-in comparison data. Never serialize raw snapshots or images to the Editor."""
+    frames: list = field(default_factory=list)
+    digests: dict = field(default_factory=dict)
+    states: list = field(default_factory=list)
 
 
 def _play(server, backend, actions, capture, *, textures=None, required=None, models=(), sheets=None, **target):
@@ -309,7 +309,7 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, mo
             if not any(lo != hi for lo, hi in image.getextrema()):
                 raise ValueError("Player capture is not a nonblank PNG")
             stats = check_screen(image, final, textures or {}, required, matched_assets=matched, sheets=sheets)
-            frames.append(_Frame(image, state, stats, matched))
+            frames.append(_Frame(image, state, stats, matched, frame.get("model_rects", {})))
         visual = _visual_checks(*diagnostics)
         visual.update(frames[0].stats, frames_checked=len(frames))
         return before, after, visual, frames
@@ -370,8 +370,79 @@ def _stage(project, dest):
     return manifest.get("archetype"), sorted(vision)
 
 
+def _case(archetype, vision, *, actions, required, brief, assembly):
+    if vision:
+        if actions == []:
+            actions = [{"type": "wait", "frames": 30}]
+        brief = studio_vision.manual_brief(brief, [])
+    return dict(inputs=playtest_actions(actions, archetype, vision=vision), required=required,
+                brief=brief, assembly=assembly)
+
+
+def _run_case(server, clean, root, backend, vision, report, *, inputs, required, brief, assembly, packed=None,
+              samples=None):
+    """Fresh save/cache roots for each input sequence. All cases use the same build."""
+    report(f"Playtesting project on {backend}")
+    art = dict(textures=screen_textures(clean, required), required=required,
+               sheets={Path(a["path"]).name: a["frames"] for a in assembly if a.get("frames", 1) > 1},
+               models={a["path"]: a.get("anchor", "") for a in assembly if a["kind"] == "model"})
+    run, standalone = root / "run", root / "standalone"
+    shutil.copytree(clean, run)
+    before, after, visual, frames = _play(server, backend, inputs, root / "preview.png", project=str(run), **art)
+    passed = evaluate(brief, before, after)
+    standalone.mkdir()
+    package = standalone / "game.gpkg"
+    if packed is None:
+        report("Packing game.gpkg")
+        _call(server, "genesis_pack_gpkg", project=str(clean), output=str(package))
+        if not package.is_file() or not package.stat().st_size:
+            raise ValueError("Packager did not produce game.gpkg")
+    else:
+        shutil.copyfile(packed, package)
+    if assembly:
+        report("Checking generated asset bytes in the standalone package")
+        digests = studio_assembly.check_package(clean, package, assembly)
+    report("Replaying standalone package")
+    try:
+        start, end, diagnostics, replay = _play(server, backend, inputs, root / "replay.png", package=str(package),
+                                                asset_root=str(standalone), **art)
+        evaluate(brief, start, end)
+        if (start, end) != (before, after):
+            raise ValueError("Gameplay state differs from the source project for identical inputs.")
+        pairs = zip(frames, replay, strict=True)
+        visual["package_frame_delta"] = max(_compare_frame(a, b, i) for i, (a, b) in enumerate(pairs, 1))
+        visual["font_checked"] &= diagnostics["font_checked"]
+        for key in ("sheet_fallback", "contrast_fallback"):
+            visual[key] |= diagnostics[key]
+    except studio_assembly.VerificationError:
+        raise
+    except ValueError as exc:
+        raise ValueError(f"Package replay: {exc}") from None
+    if samples is not None and not vision:
+        # Compare all replay states locally, but never review images from earlier turns.
+        samples.states.append((before, after, *(f.state for f in frames)))
+        if packed is None:
+            samples.frames = frames
+            samples.digests = digests if assembly else {}
+    start, end = _summary(before), _summary(after)
+    if start == end:
+        end["other_state_changed"] = True
+    result = {"before": start, "after": end, "visual_checks": visual}
+    if vision:
+        result["vision"] = dict(components=vision, headless=True, live_verified=False,
+                                manual_review_required=True,
+                                synthetic_face_replay=any(a["type"] == "vision_face" for a in inputs))
+    if assembly:
+        result["assembly"] = studio_assembly.evidence(assembly, frames, digests)
+    if brief:
+        result["snapshot_checks"] = passed
+        result["manual_checks"] = [f"R{i}" for i, req in enumerate(brief["requirements"], 1)
+                                   if req["check"] is None]
+    return result
+
+
 def verify(server, project: Path, work: Path, backend: str, actions: list, report, *, benchmark=False,
-           required=None, brief=None, assembly=()) -> dict:
+           required=None, brief=None, assembly=(), previous=(), samples=None) -> dict:
     """Check an isolated project, then replay its package and publish verified outputs."""
     if backend not in ("gl", "vulkan", "metal", "webgpu"):
         raise ValueError("Invalid playtest backend")
@@ -381,56 +452,32 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
         work.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work, prefix=".studio-check-") as temp:
             root = Path(temp).resolve()
-            clean, run, standalone = root / "clean", root / "run", root / "standalone"
+            clean = root / "clean"
             report("Validating project")
             archetype, vision = _stage(project, clean)
             if vision:
                 report("Vision: headless technical replay only. Live camera input requires manual review.")
-                if actions == []:
-                    actions = [{"type": "wait", "frames": 30}]
-                brief = studio_vision.manual_brief(brief, [])
-            inputs = playtest_actions(actions, archetype, vision=vision)
+            current = _case(archetype, vision, actions=actions, required=required, brief=brief, assembly=assembly)
+            prior_cases = [_case(archetype, vision, **case) for case in previous]
             validation = _call(server, "genesis_validate_project", target=str(clean))
             for warning in validation.get("warnings", []):
                 if "[SCRIPT_ASSET_MISSING]" in warning:
                     raise ValueError(_detail(warning))
 
-            report(f"Playtesting project on {backend}")
-            art = dict(textures=screen_textures(clean, required), required=required,
-                       sheets={Path(a["path"]).name: a["frames"] for a in assembly if a.get("frames", 1) > 1},
-                       models={a["path"]: a.get("anchor", "") for a in assembly if a["kind"] == "model"})
-            shutil.copytree(clean, run)
-            preview = root / "preview.png"
-            before, after, visual, frames = _play(server, backend, inputs, preview, project=str(run), **art)
-            passed = evaluate(brief, before, after)
-            report("Packing game.gpkg")
-            standalone.mkdir()
-            package = standalone / "game.gpkg"
-            _call(server, "genesis_pack_gpkg", project=str(clean), output=str(package))
-            if not package.is_file() or not package.stat().st_size:
-                raise ValueError("Packager did not produce game.gpkg")
-            if assembly:
-                report("Checking generated asset bytes in the standalone package")
-                digests = studio_assembly.check_package(clean, package, assembly)
-            report("Replaying standalone package")
-            try:
-                replay_path = root / "replay.png"
-                start, end, diagnostics, replay = _play(server, backend, inputs, replay_path, package=str(package),
-                                                         asset_root=str(standalone), **art)
-                evaluate(brief, start, end)
-                # Same backend, fixed seed and timestep. Compare full snapshots locally,
-                # including custom fields that are never sent back to the editor.
-                if (start, end) != (before, after):
-                    raise ValueError("Gameplay state differs from the source project for identical inputs.")
-                pairs = zip(frames, replay, strict=True)
-                visual["package_frame_delta"] = max(_compare_frame(a, b, i) for i, (a, b) in enumerate(pairs, 1))
-                visual["font_checked"] &= diagnostics["font_checked"]
-                for key in ("sheet_fallback", "contrast_fallback"):
-                    visual[key] |= diagnostics[key]
-            except studio_assembly.VerificationError:
-                raise
-            except ValueError as exc:
-                raise ValueError(f"Package replay: {exc}") from None
+            result = _run_case(server, clean, root, backend, vision, report, samples=samples, **current)
+            package = root / "standalone/game.gpkg"
+            for offset, case in enumerate(prior_cases, 1):
+                report(f"Rechecking previous turn -{offset} on project and package")
+                try:
+                    with tempfile.TemporaryDirectory(dir=root) as scratch:
+                        prior = _run_case(server, clean, Path(scratch), backend, vision, report,
+                                          packed=package, samples=samples, **case)
+                    result.setdefault("previous", []).append(prior)
+                except studio_assembly.VerificationError:
+                    raise
+                except ValueError as exc:
+                    raise ValueError(f"Previous turn -{offset}: {exc} Restore that behavior without changing "
+                                     "the earlier test inputs.") from None
 
             score = None
             if benchmark:
@@ -440,22 +487,9 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
                 score = _integer(bench.get("score"), 0, 100, "benchmark score")
                 if score < 85 or bench.get("dimensions", {}).get("backend_parity", {}).get("passed") is not True:
                     raise ValueError(f"Bench: {score}/100. Need at least 85 and four-backend parity.")
-            preview.replace(work / "preview.png")
+            (root / "preview.png").replace(work / "preview.png")
             package.replace(work / "game.gpkg")
-            start, end = _summary(before), _summary(after)
-            if start == end:
-                end["other_state_changed"] = True
-            result = {"before": start, "after": end, "score": score, "visual_checks": visual}
-            if vision:
-                result["vision"] = dict(components=vision, headless=True, live_verified=False,
-                                        manual_review_required=True,
-                                        synthetic_face_replay=any(a["type"] == "vision_face" for a in inputs))
-            if assembly:
-                result["assembly"] = studio_assembly.evidence(assembly, frames, digests)
-            if brief:
-                result["snapshot_checks"] = passed
-                result["manual_checks"] = [f"R{i}" for i, req in enumerate(brief["requirements"], 1)
-                                           if req["check"] is None]
+            result["score"] = score
             return result
     except (OSError, json.JSONDecodeError, UnicodeError, AttributeError, TypeError) as exc:
         raise ValueError(f"Project check: {_detail(exc)}") from None

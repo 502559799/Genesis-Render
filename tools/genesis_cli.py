@@ -11,16 +11,21 @@ Commands:
 
 import argparse
 import json
-import os
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
+
+if __package__:
+    from . import game_catalog
+else:
+    import game_catalog
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -57,11 +62,7 @@ def validate_project(target: Path) -> Dict:
 
 KNOWN_ARCHETYPES = {
     "custom",
-    "2d_platformer",
-    "2d_top_down",
-    "2d_ui_card",
-    "2d_arcade",
-    "3d_physics_arcade",
+    *game_catalog.TEMPLATES,
     "3d_character_action",
     "vision_audio_interactive",
 }
@@ -588,13 +589,38 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_templates(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps(game_catalog.CATALOG, ensure_ascii=False, indent=2))
+    else:
+        for entry in game_catalog.TEMPLATES.values():
+            print(f'{entry["id"]:20} {entry["title"]}  /  {entry["controls"]}')
+            print(" " * 21 + "Modules: " + ", ".join(entry["modules"]))
+    return 0
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     proj_dir = Path(args.dir).resolve()
+    lang, archetype = args.lang, args.archetype
+    extras = getattr(args, "module", [])
+    if lang == "js" and (extras or archetype in ("2d_reflex", "2d_memory")):
+        print("Gameplay modules and pad templates require --lang lua.", file=sys.stderr)
+        return 1
+    template = archetype if archetype in game_catalog.TEMPLATES else "3d_physics_arcade"
+    try:
+        modules = list(dict.fromkeys(game_catalog.TEMPLATES[template]["modules"] + game_catalog.selected(extras)))
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    if lang == "lua":
+        for name in modules:
+            dest = proj_dir / "scripts/lib" / (name + ".lua")
+            if dest.is_symlink() or dest.exists() or dest.parent.is_symlink() or dest.parent.parent.is_symlink():
+                print(f"Cannot overwrite an existing module: {dest}", file=sys.stderr)
+                return 1
     (proj_dir / "scenes").mkdir(parents=True, exist_ok=True)
     (proj_dir / "scripts" / "lib").mkdir(parents=True, exist_ok=True)
-    lang = args.lang
     script_rel = "scripts/main.js" if lang == "js" else "scripts/main.lua"
-    archetype = args.archetype
 
     manifest = {
         "schema_version": 1,
@@ -619,7 +645,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    is_2d = archetype in ("2d_top_down", "2d_arcade", "2d_ui_card", "2d_platformer")
+    is_2d = template.startswith("2d_")
     if is_2d:
         scene = {
             "name": args.name,
@@ -737,11 +763,14 @@ function tick(dt, id) {
         (proj_dir / "scripts" / "main.js").write_text(main_js, encoding="utf-8")
     else:
         # The native editor copies these same scripts. Other archetypes keep the M0 fallback.
-        templates = Path(__file__).resolve().parent / "game_templates"
-        template = archetype if is_2d else "3d_physics_arcade"
-        shutil.copyfile(templates / f"{template}.lua", proj_dir / script_rel)
-        for module in (templates / "lib").glob("*.lua"):
-            shutil.copyfile(module, proj_dir / "scripts" / "lib" / module.name)
+        shutil.copyfile(game_catalog.ROOT / f"{template}.lua", proj_dir / script_rel)
+        for name in modules:
+            module = game_catalog.library(name)
+            dest = proj_dir / "scripts/lib" / module.name
+            if name == "studio" and archetype in game_catalog.TEMPLATES:
+                dest.write_text(game_catalog.settings(template), encoding="utf-8")
+            else:
+                shutil.copyfile(module, dest)
 
         if archetype == "2d_platformer":
             # Generate real procedural sprites, 47-tile blob tileset, ASCII tilemap, and WAV audio!
@@ -800,8 +829,14 @@ def cmd_pack(args: argparse.Namespace) -> int:
         shutil.copytree(
             asset_root,
             stage_src,
-            ignore=shutil.ignore_patterns(".*", "*.gpkg", "__pycache__"),
+            ignore=shutil.ignore_patterns(".*", "*.gpkg", "__pycache__", "*.jks", "*.keystore", "*.p12",
+                                          "*.pfx", "*.mobileprovision", "*.p8", "*.local.json"),
         )
+        if asset_root != proj_dir:
+            # A package mounts the asset directory as its root. Keep window and
+            # storage settings even when the manifest originally lived above it.
+            (stage_src / "genesis.project.json").write_text(
+                json.dumps({**mdoc, "asset_root": "."}, ensure_ascii=False) + "\n", encoding="utf-8")
         pkg_json = stage_src / "package.json"
         if not pkg_json.is_file():
             pkg_meta = {
@@ -879,109 +914,11 @@ def export_web_bundle(
     width: Optional[int] = None,
     height: Optional[int] = None,
 ) -> Dict:
-    """Publish any Genesis project or .gpkg as a zero-recompile WebGPU web bundle."""
-    src = target.resolve()
-    dst = out_dir.resolve()
-    dst.mkdir(parents=True, exist_ok=True)
-
-    title = src.stem
-    win_w = width or 960
-    win_h = height or 540
-
-    if src.is_file() and src.suffix.lower() == ".gpkg":
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", src.stem).strip("_") or "game"
-        gpkg_dst = dst / f"{slug}.gpkg"
-        if src != gpkg_dst:
-            shutil.copy2(src, gpkg_dst)
+    if __package__:
+        from .genesis_web import publish
     else:
-        proj_dir = src.parent if src.is_file() else src
-        manifest_path = proj_dir / "genesis.project.json"
-        if manifest_path.is_file():
-            try:
-                mdoc = json.loads(manifest_path.read_text(encoding="utf-8"))
-                title = (mdoc.get("window") or {}).get("title") or mdoc.get("name") or proj_dir.name
-                if width is None:
-                    win_w = int((mdoc.get("window") or {}).get("width", win_w))
-                if height is None:
-                    win_h = int((mdoc.get("window") or {}).get("height", win_h))
-            except Exception:
-                pass
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", proj_dir.name).strip("_") or "game"
-        gpkg_dst = dst / f"{slug}.gpkg"
-        pproc = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "pack", str(proj_dir), "-o", str(gpkg_dst)],
-            capture_output=True,
-            text=True,
-        )
-        if pproc.returncode != 0 or not gpkg_dst.is_file():
-            return {"ok": False, "error": f"Failed to pack project {proj_dir}: {pproc.stderr or pproc.stdout}"}
-
-    rt_dir = (runtime_dir or DEFAULT_WEB_RUNTIME_DIR).resolve()
-    shell_html = rt_dir / "genesis_web_player.html"
-    runtime_files = [
-        rt_dir / "genesis_web_player.js",
-        rt_dir / "genesis_web_player.wasm",
-        rt_dir / "genesis_web_player.data",
-    ]
-    runtime_bundled = shell_html.is_file() and all(p.is_file() for p in runtime_files[:2])
-    copied_runtime: List[str] = []
-
-    if runtime_bundled:
-        for rf in runtime_files:
-            if rf.is_file():
-                shutil.copy2(rf, dst / rf.name)
-                copied_runtime.append(rf.name)
-        html_text = shell_html.read_text(encoding="utf-8")
-        boot_cfg = (
-            f"<script>"
-            f"window.GENESIS_DEFAULT_PACKAGE={json.dumps('./' + gpkg_dst.name)};"
-            f"window.GENESIS_DEFAULT_WIDTH={int(win_w)};"
-            f"window.GENESIS_DEFAULT_HEIGHT={int(win_h)};"
-            f"</script>"
-        )
-        html_text = html_text.replace(
-            "<title>Genesis WebGPU Player</title>",
-            f"<title>{title} · Genesis WebGPU</title>",
-        )
-        html_text = html_text.replace("</head>", f"  {boot_cfg}\n</head>", 1)
-        (dst / "index.html").write_text(html_text, encoding="utf-8")
-    else:
-        fallback_html = (
-            "<!doctype html><html><head><meta charset='utf-8'/>"
-            f"<title>{title} · Genesis WebGPU</title></head><body style='background:#0b0f1a;color:#e2e8f0;font-family:sans-serif;padding:32px'>"
-            f"<h1>{title}</h1>"
-            f"<p>Game package <code>{gpkg_dst.name}</code> is ready, but the prebuilt Emscripten WebGPU runtime "
-            "(<code>genesis_web_player.js/.wasm</code>) was not found in <code>build-web/bin/</code>.</p>"
-            "<p>Build it once with: <code>bash scripts/build_web_player.sh</code>, then re-run <code>genesis_cli.py export-web</code>.</p>"
-            "</body></html>\n"
-        )
-        (dst / "index.html").write_text(fallback_html, encoding="utf-8")
-
-    serve_sh = dst / "serve.sh"
-    serve_sh.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        "PORT=\"${1:-8080}\"\n"
-        "echo \"Serving Genesis WebGPU game at http://localhost:${PORT}/\"\n"
-        "python3 -m http.server \"${PORT}\" --directory \"$(cd \"$(dirname \"$0\")\" && pwd)\"\n",
-        encoding="utf-8",
-    )
-    try:
-        os.chmod(serve_sh, 0o755)
-    except OSError:
-        pass
-
-    return {
-        "ok": True,
-        "out_dir": str(dst),
-        "index_html": str(dst / "index.html"),
-        "gpkg": str(gpkg_dst),
-        "gpkg_bytes": gpkg_dst.stat().st_size,
-        "runtime_bundled": runtime_bundled,
-        "runtime_files": copied_runtime,
-        "window": {"width": win_w, "height": win_h, "title": title},
-        "serve_command": f"python3 -m http.server 8080 --directory {dst}",
-    }
+        from genesis_web import publish
+    return publish(target, out_dir, runtime_dir or DEFAULT_WEB_RUNTIME_DIR, width, height)
 
 
 def cmd_profile_mobile(args: argparse.Namespace) -> int:
@@ -994,7 +931,7 @@ def cmd_export_mobile(args: argparse.Namespace) -> int:
     try:
         print(json.dumps(export(args), indent=2, ensure_ascii=False))
         return 0
-    except (OSError, ValueError, subprocess.CalledProcessError, struct.error) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError, struct.error, zipfile.BadZipFile) as exc:
         print(f"Mobile export failed: {exc}", file=sys.stderr)
         return 1
 
@@ -1007,8 +944,18 @@ def cmd_export_web(args: argparse.Namespace) -> int:
         width=args.width,
         height=args.height,
     )
+    if not res["ok"]:
+        print(res["error"], file=sys.stderr)
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res.get("ok") else 1
+
+
+def cmd_preview_web(args: argparse.Namespace) -> int:
+    if __package__:
+        from .genesis_web import preview
+    else:
+        from genesis_web import preview
+    return preview(args)
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
@@ -1039,10 +986,16 @@ def main() -> int:
     p_val.add_argument("--json", action="store_true")
     p_val.set_defaults(func=cmd_validate)
 
-    p_init = sub.add_parser("init", help="Scaffold a minimal verified M0 Genesis game project")
+    p_templates = sub.add_parser("templates", help="List Lua templates, controls and gameplay modules")
+    p_templates.add_argument("--json", action="store_true")
+    p_templates.set_defaults(func=cmd_templates)
+
+    p_init = sub.add_parser("init", help="Scaffold a playable Genesis game project")
     p_init.add_argument("dir", help="Destination project directory")
     p_init.add_argument("--name", default="GenesisM0Demo")
-    p_init.add_argument("--archetype", default="3d_physics_arcade")
+    p_init.add_argument("--archetype", choices=sorted(KNOWN_ARCHETYPES), default="3d_physics_arcade")
+    p_init.add_argument("--module", choices=sorted(game_catalog.REUSABLE), action="append", default=[],
+                        help="Include another Lua gameplay module (repeatable)")
     p_init.add_argument("--lang", choices=("lua", "js"), default="lua")
     p_init.set_defaults(func=cmd_init)
 
@@ -1051,11 +1004,15 @@ def main() -> int:
     p_pack.add_argument("-o", "--output", default=None, help="Output .gpkg file path")
     p_pack.set_defaults(func=cmd_pack)
 
-    mobile = sub.add_parser("export-mobile", help="Build a native iOS app or Android debug APK")
+    mobile = sub.add_parser("export-mobile", help="Build a native app, debug APK, signed Android AAB or iOS IPA")
     mobile.add_argument("target", help="Genesis project directory or .gpkg")
     mobile.add_argument("--platform", choices=("ios", "ios-simulator", "android"), required=True)
     mobile.add_argument("-o", "--output", help="Product directory (required unless --check-only)")
     mobile.add_argument("--app-id", help="Explicit bundle/package ID; otherwise derive a stable per-game ID")
+    mobile.add_argument("--format", choices=("aab", "ipa"), help="Opt in to signed distribution instead of APK/.app")
+    mobile.add_argument("--signing-config", help="External JSON with signing paths and identity, never passwords")
+    mobile.add_argument("--version", help="Release version, e.g. 1.2.0")
+    mobile.add_argument("--build-number", type=int, help="Positive release build number")
     mobile.add_argument("--app-name", help="Launcher title (defaults to entry scene or package name)")
     mobile.add_argument("--icon", help="Square PNG launcher artwork")
     mobile.add_argument("--check-only", action="store_true", help="Validate the game before requiring native tools")
@@ -1084,6 +1041,12 @@ def main() -> int:
     p_web.add_argument("--width", type=int, default=None)
     p_web.add_argument("--height", type=int, default=None)
     p_web.set_defaults(func=cmd_export_web)
+
+    preview = sub.add_parser("preview-web", help="Serve a Genesis Web export on loopback until interrupted")
+    preview.add_argument("directory")
+    preview.add_argument("--port", type=int, default=8080)
+    preview.add_argument("--open-browser", action="store_true")
+    preview.set_defaults(func=cmd_preview_web)
 
     p_bench = sub.add_parser("bench", help="Run 6-dimension Genesis-Bench automated playability evaluation")
     p_bench.add_argument("target", help="Project directory or .gpkg package")

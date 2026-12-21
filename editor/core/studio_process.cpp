@@ -89,6 +89,11 @@ namespace Genesis::Editor::Studio
                 for (auto name : {"GENESIS_SDL_SOURCE", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_NDK_HOME",
                                   "JAVA_HOME", "DEVELOPER_DIR", "CMAKE_BUILD_PARALLEL_LEVEL"})
                     if (auto value = std::getenv(name)) env.emplace_back(std::string(name) + "=" + value);
+            // Only the explicitly confirmed AAB command may inherit upload-key passwords.
+            if (mobileLog && argv.size() > 8 && argv[3] == "export-mobile" && argv[5] == "--platform" &&
+                argv[6] == "android" && argv[7] == "--format" && argv[8] == "aab")
+                for (auto name : {"GENESIS_ANDROID_STORE_PASSWORD", "GENESIS_ANDROID_KEY_PASSWORD"})
+                    if (auto value = std::getenv(name)) env.emplace_back(std::string(name) + "=" + value);
             std::vector<char *> envp;
             for (auto &entry : env) envp.push_back(entry.data());
             envp.push_back(nullptr);
@@ -251,17 +256,17 @@ namespace Genesis::Editor::Studio
     }
 #endif
 
-    bool runMobileCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
+    bool runExportCli(const std::vector<std::string> &argv, const std::atomic_bool &cancel,
                       std::string &output, std::string &error)
     {
         output.clear();
         error.clear();
 #if defined(__APPLE__) || defined(__linux__)
-        if (cancel) error = "Mobile export cancelled.";
+        if (cancel) error = "Export cancelled.";
         else if (argv.empty() || argv[0].empty() || (argv[0] != "python3" && argv[0][0] != '/'))
             error = "Invalid Python executable.";
         for (const auto &arg : argv)
-            if (arg.find('\0') != std::string::npos) error = "Invalid mobile export argument.";
+            if (arg.find('\0') != std::string::npos) error = "Invalid export argument.";
         if (!error.empty()) return false;
 
         Channel input, result, log;
@@ -269,7 +274,7 @@ namespace Genesis::Editor::Studio
         if (!input.openPair() || !result.openPair() || !log.openPair() ||
             !launch(argv, input, result, worker.pid, &log))
         {
-            error = "Cannot start mobile export. Check the Python 3 installation.";
+            error = "Cannot start export. Check the Python 3 installation.";
             return false;
         }
         shutdown(input.fd[0], SHUT_WR);
@@ -280,12 +285,12 @@ namespace Genesis::Editor::Studio
         // of JSON. Never wait on just one socket, even during cancellation.
         while (worker.pid > 0 || streams[0].fd >= 0 || streams[1].fd >= 0)
         {
-            if (cancel) { error = "Mobile export cancelled."; return false; }
+            if (cancel) { error = "Export cancelled."; return false; }
             if (worker.pid > 0) worker.checkExit();
             if (worker.failure) { error = worker.failure; return false; }
             const int ready = poll(streams, 2, worker.pid > 0 ? 25 : 0);
             if (ready < 0 && errno == EINTR) continue;
-            if (ready < 0) { error = "Cannot poll mobile export output."; return false; }
+            if (ready < 0) { error = "Cannot poll export output."; return false; }
             if (!ready && worker.pid < 0) break;
             for (auto &stream : streams)
             {
@@ -293,12 +298,12 @@ namespace Genesis::Editor::Studio
                 char buf[16384];
                 const auto n = read(stream.fd, buf, sizeof(buf));
                 if (n < 0 && errno == EINTR) continue;
-                if (n < 0) { error = "Cannot read mobile export output."; return false; }
+                if (n < 0) { error = "Cannot read export output."; return false; }
                 if (!n) { stream.fd = -1; continue; }
                 if (stream.fd == result.fd[0])
                 {
                     output.append(buf, size_t(n));
-                    if (output.size() > maxLine) { error = "Mobile export JSON exceeds 2 MiB."; return false; }
+                    if (output.size() > maxLine) { error = "Export JSON exceeds 2 MiB."; return false; }
                 }
                 else
                 {
@@ -307,14 +312,14 @@ namespace Genesis::Editor::Studio
                 }
             }
         }
-        if (!WIFEXITED(worker.status)) error = "Mobile export terminated abnormally.";
+        if (!WIFEXITED(worker.status)) error = "Export terminated abnormally.";
         else if (WEXITSTATUS(worker.status))
-            error = "Mobile export failed (exit " + std::to_string(WEXITSTATUS(worker.status)) + ").";
+            error = "Export failed (exit " + std::to_string(WEXITSTATUS(worker.status)) + ").";
         if (!error.empty() && !tail.empty()) error += "\n" + tail;
 #else
         (void)argv;
         (void)cancel;
-        error = "Mobile export is available only on macOS and Linux.";
+        error = "Export is available only on macOS and Linux.";
 #endif
         return error.empty();
     }

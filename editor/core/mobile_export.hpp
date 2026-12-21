@@ -7,10 +7,15 @@
 
 namespace Genesis::Editor
 {
-    struct MobileExportOptions
+    struct GameExportOptions
     {
         std::string platform = "android", output, app_id, app_name, icon, quality, device, build_dir;
+        std::string signing_config, version;
+        int build_number = 0;
+        bool signing_confirmed = false;
+        bool release() const { return platform == "aab" || platform == "ipa"; }
         bool profile = false;
+        bool preview_web = false;
         // Only set by the final confirmation action, never by selecting a platform.
         bool install_confirmed = false;
 
@@ -19,7 +24,7 @@ namespace Genesis::Editor
         std::vector<std::string> arguments(const GameLibrary::Game &game) const;
     };
 
-    class MobileExport
+    class GameExport
     {
     public:
         struct Result
@@ -28,8 +33,8 @@ namespace Genesis::Editor
             std::string message;
         };
 
-        ~MobileExport() { shutdown(); }
-        bool start(GameLibrary::Game game, MobileExportOptions options);
+        ~GameExport() { shutdown(); }
+        bool start(GameLibrary::Game game, GameExportOptions options);
         bool busy() const { return running_.valid(); }
         void cancel() { cancel_ = true; }
         bool poll();

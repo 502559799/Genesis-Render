@@ -14,6 +14,12 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#if defined(GENESIS_MOBILE)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace Genesis
 {
@@ -45,6 +51,75 @@ namespace Genesis
             crc = crc32(crc, data, (uInt)size);
             return (uint32_t)crc;
         }
+
+        std::shared_ptr<const uint8_t> packageBytes(const std::string &path, size_t &size)
+        {
+#if defined(GENESIS_MOBILE)
+            if (std::filesystem::path(path).filename() == "boot.gpkg")
+            {
+                const int fd = ::open(path.c_str(), O_RDONLY);
+                if (fd >= 0)
+                {
+                    struct stat st{};
+                    void *mapping = MAP_FAILED;
+                    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= kMaxPackageSize)
+                    {
+                        size = size_t(st.st_size);
+                        mapping = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+                    }
+                    ::close(fd);
+                    if (mapping != MAP_FAILED)
+                        return {static_cast<const uint8_t *>(mapping),
+                                [mapping, size](const uint8_t *) { ::munmap(mapping, size); }};
+                }
+            }
+#endif
+            auto owned = std::make_shared<std::vector<uint8_t>>();
+            if (!ResourceIO::readFile(path, *owned)) return {};
+            size = owned->size();
+            return {owned, owned->data()};
+        }
+
+        // A cooked clip can be much larger than its compressed entry. Never
+        // materialize that second full-size copy just to write it to disk.
+        bool inflateFile(const PackageEntry &e, const uint8_t *src, const std::filesystem::path &target)
+        {
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            auto scratch = target;
+            scratch += ".extracting";
+            if (!fs::create_directory(scratch, ec)) return false;
+            const auto temp = scratch / "data";
+            std::ofstream out(temp, std::ios::binary);
+            z_stream z{};
+            z.next_in = const_cast<Bytef *>(src);
+            z.avail_in = e.stored_size;
+            bool ok = false;
+            if (out && inflateInit(&z) == Z_OK)
+            {
+                std::vector<uint8_t> chunk(64 * 1024);
+                uLong crc = crc32(0, Z_NULL, 0);
+                int status;
+                do
+                {
+                    z.next_out = chunk.data();
+                    z.avail_out = static_cast<uInt>(chunk.size());
+                    status = inflate(&z, Z_NO_FLUSH);
+                    if (z.total_out > e.raw_size) break;
+                    const auto n = static_cast<uInt>(chunk.size()) - z.avail_out;
+                    crc = crc32(crc, chunk.data(), n);
+                    out.write(reinterpret_cast<const char *>(chunk.data()), n);
+                } while (status == Z_OK && out);
+                ok = status == Z_STREAM_END && z.total_out == e.raw_size && crc == e.crc32;
+                inflateEnd(&z);
+            }
+            out.close();
+            if (ok && out) fs::rename(temp, target, ec);
+            ok = ok && out && !ec;
+            if (!ok) fs::remove(temp, ec);
+            fs::remove(scratch, ec);
+            return ok;
+        }
     } // namespace
 
     bool AssetPackage::looksLikePackage(const std::string &path)
@@ -62,7 +137,7 @@ namespace Genesis
         source_path_.clear();
         name_.clear();
         manifest_json_.clear();
-        blob_.clear();
+        blob_.reset();
         entries_.clear();
         data_offset_ = 0;
     }
@@ -70,35 +145,38 @@ namespace Genesis
     bool AssetPackage::loadFromFile(const std::string &path, std::string *error)
     {
         clear();
-        if (!ResourceIO::readFile(path, blob_))
+        size_t size = 0;
+        blob_ = packageBytes(path, size);
+        if (!blob_)
         {
             if (error) *error = "cannot read package: " + path;
             return false;
         }
-        if (blob_.size() < 20 || std::memcmp(blob_.data(), kMagic, 8) != 0)
+        const auto *bytes = blob_.get();
+        if (size < 20 || std::memcmp(bytes, kMagic, 8) != 0)
         {
             if (error) *error = "not a Genesis package (bad magic): " + path;
             clear();
             return false;
         }
         size_t cursor = 8;
-        auto need = [&](size_t n) { return cursor + n <= blob_.size(); };
+        auto need = [&](size_t n) { return n <= size - cursor; };
         if (!need(12))
         {
             if (error) *error = "truncated package header";
             clear();
             return false;
         }
-        const uint32_t version = readU32(blob_.data() + cursor); cursor += 4;
-        const uint32_t count = readU32(blob_.data() + cursor); cursor += 4;
-        const uint32_t manifest_size = readU32(blob_.data() + cursor); cursor += 4;
+        const uint32_t version = readU32(bytes + cursor); cursor += 4;
+        const uint32_t count = readU32(bytes + cursor); cursor += 4;
+        const uint32_t manifest_size = readU32(bytes + cursor); cursor += 4;
         if (version != kVersion)
         {
             if (error) *error = "unsupported package version";
             clear();
             return false;
         }
-        if (blob_.size() > kMaxPackageSize || count > 100000)
+        if (size > kMaxPackageSize || count > 100000)
         {
             if (error) *error = "package is absurdly large";
             clear();
@@ -110,28 +188,28 @@ namespace Genesis
             clear();
             return false;
         }
-        manifest_json_.assign(reinterpret_cast<const char *>(blob_.data() + cursor), manifest_size);
+        manifest_json_.assign(reinterpret_cast<const char *>(bytes + cursor), manifest_size);
         cursor += manifest_size;
 
         entries_.reserve(count);
         for (uint32_t i = 0; i < count; ++i)
         {
             if (!need(4)) { if (error) *error = "truncated entry table"; clear(); return false; }
-            const uint32_t path_size = readU32(blob_.data() + cursor); cursor += 4;
-            if (path_size == 0 || path_size > 4096 || !need((size_t)path_size + 18))
+            const uint32_t path_size = readU32(bytes + cursor); cursor += 4;
+            if (path_size == 0 || path_size > 4096 || !need((size_t)path_size + 20))
             {
                 if (error) *error = "invalid package entry";
                 clear();
                 return false;
             }
             PackageEntry e;
-            e.path.assign(reinterpret_cast<const char *>(blob_.data() + cursor), path_size);
+            e.path.assign(reinterpret_cast<const char *>(bytes + cursor), path_size);
             cursor += path_size;
-            e.offset = readU32(blob_.data() + cursor); cursor += 4;
-            e.stored_size = readU32(blob_.data() + cursor); cursor += 4;
-            e.raw_size = readU32(blob_.data() + cursor); cursor += 4;
-            e.crc32 = readU32(blob_.data() + cursor); cursor += 4;
-            e.compressed = blob_[cursor] != 0;
+            e.offset = readU32(bytes + cursor); cursor += 4;
+            e.stored_size = readU32(bytes + cursor); cursor += 4;
+            e.raw_size = readU32(bytes + cursor); cursor += 4;
+            e.crc32 = readU32(bytes + cursor); cursor += 4;
+            e.compressed = bytes[cursor] != 0;
             cursor += 4; // compression + 3 reserved
             if (!safeRelativePath(e.path))
             {
@@ -148,8 +226,8 @@ namespace Genesis
             return false;
         }
         data_offset_ = (uint32_t)cursor + 4;
-        const uint32_t data_size = readU32(blob_.data() + cursor);
-        if ((uint64_t)data_offset_ + data_size > blob_.size())
+        const uint32_t data_size = readU32(bytes + cursor);
+        if ((uint64_t)data_offset_ + data_size > size)
         {
             if (error) *error = "truncated package data";
             clear();
@@ -196,7 +274,7 @@ namespace Genesis
     {
         const PackageEntry *e = find(path);
         if (!e) return false;
-        const uint8_t *src = blob_.data() + data_offset_ + e->offset;
+        const uint8_t *src = blob_.get() + data_offset_ + e->offset;
         if (!e->compressed)
         {
             out.assign(src, src + e->stored_size);
@@ -246,12 +324,6 @@ namespace Genesis
                 if (error) *error = "unsafe path: " + e.path;
                 return false;
             }
-            std::vector<uint8_t> data;
-            if (!read(e.path, data))
-            {
-                if (error) *error = "cannot read " + e.path;
-                return false;
-            }
             const fs::path target = fs::path(dir) / fs::path(e.path);
             fs::create_directories(target.parent_path(), ec);
             if (ec)
@@ -259,7 +331,21 @@ namespace Genesis
                 if (error) *error = "cannot create directory for " + e.path + ": " + ec.message();
                 return false;
             }
-            if (!ResourceIO::writeFile(target.string(), data.data(), data.size()))
+            const uint8_t *src = blob_.get() + data_offset_ + e.offset;
+            if (e.compressed && e.raw_size >= 1024 * 1024)
+            {
+                if (inflateFile(e, src, target)) continue;
+                if (error) *error = "cannot extract or verify " + e.path;
+                return false;
+            }
+            std::vector<uint8_t> decoded;
+            if (e.compressed ? !read(e.path, decoded) :
+                (e.stored_size != e.raw_size || crcOf(src, e.raw_size) != e.crc32))
+            {
+                if (error) *error = "cannot read " + e.path;
+                return false;
+            }
+            if (!ResourceIO::writeFile(target.string(), e.compressed ? decoded.data() : src, e.raw_size))
             {
                 if (error) *error = "cannot write " + target.string();
                 return false;
