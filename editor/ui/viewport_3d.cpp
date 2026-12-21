@@ -491,6 +491,14 @@ namespace Genesis
                             drawWireCircle3D(cb, pos + Math::Vec3(0, 1.2f, 0), Math::Vec3(1, 0, 0), Math::Vec3(0, 0, 1), top_r, pcol, lw);
                         }
                     }
+                    if (const auto *tr = world.getComponent<ECS::TrailRendererComponent>(e))
+                    {
+                        const Math::Color tcol(0.32f, 0.85f, 1.0f, 0.85f);
+                        for (size_t k = 0; k + 1 < tr->points.size(); ++k)
+                            cb.drawLine3D(tr->points[k].position, tr->points[k + 1].position, tcol, lw);
+                        drawWireCircle3D(cb, pos, Math::Vec3(1, 0, 0), Math::Vec3(0, 0, 1),
+                                         std::max(0.08f, tr->width_start * 0.5f), tcol, lw);
+                    }
                     if (const auto *ap3 = world.getComponent<ECS::AudioStreamPlayer3DComponent>(e))
                     {
                         const float r = ap3->max_distance > 0.1f ? ap3->max_distance : ap3->unit_size;
@@ -777,15 +785,20 @@ namespace Genesis
                     alive_particles += pe.alive_count;
                 });
                 const auto &rstats = engine_->render().stats();
-                char stats_buf[160];
-                std::snprintf(stats_buf, sizeof(stats_buf),
-                              "%s  |  %.0f FPS (%.2f ms)  |  Draws %u  |  Tris %u  |  Particles %u",
-                              RHI::backendTypeName(engine_->device()->backend()),
-                              engine_->fps(),
-                              engine_->frameTimeMs(),
-                              rstats.draw_calls,
-                              rstats.triangles,
-                              alive_particles);
+                char stats_buf[192];
+                if (rstats.trails > 0 || rstats.trail_segments > 0)
+                    std::snprintf(stats_buf, sizeof(stats_buf),
+                                  "%s  |  %.0f FPS (%.2f ms)  |  Draws %u  |  Tris %u  |  Particles %u  |  Trails %u (%u seg)",
+                                  RHI::backendTypeName(engine_->device()->backend()),
+                                  engine_->fps(), engine_->frameTimeMs(),
+                                  rstats.draw_calls, rstats.triangles, alive_particles,
+                                  rstats.trails, rstats.trail_segments);
+                else
+                    std::snprintf(stats_buf, sizeof(stats_buf),
+                                  "%s  |  %.0f FPS (%.2f ms)  |  Draws %u  |  Tris %u  |  Particles %u",
+                                  RHI::backendTypeName(engine_->device()->backend()),
+                                  engine_->fps(), engine_->frameTimeMs(),
+                                  rstats.draw_calls, rstats.triangles, alive_particles);
                 const ImVec2 st_sz = ImGui::CalcTextSize(stats_buf);
                 const ImVec2 s_min(vp_pos.x + 10.0f, vp_pos.y + vp_size.y - st_sz.y - 16.0f);
                 const ImVec2 s_max(s_min.x + st_sz.x + 16.0f, vp_pos.y + vp_size.y - 8.0f);

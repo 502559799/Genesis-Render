@@ -69,6 +69,7 @@ namespace Genesis
                 const std::string ext = ResourceIO::pathExtension(lo);
                 if (endsWith(lo, ".scene.json")) return "Scene";
                 if (endsWith(lo, ".prefab.json")) return "Prefab";
+                if (endsWith(lo, ".vfx.json")) return "VFX";
                 if (endsWith(lo, ".material.json") || endsWith(lo, ".mat.json") || endsWith(lo, ".materials.json"))
                     return "Material";
                 if (endsWith(lo, ".seq.json") || endsWith(lo, ".sprite.json") || endsWith(lo, ".gseq.json"))
@@ -95,6 +96,7 @@ namespace Genesis
             {
                 const std::string lo = toLowerStr(p);
                 if (endsWith(lo, ".scene.json") || endsWith(lo, ".prefab.json") ||
+                    endsWith(lo, ".vfx.json") ||
                     endsWith(lo, ".material.json") || endsWith(lo, ".mat.json") || endsWith(lo, ".materials.json") ||
                     endsWith(lo, ".seq.json") || endsWith(lo, ".sprite.json") || endsWith(lo, ".gseq.json") ||
                     endsWith(lo, ".gvid.json") || endsWith(lo, ".graph.json") || endsWith(lo, ".bus.json"))
@@ -120,7 +122,7 @@ namespace Genesis
                     "metallic_roughness", "normal", "occlusion", "emissive",
                     "sequence", "atlas", "sheet", "poster", "stream", "asset",
                     "material_files", "audio_bus_layout", "font", "scene", "prefab",
-                    "frames"
+                    "frames", "vfx_asset"
                 };
                 return kKeys.count(key) > 0;
             }
@@ -417,7 +419,7 @@ namespace Genesis
                         if (!hasKnownAssetExtension(val)) continue;
                         static const char *kPrefixes[] = {
                             "res://", "textures/", "audio/", "prefabs/", "models/",
-                            "scenes/", "media/", "splats/", "fonts/", "materials/", "scripts/"
+                            "scenes/", "media/", "splats/", "fonts/", "materials/", "scripts/", "vfx/"
                         };
                         bool has_prefix = false;
                         for (const char *pf : kPrefixes)

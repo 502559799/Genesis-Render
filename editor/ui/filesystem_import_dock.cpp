@@ -173,6 +173,10 @@ namespace Genesis
                         {
                             if (onInstantiatePrefabRequested) onInstantiatePrefabRequested(entry.physical_path);
                         }
+                        else if (entry.name.size() >= 9 && entry.name.substr(entry.name.size() - 9) == ".vfx.json")
+                        {
+                            if (onInstantiateVfxRequested) onInstantiateVfxRequested(entry.physical_path);
+                        }
                         else if (entry.resource_type == Assets::ImportResourceType::AssetPackage ||
                                  (entry.name.size() >= 5 && entry.name.substr(entry.name.size() - 5) == ".gpkg"))
                         {

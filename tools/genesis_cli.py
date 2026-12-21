@@ -348,6 +348,19 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
             ap = comps.get(ap_key)
             if isinstance(ap, dict) and isinstance(ap.get("stream"), str) and ap["stream"]:
                 refs.append((f"components.{ap_key}.stream", ap["stream"]))
+        pe = comps.get("particle_emitter", comps.get("particles", comps.get("particle")))
+        if isinstance(pe, dict):
+            tex = pe.get("texture")
+            if isinstance(tex, str) and tex and not tex.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.particle_emitter.texture", tex))
+            vfx_ref = pe.get("vfx_asset")
+            if isinstance(vfx_ref, str) and vfx_ref and not vfx_ref.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.particle_emitter.vfx_asset", vfx_ref))
+        tr = comps.get("trail_renderer", comps.get("trail"))
+        if isinstance(tr, dict):
+            tex = tr.get("texture")
+            if isinstance(tex, str) and tex and not tex.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.trail_renderer.texture", tex))
     return refs
 
 
@@ -551,6 +564,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         errors.append(f"[TARGET_INVALID] expected project directory with genesis.project.json or .scene.json: {target}")
 
     checked_scripts: Set[Path] = set()
+    vfx_files: Set[Path] = set()
     pending = list(scene_files)
     visited = set()
     prefabs = graphlib.TopologicalSorter()
@@ -582,6 +596,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 else:
                     prefabs.add(sf, resolved)
                     pending.append(resolved)
+            elif cat == "components.particle_emitter.vfx_asset":
+                resolved = resolved.resolve()
+                if not resolved.is_relative_to(asset_root) or not resolved.name.endswith(".vfx.json"):
+                    errors.append(f"[VFX_PATH] {sf.name}: use a .vfx.json under the asset root")
+                else:
+                    vfx_files.add(resolved)
             elif cat.endswith("script") or cat.endswith("script.path"):
                 if resolved.suffix.lower() in (".lua", ".js"):
                     checked_scripts.add(resolved)
@@ -601,6 +621,43 @@ def cmd_validate(args: argparse.Namespace) -> int:
                 break
             prefabs.done(*batch)
             depth += 1
+
+    vfx_dir = asset_root / "vfx"
+    if vfx_dir.is_dir():
+        for vp in sorted(vfx_dir.rglob("*.vfx.json")):
+            vfx_files.add(vp.resolve())
+
+    for vp in sorted(vfx_files):
+        try:
+            vdoc = json.loads(vp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[VFX_JSON] {vp.name}: {exc}")
+            continue
+        if not isinstance(vdoc, dict):
+            errors.append(f"[VFX_SCHEMA] {vp.name}: expected JSON object")
+            continue
+        if "vfx_version" in vdoc:
+            layers = vdoc.get("layers")
+            if vdoc.get("vfx_version") != 1 or not isinstance(layers, list) or not layers:
+                errors.append(f"[VFX_SCHEMA] {vp.name}: expected vfx_version 1 and non-empty 'layers' array")
+                continue
+            for layer in layers:
+                if not isinstance(layer, dict):
+                    errors.append(f"[VFX_SCHEMA] {vp.name}: layer must be an object")
+                    continue
+                for comp_key in ("particle_emitter", "trail_renderer"):
+                    comp = layer.get(comp_key)
+                    tex = comp.get("texture") if isinstance(comp, dict) else None
+                    if isinstance(tex, str) and tex and not tex.startswith(("builtin:", "rt:", "ext://")):
+                        if not resolve_asset(asset_root, tex).is_file():
+                            errors.append(f"[ASSET_MISSING] {vp.name} ({comp_key}.texture): '{tex}' not found under {asset_root}")
+        elif vdoc.get("version") == 1:
+            tex = vdoc.get("texture")
+            if isinstance(tex, str) and tex and not tex.startswith(("builtin:", "rt:", "ext://")):
+                if not resolve_asset(asset_root, tex).is_file():
+                    errors.append(f"[ASSET_MISSING] {vp.name} (texture): '{tex}' not found under {asset_root}")
+        else:
+            errors.append(f"[VFX_SCHEMA] {vp.name}: expected vfx_version 1 or emitter version 1")
 
     # Also validate all .lua and .js scripts under asset_root/scripts/
     scripts_dir = asset_root / "scripts"

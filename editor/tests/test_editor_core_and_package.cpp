@@ -32,6 +32,7 @@
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
+#include "particles/vfx_asset.hpp"
 #include "resource/asset_package.hpp"
 #include "scene/scene_loader.hpp"
 #include "game/world_2d.hpp"
@@ -344,7 +345,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 29);
+        ED_CHECK(descs.size() == 30);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
         ED_CHECK(findComponentDescriptor("FaceTrackerComponent") == findComponentDescriptor("face_tracker"));
@@ -1481,6 +1482,85 @@ int main()
         ED_CHECK(!fs::exists(gpkg_over));
         std::error_code rm_ec;
         fs::remove(gpkg_ok, rm_ec);
+    }
+
+    // 14. P4-1: TrailRenderer3D component, MCP VFX edits, VFX Showcase & .vfx.json .gpkg closure
+    {
+        SceneTemplates::buildVfxShowcase(engine, uids, asset_root);
+        ECS::World &w = engine.world();
+        const ECS::Entity exp_root = w.findEntity("VFX_Explosion");
+        const ECS::Entity comet = w.findEntity("VFX_CometTrail");
+        ED_CHECK(exp_root.valid() && comet.valid());
+        ED_CHECK(w.hasComponent<ECS::ParticleEmitterComponent>(exp_root));
+        ED_CHECK(w.hasComponent<ECS::TrailRendererComponent>(comet));
+
+        // Verify TrailRenderer descriptor JSON capture/restore and object-level MCP property edits.
+        const auto *tdesc = findComponentDescriptor("trail_renderer");
+        ED_CHECK(tdesc && tdesc->has(engine, comet));
+        const auto snap_before = tdesc->capture_json(engine, comet);
+        ED_CHECK(snap_before.is_object() && snap_before.contains("width_start"));
+
+        SelectionManager sel;
+        UndoRedoManager hist;
+        EditorCommands cmds(engine, sel, hist);
+        const std::string exp_uid = std::to_string(uidOf(w, exp_root));
+        const std::string comet_uid = std::to_string(uidOf(w, comet));
+        const auto insp = cmds.execute({{"op", "inspect"}, {"uids", {exp_uid, comet_uid}}}, "", false, {});
+        ED_CHECK(insp.value("ok", false));
+        const std::string ver = insp.at("version").get<std::string>();
+        const auto applied = cmds.execute({
+            {"op", "apply"},
+            {"version", ver},
+            {"edits", {
+                {{"uid", exp_uid}, {"path", "particles.vortex_strength"}, {"value", 4.5}},
+                {{"uid", comet_uid}, {"path", "trail_renderer.width_start"}, {"value", 0.44}},
+            }},
+        }, "", false, {});
+        ED_CHECK(applied.value("ok", false));
+        ED_CHECK(std::fabs(w.getComponent<ECS::ParticleEmitterComponent>(exp_root)->vortex_strength - 4.5f) < 1e-4f);
+        ED_CHECK(std::fabs(w.getComponent<ECS::TrailRendererComponent>(comet)->width_start - 0.44f) < 1e-4f);
+
+        // Save VFX asset & re-instantiate into the scene.
+        const fs::path tmp_vfx = fs::temp_directory_path() / "genesis_editor_p41_test.vfx.json";
+        std::string verr;
+        ED_CHECK(Particles::saveVfxToFile(w, exp_root, tmp_vfx.string(), asset_root, "SavedBoom", &verr));
+        const auto spawned = Particles::instantiateVfxFromFile(w, tmp_vfx.string(), asset_root);
+        ED_CHECK(spawned.ok && spawned.root.valid() && spawned.entities.size() == 4u);
+        std::error_code ec;
+        fs::remove(tmp_vfx, ec);
+
+        // Load assets/scenes/vfx_studio.scene.json, export to .gpkg, verify .vfx.json files are packaged!
+        SceneTemplates::resetSceneClean(engine, uids);
+        const std::string vfx_scene = ResourceIO::joinPath(asset_root, "scenes/vfx_studio.scene.json");
+        std::string lname, lerr;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, vfx_scene, asset_root, uids, &lname, nullptr, &lerr));
+        const fs::path vfx_gpkg = fs::temp_directory_path() / "genesis_editor_p41_vfx_studio.gpkg";
+        PackageExportOptions vopts;
+        vopts.package_name = "VfxStudioP41";
+        vopts.package_path = vfx_gpkg.string();
+        vopts.asset_root = asset_root;
+        vopts.source_scene = vfx_scene;
+        const auto vexp = PackageExporter::exportSceneToGpkg(engine, vopts);
+        ED_CHECK(vexp.ok);
+        if (vexp.ok)
+        {
+            AssetPackage pkg;
+            ED_CHECK(pkg.loadFromFile(vfx_gpkg.string()));
+            ED_CHECK(pkg.exists("vfx/explosion.vfx.json"));
+            ED_CHECK(pkg.exists("vfx/hit_impact.vfx.json"));
+            ED_CHECK(pkg.exists("scripts/vfx_studio.lua"));
+            SceneTemplates::resetSceneClean(engine, uids);
+            const fs::path extract_dir = fs::temp_directory_path() / "genesis_editor_p41_vfx_extract";
+            fs::remove_all(extract_dir, ec);
+            ED_CHECK(pkg.extractAll(extract_dir.string()));
+            const auto rl = Scene::loadFromFile(engine, (extract_dir / "scenes/VfxStudioP41.scene.json").string(),
+                                                extract_dir.string());
+            ED_CHECK(rl.ok && engine.world().findEntity("VFX_CometTrail").valid());
+            ED_CHECK(engine.world().hasComponent<ECS::TrailRendererComponent>(
+                engine.world().findEntity("VFX_CometTrail")));
+            fs::remove_all(extract_dir, ec);
+        }
+        fs::remove(vfx_gpkg, ec);
     }
 
     vfs.unbind();

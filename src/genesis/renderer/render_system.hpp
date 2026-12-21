@@ -280,6 +280,8 @@ namespace Genesis
             uint32_t feedback_skips = 0; // draws skipped because they sampled the target being rendered
             uint32_t particles = 0;
             uint32_t particle_batches = 0;
+            uint32_t trails = 0;
+            uint32_t trail_segments = 0;
             uint32_t shadow_cascades = 0;
             uint32_t fp_tiles_x = 0;
             uint32_t fp_tiles_y = 0;
@@ -773,6 +775,10 @@ namespace Genesis
             RHI::RHIBuffer *quad_vb_ = nullptr;
             RHI::RHITexture *white_ = nullptr;         // 1x1 white for untextured batches
             RHI::RHITexture *soft_particle_ = nullptr; // 64x64 procedural radial soft disc
+            RHI::RHITexture *spark_particle_ = nullptr; // 64x64 procedural streak/spark
+            RHI::RHITexture *ring_particle_ = nullptr;  // 64x64 procedural shockwave ring
+            RHI::RHITexture *smoke_particle_ = nullptr; // 64x64 procedural organic smoke puff
+            RHI::RHITexture *star_particle_ = nullptr;  // 64x64 procedural 4-point flare star
 
             struct SceneBackground
             {
@@ -846,6 +852,10 @@ namespace Genesis
                     uint32_t sprite_index = UINT32_MAX;
                     const RenderItem *item = nullptr;
                     const ECS::Particle *particle = nullptr;
+                    const ECS::ParticleEmitterComponent *particle_emitter = nullptr;
+                    uint32_t particle_index = UINT32_MAX;
+                    const ECS::TrailRendererComponent *trail = nullptr;
+                    ECS::Entity trail_entity = ECS::nullEntity();
                     RHI::RHITexture *particle_tex = nullptr;
                     RHI::RHISampler *particle_sampler = nullptr;
                     BlendPreset particle_blend = BlendPreset::Alpha;

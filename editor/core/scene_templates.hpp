@@ -40,6 +40,12 @@ namespace Genesis
             static EditorCameraPersistState buildOriginalParticlesReplica(Engine &engine,
                                                                           UidGenerator &uids,
                                                                           const std::string &asset_root = "assets");
+
+            // P4-1 Visual VFX Showcase: Explosion + Sub-Emitter, Campfire + Smoke,
+            // Skill Nova + Vortex, and Orbiting Comet with TrailRenderer3D.
+            static EditorCameraPersistState buildVfxShowcase(Engine &engine,
+                                                             UidGenerator &uids,
+                                                             const std::string &asset_root = "assets");
         };
 
     } // namespace Editor

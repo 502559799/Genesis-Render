@@ -43,6 +43,7 @@ namespace Genesis
             std::function<void(ECS::Entity root)> onApplyPrefab;
             std::function<void(ECS::Entity root)> onRevertPrefab;
             std::function<void(ECS::Entity root)> onUnpackPrefab;
+            std::function<void(ECS::Entity root)> onSaveAsVfx;
 
         private:
             void drawEntityRow(ECS::Entity entity);

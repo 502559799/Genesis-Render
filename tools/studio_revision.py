@@ -23,8 +23,9 @@ UNDO = ".studio/undo.json"
 HISTORY_LIMIT = 8
 OUTPUTS = (COVER, PACKAGE, CHAT)
 FOLDERS = {"scripts", "scenes", "textures", "audio", "maps", "models", "materials", "config",
-           "fonts", "media", "animations", "shaders", "data", "sprites", "prefabs"}
+           "fonts", "media", "animations", "shaders", "data", "sprites", "prefabs", "vfx"}
 PREFAB = re.compile(r"prefabs/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.prefab\.json")
+VFX = re.compile(r"vfx/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.vfx\.json")
 EDITABLE = re.compile(r"(?:scripts/(?:main|lib/[\w-]+(?:/[\w-]+)*)\.lua|scenes/[\w-]+\.scene\.json)")
 MODEL = re.compile(r"models/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.glb")
 ASSET = re.compile(rf"(?:textures/(?:[\w-]+/)*[\w-]+\.png|audio/(?:[\w-]+/)*[\w-]+\.wav|{MODEL.pattern})")
@@ -89,7 +90,7 @@ def snapshot(root):
 
 
 def editable(name):
-    return name != "scripts/lib/studio.lua" and bool(EDITABLE.fullmatch(name) or PREFAB.fullmatch(name))
+    return name != "scripts/lib/studio.lua" and bool(EDITABLE.fullmatch(name) or PREFAB.fullmatch(name) or VFX.fullmatch(name))
 
 
 def allowed_change(name):

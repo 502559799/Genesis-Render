@@ -1036,22 +1036,86 @@ namespace Genesis
                     .property("speed_min", &PE::speed_min).range(0.0f, 100.0f)
                     .property("speed_max", &PE::speed_max).range(0.0f, 100.0f)
                     .property("direction", &PE::direction)
+                    .property("spread", &PE::spread).range(0.0f, 180.0f)
                     .property("gravity", &PE::gravity)
                     .property("damping", &PE::damping).range(0.0f, 20.0f)
                     .property("turbulence", &PE::turbulence).range(0.0f, 20.0f)
                     .property("turbulence_frequency", &PE::turbulence_frequency).range(0.01f, 20.0f)
+                    .property("radial_acceleration", &PE::radial_acceleration).range(-50.0f, 50.0f)
+                    .property("vortex_strength", &PE::vortex_strength).range(-50.0f, 50.0f)
+                    .property("angular_velocity", &PE::angular_velocity).range(-30.0f, 30.0f)
+                    .enumProperty("shape", names({"point", "sphere", "sphere_surface", "box", "cone", "ring"}),
+                                  [](PE &p) { return (int)p.shape; },
+                                  [](PE &p, int v) { p.shape = (ECS::EmissionShape)v; })
+                    .property("shape_extents", &PE::shape_extents)
+                    .property("shape_radius", &PE::shape_radius).range(0.0f, 100.0f)
+                    .property("shape_angle", &PE::shape_angle).range(0.0f, 179.0f)
                     .property("local_coords", &PE::local_coords)
                     .property("one_shot", &PE::one_shot)
+                    .property("prewarm", &PE::prewarm).range(0.0f, 30.0f)
+                    .property("start_delay", &PE::start_delay).range(0.0f, 30.0f)
+                    .property("duration", &PE::duration).range(0.0f, 120.0f)
+                    .property("looping", &PE::looping)
                     .property("seed", &PE::seed)
                     .property("base_size", &PE::base_size).range(0.0f, 20.0f)
                     .property("texture", &PE::texture)
+                    .enumProperty("blend_mode", names({"alpha", "additive"}),
+                                  [](PE &p) { return (int)p.blend_mode; },
+                                  [](PE &p, int v) {
+                                      p.blend_mode = (ECS::BlendMode)v;
+                                      p.additive = (p.blend_mode == ECS::BlendMode::Additive);
+                                  })
+                    .property("additive", &PE::additive)
+                    .enumProperty("render_mode", names({"billboard", "stretched", "horizontal", "vertical"}),
+                                  [](PE &p) { return (int)p.render_mode; },
+                                  [](PE &p, int v) { p.render_mode = (ECS::ParticleRenderMode)v; })
+                    .property("velocity_stretch", &PE::velocity_stretch).range(0.0f, 2.0f)
+                    .property("length_scale", &PE::length_scale).range(0.1f, 20.0f)
+                    .property("sheet_columns", &PE::sheet_columns)
+                    .property("sheet_rows", &PE::sheet_rows)
+                    .property("sheet_fps", &PE::sheet_fps).range(0.0f, 120.0f)
+                    .property("sheet_random_start", &PE::sheet_random_start)
+                    .property("trail_enabled", &PE::trail_enabled)
+                    .property("trail_segments", &PE::trail_segments)
+                    .property("trail_lifetime", &PE::trail_lifetime).range(0.01f, 10.0f)
+                    .property("trail_width_scale", &PE::trail_width_scale).range(0.01f, 4.0f)
                     .property("collision_enabled", &PE::collision_enabled)
+                    .property("collision_radius", &PE::collision_radius).range(0.0f, 5.0f)
                     .property("bounce", &PE::bounce).range(0.0f, 1.0f)
                     .property("friction", &PE::friction).range(0.0f, 1.0f)
+                    .property("kill_on_collision", &PE::kill_on_collision)
+                    .property("vfx_asset", &PE::vfx_asset)
                     .readonly("alive", [](PE &p) { return (int64_t)p.alive_count; })
                     .readonly("emitted", [](PE &p) { return p.emitted; })
+                    .readonly("sub_emitted", [](PE &p) { return p.sub_emitted; })
+                    .readonly("expired", [](PE &p) { return p.expired; })
+                    .readonly("dropped", [](PE &p) { return p.dropped; })
                     .readonly("collisions", [](PE &p) { return p.collisions; });
                 bindComponent<PE>();
+
+                using TR = ECS::TrailRendererComponent;
+                registerClass<TR>("TrailRenderer", "World-space 3D ribbon trail renderer")
+                    .property("enabled", &TR::enabled)
+                    .property("emitting", &TR::emitting)
+                    .property("lifetime", &TR::lifetime).range(0.01f, 30.0f)
+                    .property("min_vertex_distance", &TR::min_vertex_distance).range(0.001f, 10.0f)
+                    .property("max_points", &TR::max_points)
+                    .property("width_start", &TR::width_start).range(0.0f, 20.0f)
+                    .property("width_end", &TR::width_end).range(0.0f, 20.0f)
+                    .property("texture", &TR::texture)
+                    .enumProperty("blend_mode", names({"alpha", "additive"}),
+                                  [](TR &t) { return (int)t.blend_mode; },
+                                  [](TR &t, int v) { t.blend_mode = (ECS::BlendMode)v; })
+                    .enumProperty("alignment", names({"view", "world_up", "local_y"}),
+                                  [](TR &t) { return (int)t.alignment; },
+                                  [](TR &t, int v) { t.alignment = (ECS::TrailAlignment)v; })
+                    .enumProperty("uv_mode", names({"stretch", "tile"}),
+                                  [](TR &t) { return (int)t.uv_mode; },
+                                  [](TR &t, int v) { t.uv_mode = (ECS::TrailUVMode)v; })
+                    .property("tile_length", &TR::tile_length).range(0.01f, 50.0f)
+                    .property("local_coords", &TR::local_coords)
+                    .readonly("point_count", [](TR &t) { return (int64_t)t.points.size(); });
+                bindComponent<TR>();
 
                 using AL2 = ECS::AudioListener2DComponent;
                 registerClass<AL2>("AudioListener2D", "2D spatial audio listener")

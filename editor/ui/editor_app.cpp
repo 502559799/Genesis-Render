@@ -15,6 +15,7 @@
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
+#include "particles/vfx_asset.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
 #include "particles/particle_system.hpp"
@@ -120,8 +121,12 @@ namespace Genesis
             // The timeline controls automatic stepping only. Scrubbing is
             // explicit, and neither switch owns the game's particle flags.
             if (engine.hasParticles())
-                engine.particles().update_mode = vfx_playing ? ECS::System::UpdateMode::Simulation
-                                                            : ECS::System::UpdateMode::Manual;
+            {
+                if (!vfx_playing)
+                    engine.particles().update_mode = ECS::System::UpdateMode::Manual;
+                else
+                    engine.particles().update_mode = ECS::System::UpdateMode::Simulation;
+            }
         }
 
         void GamePreviewPlayback::onGameReplaced(Engine &engine) const
@@ -223,9 +228,13 @@ namespace Genesis
             scene_tree_.onApplyPrefab = [this](ECS::Entity e) { applyPrefabInstance(e); };
             scene_tree_.onRevertPrefab = [this](ECS::Entity e) { revertPrefabInstance(e); };
             scene_tree_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
+            scene_tree_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             inspector_.onApplyPrefab = [this](ECS::Entity e) { applyPrefabInstance(e); };
             inspector_.onRevertPrefab = [this](ECS::Entity e) { revertPrefabInstance(e); };
             inspector_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
+            inspector_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
+            bottom_panels_.onSpawnVfxTemplate = [this](int tid) { spawnVfxTemplateInteractive(tid); };
+            bottom_panels_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             scene_tree_.onFocusRequested = [this]() {
                 if (workspace_ == WorkspaceTab::Space2D) viewport_2d_.focusSelection();
                 else viewport_3d_.focusSelection();
@@ -235,6 +244,9 @@ namespace Genesis
             fs_dock_.onImportGpkgRequested = [this](const std::string &p) { importGpkgForEditing(p); };
             fs_dock_.onInstantiatePrefabRequested = [this](const std::string &p) {
                 instantiatePrefabFromPath(p, selection_.primaryEntity(engine_.world()));
+            };
+            fs_dock_.onInstantiateVfxRequested = [this](const std::string &p) {
+                instantiateVfxFromPath(p, selection_.primaryEntity(engine_.world()));
             };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
@@ -250,6 +262,11 @@ namespace Genesis
                 if (vpath.size() >= 12 && vpath.substr(vpath.size() - 12) == ".prefab.json")
                 {
                     instantiatePrefabFromPath(asset_bridge_.toPhysical(vpath));
+                    return;
+                }
+                if (vpath.size() >= 9 && vpath.substr(vpath.size() - 9) == ".vfx.json")
+                {
+                    instantiateVfxFromPath(asset_bridge_.toPhysical(vpath), ECS::nullEntity(), &drop_pos);
                     return;
                 }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");
@@ -439,6 +456,7 @@ namespace Genesis
             world.each<ECS::ScriptComponent>([&](ECS::Entity, ECS::ScriptComponent &) { has_scripts = true; });
             world.each<ECS::MeshComponent>([&](ECS::Entity, ECS::MeshComponent &) { has_3d_visuals = true; });
             world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &) { has_3d_visuals = true; });
+            world.each<ECS::TrailRendererComponent>([&](ECS::Entity, ECS::TrailRendererComponent &) { has_3d_visuals = true; });
             world.each<EditorMetaComponent>([&](ECS::Entity, EditorMetaComponent &m) {
                 if (!m.hidden_internal && isNodeKind2D(m.kind)) has_2d_canvas = true;
             });
@@ -737,8 +755,18 @@ namespace Genesis
                     }
                 }
 
-                const float dt = std::min(0.05f, engine_.simulationDelta());
-                bottom_panels_.tick(dt, preview_playback_.vfx_playing && dt > 0.0f);
+                const float sim_dt = std::min(0.05f, engine_.simulationDelta());
+                const bool live_3d_vfx = preview_playback_.vfx_playing && !game_scene_ &&
+                                         workspace_ == WorkspaceTab::Space3D && !Game::hasWorld2D(engine_.world());
+                const float vfx_dt = sim_dt > 0.0f ? sim_dt
+                                                   : (live_3d_vfx ? std::min(0.05f, (float)(engine_.frameTimeMs() * 0.001)) : 0.0f);
+                bottom_panels_.tick(vfx_dt, preview_playback_.vfx_playing && vfx_dt > 0.0f);
+                if (live_3d_vfx && engine_.simulationSuspended() && vfx_dt > 0.0f && engine_.hasParticles())
+                {
+                    if (auto *transforms = engine_.world().scheduler().find("TransformSystem"))
+                        transforms->update(engine_.world(), vfx_dt);
+                    engine_.particles().update(engine_.world(), vfx_dt);
+                }
                 selection_.pruneDead(engine_.world());
                 if (commands)
                 {
@@ -930,6 +958,9 @@ namespace Genesis
                 engine_.world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &) {
                     engine_.particles().restart(engine_.world(), e);
                 });
+                engine_.world().each<ECS::TrailRendererComponent>([&](ECS::Entity e, ECS::TrailRendererComponent &) {
+                    engine_.particles().clearTrail(engine_.world(), e);
+                });
             });
             drawCentralWorkspaceWindow();
 
@@ -1017,6 +1048,18 @@ namespace Genesis
                     undo_redo_.clear();
                     applyCameraPersistState(st);
                     bottom_panels_.addLog(LogSeverity::Success, "Loaded 1:1 '3d particles' replica scene");
+                }
+                if (ImGui::MenuItem("Load Template: VFX Studio Showcase (P4-1)"))
+                {
+                    const auto st = SceneTemplates::buildVfxShowcase(engine_, uids_, asset_root_);
+                    current_scene_name_ = "VFX Studio Showcase";
+                    current_scene_path_.clear();
+                    bindStudioProject();
+                    selection_.clear();
+                    undo_redo_.clear();
+                    bottom_panels_.resetTimeline();
+                    applyCameraPersistState(st);
+                    bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-1 VFX Studio Showcase scene");
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Scene (.scene.json)...", "Cmd+O"))
@@ -1588,6 +1631,104 @@ namespace Genesis
                     }
                 });
             bottom_panels_.addLog(LogSeverity::Success, "Instantiated Prefab: " + world.entityName(pr.root));
+        }
+
+        void EditorApp::saveEntityAsVfx(ECS::Entity root)
+        {
+            ECS::World &world = engine_.world();
+            if (!root.valid() || !world.isAlive(root)) return;
+            std::string slug = world.entityName(root);
+            for (char &c : slug)
+                c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+            if (slug.empty()) slug = "vfx_effect";
+            const fs::path dst = fs::path(asset_root_) / "vfx" / (slug + ".vfx.json");
+            std::string err;
+            if (!Particles::saveVfxToFile(world, root, dst.string(), asset_root_, world.entityName(root), &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Save VFX Asset failed: " + err);
+                return;
+            }
+            const std::string rel = "vfx/" + slug + ".vfx.json";
+            if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(root)) pe->vfx_asset = rel;
+            if (engine_.hasAssets()) engine_.assets().scan();
+            bottom_panels_.addLog(LogSeverity::Success, "Saved VFX Asset -> " + rel);
+        }
+
+        void EditorApp::instantiateVfxFromPath(const std::string &path, ECS::Entity parent,
+                                               const Math::Vec3 *override_pos)
+        {
+            ECS::World &world = engine_.world();
+            const auto res = Particles::instantiateVfxFromFile(world, path, asset_root_, parent, "", override_pos);
+            if (!res.ok || !res.root.valid())
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Instantiate VFX failed: " + res.error);
+                return;
+            }
+            ensureWorldEditorMeta(world, uids_);
+            engine_.particles().restartHierarchy(world, res.root);
+            const uint64_t spawned_uid = uidOf(world, res.root);
+            const uint64_t parent_uid = parent.valid() ? uidOf(world, parent) : 0;
+            const std::string spawned_name = world.entityName(res.root);
+            const std::string src_path = path;
+            const std::string aroot = asset_root_;
+            const bool has_pos = override_pos != nullptr;
+            const Math::Vec3 pos = has_pos ? *override_pos : Math::Vec3(0.0f);
+            selection_.selectSingle(spawned_uid);
+            Engine *eng = &engine_;
+            UidGenerator *uids = &uids_;
+            SelectionManager *sel = &selection_;
+            undo_redo_.push("Instantiate VFX " + spawned_name,
+                [eng, sel, spawned_uid]() {
+                    ECS::Entity cur = findEntityByUid(eng->world(), spawned_uid);
+                    if (cur.valid()) { eng->world().destroyEntity(cur); sel->clear(); }
+                },
+                [eng, uids, sel, src_path, spawned_name, spawned_uid, parent_uid, aroot, has_pos, pos]() {
+                    ECS::Entity p = parent_uid ? findEntityByUid(eng->world(), parent_uid) : ECS::nullEntity();
+                    const auto r = Particles::instantiateVfxFromFile(eng->world(), src_path, aroot, p, spawned_name,
+                                                                     has_pos ? &pos : nullptr);
+                    if (r.ok && r.root.valid())
+                    {
+                        ensureWorldEditorMeta(eng->world(), *uids);
+                        if (auto *m = metaOf(eng->world(), r.root)) m->uid = spawned_uid;
+                        eng->particles().restartHierarchy(eng->world(), r.root);
+                        sel->selectSingle(spawned_uid);
+                    }
+                });
+            bottom_panels_.addLog(LogSeverity::Success, "Instantiated VFX Asset: " + spawned_name);
+        }
+
+        void EditorApp::spawnVfxTemplateInteractive(int template_id)
+        {
+            if (template_id < 0 || template_id >= (int)Particles::kVfxTemplateCount) return;
+            const auto tpl = (Particles::VfxTemplate)template_id;
+            ECS::World &world = engine_.world();
+            const Math::Vec3 pos(0.0f, 0.5f, 0.0f);
+            const auto res = Particles::instantiateVfxTemplate(world, tpl, ECS::nullEntity(), "", pos);
+            if (!res.ok || !res.root.valid()) return;
+            ensureWorldEditorMeta(world, uids_);
+            engine_.particles().restartHierarchy(world, res.root);
+            const uint64_t spawned_uid = uidOf(world, res.root);
+            const std::string spawned_name = world.entityName(res.root);
+            selection_.selectSingle(spawned_uid);
+            Engine *eng = &engine_;
+            UidGenerator *uids = &uids_;
+            SelectionManager *sel = &selection_;
+            undo_redo_.push("Create VFX " + spawned_name,
+                [eng, sel, spawned_uid]() {
+                    ECS::Entity cur = findEntityByUid(eng->world(), spawned_uid);
+                    if (cur.valid()) { eng->world().destroyEntity(cur); sel->clear(); }
+                },
+                [eng, uids, sel, tpl, spawned_name, spawned_uid, pos]() {
+                    const auto r = Particles::instantiateVfxTemplate(eng->world(), tpl, ECS::nullEntity(), spawned_name, pos);
+                    if (r.ok && r.root.valid())
+                    {
+                        ensureWorldEditorMeta(eng->world(), *uids);
+                        if (auto *m = metaOf(eng->world(), r.root)) m->uid = spawned_uid;
+                        eng->particles().restartHierarchy(eng->world(), r.root);
+                        sel->selectSingle(spawned_uid);
+                    }
+                });
+            bottom_panels_.addLog(LogSeverity::Success, "Spawned VFX Combo: " + spawned_name);
         }
 
         void EditorApp::applyPrefabInstance(ECS::Entity root)

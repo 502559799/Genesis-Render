@@ -30,6 +30,7 @@ namespace Genesis
             std::function<void(const std::string &gpkg_abs_path)> onImportGpkgRequested;
             std::function<void(const std::string &model_vpath)> onInstantiateModelRequested;
             std::function<void(const std::string &prefab_abs_path)> onInstantiatePrefabRequested;
+            std::function<void(const std::string &vfx_abs_path)> onInstantiateVfxRequested;
             std::function<void(const std::string &msg)> onLog;
 
         private:

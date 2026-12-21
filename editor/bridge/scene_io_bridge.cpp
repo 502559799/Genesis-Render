@@ -304,7 +304,8 @@ namespace Genesis
                         const bool has_media = ej.contains("components") &&
                             (ej["components"].contains("sprite") || ej["components"].contains("video"));
                         world_content |= ej.contains("mesh") ||
-                            (ej.contains("components") && ej["components"].contains("particle_emitter"));
+                            (ej.contains("components") &&
+                             (ej["components"].contains("particle_emitter") || ej["components"].contains("trail_renderer")));
                         if (has_media)
                             for (const char *key : {"sprite", "video"})
                                 if (ej["components"].contains(key))

@@ -4,6 +4,7 @@
 #include "script/script_system.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
+#include "particles/vfx_asset.hpp"
 #include "scene/prefab.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "assets/memory_budget.hpp"
@@ -554,6 +555,161 @@ namespace Genesis
                     return 2;
                 }
                 lua_pushinteger(L, (lua_Integer)pr.root.id);
+                return 1;
+            }
+
+            ECS::Entity resolveEntityArg(lua_State *L, LuaContext *ctx, int idx)
+            {
+                if (!ctx || !ctx->world) return ECS::nullEntity();
+                if (lua_isinteger(L, idx)) return ctx->world->entityFromId((ECS::EntityId)lua_tointeger(L, idx));
+                if (lua_isstring(L, idx)) return ctx->world->findEntity(lua_tostring(L, idx));
+                return ECS::nullEntity();
+            }
+
+            template <typename Fn>
+            void forEachSubtreeEntity(ECS::World &world, ECS::Entity root, Fn &&fn)
+            {
+                std::vector<ECS::Entity> queue;
+                queue.push_back(root);
+                for (size_t i = 0; i < queue.size(); ++i)
+                {
+                    const ECS::Entity cur = queue[i];
+                    fn(cur);
+                    for (ECS::Entity cand : world.childrenOf(cur))
+                    {
+                        if (std::find(queue.begin(), queue.end(), cand) == queue.end())
+                            queue.push_back(cand);
+                    }
+                }
+            }
+
+            int lua_vfx_play(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                forEachSubtreeEntity(*ctx->world, e, [&](ECS::Entity ent) {
+                    if (auto *pe = ctx->world->getComponent<ECS::ParticleEmitterComponent>(ent))
+                    {
+                        pe->enabled = true;
+                        if (ent == e || pe->emission_rate > 0.0f || pe->one_shot || !pe->bursts.empty())
+                            pe->emitting = true;
+                    }
+                    if (auto *tr = ctx->world->getComponent<ECS::TrailRendererComponent>(ent))
+                    {
+                        tr->enabled = true;
+                        tr->emitting = true;
+                    }
+                });
+                eng->particles().restartHierarchy(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_vfx_stop(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                forEachSubtreeEntity(*ctx->world, e, [&](ECS::Entity ent) {
+                    if (auto *pe = ctx->world->getComponent<ECS::ParticleEmitterComponent>(ent)) pe->emitting = false;
+                    if (auto *tr = ctx->world->getComponent<ECS::TrailRendererComponent>(ent)) tr->emitting = false;
+                });
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_vfx_restart(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                eng->particles().restartHierarchy(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_vfx_burst(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const uint32_t count = (uint32_t)std::max<lua_Integer>(0, luaL_optinteger(L, 2, 24));
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushinteger(L, 0); return 1; }
+                const uint32_t spawned = eng->particles().burst(*ctx->world, e, count);
+                lua_pushinteger(L, (lua_Integer)spawned);
+                return 1;
+            }
+
+            int lua_vfx_finished(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                lua_pushboolean(L, eng->particles().finishedHierarchy(*ctx->world, e) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_vfx_preset(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string preset_name = luaL_checkstring(L, 2);
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *pe = ctx->world->getComponent<ECS::ParticleEmitterComponent>(e);
+                Particles::ParticlePreset preset = Particles::ParticlePreset::Fountain;
+                if (!pe || !Particles::parseParticlePreset(preset_name, preset))
+                {
+                    lua_pushboolean(L, 0);
+                    return 1;
+                }
+                Particles::applyPreset(*pe, preset);
+                eng->particles().restart(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_vfx_clear_trail(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                eng->particles().clearTrail(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_spawn_vfx(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                if (!ctx || !ctx->world || !eng) return pushError(L, "spawn_vfx requires an active engine");
+                const std::string path = luaL_checkstring(L, 1);
+                ECS::Entity parent = ECS::nullEntity();
+                if (!lua_isnoneornil(L, 2)) parent = resolveEntityArg(L, ctx, 2);
+                const std::string name = lua_isstring(L, 3) ? lua_tostring(L, 3) : std::string();
+                Math::Vec3 pos(0.0f);
+                const Math::Vec3 *pos_ptr = nullptr;
+                if (lua_isnumber(L, 4) && lua_isnumber(L, 5) && lua_isnumber(L, 6))
+                {
+                    pos = Math::Vec3((float)lua_tonumber(L, 4), (float)lua_tonumber(L, 5), (float)lua_tonumber(L, 6));
+                    pos_ptr = &pos;
+                }
+                const std::string root = !eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir;
+                const auto res = Particles::instantiateVfxFromFile(*ctx->world, path, root, parent, name, pos_ptr);
+                if (!res.ok || !res.root.valid())
+                {
+                    lua_pushnil(L);
+                    lua_pushstring(L, res.error.c_str());
+                    return 2;
+                }
+                if (eng->hasParticles()) eng->particles().restartHierarchy(*ctx->world, res.root);
+                lua_pushinteger(L, (lua_Integer)res.root.id);
                 return 1;
             }
 
@@ -1298,6 +1454,14 @@ namespace Genesis
                 {"ui_rect", lua_ui_rect},
                 {"spawn_prefab", lua_spawn_prefab},
                 {"prefab_child", lua_prefab_child},
+                {"spawn_vfx", lua_spawn_vfx},
+                {"vfx_play", lua_vfx_play},
+                {"vfx_stop", lua_vfx_stop},
+                {"vfx_restart", lua_vfx_restart},
+                {"vfx_burst", lua_vfx_burst},
+                {"vfx_finished", lua_vfx_finished},
+                {"vfx_preset", lua_vfx_preset},
+                {"vfx_clear_trail", lua_vfx_clear_trail},
                 {"memory_budget_snapshot", lua_memory_budget_snapshot},
                 {"set_memory_budget", lua_set_memory_budget},
                 {"enforce_memory_budget", lua_enforce_memory_budget},

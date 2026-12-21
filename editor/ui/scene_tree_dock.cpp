@@ -138,15 +138,22 @@ namespace Genesis
             {
                 ECS::ParticleEmitterComponent pe;
                 Particles::ParticlePreset preset = Particles::ParticlePreset::Fire;
-                if (extra_preset == "smoke") preset = Particles::ParticlePreset::Smoke;
-                else if (extra_preset == "sparks") preset = Particles::ParticlePreset::Sparks;
-                else if (extra_preset == "snow") preset = Particles::ParticlePreset::Snow;
-                else if (extra_preset == "fountain") preset = Particles::ParticlePreset::Fountain;
-                else if (extra_preset == "magic") preset = Particles::ParticlePreset::Magic;
+                Particles::parseParticlePreset(extra_preset, preset);
                 Particles::applyPreset(pe, preset);
-                pe.texture = "textures/particle_soft.png";
+                if (pe.texture.empty()) pe.texture = "builtin:soft";
                 world.addComponent<ECS::ParticleEmitterComponent>(e, pe);
                 tc.setPosition(Math::Vec3(0.0f, 0.6f, 0.0f));
+                break;
+            }
+            case EditorNodeKind::TrailRenderer3D:
+            {
+                ECS::TrailRendererComponent tr;
+                if (extra_preset == "fire") Particles::applyTrailPreset(tr, Particles::TrailPreset::FireTrail);
+                else if (extra_preset == "blade") Particles::applyTrailPreset(tr, Particles::TrailPreset::BladeSlash);
+                else if (extra_preset == "smoke") Particles::applyTrailPreset(tr, Particles::TrailPreset::SmokeWake);
+                else Particles::applyTrailPreset(tr, Particles::TrailPreset::EnergyRibbon);
+                world.addComponent<ECS::TrailRendererComponent>(e, std::move(tr));
+                tc.setPosition(Math::Vec3(0.0f, 1.0f, 0.0f));
                 break;
             }
             case EditorNodeKind::RigidBody3D:
@@ -619,6 +626,12 @@ namespace Genesis
                 {
                     if (onSaveAsPrefab) onSaveAsPrefab(entity);
                 }
+                if (world.hasComponent<ECS::ParticleEmitterComponent>(entity) ||
+                    world.hasComponent<ECS::TrailRendererComponent>(entity))
+                {
+                    if (ImGui::MenuItem("Save as VFX Asset (.vfx.json)..."))
+                        if (onSaveAsVfx) onSaveAsVfx(entity);
+                }
                 if (world.hasComponent<ECS::PrefabInstanceComponent>(entity))
                 {
                     if (ImGui::MenuItem("Apply to Prefab") && onApplyPrefab) onApplyPrefab(entity);
@@ -750,6 +763,11 @@ namespace Genesis
                 {"3D Particles & VFX", "Particle Magic", "Swirling arcane ring particles", EditorNodeKind::ParticleEmitter3D, "magic"},
                 {"3D Particles & VFX", "Particle Smoke", "Alpha-blended soft rising smoke plume", EditorNodeKind::ParticleEmitter3D, "smoke"},
                 {"3D Particles & VFX", "Particle Snow", "Wide gentle falling snow volume", EditorNodeKind::ParticleEmitter3D, "snow"},
+                {"3D Particles & VFX", "Particle Explosion", "Stretched radial spark blast with velocity curve", EditorNodeKind::ParticleEmitter3D, "explosion"},
+                {"3D Particles & VFX", "Particle Trail", "Swirling star particles with per-particle ribbon trails", EditorNodeKind::ParticleEmitter3D, "trail"},
+                {"3D Particles & VFX", "Particle SkillNova", "Horizontal expanding ground shockwave ring", EditorNodeKind::ParticleEmitter3D, "skill_nova"},
+                {"3D Particles & VFX", "Particle HitImpact", "One-shot high-speed directional impact sparks", EditorNodeKind::ParticleEmitter3D, "hit_impact"},
+                {"3D Particles & VFX", "TrailRenderer3D", "3D ribbon trail for weapons, spells and projectiles", EditorNodeKind::TrailRenderer3D, "energy"},
                 {"3D Physics, Text & Audio", "StaticBody3D", "Static physics collider", EditorNodeKind::RigidBody3D, "static"},
                 {"3D Physics, Text & Audio", "RigidBody3D", "Dynamic simulated rigid body box", EditorNodeKind::RigidBody3D, "dynamic"},
                 {"3D Physics, Text & Audio", "Label3D", "3D billboard SDF text label in world space", EditorNodeKind::Label3D, ""},

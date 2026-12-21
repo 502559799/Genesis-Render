@@ -25,6 +25,7 @@ namespace Genesis
             case EditorNodeKind::OmniLight3D: return "OmniLight3D";
             case EditorNodeKind::SpotLight3D: return "SpotLight3D";
             case EditorNodeKind::ParticleEmitter3D: return "ParticleEmitter3D";
+            case EditorNodeKind::TrailRenderer3D: return "TrailRenderer3D";
             case EditorNodeKind::Label3D: return "Label3D";
             case EditorNodeKind::WorldEnvironment: return "WorldEnvironment";
             case EditorNodeKind::RigidBody3D: return "RigidBody3D";
@@ -53,6 +54,7 @@ namespace Genesis
             case EditorNodeKind::MeshInstance3D: return "3D / Visual";
             case EditorNodeKind::Label3D: return "3D / Visual";
             case EditorNodeKind::ParticleEmitter3D: return "3D / VFX";
+            case EditorNodeKind::TrailRenderer3D: return "3D / VFX";
             case EditorNodeKind::Camera3D: return "3D / Camera & Env";
             case EditorNodeKind::WorldEnvironment: return "3D / Camera & Env";
             case EditorNodeKind::DirectionalLight3D:
@@ -76,6 +78,7 @@ namespace Genesis
             case EditorNodeKind::OmniLight3D: return "Point light emitting in all directions within configurable attenuation range.";
             case EditorNodeKind::SpotLight3D: return "Cone spotlight with inner and outer falloff angles.";
             case EditorNodeKind::ParticleEmitter3D: return "Full 3D VFX particle emitter (gradients, size curves, bursts, turbulence, collisions).";
+            case EditorNodeKind::TrailRenderer3D: return "World-space 3D ribbon trail renderer for weapons, projectiles and skill arcs.";
             case EditorNodeKind::Label3D: return "World-space SDF text label with outline and optional camera billboarding.";
             case EditorNodeKind::WorldEnvironment: return "Equirectangular HDR skybox and prefiltered specular/diffuse IBL.";
             case EditorNodeKind::RigidBody3D: return "Physics actor pre-configured with RigidBody + Collider + visual Box mesh.";
@@ -257,6 +260,8 @@ namespace Genesis
                 return EditorNodeKind::AudioStreamPlayer2D;
             if (world.hasComponent<ECS::ParticleEmitterComponent>(e))
                 return EditorNodeKind::ParticleEmitter3D;
+            if (world.hasComponent<ECS::TrailRendererComponent>(e))
+                return EditorNodeKind::TrailRenderer3D;
             if (world.hasComponent<ECS::CameraComponent>(e))
                 return EditorNodeKind::Camera3D;
             if (const auto *light = world.getComponent<ECS::LightComponent>(e))

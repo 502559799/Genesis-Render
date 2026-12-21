@@ -5,6 +5,10 @@
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
 #include "particles/particle_system.hpp"
+#include "particles/vfx_asset.hpp"
+#include "scene/scene_loader.hpp"
+
+#include <chrono>
 
 using namespace Genesis;
 
@@ -136,4 +140,80 @@ TEST_GPU(resize, dynamic_resize_with_framegraph_skinning_and_particles)
         CHECK_EQ(img.height, sz[1]);
         CHECK(img.averageLuminance() > 0.01f);
     }
+}
+
+TEST_GPU(particles, vfx_studio_trails_modes_subemitters_and_lua)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(320, 180, false, true)) { CHECK(false); return; }
+    const std::string scene_path = gpu_test::assetPath("scenes/vfx_studio.scene.json");
+    const auto loaded = Scene::loadFromFile(te.engine, scene_path, GENESIS_ASSET_DIR);
+    CHECK(loaded.ok);
+    if (!loaded.ok) return;
+
+    for (int i = 0; i < 65; ++i) te.engine.world().update(1.0f / 60.0f);
+    te.engine.tick();
+    CHECK(te.engine.collectScriptErrors().empty());
+    const auto &st = te.engine.render().stats();
+    CHECK(st.particles > 20u);
+    CHECK(st.trails >= 1u);
+    CHECK(st.trail_segments > 5u);
+    const auto *smoke = te.engine.world().getComponent<ECS::ParticleEmitterComponent>(
+        te.engine.world().findEntity("VFX_Explosion_DeathSmoke"));
+    CHECK(smoke && smoke->emitted > 0u);
+
+    gpu_test::Image img;
+    CHECK(te.capture(img));
+    CHECK(img.valid());
+    const std::string out = std::string("/tmp/genesis_vfx_studio_") + RHI::backendTypeName(gpu_test::g_backend) + ".png";
+    ResourceIO::writeImagePNG(out, img.width, img.height, img.rgba.data());
+    GEN_LOG_INFO("[vfx] %s: particles=%u trails=%u trail_segs=%u batches=%u luma=%.4f -> %s",
+                 RHI::backendTypeName(gpu_test::g_backend), st.particles, st.trails,
+                 st.trail_segments, st.particle_batches, img.averageLuminance(), out.c_str());
+    CHECK(img.averageLuminance() > 0.02f);
+}
+
+TEST_GPU(particles, stress_10k_particles_and_trails_gpu)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(320, 180, false, false)) { CHECK(false); return; }
+    te.addCamera(Math::Vec3(0.0f, 3.0f, 9.0f), Math::Vec3(0.0f, 1.0f, 0.0f), 50.0f);
+    te.engine.render().settings().show_skybox = false;
+    te.engine.render().settings().use_ibl = false;
+    ECS::World &world = te.engine.world();
+
+    ECS::Entity stress = world.createEntity("Stress10k");
+    world.addComponent<ECS::TransformComponent>(stress).position = Math::Vec3(0.0f, 1.0f, 0.0f);
+    ECS::ParticleEmitterComponent cfg;
+    cfg.capacity = 10000; cfg.one_shot = true; cfg.emission_rate = 0.0f;
+    cfg.shape = ECS::EmissionShape::Sphere; cfg.shape_radius = 2.4f;
+    cfg.speed_min = 0.2f; cfg.speed_max = 1.2f;
+    cfg.lifetime_min = 3.0f; cfg.lifetime_max = 4.0f;
+    cfg.base_size = 0.08f; cfg.texture = "builtin:spark";
+    cfg.blend_mode = ECS::BlendMode::Additive; cfg.additive = true;
+    cfg.render_mode = ECS::ParticleRenderMode::StretchedBillboard;
+    cfg.color_gradient = {{0.0f, {1.0f, 0.8f, 0.25f, 0.85f}}, {1.0f, {0.2f, 0.4f, 1.0f, 0.0f}}};
+    world.addComponent<ECS::ParticleEmitterComponent>(stress, cfg);
+
+    ECS::Entity ribbon = world.createEntity("StressRibbon");
+    auto &rt = world.addComponent<ECS::TransformComponent>(ribbon);
+    ECS::TrailRendererComponent tr;
+    Particles::applyTrailPreset(tr, Particles::TrailPreset::EnergyRibbon);
+    world.addComponent<ECS::TrailRendererComponent>(ribbon, tr);
+
+    for (int i = 0; i < 12; ++i)
+    {
+        rt.position = Math::Vec3(-2.0f + (float)i * 0.35f, 1.2f + std::sin((float)i * 0.5f) * 0.4f, 0.5f);
+        rt.local_dirty = true;
+        te.engine.tick();
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kFrames = 10;
+    for (int i = 0; i < kFrames; ++i) te.engine.tick();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kFrames;
+    const auto &st = te.engine.render().stats();
+    GEN_LOG_INFO("[vfx-stress] %s: drawn_particles=%u trails=%u trail_segs=%u avg=%.2f ms/frame",
+                 RHI::backendTypeName(gpu_test::g_backend), st.particles, st.trails, st.trail_segments, ms);
+    CHECK(st.particles >= 9000u);
+    CHECK(st.trails >= 1u);
 }

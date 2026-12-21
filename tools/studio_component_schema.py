@@ -94,15 +94,32 @@ _COMPONENTS = {
                          dict(enabled="bool", emitting="bool", capacity="int", lifetime_min="number",
                               lifetime_max="number", speed_min="number", speed_max="number", direction="vec3",
                               spread="number", gravity="vec3", damping="number", turbulence="number",
-                              turbulence_frequency="number", angular_velocity="number", shape="int",
+                              turbulence_frequency="number", radial_acceleration="number",
+                              vortex_strength="number", angular_velocity="number",
+                              start_rotation_min="number", start_rotation_max="number", shape="int",
                               shape_extents="vec3", shape_radius="number", shape_angle="number",
-                              local_coords="bool", one_shot="bool", prewarm="number", seed="int",
+                              local_coords="bool", one_shot="bool", prewarm="number",
+                              start_delay="number", duration="number", looping="bool", seed="int",
                               fixed_fps="number", base_size="number", blend_mode="int", additive="bool",
+                              render_mode="int", velocity_stretch="number", length_scale="number",
+                              sheet_columns="int", sheet_rows="int", sheet_fps="number",
+                              sheet_random_start="bool", trail_enabled="bool", trail_segments="int",
+                              trail_lifetime="number", trail_width_scale="number", trail_min_distance="number",
                               collision_enabled="bool", collision_radius="number", bounce="number",
-                              friction="number", kill_on_collision="bool",
+                              friction="number", kill_on_collision="bool", vfx_asset="string",
                               color_gradient=[dict(time="number", color="rgba")],
                               size_curve=[dict(time="number", size="number")],
-                              bursts=[dict(time="number", count="int", cycles="int", interval="number")])),
+                              velocity_curve=[dict(time="number", size="number")],
+                              bursts=[dict(time="number", count="int", cycles="int", interval="number")],
+                              sub_emitters=[dict(trigger="on_birth|on_collision|on_death", target="string",
+                                                 count="int", probability="number", inherit_velocity="number")])),
+    "trail_renderer": ("TrailRenderer", dict(lifetime="number", width_start="number", texture="string"),
+                       dict(version=1, enabled="bool", emitting="bool", min_vertex_distance="number",
+                            max_points="int", width_end="number", blend_mode="alpha|additive",
+                            alignment="view|world_up|local_y", uv_mode="stretch|tile", tile_length="number",
+                            local_coords="bool", fixed_fps="number",
+                            width_curve=[dict(time="number", size="number")],
+                            color_gradient=[dict(time="number", color="rgba")])),
 }
 
 _SCENE = dict(version=2, name="string", entities="entity[]", materials="material[]",
@@ -192,8 +209,14 @@ _NOTES = {
               "0 or 1, pucker_threshold 0..1. Never serialize live status, tracking or landmarks.",
     "tilemap": "Flat columns*rows cells; 0 empty, atlas IDs start at 1.",
     "particle_emitter": "Version 1 uses integer shape (0..5: point,sphere,sphere_surface,box,cone,ring), "
-                        "blend_mode (0 alpha, 1 additive). Alternatively omit version, color_gradient, size_curve "
-                        "and bursts for preset shorthand: preset=fountain|fire|smoke|sparks|snow|magic, shape by name.",
+                        "blend_mode (0 alpha, 1 additive), render_mode (0..3: billboard,stretched,horizontal,vertical). "
+                        "Built-in textures: builtin:soft|spark|ring|smoke|star. Supports flipbooks, particle trails, "
+                        "velocity_curve, radial/vortex forces, start_delay/duration/looping and sub_emitters. "
+                        "Preset shorthand: preset=fountain|fire|smoke|sparks|snow|magic|explosion|trail|skill_nova|hit_impact.",
+    "trail_renderer": "World-space 3D ribbon trail attached to moving entities (weapons, spells, projectiles). "
+                      "Shorthand accepts preset=energy|fire|blade|smoke. Clear after teleport with genesis.vfx_clear_trail.",
+    "vfx_asset": "Reusable multi-layer effects live in vfx/*.vfx.json (vfx_version=1, layers=[{name,parent,position,"
+                 "rotation|euler,scale,particle_emitter?,trail_renderer?}]). Instantiate with genesis.spawn_vfx.",
 }
 
 
@@ -213,6 +236,18 @@ def reference(compact=False):
     else:
         result["lua_types"] = dict(transform="Transform", mesh="Mesh", prefab="PrefabInstance",
                                    **{key: entry[0] for key, entry in _COMPONENTS.items()})
+        result["vfx_asset"] = dict(vfx_version=1, name="string", duration="number", looping="bool",
+                                   layers="layer[] (particle_emitter / trail_renderer)")
+        result["vfx_lua"] = {
+            "genesis.spawn_vfx": "(path[, parent[, name[, x, y, z]]]) -> root_id or nil,error",
+            "genesis.vfx_play": "(target) -> bool",
+            "genesis.vfx_stop": "(target) -> bool",
+            "genesis.vfx_restart": "(target) -> bool",
+            "genesis.vfx_burst": "(target[, count]) -> int",
+            "genesis.vfx_finished": "(target) -> bool",
+            "genesis.vfx_preset": "(target, preset_name) -> bool",
+            "genesis.vfx_clear_trail": "(target) -> bool",
+        }
         result["ui"].update(_UI_DETAILS)
         result["notes"] = _NOTES
         result["physics"] = dict(backend="builtin|jolt", gravity="vec3", fixed_timestep="number",

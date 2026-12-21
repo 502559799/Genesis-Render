@@ -103,6 +103,7 @@ namespace Genesis
                 case EditorNodeKind::OmniLight3D: return EditorIcon::LightOmni;
                 case EditorNodeKind::SpotLight3D: return EditorIcon::LightSpot;
                 case EditorNodeKind::ParticleEmitter3D: return EditorIcon::Particles;
+                case EditorNodeKind::TrailRenderer3D: return EditorIcon::Particles;
                 case EditorNodeKind::Label3D: return EditorIcon::Label;
                 case EditorNodeKind::WorldEnvironment: return EditorIcon::Environment;
                 case EditorNodeKind::RigidBody3D: return EditorIcon::Physics;
@@ -119,7 +120,8 @@ namespace Genesis
 
             ImU32 colorForNodeKind(EditorNodeKind kind)
             {
-                if (kind == EditorNodeKind::ParticleEmitter3D) return kNodeVfx;
+                if (kind == EditorNodeKind::ParticleEmitter3D || kind == EditorNodeKind::TrailRenderer3D)
+                    return kNodeVfx;
                 if (kind == EditorNodeKind::AudioStreamPlayer3D ||
                     kind == EditorNodeKind::AudioListener3D ||
                     kind == EditorNodeKind::AudioStreamPlayer2D)

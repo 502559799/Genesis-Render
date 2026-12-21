@@ -107,8 +107,11 @@ certify a native Metal swapchain or shader run.
 
 ## Current boundaries
 
-This is a CPU particle system, not a GPU compute/trail/soft-particle package.
-There are no ribbon trails, mesh-shaped emission, vector fields, sub-emitters or
-screen-space soft-depth fading. Transparent particle/mesh ordering is
-object/particle-level rather than per-triangle, matching the engine's existing
-forward-transparency limitations.
+P4-1 ([docs/P41_VFX.md](P41_VFX.md)) extends this CPU particle system with
+entity/particle ribbon trails (`TrailRendererComponent` and `trail_enabled`),
+sub-emitters (`OnBirth`/`OnCollision`/`OnDeath`), stretched/horizontal/vertical
+billboards, flipbook sprite-sheet playback, radial/vortex forces, velocity
+curves, 5 built-in procedural VFX textures, 10 presets, reusable `.vfx.json`
+multi-layer assets, and interactive Editor curve/gradient authoring. GPU compute
+particle simulation, mesh-surface emission, and screen-space soft-depth fading
+remain outside the current CPU-simulated scope.

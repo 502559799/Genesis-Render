@@ -37,6 +37,34 @@ namespace Genesis
             Additive,
         };
 
+        enum class ParticleRenderMode : uint32_t
+        {
+            Billboard = 0,
+            StretchedBillboard,
+            HorizontalBillboard,
+            VerticalBillboard,
+        };
+
+        enum class SubEmitterTrigger : uint32_t
+        {
+            OnBirth = 0,
+            OnCollision,
+            OnDeath,
+        };
+
+        enum class TrailAlignment : uint32_t
+        {
+            View = 0,
+            WorldUp,
+            LocalY,
+        };
+
+        enum class TrailUVMode : uint32_t
+        {
+            Stretch = 0,
+            Tile,
+        };
+
         struct Particle
         {
             Math::Vec3 position = Math::Vec3(0.0f);
@@ -50,6 +78,7 @@ namespace Genesis
             float angular_velocity = 0.0f; // radians / second
             bool alive = false;
             uint32_t seed = 0;
+            uint32_t frame_offset = 0;
             uint64_t id = 0;
         };
 
@@ -80,6 +109,23 @@ namespace Genesis
             uint32_t cycles_completed = 0;
         };
 
+        struct ParticleSubEmitter
+        {
+            SubEmitterTrigger trigger = SubEmitterTrigger::OnDeath;
+            std::string target;              // target entity name in the same World
+            uint32_t count = 8;
+            float probability = 1.0f;        // [0, 1]
+            float inherit_velocity = 0.0f;   // fraction of parent velocity inherited [0, 2]
+        };
+
+        struct ParticleTrailSample
+        {
+            Math::Vec3 position = Math::Vec3(0.0f);
+            float age = 0.0f;
+            float size = 0.1f;
+            Math::Color color = Math::Color::white();
+        };
+
         struct ParticleEmitterComponent
         {
             static constexpr const char *kComponentName = "Particles";
@@ -99,7 +145,11 @@ namespace Genesis
             float damping = 0.0f;               // non-negative linear damping / second
             float turbulence = 0.0f;            // curl-like sinusoidal velocity field strength
             float turbulence_frequency = 1.5f;  // spatial/temporal frequency of turbulence
+            float radial_acceleration = 0.0f;   // outward (+) or inward (-) acceleration from emitter center
+            float vortex_strength = 0.0f;       // tangential swirl acceleration around emitter local Y axis
             float angular_velocity = 0.0f;
+            float start_rotation_min = 0.0f;    // degrees
+            float start_rotation_max = 360.0f;  // degrees
             EmissionShape shape = EmissionShape::Point;
             Math::Vec3 shape_extents = Math::Vec3(0.5f);
             float shape_radius = 1.0f;
@@ -107,26 +157,48 @@ namespace Genesis
             bool local_coords = false;
             bool one_shot = false; // emit capacity once, then finish after expiry
             float prewarm = 0.0f;  // seconds simulated on first update/restart
+            float start_delay = 0.0f; // seconds before emission & bursts begin
+            float duration = 0.0f;    // <= 0 means infinite; > 0 limits active emission cycle
+            bool looping = true;      // repeats emission & bursts every duration when duration > 0
             uint32_t seed = 1;
             float fixed_fps = 60.0f;
             std::vector<ParticleGradientStop> color_gradient;
             std::vector<ParticleSizeStop> size_curve;
+            std::vector<ParticleSizeStop> velocity_curve;
             float base_size = 1.0f;
             std::string texture;
             BlendMode blend_mode = BlendMode::Alpha;
             bool additive = false; // legacy/convenience alias for blend_mode
+            ParticleRenderMode render_mode = ParticleRenderMode::Billboard;
+            float velocity_stretch = 0.08f; // extra length per world-unit/s in StretchedBillboard
+            float length_scale = 1.0f;      // minimum length multiplier in StretchedBillboard
+            uint32_t sheet_columns = 1;
+            uint32_t sheet_rows = 1;
+            float sheet_fps = 0.0f;         // 0 = advance over normalized lifetime; >0 = fixed FPS
+            bool sheet_random_start = false;
+            bool trail_enabled = false;
+            uint32_t trail_segments = 8;    // max history points per particle [2..32]
+            float trail_lifetime = 0.35f;
+            float trail_width_scale = 0.55f;
+            float trail_min_distance = 0.04f;
             bool collision_enabled = false;
             float collision_radius = 0.05f;
             float bounce = 0.5f;
             float friction = 0.0f; // tangent velocity removed on impact [0, 1]
             bool kill_on_collision = false;
             std::vector<ParticleBurst> bursts;
+            std::vector<ParticleSubEmitter> sub_emitters;
+            std::string vfx_asset; // optional source .vfx.json path
 
             // Public runtime. The system reserves/resizes particles to capacity
             // and performs no per-particle allocation during steady updates.
             std::vector<Particle> particles;
+            std::vector<ParticleTrailSample> trail_samples;
+            std::vector<uint32_t> trail_counts;
+            uint32_t trail_stride = 0;
             uint32_t alive_count = 0;
             uint64_t emitted = 0;
+            uint64_t sub_emitted = 0;
             uint64_t collisions = 0;
             uint64_t expired = 0;
             uint64_t dropped = 0; // emissions rejected because the pool was full
@@ -134,13 +206,55 @@ namespace Genesis
             double emission_accumulator = 0.0;
             double time_accumulator = 0.0;
             double simulation_time = 0.0;
+            double cycle_time = 0.0;
             uint64_t rng_state = 0;
             uint64_t next_particle_id = 0;
             bool initialized = false;
             bool one_shot_fired = false;
+            bool duration_completed = false;
             float prewarm_remaining = 0.0f;
             Math::Mat4 emitter_transform = Math::Mat4::identity();
             std::vector<ParticleBurstState> burst_states;
+        };
+
+        struct TrailPoint
+        {
+            Math::Vec3 position = Math::Vec3(0.0f);
+            Math::Vec3 up = Math::Vec3(0.0f, 1.0f, 0.0f);
+            float age = 0.0f;
+            float distance = 0.0f;
+        };
+
+        // World-space ribbon trail attached to a moving entity (weapons, projectiles, spells).
+        struct TrailRendererComponent
+        {
+            static constexpr const char *kComponentName = "TrailRenderer";
+
+            bool enabled = true;
+            bool emitting = true;
+            float lifetime = 0.55f;
+            float min_vertex_distance = 0.04f;
+            uint32_t max_points = 96;
+            float width_start = 0.28f;
+            float width_end = 0.02f;
+            std::vector<ParticleSizeStop> width_curve;
+            std::vector<ParticleGradientStop> color_gradient;
+            std::string texture = "builtin:soft";
+            BlendMode blend_mode = BlendMode::Additive;
+            TrailAlignment alignment = TrailAlignment::View;
+            TrailUVMode uv_mode = TrailUVMode::Stretch;
+            float tile_length = 1.0f;
+            bool local_coords = false;
+            float fixed_fps = 60.0f;
+
+            // Runtime state (never serialized).
+            std::vector<TrailPoint> points; // newest at index 0, oldest at back()
+            double time_accumulator = 0.0;
+            double simulation_time = 0.0;
+            float total_distance = 0.0f;
+            uint64_t fixed_steps = 0;
+            Math::Mat4 last_transform = Math::Mat4::identity();
+            bool initialized = false;
         };
     } // namespace ECS
 } // namespace Genesis

@@ -129,6 +129,10 @@ namespace Genesis
             void applyPrefabInstance(ECS::Entity root);
             void revertPrefabInstance(ECS::Entity root);
             void unpackPrefabInstance(ECS::Entity root);
+            void saveEntityAsVfx(ECS::Entity root);
+            void instantiateVfxFromPath(const std::string &path, ECS::Entity parent = ECS::nullEntity(),
+                                        const Math::Vec3 *override_pos = nullptr);
+            void spawnVfxTemplateInteractive(int template_id);
 
             int executeAutomatedSelfTest(const EditorLaunchOptions &options);
 

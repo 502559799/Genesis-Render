@@ -157,6 +157,61 @@ namespace Genesis
                     device_->writeTexture(soft_particle_, soft_rgba.data(), soft_rgba.size(), 64, 64, 0, 0, 1);
                 }
 
+                auto makeProceduralVfxTex = [&](const char *name, auto alpha_fn) -> RHI::RHITexture * {
+                    RHI::TextureDesc td = spt;
+                    td.name = name;
+                    RHI::RHITexture *tex = device_->createTexture(td);
+                    if (!tex) return nullptr;
+                    std::vector<uint8_t> rgba(64u * 64u * 4u, 255u);
+                    for (uint32_t py = 0; py < 64; ++py)
+                    {
+                        for (uint32_t px = 0; px < 64; ++px)
+                        {
+                            const float dx = ((float)px + 0.5f) / 32.0f - 1.0f;
+                            const float dy = ((float)py + 0.5f) / 32.0f - 1.0f;
+                            const float a = Math::saturate(alpha_fn(dx, dy));
+                            rgba[(py * 64u + px) * 4u + 3u] = (uint8_t)std::round(a * 255.0f);
+                        }
+                    }
+                    device_->writeTexture(tex, rgba.data(), rgba.size(), 64, 64, 0, 0, 1);
+                    return tex;
+                };
+                spark_particle_ = makeProceduralVfxTex("particle.spark_default", [](float dx, float dy) {
+                    const float r = std::sqrt(dx * dx + dy * dy);
+                    const float edge = Math::saturate((1.0f - r) * 5.0f);
+                    const float streak = std::exp(-(dx * dx * 16.0f + dy * dy * 2.1f));
+                    const float core = std::exp(-(dx * dx * 28.0f + dy * dy * 28.0f));
+                    return std::max(streak, core) * edge;
+                });
+                ring_particle_ = makeProceduralVfxTex("particle.ring_default", [](float dx, float dy) {
+                    const float r = std::sqrt(dx * dx + dy * dy);
+                    const float d = std::fabs(r - 0.72f) / 0.17f;
+                    const float t = Math::saturate(1.0f - d);
+                    const float ring = t * t * (3.0f - 2.0f * t);
+                    const float inner = 0.16f * Math::saturate(1.0f - std::fabs(r - 0.56f) / 0.24f);
+                    const float outer_fade = Math::saturate((0.96f - r) / 0.08f);
+                    return (ring + inner) * outer_fade;
+                });
+                smoke_particle_ = makeProceduralVfxTex("particle.smoke_default", [](float dx, float dy) {
+                    const float r = std::sqrt(dx * dx + dy * dy);
+                    const float ang = std::atan2(dy, dx);
+                    const float wobble = 0.09f * std::sin(ang * 3.0f + 0.7f) +
+                                         0.06f * std::cos(ang * 5.0f - 1.1f) +
+                                         0.04f * std::sin(ang * 7.0f + r * 4.0f);
+                    const float t = Math::saturate(1.0f - (r + wobble) / 0.94f);
+                    const float base = t * t * (3.0f - 2.0f * t);
+                    const float billow = 0.78f + 0.22f * std::cos(dx * 5.2f + 0.4f) * std::cos(dy * 5.2f - 0.6f);
+                    return base * billow;
+                });
+                star_particle_ = makeProceduralVfxTex("particle.star_default", [](float dx, float dy) {
+                    const float r = std::sqrt(dx * dx + dy * dy);
+                    const float edge = Math::saturate((0.96f - r) / 0.18f);
+                    const float ax = std::exp(-(dx * dx * 3.2f + dy * dy * 42.0f));
+                    const float ay = std::exp(-(dy * dy * 3.2f + dx * dx * 42.0f));
+                    const float core = std::exp(-r * r * 14.0f);
+                    return std::max(core, std::max(ax, ay) * 0.95f) * edge;
+                });
+
                 RHI::SamplerDesc sd;
                 sd.min_filter = sd.mag_filter = RHI::FilterMode::Linear;
                 sd.mipmap_mode = RHI::MipmapMode::Linear;
@@ -279,6 +334,10 @@ namespace Genesis
             light_grid_last_bytes_.clear();
             editor_light_grid_last_bytes_.clear();
             if (soft_particle_) { device_->destroyTexture(soft_particle_); soft_particle_ = nullptr; }
+            if (spark_particle_) { device_->destroyTexture(spark_particle_); spark_particle_ = nullptr; }
+            if (ring_particle_) { device_->destroyTexture(ring_particle_); ring_particle_ = nullptr; }
+            if (smoke_particle_) { device_->destroyTexture(smoke_particle_); smoke_particle_ = nullptr; }
+            if (star_particle_) { device_->destroyTexture(star_particle_); star_particle_ = nullptr; }
             if (ibl_sampler_) { device_->destroySampler(ibl_sampler_); ibl_sampler_ = nullptr; }
             if (linear_clamp_) { device_->destroySampler(linear_clamp_); linear_clamp_ = nullptr; }
             if (nearest_clamp_) { device_->destroySampler(nearest_clamp_); nearest_clamp_ = nullptr; }

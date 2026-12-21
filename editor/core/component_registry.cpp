@@ -660,6 +660,32 @@ namespace Genesis
                     }
                 });
 
+                // 5b. TrailRendererComponent
+                list.push_back({
+                    "trail_renderer", "TrailRenderer3D", "VFX",
+                    "World-space 3D ribbon trail with width curve, color gradient and alignment modes.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::TrailRendererComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        ECS::TrailRendererComponent tr;
+                        Particles::applyTrailPreset(tr, Particles::TrailPreset::EnergyRibbon);
+                        eng.world().addComponent<ECS::TrailRendererComponent>(e, std::move(tr));
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::TrailRendererComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *tr = eng.world().getComponent<ECS::TrailRendererComponent>(e);
+                        if (!tr) return Json();
+                        try { return Json::parse(Particles::saveTrailConfig(*tr, 0)); }
+                        catch (...) { return Json(); }
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null()) return;
+                        ECS::TrailRendererComponent tr;
+                        Particles::loadTrailConfig(j.dump(), tr);
+                        tr.initialized = false;
+                        eng.world().addComponent<ECS::TrailRendererComponent>(e, std::move(tr));
+                    }
+                });
+
                 // 6. EnvironmentComponent
                 list.push_back({
                     "environment", "WorldEnvironment", "Rendering",

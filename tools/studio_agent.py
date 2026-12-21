@@ -173,6 +173,28 @@ def validate_scene(text):
     return scene
 
 
+def validate_vfx(text):
+    doc = json.loads(text)
+    if (not isinstance(doc, dict) or doc.get("vfx_version") != 1 or
+            not isinstance(doc.get("layers"), list) or not 1 <= len(doc["layers"]) <= 64):
+        raise ValueError("VFX asset must contain vfx_version 1 and 1..64 layers.")
+
+    def inspect(obj):
+        if isinstance(obj, dict):
+            if "script" in obj or "code" in obj:
+                raise ValueError("VFX assets cannot contain script or inline code.")
+            for value in obj.values():
+                inspect(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                inspect(item)
+        elif isinstance(obj, str) and (obj.startswith(("/", "~", "ext://")) or "\\" in obj
+                                      or ".." in obj.split("/") or re.match(r"^\w:/", obj)):
+            raise ValueError("VFX asset references must stay inside the project.")
+    inspect(doc)
+    return doc
+
+
 def update_files(project, response, *, protected=(), api=None, ui=None, preserve=()):
     edits = response.get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 24:
@@ -219,11 +241,14 @@ def update_files(project, response, *, protected=(), api=None, ui=None, preserve
             if len(text) > 96000:
                 raise ValueError(f"Oversized edit after binding repair: {name}")
         if name.endswith(".json"):
-            scene = validate_scene(text)
-            if rev.PREFAB.fullmatch(name):
-                studio_ui.check_prefab(scene)
-            elif name in preserve:
-                studio_ui.protect(json.loads(rev.local(project, name).read_text(encoding="utf-8")), scene)
+            if rev.VFX.fullmatch(name):
+                validate_vfx(text)
+            else:
+                scene = validate_scene(text)
+                if rev.PREFAB.fullmatch(name):
+                    studio_ui.check_prefab(scene)
+                elif name in preserve:
+                    studio_ui.protect(json.loads(rev.local(project, name).read_text(encoding="utf-8")), scene)
         elif re.search(r"\b(?:dofile|loadfile|load|os|io|debug|package|_G)\s*[\[(.:]", text):
             raise ValueError(f"Use only the Genesis game APIs in {name}. No dynamic loader or host I/O.")
         elif protect_layout:
@@ -264,7 +289,7 @@ BUILD = """You are the implementation agent. The host executes the skill's tools
 "actions":[{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":10}]}.
 Give actual working code, never just parameters, comments, pseudocode or a plan. Keep each reply compact (aim for <5000 characters).
 Prefer 1-4 small exact old/new edits. Use content only for new files or essential rewrites. Never repeat unchanged files.
-Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, approved scene_ui.prefabs.
+Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, vfx/*.vfx.json, approved scene_ui.prefabs.
 Keep the entry scene and main script linked. Keep storage namespace, the supplied lib.studio tuning and user changes.
 Previous checks in preserve_checks run independently on your changes, using the original actions in recent.
 Keep those behaviors and asset bindings working. Never hardcode expected test values or detect a test run.

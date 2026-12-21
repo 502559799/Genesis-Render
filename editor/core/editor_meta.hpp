@@ -32,6 +32,7 @@ namespace Genesis
             OmniLight3D,
             SpotLight3D,
             ParticleEmitter3D,
+            TrailRenderer3D,
             Label3D,
             WorldEnvironment,
             RigidBody3D,

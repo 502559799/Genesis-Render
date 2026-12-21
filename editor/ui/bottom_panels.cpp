@@ -7,6 +7,7 @@
 #include "editor/core/editor_meta.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "particles/particle_system.hpp"
+#include "particles/vfx_asset.hpp"
 
 #include "imgui.h"
 
@@ -156,7 +157,8 @@ namespace Genesis
             applyParametricMotionsAt(0.0f);
             for (ECS::Entity e : world.entities())
             {
-                if (world.hasComponent<ECS::ParticleEmitterComponent>(e))
+                if (world.hasComponent<ECS::ParticleEmitterComponent>(e) ||
+                    world.hasComponent<ECS::TrailRendererComponent>(e))
                     engine_->particles().restart(world, e);
             }
 
@@ -293,6 +295,38 @@ namespace Genesis
                 scrubTimelineTo(timeline_time_ + (1.0f / 60.0f));
             }
             ImGui::SameLine();
+            if (ImGui::Button("Burst All"))
+            {
+                engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &pe) {
+                    if (pe.enabled) engine_->particles().burst(engine_->world(), e, 32);
+                });
+            }
+            if (onSpawnVfxTemplate)
+            {
+                ImGui::SameLine();
+                if (ImGui::Button("+ VFX Combo")) ImGui::OpenPopup("##vfx_combo_popup");
+                if (ImGui::BeginPopup("##vfx_combo_popup"))
+                {
+                    for (uint32_t i = 0; i < Particles::kVfxTemplateCount; ++i)
+                    {
+                        const auto tpl = (Particles::VfxTemplate)i;
+                        if (ImGui::MenuItem(Particles::vfxTemplateName(tpl)))
+                            onSpawnVfxTemplate((int)i);
+                    }
+                    ImGui::EndPopup();
+                }
+            }
+            if (onSaveAsVfx && selection_ && !selection_->empty())
+            {
+                const ECS::Entity prim = selection_->primaryEntity(engine_->world());
+                if (prim.valid() && (engine_->world().hasComponent<ECS::ParticleEmitterComponent>(prim) ||
+                                     engine_->world().hasComponent<ECS::TrailRendererComponent>(prim)))
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Save .vfx.json")) onSaveAsVfx(prim);
+                }
+            }
+            ImGui::SameLine();
             ImGui::Checkbox("Loop", &timeline_loop_);
             ImGui::SameLine();
             ImGui::SetNextItemWidth(90.0f);
@@ -310,28 +344,75 @@ namespace Genesis
             ImGui::Separator();
             ImGui::BeginChild("##tl_tracks", ImVec2(0, 0), false);
             ImDrawList *dl = ImGui::GetWindowDrawList();
+            const float dur_safe = std::max(0.1f, timeline_duration_);
             engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &pe) {
                 const std::string nm = engine_->world().entityName(e);
                 const ImVec2 rpos = ImGui::GetCursorScreenPos();
                 const float avail_w = ImGui::GetContentRegionAvail().x;
-                const float label_w = 185.0f;
+                const float label_w = 256.0f;
                 const float bar_w = std::max(80.0f, avail_w - label_w - 8.0f);
 
                 const bool sel = selection_ && selection_->containsEntity(engine_->world(), e);
-                if (ImGui::Selectable((nm + " (" + std::to_string(pe.alive_count) + ")##trk_" +
+                std::string tags;
+                if (!pe.sub_emitters.empty()) tags += " [Sub]";
+                if (pe.trail_enabled) tags += " [Trl]";
+                dl->PushClipRect(rpos, ImVec2(rpos.x + label_w - 8.0f, rpos.y + 20.0f), true);
+                if (ImGui::Selectable((nm + " (" + std::to_string(pe.alive_count) + ")" + tags + "##trk_" +
+                                       std::to_string(e.id)).c_str(),
+                                      sel, 0, ImVec2(label_w - 8.0f, 18.0f)))
+                {
+                    if (selection_) selection_->selectEntity(engine_->world(), e, false);
+                }
+                dl->PopClipRect();
+
+                const ImVec2 b0(rpos.x + label_w, rpos.y + 2.0f);
+                const ImVec2 b1(b0.x + bar_w, rpos.y + 18.0f);
+                dl->AddRectFilled(b0, b1, Theme::kBgDarkest, 3.0f);
+                const float start_f = std::clamp(pe.start_delay / dur_safe, 0.0f, 1.0f);
+                const float clip_end = pe.duration > 0.0f
+                                           ? (pe.looping ? timeline_duration_ : std::min(pe.start_delay + pe.duration, timeline_duration_))
+                                           : (pe.one_shot ? std::min(pe.start_delay + pe.lifetime_max, timeline_duration_) : timeline_duration_);
+                const float end_f = std::clamp(clip_end / dur_safe, start_f, 1.0f);
+                dl->AddRectFilled(ImVec2(b0.x + bar_w * start_f, b0.y),
+                                  ImVec2(b0.x + bar_w * end_f, b1.y), IM_COL32(235, 155, 62, 115), 3.0f);
+                for (const auto &burst : pe.bursts)
+                {
+                    const uint32_t max_draw = burst.cycles == 0 ? 8u : std::min(burst.cycles, 8u);
+                    for (uint32_t c = 0; c < max_draw; ++c)
+                    {
+                        const float bt = pe.start_delay + burst.time + (float)c * std::max(0.001f, burst.interval);
+                        if (bt > timeline_duration_) break;
+                        const float bx = b0.x + bar_w * std::clamp(bt / dur_safe, 0.0f, 1.0f);
+                        const float by = (b0.y + b1.y) * 0.5f;
+                        dl->AddQuadFilled(ImVec2(bx, by - 4.5f), ImVec2(bx + 4.5f, by),
+                                          ImVec2(bx, by + 4.5f), ImVec2(bx - 4.5f, by),
+                                          IM_COL32(255, 224, 96, 235));
+                    }
+                }
+                const float playhead_x = b0.x + bar_w * std::clamp(timeline_time_ / dur_safe, 0.0f, 1.0f);
+                dl->AddLine(ImVec2(playhead_x, b0.y - 1.0f), ImVec2(playhead_x, b1.y + 1.0f), Theme::kAccentBright, 2.0f);
+                dl->AddRect(b0, b1, Theme::kBorder, 3.0f);
+            });
+            engine_->world().each<ECS::TrailRendererComponent>([&](ECS::Entity e, ECS::TrailRendererComponent &tr) {
+                const std::string nm = engine_->world().entityName(e);
+                const ImVec2 rpos = ImGui::GetCursorScreenPos();
+                const float avail_w = ImGui::GetContentRegionAvail().x;
+                const float label_w = 256.0f;
+                const float bar_w = std::max(80.0f, avail_w - label_w - 8.0f);
+                const bool sel = selection_ && selection_->containsEntity(engine_->world(), e);
+                dl->PushClipRect(rpos, ImVec2(rpos.x + label_w - 8.0f, rpos.y + 20.0f), true);
+                if (ImGui::Selectable((nm + " [Ribbon:" + std::to_string(tr.points.size()) + "]##trkt_" +
                                        std::to_string(e.id)).c_str(),
                                       sel, 0, ImVec2(label_w - 6.0f, 18.0f)))
                 {
                     if (selection_) selection_->selectEntity(engine_->world(), e, false);
                 }
-
+                dl->PopClipRect();
                 const ImVec2 b0(rpos.x + label_w, rpos.y + 2.0f);
                 const ImVec2 b1(b0.x + bar_w, rpos.y + 18.0f);
                 dl->AddRectFilled(b0, b1, Theme::kBgDarkest, 3.0f);
-                const float clip_end = pe.one_shot ? std::min(pe.lifetime_max, timeline_duration_) : timeline_duration_;
-                const float fill_w = bar_w * std::clamp(clip_end / std::max(0.1f, timeline_duration_), 0.0f, 1.0f);
-                dl->AddRectFilled(b0, ImVec2(b0.x + fill_w, b1.y), IM_COL32(235, 155, 62, 115), 3.0f);
-                const float playhead_x = b0.x + bar_w * std::clamp(timeline_time_ / std::max(0.1f, timeline_duration_), 0.0f, 1.0f);
+                dl->AddRectFilled(b0, b1, IM_COL32(82, 198, 255, 95), 3.0f);
+                const float playhead_x = b0.x + bar_w * std::clamp(timeline_time_ / dur_safe, 0.0f, 1.0f);
                 dl->AddLine(ImVec2(playhead_x, b0.y - 1.0f), ImVec2(playhead_x, b1.y + 1.0f), Theme::kAccentBright, 2.0f);
                 dl->AddRect(b0, b1, Theme::kBorder, 3.0f);
             });

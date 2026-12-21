@@ -58,6 +58,8 @@ namespace Genesis
 
             std::function<void(const std::string &scene_json_text)> onApplyAiScene;
             std::function<void(const std::string &model_rel_path, const std::string &node_name, bool replace_selected)> onSpawnAiModel;
+            std::function<void(int vfx_template_id)> onSpawnVfxTemplate;
+            std::function<void(ECS::Entity root)> onSaveAsVfx;
 
         private:
             void drawOutputConsole();

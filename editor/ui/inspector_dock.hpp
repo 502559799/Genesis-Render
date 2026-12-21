@@ -31,6 +31,7 @@ namespace Genesis
             std::function<void(ECS::Entity root)> onApplyPrefab;
             std::function<void(ECS::Entity root)> onRevertPrefab;
             std::function<void(ECS::Entity root)> onUnpackPrefab;
+            std::function<void(ECS::Entity root)> onSaveAsVfx;
             void setAssetRoot(const std::string &root) { asset_root_ = root; }
 
         private:
@@ -46,6 +47,7 @@ namespace Genesis
                                          ECS::Entity entity,
                                          Render::TextureSlot slot_kind);
             void drawParticleEmitterEditor(ECS::Entity entity, ECS::ParticleEmitterComponent &pe);
+            void drawTrailRendererEditor(ECS::Entity entity, ECS::TrailRendererComponent &tr);
             void drawAddComponentPopup(ECS::Entity entity);
 
             void beginCompEditIfActivated(const ComponentDescriptor &desc, ECS::Entity entity);
@@ -64,6 +66,11 @@ namespace Genesis
 
             std::string add_comp_search_;
             std::string tex_picker_search_;
+            int vfx_grad_sel_ = 0;
+            int vfx_size_sel_ = 0;
+            int vfx_vel_sel_ = 0;
+            int trail_grad_sel_ = 0;
+            int trail_width_sel_ = 0;
         };
 
     } // namespace Editor

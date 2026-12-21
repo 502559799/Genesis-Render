@@ -161,6 +161,13 @@ namespace Genesis
                         if (c->contains("physics2d")) (void)c->at("physics2d").get<ECS::Body2DComponent>();
                         if (c->contains("ui_layout")) (void)c->at("ui_layout").get<ECS::UILayoutComponent>();
                         if (c->contains("ui_widget")) (void)c->at("ui_widget").get<ECS::UIWidgetComponent>();
+                        if (c->contains("trail_renderer") && c->at("trail_renderer").is_object())
+                        {
+                            ECS::TrailRendererComponent tr_check;
+                            std::string tr_err;
+                            if (!Particles::loadTrailConfig(c->at("trail_renderer").dump(), tr_check, &tr_err))
+                                throw std::runtime_error("trail_renderer: " + tr_err);
+                        }
                         VisionJson::validate(*c);
                     }
                     catch (const std::exception &ex)
@@ -320,13 +327,9 @@ namespace Genesis
 
             Particles::ParticlePreset particlePresetFrom(const std::string &name)
             {
-                const std::string v = lower(name);
-                if (v == "fire" || v == "flame") return Particles::ParticlePreset::Fire;
-                if (v == "smoke" || v == "fog") return Particles::ParticlePreset::Smoke;
-                if (v == "sparks" || v == "spark") return Particles::ParticlePreset::Sparks;
-                if (v == "snow" || v == "blizzard") return Particles::ParticlePreset::Snow;
-                if (v == "magic" || v == "portal" || v == "aura" || v == "energy") return Particles::ParticlePreset::Magic;
-                return Particles::ParticlePreset::Fountain;
+                Particles::ParticlePreset preset = Particles::ParticlePreset::Fountain;
+                Particles::parseParticlePreset(name, preset);
+                return preset;
             }
 
             ECS::EmissionShape emissionShapeFrom(const std::string &name, ECS::EmissionShape fallback)
@@ -827,7 +830,8 @@ namespace Genesis
                         const Json &j = c[pe_key];
                         ECS::ParticleEmitterComponent emitter;
                         const bool is_full_config = j.contains("version") || j.contains("color_gradient") ||
-                                                    j.contains("size_curve") || j.contains("bursts");
+                                                    j.contains("size_curve") || j.contains("velocity_curve") ||
+                                                    j.contains("bursts") || j.contains("sub_emitters");
                         if (is_full_config)
                         {
                             Json cfg = j;
@@ -851,8 +855,26 @@ namespace Genesis
                             emitter.damping = f(j, "damping", emitter.damping);
                             emitter.turbulence = f(j, "turbulence", emitter.turbulence);
                             emitter.turbulence_frequency = f(j, "turbulence_frequency", emitter.turbulence_frequency);
+                            emitter.radial_acceleration = f(j, "radial_acceleration", emitter.radial_acceleration);
+                            emitter.vortex_strength = f(j, "vortex_strength", emitter.vortex_strength);
+                            emitter.angular_velocity = f(j, "angular_velocity", emitter.angular_velocity);
+                            emitter.start_delay = std::max(0.0f, f(j, "start_delay", emitter.start_delay));
+                            emitter.duration = std::max(0.0f, f(j, "duration", emitter.duration));
+                            emitter.looping = b(j, "looping", emitter.looping);
                             if (j.contains("shape") && j["shape"].is_string())
                                 emitter.shape = emissionShapeFrom(j["shape"].get<std::string>(), emitter.shape);
+                            if (j.contains("render_mode") && j["render_mode"].is_string())
+                                Particles::parseParticleRenderMode(j["render_mode"].get<std::string>(), emitter.render_mode);
+                            emitter.velocity_stretch = f(j, "velocity_stretch", emitter.velocity_stretch);
+                            emitter.length_scale = f(j, "length_scale", emitter.length_scale);
+                            emitter.sheet_columns = (uint32_t)std::clamp((int)f(j, "sheet_columns", (float)emitter.sheet_columns), 1, 64);
+                            emitter.sheet_rows = (uint32_t)std::clamp((int)f(j, "sheet_rows", (float)emitter.sheet_rows), 1, 64);
+                            emitter.sheet_fps = std::max(0.0f, f(j, "sheet_fps", emitter.sheet_fps));
+                            emitter.sheet_random_start = b(j, "sheet_random_start", emitter.sheet_random_start);
+                            emitter.trail_enabled = b(j, "trail_enabled", emitter.trail_enabled);
+                            emitter.trail_segments = (uint32_t)std::clamp((int)f(j, "trail_segments", (float)emitter.trail_segments), 2, 32);
+                            emitter.trail_lifetime = std::max(0.01f, f(j, "trail_lifetime", emitter.trail_lifetime));
+                            emitter.trail_width_scale = std::max(0.01f, f(j, "trail_width_scale", emitter.trail_width_scale));
                             emitter.shape_extents = vec3(j, "shape_extents", vec3(j, "extents", emitter.shape_extents));
                             emitter.shape_radius = f(j, "shape_radius", f(j, "radius", emitter.shape_radius));
                             emitter.shape_angle = f(j, "shape_angle", f(j, "cone_angle", emitter.shape_angle));
@@ -886,6 +908,8 @@ namespace Genesis
                             }
                             if (j.contains("texture") && j["texture"].is_string())
                                 emitter.texture = j["texture"].get<std::string>();
+                            if (j.contains("vfx_asset") && j["vfx_asset"].is_string())
+                                emitter.vfx_asset = j["vfx_asset"].get<std::string>();
                         }
                         if (emitter.texture.empty())
                             emitter.texture = "builtin:soft";
@@ -895,6 +919,38 @@ namespace Genesis
                         emitter.prewarm_remaining = emitter.prewarm;
                         world.addComponent<ECS::ParticleEmitterComponent>(entity, emitter);
                         ++result.particle_emitters;
+                    }
+                    const char *tr_key = c.contains("trail_renderer") ? "trail_renderer"
+                                         : (c.contains("trail") ? "trail" : nullptr);
+                    if (tr_key && c[tr_key].is_object())
+                    {
+                        ECS::TrailRendererComponent trail;
+                        Json cfg = c[tr_key];
+                        if (cfg.contains("preset") && cfg["preset"].is_string() && !cfg.contains("color_gradient"))
+                        {
+                            const std::string p = lower(cfg["preset"].get<std::string>());
+                            if (p == "fire" || p == "fire_trail") Particles::applyTrailPreset(trail, Particles::TrailPreset::FireTrail);
+                            else if (p == "blade" || p == "blade_slash" || p == "slash") Particles::applyTrailPreset(trail, Particles::TrailPreset::BladeSlash);
+                            else if (p == "smoke" || p == "smoke_wake") Particles::applyTrailPreset(trail, Particles::TrailPreset::SmokeWake);
+                            else Particles::applyTrailPreset(trail, Particles::TrailPreset::EnergyRibbon);
+                            trail.enabled = b(cfg, "enabled", trail.enabled);
+                            trail.emitting = b(cfg, "emitting", trail.emitting);
+                            trail.lifetime = std::max(0.01f, f(cfg, "lifetime", trail.lifetime));
+                            trail.width_start = std::max(0.0f, f(cfg, "width_start", trail.width_start));
+                            trail.width_end = std::max(0.0f, f(cfg, "width_end", trail.width_end));
+                            if (cfg.contains("texture") && cfg["texture"].is_string())
+                                trail.texture = cfg["texture"].get<std::string>();
+                        }
+                        else
+                        {
+                            if (!cfg.contains("version")) cfg["version"] = 1;
+                            Particles::loadTrailConfig(cfg.dump(), trail);
+                        }
+                        if (trail.texture.empty()) trail.texture = "builtin:soft";
+                        else if (trail.texture.rfind("builtin:", 0) != 0 && trail.texture.rfind("rt:", 0) != 0)
+                            trail.texture = resolve(root, trail.texture);
+                        trail.initialized = false;
+                        world.addComponent<ECS::TrailRendererComponent>(entity, std::move(trail));
                     }
                 }
 
@@ -1819,7 +1875,29 @@ namespace Genesis
                             if (!tpath.empty() && tpath.rfind("builtin:", 0) != 0 && tpath.rfind("rt:", 0) != 0)
                                 pej["texture"] = makeRelative(tpath, asset_root);
                         }
+                        if (pej.contains("vfx_asset") && pej["vfx_asset"].is_string())
+                        {
+                            const std::string vpath = pej["vfx_asset"].get<std::string>();
+                            if (!vpath.empty()) pej["vfx_asset"] = makeRelative(vpath, asset_root);
+                        }
                         comps["particle_emitter"] = std::move(pej);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                if (const auto *trail = world.getComponent<ECS::TrailRendererComponent>(e))
+                {
+                    try
+                    {
+                        Json trj = Json::parse(Particles::saveTrailConfig(*trail, 0));
+                        if (trj.contains("texture") && trj["texture"].is_string())
+                        {
+                            const std::string tpath = trj["texture"].get<std::string>();
+                            if (!tpath.empty() && tpath.rfind("builtin:", 0) != 0 && tpath.rfind("rt:", 0) != 0)
+                                trj["texture"] = makeRelative(tpath, asset_root);
+                        }
+                        comps["trail_renderer"] = std::move(trj);
                     }
                     catch (...)
                     {

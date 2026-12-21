@@ -4,8 +4,10 @@
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "editor/ui/vfx_editor_widgets.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
+#include "particles/vfx_asset.hpp"
 #include "script/js_system.hpp"
 #include "scene/world_2d_json.hpp"
 #include "scene/terrain_json.hpp"
@@ -1066,6 +1068,11 @@ namespace Genesis
                 if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(entity))
                     drawParticleEmitterEditor(entity, *pe);
             }
+            else if (desc.id == "trail_renderer")
+            {
+                if (auto *tr = world.getComponent<ECS::TrailRendererComponent>(entity))
+                    drawTrailRendererEditor(entity, *tr);
+            }
             else if (desc.id == "environment")
             {
                 auto *env = world.getComponent<ECS::EnvironmentComponent>(entity);
@@ -1605,85 +1612,173 @@ namespace Genesis
                 beginCompEditIfActivated(*pdesc, entity);
                 commitCompEditIfDeactivated(*pdesc, entity, lbl);
             };
+            auto pushSnap = [&](const char *lbl, const std::string &before_json) {
+                const std::string after_json = pdesc->capture_json(*engine_, entity).dump();
+                if (after_json == before_json) return;
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                Engine *eng = engine_;
+                undo_redo_->push(lbl,
+                    [eng, uid, before_json]() { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before_json, nullptr, false)); },
+                    [eng, uid, after_json]()  { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after_json, nullptr, false)); });
+            };
+            auto commitWidget = [&](const char *lbl, const std::string &before_json, const VfxWidgetEditResult &r) {
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                if (r.started && active_comp_id_.empty())
+                {
+                    active_edit_uid_ = uid;
+                    active_comp_id_ = pdesc->id;
+                    active_before_json_ = before_json;
+                }
+                if (r.finished && active_comp_id_ == pdesc->id && active_edit_uid_ == uid)
+                {
+                    pushSnap(lbl, active_before_json_);
+                    active_comp_id_.clear();
+                    active_edit_uid_ = 0;
+                    active_before_json_.clear();
+                }
+            };
 
-            ImGui::TextColored(Theme::vec4(Theme::kNodeVfx), "Alive: %u / %u", pe.alive_count, pe.capacity);
-            ImGui::SameLine();
+            ImGui::TextColored(Theme::vec4(Theme::kNodeVfx), "Alive %u/%u | Sub %llu | Col %llu",
+                               pe.alive_count, pe.capacity,
+                               (unsigned long long)pe.sub_emitted,
+                               (unsigned long long)pe.collisions);
             if (ImGui::SmallButton("Restart"))
-                engine_->particles().restart(engine_->world(), entity);
+                engine_->particles().restartHierarchy(engine_->world(), entity);
             ImGui::SameLine();
             if (ImGui::SmallButton("Burst +35"))
                 engine_->particles().burst(engine_->world(), entity, 35);
+            if (onSaveAsVfx)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save .vfx.json"))
+                    onSaveAsVfx(entity);
+            }
+            if (!pe.vfx_asset.empty())
+                ImGui::TextDisabled("Asset: %s", pe.vfx_asset.c_str());
 
             ImGui::TextDisabled("Presets:");
-            const Particles::ParticlePreset presets[] = {
-                Particles::ParticlePreset::Fountain, Particles::ParticlePreset::Fire,
-                Particles::ParticlePreset::Smoke,    Particles::ParticlePreset::Sparks,
-                Particles::ParticlePreset::Snow,     Particles::ParticlePreset::Magic,
-            };
-            for (int i = 0; i < 6; ++i)
+            for (uint32_t i = 0; i < Particles::kParticlePresetCount; ++i)
             {
-                if (i > 0 && i != 3) ImGui::SameLine();
-                const char *pname = Particles::particlePresetName(presets[i]);
+                if (i > 0 && i != 4 && i != 7) ImGui::SameLine();
+                const auto preset = (Particles::ParticlePreset)i;
+                const char *pname = Particles::particlePresetName(preset);
                 if (ImGui::SmallButton(pname))
                 {
                     const std::string before = pdesc->capture_json(*engine_, entity).dump();
-                    Particles::applyPreset(pe, presets[i]);
+                    Particles::applyPreset(pe, preset);
                     engine_->particles().restart(engine_->world(), entity);
-                    const std::string after = pdesc->capture_json(*engine_, entity).dump();
-                    const uint64_t uid = uidOf(engine_->world(), entity);
-                    Engine *eng = engine_;
-                    undo_redo_->push(std::string("Apply VFX Preset ") + pname,
-                        [eng, uid, before]() { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
-                        [eng, uid, after]()  { findComponentDescriptor("particles")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+                    pushSnap((std::string("Apply VFX Preset ") + pname).c_str(), before);
                 }
             }
 
             ImGui::Separator();
-            ImGui::Checkbox("Enabled", &pe.enabled);
+            const std::string flags_before = pdesc->capture_json(*engine_, entity).dump();
+            bool flags_changed = false;
+            flags_changed |= ImGui::Checkbox("Enabled", &pe.enabled);
             ImGui::SameLine();
-            ImGui::Checkbox("Emitting", &pe.emitting);
+            flags_changed |= ImGui::Checkbox("Emitting", &pe.emitting);
             ImGui::SameLine();
-            ImGui::Checkbox("One Shot", &pe.one_shot);
+            flags_changed |= ImGui::Checkbox("One Shot", &pe.one_shot);
+            flags_changed |= ImGui::Checkbox("Local Space", &pe.local_coords);
             ImGui::SameLine();
-            ImGui::Checkbox("Local Space", &pe.local_coords);
+            flags_changed |= ImGui::Checkbox("Looping", &pe.looping);
+            if (flags_changed) pushSnap("Toggle Particle Flags", flags_before);
 
             int cap = (int)pe.capacity;
             if (ImGui::DragInt("Capacity", &cap, 4, 1, 20000))
                 pe.capacity = (uint32_t)std::max(1, cap);
             track();
             ImGui::DragFloat("Emission Rate (/s)", &pe.emission_rate, 0.5f, 0.0f, 5000.0f); track();
+            ImGui::DragFloat("Start Delay (s)", &pe.start_delay, 0.02f, 0.0f, 30.0f); track();
+            ImGui::DragFloat("Duration (s, 0=inf)", &pe.duration, 0.05f, 0.0f, 60.0f); track();
             ImGui::DragFloat("Prewarm (s)", &pe.prewarm, 0.05f, 0.0f, 10.0f); track();
+            int seed_i = (int)pe.seed;
+            if (ImGui::DragInt("Seed", &seed_i, 1, 1, 999999)) pe.seed = (uint32_t)std::max(1, seed_i);
+            track();
 
             const char *blends[] = {"Alpha Blend", "Additive Glow"};
             int bl_i = (int)pe.blend_mode;
             if (ImGui::Combo("Blend Mode", &bl_i, blends, 2))
             {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
                 pe.blend_mode = (ECS::BlendMode)bl_i;
                 pe.additive = (pe.blend_mode == ECS::BlendMode::Additive);
+                pushSnap("Change Particle Blend Mode", before);
+            }
+
+            const char *render_modes[] = {"Camera Billboard", "Stretched (Velocity)", "Horizontal (Ground)", "Vertical (Upright)"};
+            int rm_i = (int)pe.render_mode;
+            if (ImGui::Combo("Render Mode", &rm_i, render_modes, 4))
+            {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                pe.render_mode = (ECS::ParticleRenderMode)rm_i;
+                pushSnap("Change Particle Render Mode", before);
+            }
+            if (pe.render_mode == ECS::ParticleRenderMode::StretchedBillboard)
+            {
+                ImGui::DragFloat("Velocity Stretch", &pe.velocity_stretch, 0.005f, 0.0f, 2.0f); track();
+                ImGui::DragFloat("Length Scale", &pe.length_scale, 0.05f, 0.1f, 20.0f); track();
             }
 
             char tbuf[256] = {};
             std::snprintf(tbuf, sizeof(tbuf), "%s", pe.texture.c_str());
             if (ImGui::InputText("Sprite Texture", tbuf, sizeof(tbuf))) pe.texture = tbuf;
+            track("Edit Particle Texture");
             if (ImGui::BeginDragDropTarget())
             {
                 if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                {
+                    const std::string before = pdesc->capture_json(*engine_, entity).dump();
                     pe.texture = stripResPrefix(std::string((const char *)pl->Data));
+                    pushSnap("Assign Particle Texture", before);
+                }
                 ImGui::EndDragDropTarget();
+            }
+            {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                if (drawVfxBuiltinTextureBar("##pe_tex", pe.texture))
+                    pushSnap("Select Builtin VFX Texture", before);
+            }
+
+            if (ImGui::TreeNode("Flipbook / Sprite Sheet"))
+            {
+                int cols = (int)pe.sheet_columns;
+                int rows = (int)pe.sheet_rows;
+                if (ImGui::DragInt("Columns", &cols, 1, 1, 64)) pe.sheet_columns = (uint32_t)std::clamp(cols, 1, 64);
+                track();
+                if (ImGui::DragInt("Rows", &rows, 1, 1, 64)) pe.sheet_rows = (uint32_t)std::clamp(rows, 1, 64);
+                track();
+                ImGui::DragFloat("Flipbook FPS (0=Life)", &pe.sheet_fps, 0.5f, 0.0f, 120.0f); track();
+                const std::string rb = pdesc->capture_json(*engine_, entity).dump();
+                if (ImGui::Checkbox("Random Start Frame", &pe.sheet_random_start))
+                    pushSnap("Toggle Flipbook Random Start", rb);
+                ImGui::TreePop();
             }
 
             ImGui::DragFloat2("Lifetime Min/Max", &pe.lifetime_min, 0.02f, 0.02f, 30.0f); track();
+            if (pe.lifetime_max < pe.lifetime_min) pe.lifetime_max = pe.lifetime_min;
             ImGui::DragFloat2("Speed Min/Max", &pe.speed_min, 0.05f, 0.0f, 100.0f); track();
+            if (pe.speed_max < pe.speed_min) pe.speed_max = pe.speed_min;
             ImGui::DragFloat("Base Size", &pe.base_size, 0.005f, 0.005f, 20.0f); track();
             ImGui::DragFloat3("Direction", &pe.direction.x, 0.05f); track();
             ImGui::SliderFloat("Spread (deg)", &pe.spread, 0.0f, 180.0f); track();
             ImGui::DragFloat3("Gravity", &pe.gravity.x, 0.1f, -50.0f, 50.0f); track();
             ImGui::SliderFloat("Damping", &pe.damping, 0.0f, 10.0f); track();
             ImGui::DragFloat("Turbulence", &pe.turbulence, 0.05f, 0.0f, 30.0f); track();
+            ImGui::DragFloat("Turb Frequency", &pe.turbulence_frequency, 0.05f, 0.05f, 20.0f); track();
+            ImGui::DragFloat("Radial Accel", &pe.radial_acceleration, 0.1f, -50.0f, 50.0f); track();
+            ImGui::DragFloat("Vortex Swirl", &pe.vortex_strength, 0.1f, -50.0f, 50.0f); track();
+            ImGui::DragFloat2("Start Rot (deg)", &pe.start_rotation_min, 1.0f, -360.0f, 360.0f); track();
+            ImGui::DragFloat("Angular Vel (rad/s)", &pe.angular_velocity, 0.05f, -30.0f, 30.0f); track();
 
             const char *shapes[] = {"Point", "Sphere", "SphereSurface", "Box", "Cone", "Ring"};
             int sh_i = (int)pe.shape;
-            if (ImGui::Combo("Emission Shape", &sh_i, shapes, 6)) pe.shape = (ECS::EmissionShape)sh_i;
+            if (ImGui::Combo("Emission Shape", &sh_i, shapes, 6))
+            {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                pe.shape = (ECS::EmissionShape)sh_i;
+                pushSnap("Change Emission Shape", before);
+            }
             if (pe.shape == ECS::EmissionShape::Box)
             {
                 ImGui::DragFloat3("Box Extents", &pe.shape_extents.x, 0.02f, 0.01f, 100.0f); track();
@@ -1699,95 +1794,307 @@ namespace Genesis
 
             if (ImGui::TreeNodeEx("Color Over Lifetime Gradient", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                const ImVec2 g0 = ImGui::GetCursorScreenPos();
-                const float gw = std::max(80.0f, ImGui::GetContentRegionAvail().x);
-                ImDrawList *dl = ImGui::GetWindowDrawList();
-                const int segs = 32;
-                for (int i = 0; i < segs; ++i)
-                {
-                    const float t0 = (float)i / (float)segs;
-                    const float t1 = (float)(i + 1) / (float)segs;
-                    const Math::Color c0 = Particles::ParticleSystem::evaluateColor(pe, t0);
-                    const Math::Color c1 = Particles::ParticleSystem::evaluateColor(pe, t1);
-                    const ImU32 u0 = ImGui::ColorConvertFloat4ToU32(ImVec4(c0.r, c0.g, c0.b, 1.0f));
-                    const ImU32 u1 = ImGui::ColorConvertFloat4ToU32(ImVec4(c1.r, c1.g, c1.b, 1.0f));
-                    dl->AddRectFilledMultiColor(
-                        ImVec2(g0.x + gw * t0, g0.y), ImVec2(g0.x + gw * t1, g0.y + 16.0f), u0, u1, u1, u0);
-                }
-                dl->AddRect(g0, ImVec2(g0.x + gw, g0.y + 16.0f), Theme::kBorder);
-                ImGui::Dummy(ImVec2(gw, 18.0f));
-
-                for (size_t i = 0; i < pe.color_gradient.size(); ++i)
-                {
-                    ImGui::PushID((int)i);
-                    ImGui::SetNextItemWidth(68.0f);
-                    ImGui::SliderFloat("##gt", &pe.color_gradient[i].time, 0.0f, 1.0f, "t=%.2f");
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 30.0f));
-                    ImGui::ColorEdit4("##gc", &pe.color_gradient[i].color.r);
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("X"))
-                    {
-                        pe.color_gradient.erase(pe.color_gradient.begin() + (ptrdiff_t)i);
-                        ImGui::PopID();
-                        break;
-                    }
-                    ImGui::PopID();
-                }
-                if (ImGui::SmallButton("+ Add Color Stop"))
-                    pe.color_gradient.push_back({0.5f, Math::Color(1.0f, 0.8f, 0.3f, 1.0f)});
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                const auto r = drawVfxColorGradientEditor("##pe_grad", pe.color_gradient, vfx_grad_sel_);
+                commitWidget("Edit Particle Color Gradient", before, r);
                 ImGui::TreePop();
             }
 
-            if (ImGui::TreeNode("Size Curve Over Lifetime"))
+            if (ImGui::TreeNodeEx("Size Curve Over Lifetime", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                const ImVec2 c0 = ImGui::GetCursorScreenPos();
-                const float cw = std::max(80.0f, ImGui::GetContentRegionAvail().x);
-                const float ch = 44.0f;
-                ImDrawList *dl = ImGui::GetWindowDrawList();
-                dl->AddRectFilled(c0, ImVec2(c0.x + cw, c0.y + ch), Theme::kBgDarkest, 3.0f);
-                const float bsz = std::max(1e-4f, pe.base_size);
-                ImVec2 prev(c0.x, c0.y + ch - std::clamp(Particles::ParticleSystem::evaluateSize(pe, 0.0f) / (bsz * 2.0f), 0.0f, 1.0f) * ch);
-                for (int i = 1; i <= 28; ++i)
-                {
-                    const float t = (float)i / 28.0f;
-                    const float y = c0.y + ch - std::clamp(Particles::ParticleSystem::evaluateSize(pe, t) / (bsz * 2.0f), 0.0f, 1.0f) * ch;
-                    const ImVec2 cur(c0.x + cw * t, y);
-                    dl->AddLine(prev, cur, Theme::kAccentBright, 2.0f);
-                    prev = cur;
-                }
-                dl->AddRect(c0, ImVec2(c0.x + cw, c0.y + ch), Theme::kBorder, 3.0f);
-                ImGui::Dummy(ImVec2(cw, ch + 4.0f));
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                const auto r = drawVfxCurveEditor("##pe_size", "Drag handles | Double-click to add | Right-click to delete",
+                                                  pe.size_curve, 0.0f, 2.5f, vfx_size_sel_);
+                commitWidget("Edit Particle Size Curve", before, r);
+                ImGui::TreePop();
+            }
 
-                for (size_t i = 0; i < pe.size_curve.size(); ++i)
+            if (ImGui::TreeNode("Velocity Curve Over Lifetime"))
+            {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                const auto r = drawVfxCurveEditor("##pe_vel", "Speed multiplier along particle life (empty = 1.0)",
+                                                  pe.velocity_curve, 0.0f, 2.5f, vfx_vel_sel_);
+                commitWidget("Edit Particle Velocity Curve", before, r);
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNode("Timed Bursts"))
+            {
+                for (size_t i = 0; i < pe.bursts.size(); ++i)
                 {
-                    ImGui::PushID((int)(1000 + i));
-                    ImGui::SetNextItemWidth(76.0f);
-                    ImGui::SliderFloat("##st", &pe.size_curve[i].time, 0.0f, 1.0f, "t=%.2f");
+                    ImGui::PushID((int)(2000 + i));
+                    auto &b = pe.bursts[i];
+                    ImGui::SetNextItemWidth(62.0f);
+                    ImGui::DragFloat("##bt", &b.time, 0.02f, 0.0f, 30.0f, "t=%.2f"); track("Edit Burst");
                     ImGui::SameLine();
-                    ImGui::SetNextItemWidth(96.0f);
-                    ImGui::DragFloat("##sv", &pe.size_curve[i].size, 0.02f, 0.0f, 4.0f, "s=%.2f");
+                    int cnt = (int)b.count;
+                    ImGui::SetNextItemWidth(58.0f);
+                    if (ImGui::DragInt("##bc", &cnt, 1, 1, 5000, "n=%d")) b.count = (uint32_t)std::max(1, cnt);
+                    track("Edit Burst");
+                    ImGui::SameLine();
+                    int cyc = (int)b.cycles;
+                    ImGui::SetNextItemWidth(54.0f);
+                    if (ImGui::DragInt("##bcy", &cyc, 1, 0, 100, "x%d")) b.cycles = (uint32_t)std::max(0, cyc);
+                    track("Edit Burst");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(62.0f);
+                    ImGui::DragFloat("##bi", &b.interval, 0.02f, 0.0f, 30.0f, "dt=%.2f"); track("Edit Burst");
                     ImGui::SameLine();
                     if (ImGui::SmallButton("X"))
                     {
-                        pe.size_curve.erase(pe.size_curve.begin() + (ptrdiff_t)i);
+                        const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                        pe.bursts.erase(pe.bursts.begin() + (ptrdiff_t)i);
+                        pe.burst_states.clear();
+                        pushSnap("Remove Particle Burst", before);
                         ImGui::PopID();
                         break;
                     }
                     ImGui::PopID();
                 }
-                if (ImGui::SmallButton("+ Add Size Key"))
-                    pe.size_curve.push_back({0.5f, 1.0f});
+                if (ImGui::SmallButton("+ Add Burst"))
+                {
+                    const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                    pe.bursts.push_back({0.0f, 32, 1, 0.5f});
+                    pushSnap("Add Particle Burst", before);
+                }
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNode("Particle Ribbon Trails"))
+            {
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                if (ImGui::Checkbox("Enable Particle Trails", &pe.trail_enabled))
+                    pushSnap("Toggle Particle Trails", before);
+                if (pe.trail_enabled)
+                {
+                    int segs = (int)pe.trail_segments;
+                    if (ImGui::DragInt("Segments", &segs, 1, 2, 32)) pe.trail_segments = (uint32_t)std::clamp(segs, 2, 32);
+                    track();
+                    ImGui::DragFloat("Trail Lifetime", &pe.trail_lifetime, 0.02f, 0.02f, 5.0f); track();
+                    ImGui::DragFloat("Trail Width Scale", &pe.trail_width_scale, 0.02f, 0.05f, 3.0f); track();
+                    ImGui::DragFloat("Trail Min Distance", &pe.trail_min_distance, 0.005f, 0.005f, 1.0f); track();
+                }
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNode("Sub-Emitters"))
+            {
+                std::vector<std::string> emitter_names;
+                engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity cand, ECS::ParticleEmitterComponent &) {
+                    if (cand != entity) emitter_names.push_back(engine_->world().entityName(cand));
+                });
+                const char *triggers[] = {"OnBirth", "OnCollision", "OnDeath"};
+                for (size_t i = 0; i < pe.sub_emitters.size(); ++i)
+                {
+                    ImGui::PushID((int)(3000 + i));
+                    auto &se = pe.sub_emitters[i];
+                    int tr_i = (int)se.trigger;
+                    ImGui::SetNextItemWidth(96.0f);
+                    if (ImGui::Combo("##se_tr", &tr_i, triggers, 3))
+                    {
+                        const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                        se.trigger = (ECS::SubEmitterTrigger)tr_i;
+                        pushSnap("Edit Sub-Emitter Trigger", before);
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 28.0f));
+                    const char *preview = se.target.empty() ? "<Select Emitter>" : se.target.c_str();
+                    if (ImGui::BeginCombo("##se_tgt", preview))
+                    {
+                        for (const std::string &ename : emitter_names)
+                        {
+                            const bool selected = (se.target == ename);
+                            if (ImGui::Selectable(ename.c_str(), selected))
+                            {
+                                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                                se.target = ename;
+                                pushSnap("Set Sub-Emitter Target", before);
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("X"))
+                    {
+                        const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                        pe.sub_emitters.erase(pe.sub_emitters.begin() + (ptrdiff_t)i);
+                        pushSnap("Remove Sub-Emitter", before);
+                        ImGui::PopID();
+                        break;
+                    }
+                    int cnt = (int)se.count;
+                    ImGui::SetNextItemWidth(70.0f);
+                    if (ImGui::DragInt("Count", &cnt, 1, 1, 256)) se.count = (uint32_t)std::clamp(cnt, 1, 256);
+                    track("Edit Sub-Emitter");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(72.0f);
+                    ImGui::SliderFloat("Prob", &se.probability, 0.0f, 1.0f, "%.2f"); track("Edit Sub-Emitter");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(72.0f);
+                    ImGui::SliderFloat("InheritV", &se.inherit_velocity, 0.0f, 1.5f, "%.2f"); track("Edit Sub-Emitter");
+                    ImGui::PopID();
+                }
+                if (ImGui::SmallButton("+ Add Sub-Emitter"))
+                {
+                    const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                    ECS::ParticleSubEmitter se;
+                    se.trigger = ECS::SubEmitterTrigger::OnDeath;
+                    if (!emitter_names.empty()) se.target = emitter_names.front();
+                    pe.sub_emitters.push_back(std::move(se));
+                    pushSnap("Add Sub-Emitter", before);
+                }
                 ImGui::TreePop();
             }
 
             if (ImGui::TreeNode("Collision & Bounce"))
             {
-                ImGui::Checkbox("Enable World Collision", &pe.collision_enabled);
-                ImGui::DragFloat("Particle Radius", &pe.collision_radius, 0.005f, 0.005f, 2.0f);
-                ImGui::SliderFloat("Bounce", &pe.bounce, 0.0f, 1.0f);
-                ImGui::SliderFloat("Friction", &pe.friction, 0.0f, 1.0f);
-                ImGui::Checkbox("Kill On Impact", &pe.kill_on_collision);
+                const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                bool cb = ImGui::Checkbox("Enable World Collision", &pe.collision_enabled);
+                ImGui::DragFloat("Particle Radius", &pe.collision_radius, 0.005f, 0.005f, 2.0f); track();
+                ImGui::SliderFloat("Bounce", &pe.bounce, 0.0f, 1.0f); track();
+                ImGui::SliderFloat("Friction", &pe.friction, 0.0f, 1.0f); track();
+                cb |= ImGui::Checkbox("Kill On Impact", &pe.kill_on_collision);
+                if (cb) pushSnap("Toggle Particle Collision", before);
+                ImGui::TreePop();
+            }
+        }
+
+        void InspectorDock::drawTrailRendererEditor(ECS::Entity entity, ECS::TrailRendererComponent &tr)
+        {
+            const auto *tdesc = findComponentDescriptor("trail_renderer");
+            auto track = [&](const char *lbl = "Edit Trail Renderer") {
+                beginCompEditIfActivated(*tdesc, entity);
+                commitCompEditIfDeactivated(*tdesc, entity, lbl);
+            };
+            auto pushSnap = [&](const char *lbl, const std::string &before_json) {
+                const std::string after_json = tdesc->capture_json(*engine_, entity).dump();
+                if (after_json == before_json) return;
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                Engine *eng = engine_;
+                undo_redo_->push(lbl,
+                    [eng, uid, before_json]() { findComponentDescriptor("trail_renderer")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before_json, nullptr, false)); },
+                    [eng, uid, after_json]()  { findComponentDescriptor("trail_renderer")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after_json, nullptr, false)); });
+            };
+            auto commitWidget = [&](const char *lbl, const std::string &before_json, const VfxWidgetEditResult &r) {
+                const uint64_t uid = uidOf(engine_->world(), entity);
+                if (r.started && active_comp_id_.empty())
+                {
+                    active_edit_uid_ = uid;
+                    active_comp_id_ = tdesc->id;
+                    active_before_json_ = before_json;
+                }
+                if (r.finished && active_comp_id_ == tdesc->id && active_edit_uid_ == uid)
+                {
+                    pushSnap(lbl, active_before_json_);
+                    active_comp_id_.clear();
+                    active_edit_uid_ = 0;
+                    active_before_json_.clear();
+                }
+            };
+
+            ImGui::TextColored(Theme::vec4(Theme::kNodeVfx), "Points: %zu / %u", tr.points.size(), tr.max_points);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear")) engine_->particles().clearTrail(engine_->world(), entity);
+            if (onSaveAsVfx)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save .vfx.json")) onSaveAsVfx(entity);
+            }
+
+            ImGui::TextDisabled("Trail Presets:");
+            for (uint32_t i = 0; i < Particles::kTrailPresetCount; ++i)
+            {
+                if (i > 0) ImGui::SameLine();
+                const auto preset = (Particles::TrailPreset)i;
+                const char *pname = Particles::trailPresetName(preset);
+                if (ImGui::SmallButton(pname))
+                {
+                    const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                    Particles::applyTrailPreset(tr, preset);
+                    engine_->particles().clearTrail(engine_->world(), entity);
+                    pushSnap((std::string("Apply Trail Preset ") + pname).c_str(), before);
+                }
+            }
+
+            ImGui::Separator();
+            const std::string fb = tdesc->capture_json(*engine_, entity).dump();
+            bool fc = ImGui::Checkbox("Enabled", &tr.enabled);
+            ImGui::SameLine();
+            fc |= ImGui::Checkbox("Emitting", &tr.emitting);
+            ImGui::SameLine();
+            fc |= ImGui::Checkbox("Local Space", &tr.local_coords);
+            if (fc) pushSnap("Toggle Trail Flags", fb);
+
+            ImGui::DragFloat("Lifetime (s)", &tr.lifetime, 0.02f, 0.02f, 15.0f); track();
+            ImGui::DragFloat("Min Vertex Dist", &tr.min_vertex_distance, 0.005f, 0.005f, 5.0f); track();
+            int max_pts = (int)tr.max_points;
+            if (ImGui::DragInt("Max Points", &max_pts, 2, 2, 1024)) tr.max_points = (uint32_t)std::clamp(max_pts, 2, 1024);
+            track();
+            ImGui::DragFloat("Width Start", &tr.width_start, 0.01f, 0.0f, 10.0f); track();
+            ImGui::DragFloat("Width End", &tr.width_end, 0.01f, 0.0f, 10.0f); track();
+
+            const char *blends[] = {"Alpha Blend", "Additive Glow"};
+            int bl_i = (int)tr.blend_mode;
+            if (ImGui::Combo("Blend Mode", &bl_i, blends, 2))
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                tr.blend_mode = (ECS::BlendMode)bl_i;
+                pushSnap("Change Trail Blend Mode", before);
+            }
+            const char *aligns[] = {"View (Camera)", "World Up (Flat)", "Local Y (Blade)"};
+            int al_i = (int)tr.alignment;
+            if (ImGui::Combo("Alignment", &al_i, aligns, 3))
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                tr.alignment = (ECS::TrailAlignment)al_i;
+                pushSnap("Change Trail Alignment", before);
+            }
+            const char *uvs[] = {"Stretch (0..1)", "Tile (World Length)"};
+            int uv_i = (int)tr.uv_mode;
+            if (ImGui::Combo("UV Mode", &uv_i, uvs, 2))
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                tr.uv_mode = (ECS::TrailUVMode)uv_i;
+                pushSnap("Change Trail UV Mode", before);
+            }
+            if (tr.uv_mode == ECS::TrailUVMode::Tile)
+            {
+                ImGui::DragFloat("Tile Length", &tr.tile_length, 0.05f, 0.05f, 20.0f); track();
+            }
+
+            char tbuf[256] = {};
+            std::snprintf(tbuf, sizeof(tbuf), "%s", tr.texture.c_str());
+            if (ImGui::InputText("Trail Texture", tbuf, sizeof(tbuf))) tr.texture = tbuf;
+            track("Edit Trail Texture");
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                {
+                    const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                    tr.texture = stripResPrefix(std::string((const char *)pl->Data));
+                    pushSnap("Assign Trail Texture", before);
+                }
+                ImGui::EndDragDropTarget();
+            }
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                if (drawVfxBuiltinTextureBar("##tr_tex", tr.texture))
+                    pushSnap("Select Builtin Trail Texture", before);
+            }
+
+            if (ImGui::TreeNodeEx("Trail Color Gradient", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                const auto r = drawVfxColorGradientEditor("##tr_grad", tr.color_gradient, trail_grad_sel_);
+                commitWidget("Edit Trail Color Gradient", before, r);
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNode("Trail Width Curve"))
+            {
+                const std::string before = tdesc->capture_json(*engine_, entity).dump();
+                const auto r = drawVfxCurveEditor("##tr_width", "Width multiplier along trail lifetime",
+                                                  tr.width_curve, 0.0f, 2.5f, trail_width_sel_);
+                commitWidget("Edit Trail Width Curve", before, r);
                 ImGui::TreePop();
             }
         }

@@ -3,6 +3,7 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "particles/particle_types.hpp"
 #include "scene/vision_json.hpp"
 
 #include <type_traits>
@@ -129,6 +130,38 @@ namespace Genesis::Editor
             field("ui_widget.value", &ECS::UIWidgetComponent::value, number(-1e6, 1e6)),
             field("ui_widget.font_size", &ECS::UIWidgetComponent::font_size, number(6, 256)),
             field("ui_widget.interactable", &ECS::UIWidgetComponent::interactable),
+            field("particles.enabled", &ECS::ParticleEmitterComponent::enabled),
+            field("particles.emitting", &ECS::ParticleEmitterComponent::emitting),
+            field("particles.capacity", &ECS::ParticleEmitterComponent::capacity, number(1, 100000, "integer")),
+            field("particles.emission_rate", &ECS::ParticleEmitterComponent::emission_rate, number(0, 10000)),
+            field("particles.lifetime_min", &ECS::ParticleEmitterComponent::lifetime_min, number(0.01, 60)),
+            field("particles.lifetime_max", &ECS::ParticleEmitterComponent::lifetime_max, number(0.01, 60)),
+            field("particles.speed_min", &ECS::ParticleEmitterComponent::speed_min, number(0, 200)),
+            field("particles.speed_max", &ECS::ParticleEmitterComponent::speed_max, number(0, 200)),
+            field("particles.base_size", &ECS::ParticleEmitterComponent::base_size, number(0.001, 50)),
+            field("particles.spread", &ECS::ParticleEmitterComponent::spread, number(0, 180)),
+            field("particles.gravity", &ECS::ParticleEmitterComponent::gravity, vectorRule(3, -100, 100)),
+            field("particles.damping", &ECS::ParticleEmitterComponent::damping, number(0, 20)),
+            field("particles.turbulence", &ECS::ParticleEmitterComponent::turbulence, number(0, 50)),
+            field("particles.radial_acceleration", &ECS::ParticleEmitterComponent::radial_acceleration, number(-50, 50)),
+            field("particles.vortex_strength", &ECS::ParticleEmitterComponent::vortex_strength, number(-50, 50)),
+            field("particles.start_delay", &ECS::ParticleEmitterComponent::start_delay, number(0, 30)),
+            field("particles.duration", &ECS::ParticleEmitterComponent::duration, number(0, 120)),
+            field("particles.looping", &ECS::ParticleEmitterComponent::looping),
+            field("particles.one_shot", &ECS::ParticleEmitterComponent::one_shot),
+            field("particles.local_coords", &ECS::ParticleEmitterComponent::local_coords),
+            field("particles.trail_enabled", &ECS::ParticleEmitterComponent::trail_enabled),
+            field("particles.collision_enabled", &ECS::ParticleEmitterComponent::collision_enabled),
+            field("particles.bounce", &ECS::ParticleEmitterComponent::bounce, number(0, 1)),
+            field("particles.texture", &ECS::ParticleEmitterComponent::texture, {{"type", "string"}, {"maxBytes", 255}}),
+            field("trail_renderer.enabled", &ECS::TrailRendererComponent::enabled),
+            field("trail_renderer.emitting", &ECS::TrailRendererComponent::emitting),
+            field("trail_renderer.lifetime", &ECS::TrailRendererComponent::lifetime, number(0.01, 30)),
+            field("trail_renderer.min_vertex_distance", &ECS::TrailRendererComponent::min_vertex_distance, number(0.001, 10)),
+            field("trail_renderer.width_start", &ECS::TrailRendererComponent::width_start, number(0, 20)),
+            field("trail_renderer.width_end", &ECS::TrailRendererComponent::width_end, number(0, 20)),
+            field("trail_renderer.local_coords", &ECS::TrailRendererComponent::local_coords),
+            field("trail_renderer.texture", &ECS::TrailRendererComponent::texture, {{"type", "string"}, {"maxBytes", 255}}),
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),

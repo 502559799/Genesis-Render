@@ -1,0 +1,87 @@
+{
+  "vfx_version": 1,
+  "name": "HitImpactCombo",
+  "duration": 0.6,
+  "looping": false,
+  "layers": [
+    {
+      "name": "ImpactSparks",
+      "parent": "",
+      "position": [0.0, 0.0, 0.0],
+      "euler": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "particle_emitter": {
+        "version": 1,
+        "enabled": true,
+        "emitting": true,
+        "capacity": 72,
+        "emission_rate": 0.0,
+        "one_shot": true,
+        "looping": false,
+        "lifetime_min": 0.22,
+        "lifetime_max": 0.52,
+        "speed_min": 3.4,
+        "speed_max": 7.8,
+        "direction": [0.0, 1.0, 0.0],
+        "spread": 115.0,
+        "gravity": [0.0, -9.81, 0.0],
+        "damping": 1.1,
+        "seed": 801,
+        "base_size": 0.12,
+        "texture": "builtin:spark",
+        "blend_mode": 1,
+        "additive": true,
+        "render_mode": 1,
+        "velocity_stretch": 0.1,
+        "length_scale": 1.5,
+        "collision_enabled": true,
+        "collision_radius": 0.02,
+        "bounce": 0.5,
+        "friction": 0.2,
+        "color_gradient": [
+          { "time": 0.0, "color": [1.0, 1.0, 0.85, 1.0] },
+          { "time": 0.4, "color": [1.0, 0.65, 0.18, 0.92] },
+          { "time": 1.0, "color": [0.9, 0.15, 0.04, 0.0] }
+        ],
+        "size_curve": [
+          { "time": 0.0, "size": 1.1 },
+          { "time": 1.0, "size": 0.05 }
+        ]
+      }
+    },
+    {
+      "name": "ImpactRing",
+      "parent": "ImpactSparks",
+      "position": [0.0, 0.04, 0.0],
+      "euler": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "particle_emitter": {
+        "version": 1,
+        "enabled": true,
+        "emitting": true,
+        "capacity": 2,
+        "emission_rate": 0.0,
+        "one_shot": true,
+        "looping": false,
+        "lifetime_min": 0.34,
+        "lifetime_max": 0.34,
+        "speed_min": 0.0,
+        "speed_max": 0.0,
+        "seed": 802,
+        "base_size": 0.95,
+        "texture": "builtin:ring",
+        "blend_mode": 1,
+        "additive": true,
+        "render_mode": 2,
+        "color_gradient": [
+          { "time": 0.0, "color": [1.0, 0.95, 0.72, 1.0] },
+          { "time": 1.0, "color": [1.0, 0.35, 0.05, 0.0] }
+        ],
+        "size_curve": [
+          { "time": 0.0, "size": 0.25 },
+          { "time": 1.0, "size": 1.9 }
+        ]
+      }
+    }
+  ]
+}

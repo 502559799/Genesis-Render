@@ -21,6 +21,7 @@
  */
 #include "debug/frame_profile.hpp"
 #include "renderer/render_system.hpp"
+#include "particles/particle_system.hpp"
 #include "renderer/render_internal.hpp"
 #include "animation/skeleton.hpp"
 #include "debug/profiler.hpp"
@@ -1214,23 +1215,28 @@ namespace Genesis
                                  item.cpu_vertices, item.cpu_vertex_count);
             }
 
-            void resolveEmitterState(const ECS::ParticleEmitterComponent &emitter,
-                                     RHI::RHITexture *&tex_out,
-                                     RHI::RHISampler *&sampler_out,
-                                     BlendPreset &blend_out)
+            void resolveVfxTexture(const std::string &path,
+                                   RHI::RHITexture *&tex_out,
+                                   RHI::RHISampler *&sampler_out)
             {
                 tex_out = nullptr;
                 sampler_out = rs_.linear_clamp_;
-                if (!emitter.texture.empty())
+                if (!path.empty())
                 {
-                    if (emitter.texture == "builtin:soft" || emitter.texture == "builtin:soft_circle")
-                    {
+                    if (path == "builtin:soft" || path == "builtin:soft_circle")
                         tex_out = rs_.soft_particle_;
-                    }
+                    else if (path == "builtin:spark")
+                        tex_out = rs_.spark_particle_ ? rs_.spark_particle_ : rs_.soft_particle_;
+                    else if (path == "builtin:ring")
+                        tex_out = rs_.ring_particle_ ? rs_.ring_particle_ : rs_.soft_particle_;
+                    else if (path == "builtin:smoke")
+                        tex_out = rs_.smoke_particle_ ? rs_.smoke_particle_ : rs_.soft_particle_;
+                    else if (path == "builtin:star")
+                        tex_out = rs_.star_particle_ ? rs_.star_particle_ : rs_.soft_particle_;
                     else
                     {
-                        Render::GpuTexture texture = rs_.scene_->textures().acquirePath(emitter.texture, true);
-                        if (texture.valid() && texture.key == emitter.texture)
+                        Render::GpuTexture texture = rs_.scene_->textures().acquirePath(path, true);
+                        if (texture.valid() && texture.key == path)
                         {
                             tex_out = texture.texture;
                             sampler_out = texture.sampler;
@@ -1241,25 +1247,230 @@ namespace Genesis
                         }
                     }
                 }
+            }
+
+            void resolveEmitterState(const ECS::ParticleEmitterComponent &emitter,
+                                     RHI::RHITexture *&tex_out,
+                                     RHI::RHISampler *&sampler_out,
+                                     BlendPreset &blend_out)
+            {
+                resolveVfxTexture(emitter.texture, tex_out, sampler_out);
                 blend_out = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
                     ? BlendPreset::Additive : BlendPreset::Alpha;
             }
 
-            void drawParticleResolved(const ECS::Particle &particle, RHI::RHITexture *tex,
+            void drawParticleTrailRibbon(const ECS::ParticleEmitterComponent &emitter, uint32_t particle_index,
+                                         const ECS::Particle &particle)
+            {
+                if (!emitter.trail_enabled || emitter.trail_stride == 0 ||
+                    particle_index >= emitter.trail_counts.size()) return;
+                const uint32_t recorded = emitter.trail_counts[particle_index];
+                if (recorded == 0) return;
+                const ECS::ParticleTrailSample *ring =
+                    emitter.trail_samples.data() + (size_t)particle_index * emitter.trail_stride;
+                ECS::ParticleTrailSample pts[33];
+                uint32_t n = 0;
+                pts[n++] = {particle.position, 0.0f, particle.size, particle.color};
+                for (uint32_t k = 0; k < recorded && n < 33u; ++k)
+                {
+                    if (k == 0 && Math::lengthSquared(ring[0].position - particle.position) < 1e-8f) continue;
+                    pts[n++] = ring[k];
+                }
+                if (n < 2u) return;
+                const float max_age = std::max(0.01f, emitter.trail_lifetime);
+                const float width_scale = std::max(0.01f, emitter.trail_width_scale);
+                Math::Vec3 left_v[33], right_v[33];
+                Math::Color colors[33];
+                float v_coords[33];
+                for (uint32_t k = 0; k < n; ++k)
+                {
+                    Math::Vec3 tangent = (k == 0) ? (pts[0].position - pts[1].position)
+                                                  : (k + 1 == n ? (pts[n - 2].position - pts[n - 1].position)
+                                                                : (pts[k - 1].position - pts[k + 1].position));
+                    const float tlen = Math::length(tangent);
+                    tangent = tlen > 1e-5f ? (tangent / tlen) : view_.up;
+                    Math::Vec3 side = Math::cross(view_.position - pts[k].position, tangent);
+                    const float slen = Math::length(side);
+                    side = slen > 1e-5f ? (side / slen) : view_.right;
+                    const float fade = Math::saturate(1.0f - std::max(pts[k].age / max_age, (float)k / (float)(n - 1)));
+                    const float hw = std::max(0.0f, pts[k].size * width_scale * 0.5f * fade);
+                    left_v[k] = pts[k].position - side * hw;
+                    right_v[k] = pts[k].position + side * hw;
+                    colors[k] = Math::Color(pts[k].color.r, pts[k].color.g, pts[k].color.b, pts[k].color.a * fade * 0.85f);
+                    v_coords[k] = (float)k / (float)(n - 1);
+                }
+                for (uint32_t k = 0; k + 1 < n; ++k)
+                {
+                    const Math::Vec3 quad[4] = {left_v[k], right_v[k], right_v[k + 1], left_v[k + 1]};
+                    const float uv[4][2] = {{0.0f, v_coords[k]}, {1.0f, v_coords[k]},
+                                            {1.0f, v_coords[k + 1]}, {0.0f, v_coords[k + 1]}};
+                    const Math::Color cols[4] = {colors[k], colors[k], colors[k + 1], colors[k + 1]};
+                    pushQuadColored(quad, uv, cols);
+                    ++rs_.stats_.trail_segments;
+                }
+            }
+
+            void drawParticleResolved(const ECS::ParticleEmitterComponent &emitter, uint32_t particle_index,
+                                      const ECS::Particle &particle, RHI::RHITexture *tex,
                                       RHI::RHISampler *sampler, BlendPreset blend)
             {
                 const size_t old_segments = segments_.size();
                 beginSegment(tex, sampler, true, blend);
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
+                if (emitter.trail_enabled)
+                    drawParticleTrailRibbon(emitter, particle_index, particle);
                 const float half = std::max(0.0f, particle.size) * 0.5f;
                 const float cs = std::cos(particle.rotation), sn = std::sin(particle.rotation);
-                const Math::Vec3 right = view_.right * (cs * half) + view_.up * (sn * half);
-                const Math::Vec3 up = view_.up * (cs * half) - view_.right * (sn * half);
+                Math::Vec3 right = view_.right * (cs * half) + view_.up * (sn * half);
+                Math::Vec3 up = view_.up * (cs * half) - view_.right * (sn * half);
+                switch (emitter.render_mode)
+                {
+                case ECS::ParticleRenderMode::Billboard:
+                    break;
+                case ECS::ParticleRenderMode::StretchedBillboard:
+                {
+                    const float speed = Math::length(particle.velocity);
+                    if (speed > 1e-4f)
+                    {
+                        const Math::Vec3 axis = particle.velocity / speed;
+                        Math::Vec3 side = Math::cross(view_.position - particle.position, axis);
+                        const float slen = Math::length(side);
+                        if (slen > 1e-5f)
+                        {
+                            const float half_len = std::max(
+                                half,
+                                half * std::max(0.1f, emitter.length_scale) +
+                                    speed * std::max(0.0f, emitter.velocity_stretch) * 0.5f);
+                            right = (side / slen) * half;
+                            up = axis * half_len;
+                        }
+                    }
+                    break;
+                }
+                case ECS::ParticleRenderMode::HorizontalBillboard:
+                    right = Math::Vec3(cs * half, 0.0f, sn * half);
+                    up = Math::Vec3(-sn * half, 0.0f, cs * half);
+                    break;
+                case ECS::ParticleRenderMode::VerticalBillboard:
+                {
+                    Math::Vec3 to_cam = view_.position - particle.position;
+                    to_cam.y = 0.0f;
+                    const Math::Vec3 side = Math::lengthSquared(to_cam) > 1e-6f
+                                                ? Math::normalize(Math::cross(Math::Vec3(0.0f, 1.0f, 0.0f), to_cam))
+                                                : view_.right;
+                    right = side * half;
+                    up = Math::Vec3(0.0f, half, 0.0f);
+                    break;
+                }
+                }
                 const Math::Vec3 &o = particle.position;
                 const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o - right - up};
-                const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                const uint32_t cols = std::max(1u, emitter.sheet_columns);
+                const uint32_t rows = std::max(1u, emitter.sheet_rows);
+                const uint32_t total = cols * rows;
+                if (total > 1u)
+                {
+                    uint32_t frame = 0;
+                    if (emitter.sheet_fps > 0.0f)
+                        frame = (uint32_t)std::floor(std::max(0.0f, particle.age) * emitter.sheet_fps);
+                    else
+                    {
+                        const float na = Math::saturate(particle.age / std::max(0.001f, particle.lifetime));
+                        frame = std::min(total - 1u, (uint32_t)std::floor(na * (float)total));
+                    }
+                    frame = (frame + particle.frame_offset) % total;
+                    const uint32_t fc = frame % cols;
+                    const uint32_t fr = frame / cols;
+                    u0 = (float)fc / (float)cols;
+                    u1 = (float)(fc + 1u) / (float)cols;
+                    v0 = (float)fr / (float)rows;
+                    v1 = (float)(fr + 1u) / (float)rows;
+                }
+                const float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
                 pushQuad(p, uv, particle.color, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
                 ++rs_.stats_.particles;
+            }
+
+            void drawTrailResolved(ECS::Entity entity, const ECS::TrailRendererComponent &trail,
+                                   RHI::RHITexture *tex, RHI::RHISampler *sampler, BlendPreset blend)
+            {
+                std::vector<ECS::TrailPoint> pts;
+                pts.reserve(trail.points.size() + 1u);
+                if (trail.emitting && world_ && world_->isAlive(entity))
+                {
+                    if (const auto *tc = world_->getComponent<ECS::TransformComponent>(entity))
+                    {
+                        const Math::Vec3 head_pos = tc->world_matrix.translation();
+                        const Math::Vec3 y = tc->world_matrix.yAxis();
+                        const Math::Vec3 head_up = Math::lengthSquared(y) > 1e-6f ? Math::normalize(y) : Math::Vec3(0, 1, 0);
+                        if (trail.points.empty())
+                            pts.push_back({head_pos, head_up, 0.0f, trail.total_distance});
+                        else
+                        {
+                            const float d = Math::length(head_pos - trail.points.front().position);
+                            if (d > 1e-4f) pts.push_back({head_pos, head_up, 0.0f, trail.total_distance + d});
+                        }
+                    }
+                }
+                pts.insert(pts.end(), trail.points.begin(), trail.points.end());
+                if (pts.size() < 2u) return;
+
+                const size_t old_segments = segments_.size();
+                beginSegment(tex, sampler, true, blend);
+                if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
+
+                const size_t n = pts.size();
+                const float max_age = std::max(0.01f, trail.lifetime);
+                const float head_dist = pts.front().distance;
+                const float tile_len = std::max(0.01f, trail.tile_length);
+                std::vector<Math::Vec3> left_v(n), right_v(n);
+                std::vector<Math::Color> cols(n);
+                std::vector<float> v_coord(n);
+                for (size_t k = 0; k < n; ++k)
+                {
+                    Math::Vec3 tangent = (k == 0) ? (pts[0].position - pts[1].position)
+                                                  : (k + 1 == n ? (pts[n - 2].position - pts[n - 1].position)
+                                                                : (pts[k - 1].position - pts[k + 1].position));
+                    const float tlen = Math::length(tangent);
+                    tangent = tlen > 1e-5f ? (tangent / tlen) : view_.up;
+                    Math::Vec3 side(0.0f);
+                    if (trail.alignment == ECS::TrailAlignment::WorldUp)
+                    {
+                        side = Math::cross(Math::Vec3(0.0f, 1.0f, 0.0f), tangent);
+                        if (Math::lengthSquared(side) < 1e-6f) side = Math::cross(Math::Vec3(1.0f, 0.0f, 0.0f), tangent);
+                    }
+                    else if (trail.alignment == ECS::TrailAlignment::LocalY)
+                    {
+                        side = Math::cross(pts[k].up, tangent);
+                        if (Math::lengthSquared(side) < 1e-6f) side = Math::cross(view_.position - pts[k].position, tangent);
+                    }
+                    else
+                    {
+                        side = Math::cross(view_.position - pts[k].position, tangent);
+                    }
+                    const float slen = Math::length(side);
+                    side = slen > 1e-5f ? (side / slen) : view_.right;
+
+                    const float age_t = Math::saturate(pts[k].age / max_age);
+                    const float hw = Particles::ParticleSystem::evaluateTrailWidth(trail, age_t) * 0.5f;
+                    left_v[k] = pts[k].position - side * hw;
+                    right_v[k] = pts[k].position + side * hw;
+                    cols[k] = Particles::ParticleSystem::evaluateTrailColor(trail, age_t);
+                    v_coord[k] = trail.uv_mode == ECS::TrailUVMode::Tile
+                                     ? std::max(0.0f, (head_dist - pts[k].distance) / tile_len)
+                                     : ((float)k / (float)(n - 1));
+                }
+                for (size_t k = 0; k + 1 < n; ++k)
+                {
+                    const Math::Vec3 quad[4] = {left_v[k], right_v[k], right_v[k + 1], left_v[k + 1]};
+                    const float uv[4][2] = {{0.0f, v_coord[k]}, {1.0f, v_coord[k]},
+                                            {1.0f, v_coord[k + 1]}, {0.0f, v_coord[k + 1]}};
+                    const Math::Color vc[4] = {cols[k], cols[k], cols[k + 1], cols[k + 1]};
+                    pushQuadColored(quad, uv, vc);
+                    ++rs_.stats_.trail_segments;
+                }
+                ++rs_.stats_.trails;
             }
 
             void drawTransparentScene(const std::vector<RenderItem> &items, uint32_t layers = AllSceneLayers)
@@ -1318,12 +1529,39 @@ namespace Genesis
                             TransparentEntry entry;
                             entry.depth = Math::length(view_.position - p.position);
                             entry.particle = &p;
+                            entry.particle_emitter = &emitter;
+                            entry.particle_index = (uint32_t)i;
                             entry.particle_tex = resolved_tex;
                             entry.particle_sampler = resolved_sampler;
                             entry.particle_blend = resolved_blend;
                             entry.stable_id = p.id;
                             transparent_entries_.push_back(entry);
                         }
+                    });
+                    world_->each<ECS::TrailRendererComponent>([&](ECS::Entity entity, ECS::TrailRendererComponent &trail)
+                    {
+                        if (!trail.enabled || trail.points.empty()) return;
+                        Math::AABB bounds;
+                        for (const auto &pt : trail.points) bounds.expand(pt.position);
+                        if (const auto *tc = world_->getComponent<ECS::TransformComponent>(entity))
+                            bounds.expand(tc->world_matrix.translation());
+                        const float pad = std::max(trail.width_start, trail.width_end);
+                        bounds.minPoint -= Math::Vec3(pad);
+                        bounds.maxPoint += Math::Vec3(pad);
+                        if (rs_.settings_.frustum_culling && bounds.valid && !frustum.intersectsAABB(bounds)) return;
+                        RHI::RHITexture *tex = nullptr;
+                        RHI::RHISampler *samp = rs_.linear_clamp_;
+                        resolveVfxTexture(trail.texture, tex, samp);
+                        TransparentEntry entry;
+                        entry.depth = Math::length(view_.position - bounds.center());
+                        entry.trail = &trail;
+                        entry.trail_entity = entity;
+                        entry.particle_tex = tex;
+                        entry.particle_sampler = samp;
+                        entry.particle_blend = trail.blend_mode == ECS::BlendMode::Additive
+                                                   ? BlendPreset::Additive : BlendPreset::Alpha;
+                        entry.stable_id = 0x8000000000000000ull | (uint64_t)entity.id;
+                        transparent_entries_.push_back(entry);
                     });
                 }
                 std::stable_sort(transparent_entries_.begin(), transparent_entries_.end(),
@@ -1338,9 +1576,13 @@ namespace Genesis
                         drawMeshItem(entry.item->mesh, entry.item->material, entry.item->model, entry.item->normal_matrix,
                                      entry.item->pick_id, entry.item->vertex_buffer_override, entry.item->vertex_buffer_offset,
                                      entry.item->cpu_vertices, entry.item->cpu_vertex_count);
-                    else if (entry.particle)
-                        drawParticleResolved(*entry.particle, entry.particle_tex,
+                    else if (entry.particle && entry.particle_emitter)
+                        drawParticleResolved(*entry.particle_emitter, entry.particle_index,
+                                             *entry.particle, entry.particle_tex,
                                              entry.particle_sampler, entry.particle_blend);
+                    else if (entry.trail)
+                        drawTrailResolved(entry.trail_entity, *entry.trail, entry.particle_tex,
+                                          entry.particle_sampler, entry.particle_blend);
                     else if (entry.sprite_index != UINT32_MAX)
                     {
                         const auto &sprite = rs_.world_sprites_[entry.sprite_index];
@@ -1610,6 +1852,25 @@ namespace Genesis
                     v.color[0] = c.r; v.color[1] = c.g; v.color[2] = c.b; v.color[3] = c.a;
                     v.params[0] = kind; v.params[1] = outline; v.params[2] = 0.0f; v.params[3] = 0.0f;
                     v.outline[0] = oc.r; v.outline[1] = oc.g; v.outline[2] = oc.b; v.outline[3] = oc.a;
+                    vertices_.push_back(v);
+                }
+                const uint32_t idx[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
+                indices_.insert(indices_.end(), idx, idx + 6);
+                segments_.back().index_count += 6;
+                ++rs_.stats_.batched_quads;
+            }
+
+            void pushQuadColored(const Math::Vec3 p[4], const float uv[4][2], const Math::Color c[4])
+            {
+                const uint32_t base = (uint32_t)vertices_.size();
+                for (int i = 0; i < 4; ++i)
+                {
+                    BatchVertex v;
+                    v.position[0] = p[i].x; v.position[1] = p[i].y; v.position[2] = p[i].z;
+                    v.uv[0] = uv[i][0]; v.uv[1] = uv[i][1];
+                    v.color[0] = c[i].r; v.color[1] = c[i].g; v.color[2] = c[i].b; v.color[3] = c[i].a;
+                    v.params[0] = 0.0f; v.params[1] = 0.0f; v.params[2] = 0.0f; v.params[3] = 0.0f;
+                    v.outline[0] = 0.0f; v.outline[1] = 0.0f; v.outline[2] = 0.0f; v.outline[3] = 0.0f;
                     vertices_.push_back(v);
                 }
                 const uint32_t idx[6] = {base, base + 1, base + 2, base, base + 2, base + 3};

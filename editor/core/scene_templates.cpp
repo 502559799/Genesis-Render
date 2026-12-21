@@ -6,6 +6,7 @@
 #include "editor/core/component_registry.hpp"
 #include "game/game_ui.hpp"
 #include "particles/particle_system.hpp"
+#include "particles/vfx_asset.hpp"
 #include "resource/resource_types.hpp"
 #include "script/js_system.hpp"
 
@@ -532,5 +533,125 @@ namespace Genesis
             return st;
         }
 
+        EditorCameraPersistState SceneTemplates::buildVfxShowcase(Engine &engine,
+                                                                  UidGenerator &uids,
+                                                                  const std::string & /*asset_root*/)
+        {
+            resetSceneClean(engine, uids);
+            ECS::World &world = engine.world();
+            Render::RenderScene &scene = engine.render().scene();
+            auto &rs = engine.render().settings();
+            rs.ambient_intensity = 0.65f;
+            rs.exposure = 1.15f;
+            rs.shadows_enabled = true;
+            rs.show_skybox = false;
+            rs.use_ibl = false;
+
+            {
+                ECS::Entity cam = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D,
+                                                   Math::Vec3(0.0f, 3.6f, 9.8f));
+                auto &cc = world.addComponent<ECS::CameraComponent>(cam);
+                cc.fov_degrees = 48.0f;
+                cc.active = true;
+                cc.clear_color = Math::Color(0.03f, 0.04f, 0.06f, 1.0f);
+                auto &ctrl = world.addComponent<ECS::CameraControllerComponent>(cam);
+                ctrl.mode = ECS::CameraControllerComponent::Mode::Orbit;
+                ctrl.orbit_target = Math::Vec3(0.0f, 1.15f, -0.1f);
+                ctrl.orbit_distance = 10.2f;
+                ctrl.orbit_yaw_degrees = 8.0f;
+                ctrl.orbit_pitch_degrees = 19.0f;
+            }
+            {
+                ECS::Entity sun = createTaggedNode(world, uids, "KeyLight", EditorNodeKind::DirectionalLight3D,
+                                                   Math::Vec3(4.0f, 8.0f, 5.0f));
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(sun))
+                {
+                    tc->rotation = Math::Quat::fromEulerYXZ(Math::toRadians(28.0f), Math::toRadians(-46.0f), 0.0f);
+                    tc->local_dirty = true;
+                }
+                auto &lc = world.addComponent<ECS::LightComponent>(sun);
+                lc.type = ECS::LightType::Directional;
+                lc.color = Math::Color(0.82f, 0.88f, 1.0f, 1.0f);
+                lc.intensity = 2.4f;
+                lc.cast_shadow = true;
+            }
+            {
+                ECS::Entity ground = createTaggedNode(world, uids, "VFX Stage Floor", EditorNodeKind::MeshInstance3D,
+                                                      Math::Vec3(0.0f));
+                setEntityPrimitiveMesh(engine, ground, "plane", 24.0f, 24);
+                if (auto gm = makeEntityMaterialUnique(engine, ground, "VfxStageFloorMat"))
+                {
+                    gm->base_color = Math::Color(0.07f, 0.09f, 0.12f, 1.0f);
+                    gm->roughness = 0.86f;
+                    gm->metallic = 0.08f;
+                    gm->touch();
+                }
+                ECS::RigidBodyComponent rb;
+                rb.type = ECS::BodyType::Static;
+                world.addComponent<ECS::RigidBodyComponent>(ground, rb);
+                ECS::ColliderComponent col;
+                col.shape = ECS::ColliderShape::Plane;
+                world.addComponent<ECS::ColliderComponent>(ground, col);
+            }
+
+            auto addStationLabel = [&](const std::string &name, const Math::Vec3 &pos, const std::string &text,
+                                       const Math::Color &col) {
+                ECS::Entity lbl = createTaggedNode(world, uids, name, EditorNodeKind::Label3D, pos);
+                auto &txt = world.addComponent<ECS::TextComponent>(lbl);
+                txt.text = text;
+                txt.screen_space = false;
+                txt.billboard = true;
+                txt.size = 0.24f;
+                txt.outline = 0.22f;
+                txt.color = col;
+            };
+
+            // 1. Multi-layer Explosion + Sub-Emitter Smoke + Shockwave Ring
+            Particles::instantiateVfxTemplate(world, Particles::VfxTemplate::ExplosionCombo,
+                                              ECS::nullEntity(), "VFX_Explosion", Math::Vec3(-3.3f, 0.25f, 0.0f));
+            addStationLabel("Label_Explosion", Math::Vec3(-3.3f, 2.35f, 0.0f),
+                            "Explosion + Sub-Emitter", Math::Color(1.0f, 0.65f, 0.24f, 1.0f));
+
+            // 2. Campfire (Fire + Smoke + Embers)
+            Particles::instantiateVfxTemplate(world, Particles::VfxTemplate::CampfireCombo,
+                                              ECS::nullEntity(), "VFX_Campfire", Math::Vec3(-1.1f, 0.08f, -0.35f));
+            addStationLabel("Label_Campfire", Math::Vec3(-1.1f, 2.35f, -0.35f),
+                            "Fire + Smoke + Embers", Math::Color(1.0f, 0.48f, 0.18f, 1.0f));
+
+            // 3. Skill Nova (Horizontal Ring + Swirling Arcane Vortex with Particle Trails)
+            Particles::instantiateVfxTemplate(world, Particles::VfxTemplate::SkillNovaCombo,
+                                              ECS::nullEntity(), "VFX_SkillNova", Math::Vec3(1.1f, 0.08f, -0.25f));
+            addStationLabel("Label_SkillNova", Math::Vec3(1.1f, 2.35f, -0.25f),
+                            "Skill Nova + Vortex", Math::Color(0.45f, 0.90f, 1.0f, 1.0f));
+
+            // 4. Orbiting Comet (Entity TrailRenderer3D + Particle Ribbon Trails)
+            auto comet = Particles::instantiateVfxTemplate(world, Particles::VfxTemplate::CometTrailCombo,
+                                                           ECS::nullEntity(), "VFX_CometTrail", Math::Vec3(3.3f, 1.35f, 0.0f));
+            ensureWorldEditorMeta(world, uids);
+            if (comet.root.valid())
+            {
+                if (auto *m = metaOf(world, comet.root))
+                {
+                    m->motion.enabled = true;
+                    m->motion.center = Math::Vec3(3.3f, 1.25f, 0.0f);
+                    m->motion.radius_x = 0.72f;
+                    m->motion.radius_z = 0.72f;
+                    m->motion.angular_speed = 2.6f;
+                    m->motion.bob_amplitude = 0.35f;
+                    m->motion.bob_speed = 2.1f;
+                    m->motion.yaw_deg_per_sec = 120.0f;
+                }
+            }
+            addStationLabel("Label_Comet", Math::Vec3(3.3f, 2.35f, 0.0f),
+                            "Ribbon Trail + Comet", Math::Color(0.55f, 0.95f, 1.0f, 1.0f));
+
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 1.15f, -0.1f);
+            st.orbit_distance = 10.2f;
+            st.orbit_yaw_deg = 8.0f;
+            st.orbit_pitch_deg = 19.0f;
+            st.fov_deg = 48.0f;
+            return st;
+        }
     } // namespace Editor
 } // namespace Genesis
