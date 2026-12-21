@@ -592,7 +592,7 @@ namespace
             return engine->tick();
         }
 
-        bool open(const Json &params, std::string &error_out)
+        bool open(const Json &params, std::string &error_out, Json *scene_ui = nullptr)
         {
             close();
 
@@ -686,6 +686,20 @@ namespace
                 return false;
             }
 
+            // IPC only: distinguish authored widgets (including hidden prefab children)
+            // from controls created on the first script tick.
+            if (scene_ui)
+            {
+                auto &world = engine->world();
+                world.each<ECS::UIWidgetComponent>([&](ECS::Entity e, ECS::UIWidgetComponent &w) {
+                    // Include one overflow entry so the verifier cannot accept a truncated list.
+                    if (scene_ui->size() > 512) return;
+                    scene_ui->push_back({{"id", w.id.empty() ? world.entityName(e) : w.id},
+                                         {"explicit_id", !w.id.empty()},
+                                         {"entity_id", e.id}, {"kind", ECS::uiWidgetKindName(w.kind)},
+                                         {"layout", world.hasComponent<ECS::UILayoutComponent>(e)}});
+                });
+            }
             // Run 1 boot frame so scripts execute start() and physics syncs initial bodies
             tickOnce();
             Json dummy;
@@ -994,6 +1008,21 @@ namespace
                     {"max_value", w.max_value},
                     {"text", w.text},
                 };
+                if (w.kind == "image")
+                {
+                    const ECS::Entity entity{w.entity_id};
+                    const auto *image = engine->world().getComponent<ECS::UIWidgetComponent>(entity);
+                    const auto *layout = engine->world().getComponent<ECS::UILayoutComponent>(entity);
+                    if (image && layout)
+                    {
+                        item["asset"] = std::filesystem::path(image->texture).filename().string();
+                        const auto &r = layout->rect;
+                        item["image_rect"] = {r.x, r.y, r.z, r.w};
+                        item["preserve_aspect"] = image->preserve_aspect;
+                        item["uv"] = {image->uv_min.x, image->uv_min.y, image->uv_max.x, image->uv_max.y};
+                        item["tint"] = {image->text_color.r, image->text_color.g, image->text_color.b, image->text_color.a};
+                    }
+                }
                 if (w.scrollable)
                 {
                     item["scrollable"] = true;
@@ -1283,9 +1312,11 @@ namespace
             if (op == "open")
             {
                 std::string err;
-                if (session.open(params, err))
+                Json scene_ui = Json::array();
+                if (session.open(params, err, &scene_ui))
                 {
                     resp = session.buildInspectJson();
+                    resp["scene_ui"] = std::move(scene_ui);
                 }
                 else
                 {

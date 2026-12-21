@@ -12,13 +12,14 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 if __package__:
-    from . import game_catalog, studio_assembly, studio_vision
+    from . import game_catalog, studio_assembly, studio_ui, studio_vision
     from .genesis_cli import collect_scene_asset_refs
     from .studio_brief import evaluate
     from .studio_screen import check_screen, screen_textures
 else:
     import game_catalog
     import studio_assembly
+    import studio_ui
     import studio_vision
     from genesis_cli import collect_scene_asset_refs
     from studio_brief import evaluate
@@ -38,7 +39,8 @@ _KEY = re.compile(r"[a-z0-9]|(?:arrow)?(?:left|right|up|down)|space|enter|return
 PLAYTEST_RULES = f"""The headless playtest viewport is {_WIDTH}x{_HEIGHT} pixels, origin top left.
 Use only press(key,frames), wait(frames), click_button(id), click(x,y), or drag(x,y,to_x,to_y,frames).
 For dragging, test a held stroke across the target over 2..180 frames, e.g.
-{{"type":"drag","x":220,"y":180,"to_x":420,"to_y":180,"frames":6}}. For menus use actual game_ui button ids.
+{{"type":"drag","x":220,"y":180,"to_x":420,"to_y":180,"frames":6}}. For menus use actual scene ui_widget.id
+values (or the original game_ui button IDs in legacy games).
 For both endpoints use integer x in 0..{_WIDTH-1}, y in 0..{_HEIGHT-1},
 e.g. {{"type":"click","x":{_WIDTH//2},"y":{_HEIGHT//2}}}. No normalized coordinates or editor/window positions.
 Use at most 24 actions, 1..180 frames each and 360 frames total including one release frame per non-wait input."""
@@ -257,7 +259,7 @@ class ReviewSamples:
     states: list = field(default_factory=list)
 
 
-def _play(server, backend, actions, capture, *, textures=None, required=None, models=(), sheets=None, **target):
+def _play(server, backend, actions, capture, *, textures=None, required=None, models=(), sheets=None, scene_ui=None, **target):
     opened = _call(server, "genesis_playtest_open", **target, backend=backend, headless=True,
                    width=_WIDTH, height=_HEIGHT, fixed_dt=1 / 60, seed=42)
     sid = opened.get("session_id")
@@ -311,6 +313,8 @@ def _play(server, backend, actions, capture, *, textures=None, required=None, mo
             stats = check_screen(image, final, textures or {}, required, matched_assets=matched, sheets=sheets)
             frames.append(_Frame(image, state, stats, matched, frame.get("model_rects", {})))
         visual = _visual_checks(*diagnostics)
+        if scene_ui:
+            visual["scene_ui"] = studio_ui.check_runtime(scene_ui, diagnostics)
         visual.update(frames[0].stats, frames_checked=len(frames))
         return before, after, visual, frames
     finally:
@@ -361,7 +365,7 @@ def _stage(project, dest):
     for path in scenes.values():
         _check_relative(path)
     vision = set()
-    for scene in dest.rglob("*.scene.json"):
+    for scene in (*dest.rglob("*.scene.json"), *dest.rglob("*.prefab.json")):
         data = json.loads(scene.read_text(encoding="utf-8"))
         # Include secondary scenes and projects without Studio chat metadata.
         vision.update(studio_vision.scene_types(data))
@@ -370,20 +374,20 @@ def _stage(project, dest):
     return manifest.get("archetype"), sorted(vision)
 
 
-def _case(archetype, vision, *, actions, required, brief, assembly):
+def _case(archetype, vision, *, actions, required, brief, assembly, scene_ui=None):
     if vision:
         if actions == []:
             actions = [{"type": "wait", "frames": 30}]
         brief = studio_vision.manual_brief(brief, [])
     return dict(inputs=playtest_actions(actions, archetype, vision=vision), required=required,
-                brief=brief, assembly=assembly)
+                brief=brief, assembly=assembly, scene_ui=scene_ui)
 
 
-def _run_case(server, clean, root, backend, vision, report, *, inputs, required, brief, assembly, packed=None,
+def _run_case(server, clean, root, backend, vision, report, *, inputs, required, brief, assembly, scene_ui, packed=None,
               samples=None):
     """Fresh save/cache roots for each input sequence. All cases use the same build."""
     report(f"Playtesting project on {backend}")
-    art = dict(textures=screen_textures(clean, required), required=required,
+    art = dict(textures=screen_textures(clean, required), required=required, scene_ui=scene_ui,
                sheets={Path(a["path"]).name: a["frames"] for a in assembly if a.get("frames", 1) > 1},
                models={a["path"]: a.get("anchor", "") for a in assembly if a["kind"] == "model"})
     run, standalone = root / "run", root / "standalone"
@@ -409,6 +413,8 @@ def _run_case(server, clean, root, backend, vision, report, *, inputs, required,
         evaluate(brief, start, end)
         if (start, end) != (before, after):
             raise ValueError("Gameplay state differs from the source project for identical inputs.")
+        if scene_ui and visual["scene_ui"] != diagnostics["scene_ui"]:
+            raise ValueError("Visible scene UI differs from the source project.")
         pairs = zip(frames, replay, strict=True)
         visual["package_frame_delta"] = max(_compare_frame(a, b, i) for i, (a, b) in enumerate(pairs, 1))
         visual["font_checked"] &= diagnostics["font_checked"]
@@ -442,7 +448,7 @@ def _run_case(server, clean, root, backend, vision, report, *, inputs, required,
 
 
 def verify(server, project: Path, work: Path, backend: str, actions: list, report, *, benchmark=False,
-           required=None, brief=None, assembly=(), previous=(), samples=None) -> dict:
+           required=None, brief=None, assembly=(), previous=(), samples=None, scene_ui=None) -> dict:
     """Check an isolated project, then replay its package and publish verified outputs."""
     if backend not in ("gl", "vulkan", "metal", "webgpu"):
         raise ValueError("Invalid playtest backend")
@@ -457,7 +463,8 @@ def verify(server, project: Path, work: Path, backend: str, actions: list, repor
             archetype, vision = _stage(project, clean)
             if vision:
                 report("Vision: headless technical replay only. Live camera input requires manual review.")
-            current = _case(archetype, vision, actions=actions, required=required, brief=brief, assembly=assembly)
+            current = _case(archetype, vision, actions=actions, required=required, brief=brief, assembly=assembly,
+                            scene_ui=scene_ui)
             prior_cases = [_case(archetype, vision, **case) for case in previous]
             validation = _call(server, "genesis_validate_project", target=str(clean))
             for warning in validation.get("warnings", []):

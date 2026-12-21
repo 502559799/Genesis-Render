@@ -135,7 +135,8 @@ namespace Genesis
             return {size.x, aspect > 0 && std::isfinite(aspect) ? size.x / aspect : size.x};
         }
 
-        bool readCanvasItem2D(const ECS::World &world, ECS::Entity e, CanvasItem2D &out, CanvasSource requested)
+        bool readCanvasItem2D(const ECS::World &world, ECS::Entity e, CanvasItem2D &out, CanvasSource requested,
+                              Math::Vec2 design_size)
         {
             const auto *m = metaOf(world, e);
             if (!m || m->hidden_internal) return false;
@@ -154,7 +155,7 @@ namespace Genesis
                 }
                 if (auto *camera = world.getComponent<ECS::Camera2DComponent>(e))
                 {
-                    const auto view = Game::cameraView(world, {1280, 720}, camera, true);
+                    const auto view = Game::cameraView(world, design_size, camera, true);
                     out = {CanvasSource::Camera2D, {view.origin, view.extent}, {1, 1}, camera->background, 100001};
                     return true;
                 }

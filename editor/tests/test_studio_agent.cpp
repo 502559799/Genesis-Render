@@ -361,6 +361,52 @@ int main(int argc, char **argv)
         }
 #endif
         check(argc == 1, "unsupported test arguments or platform");
+        {
+            // Exercise the same design gate as the panel with a real Player and no network.
+            const auto game = dir / "Widget game";
+            AgentTask ui(game.string(), true, backend, false, false, false, false, true, false,
+                         AgentTask::UI::Components);
+            auto widgetModel = [](const std::string &, const std::string &user) -> std::string {
+                const auto task = Json::parse(user);
+                check(task.at("ui_policy") == "components" &&
+                      task.at("scene_schema").at("components").contains("ui_widget"), "missing UI contract");
+                if (!task.contains("api"))
+                    return R"({"archetype":"2d_arcade","design":"Press Add","assets":[],
+                        "scene_ui":{"widgets":{"add":"button"},"probe":"add","prefabs":["prefabs/add.prefab.json"]},
+                        "brief":{"goal":"Score","loop":"Click","controls":"Add","outcome":"Points",
+                        "visuals":"Counter","assumptions":[],"requirements":[{"source":1,
+                        "acceptance":"Score increases","check":{"field":"score","op":"increase"}}]}})";
+                check(!task.contains("diagnostic"), task.value("diagnostic", "unexpected repair"));
+                Json prefab = Json::parse(R"({"prefab_version":1,"entities":[{"name":"Add","components":{
+                    "ui_layout":{"offset":[80,80],"size":[200,80]},
+                    "ui_widget":{"kind":"button","id":"add","text":"Add"}}}]})");
+                Json response = Json::parse(R"({"summary":"Click counter","edits":[
+                    {"path":"scenes/main.scene.json","append_entities":[{"name":"Counter",
+                     "prefab":{"source":"prefabs/add.prefab.json"}}]}],
+                    "actions":[{"type":"click_button","id":"add"}]})");
+                response["edits"].push_back({{"path","prefabs/add.prefab.json"},{"content",prefab.dump()}});
+                response["edits"].push_back({{"path","scripts/main.lua"},{"content",R"lua(
+local score=0
+function start() end
+function tick(dt)
+    if genesis.ui_clicked("add") then score=score+1 genesis.ui_text("add","Add "..score) end
+end
+__GENESIS_PLAYTEST__={snapshot=function() return {score=score} end,
+    reset=function() score=0 end,setSeed=function() end}
+)lua"}});
+                return response.dump();
+            };
+            auto result = ui.run(Op::Plan, "Click Add", "2d_arcade", false, widgetModel);
+            check(result.design_review.find("add (button)") != std::string::npos, "UI plan: " + result.error);
+            result = ui.run(Op::AcceptDesign, "Click Add", "2d_arcade", false, widgetModel);
+            check(result.error.empty() && result.quality.find("package: add") != std::string::npos,
+                  "widget verification: " + result.error);
+            check(!fs::exists(game) && ui.run(Op::Apply).error.empty(), "widget draft publication failed");
+            AgentTask verifyUI(game.string(), false, backend);
+            result = verifyUI.run(Op::Verify);
+            check(result.error.empty() && Json::parse(result.test).at("after").at("score") == 1,
+                  "offline prefab replay: " + result.error);
+        }
         int calls = 0;
         auto model = [&](const std::string &system, const std::string &user) -> std::string {
             const auto task = Json::parse(user);

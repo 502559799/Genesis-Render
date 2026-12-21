@@ -66,6 +66,10 @@ def _match(frame, sprite, path, logical):
     rx, ry = (abs(w*c) + abs(h*s)) / 2, (abs(w*s) + abs(h*c)) / 2
     left, top = max(0, math.floor((cx-rx)*sx)), max(0, math.floor((cy-ry)*sy))
     right, bottom = min(frame.width, math.ceil((cx+rx)*sx)), min(frame.height, math.ceil((cy+ry)*sy))
+    if "clip" in sprite:
+        x0, y0, cw, ch = sprite["clip"]
+        left, top = max(left, math.floor(x0*sx)), max(top, math.floor(y0*sy))
+        right, bottom = min(right, math.ceil((x0+cw)*sx)), min(bottom, math.ceil((y0+ch)*sy))
     if (right - left < 4 or bottom - top < 4
             or (right-left)*(bottom-top) < .10 * min(frame.width*frame.height, w*h*sx*sy)):
         return None
@@ -110,17 +114,21 @@ def _match(frame, sprite, path, logical):
 
 def _ui_images(sample, textures, logical):
     for widget in sample.get("ui_widgets", []):
-        if widget.get("kind") != "image" or not isinstance(widget.get("label"), str):
+        # Immediate images use label. A scene image's label is arbitrary display text.
+        asset = widget.get("asset") if "entity_id" in widget else widget.get("label")
+        if widget.get("kind") != "image" or not isinstance(asset, str):
             continue
-        name = Path(widget["label"]).name
+        name = Path(asset).name
         if not textures.get(name):
             continue
-        rect = [widget.get(k) for k in ("x", "y", "w", "h")]
-        if not all(type(v) in (float, int) and math.isfinite(v) for v in rect):
+        clip = [widget.get(k) for k in ("x", "y", "w", "h")]
+        rect = widget.get("image_rect", clip)
+        if len(rect) != 4 or not all(type(v) in (float, int) and math.isfinite(v) for v in (*rect, *clip)):
             continue
         x, y, w, h = rect
         if w > 0 and h > 0 and x < logical[0] and y < logical[1] and x + w > 0 and y + h > 0:
-            yield dict(asset=name, rect=rect, rotation=0, uv=widget.get("uv"), tint=widget.get("tint"),
+            yield dict(asset=name, rect=rect, clip=clip, preserve_aspect=widget.get("preserve_aspect"),
+                       rotation=0, uv=widget.get("uv"), tint=widget.get("tint"),
                        sheet_fallback=widget.get("sheet_fallback"))
 
 
@@ -180,6 +188,13 @@ def check_screen(frame, sample, textures, required=None, *, matched_assets=None,
         probed = probed_full = False
         for item in groups[name][:2]:
             x, y, w, h = item["rect"]
+            if item.get("preserve_aspect"):
+                # Match UILayout's centered fit using the full texture before UV cropping.
+                with Image.open(textures[name], formats=["PNG"]) as source:
+                    scale = min(w / source.width, h / source.height)
+                    fw, fh = source.width * scale, source.height * scale
+                x, y, w, h = x + (w-fw)/2, y + (h-fh)/2, fw, fh
+                item["rect"] = [x, y, w, h]
             full = abs(w / logical[0] - 1) < .01 and abs(h / logical[1] - 1) < .01 and not item["rotation"]
             if full and not overlay and len(groups[name]) == 1:
                 coverage = max(0, min(x + w, logical[0]) - max(0, x)) * max(0, min(y + h, logical[1]) - max(0, y))

@@ -117,11 +117,11 @@ namespace Genesis::Editor::Studio
     }
 
     AgentTask::AgentTask(std::string project, bool is_new, std::string backend, bool external_art, bool visual_review,
-                         bool external_3d, bool auto_rig, bool keep_checks, bool assembly_review)
+                         bool external_3d, bool auto_rig, bool keep_checks, bool assembly_review, UI ui)
         : root(std::move(project)), create(is_new), backend_(std::move(backend)),
           external_art_(external_art), visual_review_(visual_review), external_3d_(external_3d),
           auto_rig_(external_3d && auto_rig), keep_checks_(keep_checks),
-          assembly_review_(visual_review && assembly_review) {}
+          assembly_review_(visual_review && assembly_review), ui_(ui) {}
 
     AgentTask::~AgentTask()
     {
@@ -238,6 +238,8 @@ namespace Genesis::Editor::Studio
                             {"assembly_review", generate && assembly_review_},
                             {"auto_rig", generate && auto_rig_}};
             if (plan && !create) request["keep_checks"] = keep_checks_;
+            if (generate && ui_ != UI::Compatible)
+                request["ui_policy"] = ui_ == UI::Components ? "components" : "preserve";
             if (!query)
                 request.update({{"work", work_}, {"root", root}, {"new", create}, {"template", base},
                                 {"prompt", prompt}, {"backend", backend_}, {"benchmark", benchmark},

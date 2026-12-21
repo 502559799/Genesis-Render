@@ -17,6 +17,7 @@ namespace Genesis::Editor::Studio
     {
     public:
         enum class Op { Generate, Verify, Apply, Undo, Redo, Resume, Approve, Providers, LocalBackground, Plan, AcceptDesign };
+        enum class UI { Compatible, Preserve, Components };
         struct Result
         {
             std::string error, summary, diff, test, preview, quality;
@@ -31,7 +32,7 @@ namespace Genesis::Editor::Studio
         AgentTask(std::string project, bool create, std::string backend,
                   bool external_art = false, bool visual_review = false,
                   bool external_3d = false, bool auto_rig = false, bool keep_checks = true,
-                  bool assembly_review = false);
+                  bool assembly_review = false, UI ui = UI::Compatible);
         ~AgentTask();
         Result run(Op op, const std::string &prompt = {}, const std::string &base = {},
                    bool benchmark = false, const Complete &complete = {});
@@ -43,6 +44,7 @@ namespace Genesis::Editor::Studio
     private:
         std::string work_, backend_;
         const bool external_art_, visual_review_, external_3d_, auto_rig_, keep_checks_, assembly_review_;
+        const UI ui_;
         // A retry offers one choice of continuation. Only a fresh quote enables Approve.
         struct Pending
         {

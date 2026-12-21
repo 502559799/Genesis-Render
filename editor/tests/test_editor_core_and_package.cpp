@@ -445,6 +445,13 @@ int main()
         CanvasItem2D item;
         ED_CHECK(readCanvasItem2D(world, host, item));
         ED_CHECK(item.source == CanvasSource::Physics2D && item.transform.position.x == b.position.x);
+        const auto camera = world.createEntity("PortraitCamera");
+        world.addComponent<EditorMetaComponent>(camera).uid = uids.next();
+        auto &lens = world.addComponent<ECS::Camera2DComponent>(camera);
+        lens.view_height = 640.f;
+        lens.zoom = 1.f;
+        ED_CHECK(readCanvasItem2D(world, camera, item, CanvasSource::CanvasItem, {360, 640}));
+        ED_CHECK(item.source == CanvasSource::Camera2D && item.transform.size == Math::Vec2(360, 640));
         GamePreviewPlayback preview;
         preview.sync(engine, false, WorkspaceTab::Space2D);
         ED_CHECK(engine.simulationSuspended());

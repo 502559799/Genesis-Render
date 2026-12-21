@@ -27,6 +27,7 @@ namespace Genesis
             void focusSelection();
 
             Math::Vec2 pan = Math::Vec2(60.0f, 48.0f);
+            Math::Vec2 designSize{1280, 720};
             float zoom = 0.85f;
             int cameraFitFrames = 0;
             bool showGrid = true;

@@ -58,7 +58,7 @@ namespace Genesis
             }
             ECS::Entity e = selection_->primaryEntity(engine_->world());
             CanvasItem2D item;
-            if (readCanvasItem2D(engine_->world(), e, item))
+            if (readCanvasItem2D(engine_->world(), e, item, CanvasSource::CanvasItem, designSize))
             {
                 pan = Math::Vec2(240.0f, 180.0f) - item.transform.position * zoom;
             }
@@ -102,7 +102,7 @@ namespace Genesis
             {
                 --cameraFitFrames;
                 auto &world = engine_->world();
-                const auto view = Game::cameraView(world, {1280, 720}, Game::activeCamera2D(world), true);
+                const auto view = Game::cameraView(world, designSize, Game::activeCamera2D(world), true);
                 zoom = std::clamp(std::min((canvas_size.x - 48) / view.extent.x,
                                            (canvas_size.y - 48) / view.extent.y), 0.12f, 8.f);
                 pan = Math::Vec2(24, 24) - view.origin * zoom;
@@ -136,7 +136,7 @@ namespace Genesis
             dl->AddRectFilled(full_pos, ImVec2(full_pos.x + full_size.x, full_pos.y + full_size.y), Theme::kBgViewport);
             dl->PushClipRect(canvas_pos, ImVec2(canvas_pos.x + canvas_size.x, canvas_pos.y + canvas_size.y), true);
 
-            // Grid & 1280x720 design safe frame
+            // Grid and project design frame
             if (showGrid)
             {
                 float step = 64.0f;
@@ -159,14 +159,16 @@ namespace Genesis
                                 std::fabs(gy) < 1e-3f ? 1.6f : 1.0f);
                 }
                 const ImVec2 f0 = canvasToScreen(Math::Vec2(0.0f, 0.0f), canvas_pos);
-                const ImVec2 f1 = canvasToScreen(Math::Vec2(1280.0f, 720.0f), canvas_pos);
+                const ImVec2 f1 = canvasToScreen(designSize, canvas_pos);
                 dl->AddRect(f0, f1, IM_COL32(110, 155, 215, 120), 0.0f, 0, 1.5f);
-                dl->AddText(ImVec2(f0.x + 6.0f, f0.y - 18.0f), IM_COL32(130, 170, 220, 170), "1280 x 720 HUD Frame");
+                char caption[64];
+                std::snprintf(caption, sizeof(caption), "%.0f x %.0f HUD Frame", designSize.x, designSize.y);
+                dl->AddText(ImVec2(f0.x + 6.0f, f0.y - 18.0f), IM_COL32(130, 170, 220, 170), caption);
             }
 
             // Collect & Z-sort 2D CanvasItems
             ECS::World &world = engine_->world();
-            if (Game::hasUICanvas(world)) Game::computeUILayout(world, Math::Vec2(1280.0f, 720.0f));
+            if (Game::hasUICanvas(world)) Game::computeUILayout(world, designSize);
             struct DrawItem2D
             {
                 ECS::Entity entity;
@@ -185,7 +187,7 @@ namespace Genesis
             for (ECS::Entity e : world.entities())
             {
                 CanvasItem2D canvas;
-                if (!readCanvasItem2D(world, e, canvas)) continue;
+                if (!readCanvasItem2D(world, e, canvas, CanvasSource::CanvasItem, designSize)) continue;
                 if (canvas.source == CanvasSource::Video && world.hasComponent<ECS::SpriteAnimationComponent>(e))
                 {
                     CanvasItem2D sprite;
@@ -315,22 +317,35 @@ namespace Genesis
                         if (const auto *uiw = world.getComponent<ECS::UIWidgetComponent>(it.entity))
                         {
                             const float fsz = std::max(8.0f, uiw->font_size * zoom);
+                            auto drawCaption = [&](const std::string &text, Text::TextAlign align, float pad) {
+                                if (text.empty()) return;
+                                const float width = q[2].x - q[0].x, height = q[2].y - q[0].y;
+                                auto *font = ImGui::GetFont();
+                                const float measured = font->CalcTextSizeA(fsz, FLT_MAX, 0, text.c_str()).x;
+                                const float available = width - 2 * pad * zoom;
+                                float size = std::min(fsz, height - 4 * zoom);
+                                if (measured > 0 && available > 0) size = std::min(size, fsz * available / measured);
+                                if (size < 6 * zoom) return;
+                                const float remaining = width - measured * size / fsz;
+                                const float dx = align == Text::TextAlign::Center ? remaining * 0.5f :
+                                                 align == Text::TextAlign::Right ? remaining - pad * zoom : pad * zoom;
+                                dl->AddText(font, size, {q[0].x + dx, q[0].y + (height - size) * 0.5f},
+                                            col32(uiw->text_color), text.c_str());
+                            };
                             if (uiw->kind == ECS::UIWidgetKind::Panel || uiw->kind == ECS::UIWidgetKind::Button ||
                                 uiw->kind == ECS::UIWidgetKind::TextInput)
                             {
                                 dl->AddRectFilled(q[0], q[2], col32(uiw->bg_color));
                                 if (uiw->border_width > 0.0f)
                                     dl->AddRect(q[0], q[2], col32(uiw->border_color), 0.0f, 0, std::max(1.0f, uiw->border_width * zoom));
-                                const std::string &lbl = (uiw->kind == ECS::UIWidgetKind::TextInput && uiw->text.empty())
-                                                             ? uiw->placeholder : uiw->text;
-                                if (!lbl.empty())
-                                    dl->AddText(ImGui::GetFont(), fsz, ImVec2(q[0].x + 8 * zoom, q[0].y + (q[2].y - q[0].y - fsz) * 0.5f),
-                                                col32(uiw->text_color), lbl.c_str());
+                                if (uiw->kind == ECS::UIWidgetKind::Button)
+                                    drawCaption(uiw->text, Text::TextAlign::Center, 8);
+                                else if (uiw->kind == ECS::UIWidgetKind::TextInput)
+                                    drawCaption(uiw->text.empty() ? uiw->placeholder : uiw->text, Text::TextAlign::Left, 10);
                             }
                             else if (uiw->kind == ECS::UIWidgetKind::Label)
                             {
-                                dl->AddText(ImGui::GetFont(), fsz, ImVec2(q[0].x + 4 * zoom, q[0].y + (q[2].y - q[0].y - fsz) * 0.5f),
-                                            col32(uiw->text_color), uiw->text.c_str());
+                                drawCaption(uiw->text, uiw->align, 4);
                             }
                             else if (uiw->kind == ECS::UIWidgetKind::Image)
                             {

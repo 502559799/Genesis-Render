@@ -20,6 +20,39 @@
 #undef STB_TRUETYPE_IMPLEMENTATION
 #undef STBTT_STATIC
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+
+// WebAssembly cannot read the host's system font files. Rasterize a missing
+// CJK glyph once, then use the normal SDF atlas, batching and eviction limits.
+EM_JS(int, genesis_web_cjk_coverage, (unsigned cp, float em, int side, int baseline, unsigned char *dst), {
+    try {
+        let ctx = Module['genesisGlyphContext'];
+        if (!ctx || ctx.canvas.width !== side) {
+            const canvas = new OffscreenCanvas(side, side);
+            ctx = canvas.getContext('2d', {willReadFrequently: true});
+            if (!ctx) return 0;
+            Module['genesisGlyphContext'] = ctx;
+        }
+        ctx.clearRect(0, 0, side, side);
+        ctx.font = em + 'px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(String.fromCodePoint(cp), side / 2, baseline);
+        const pixels = ctx.getImageData(0, 0, side, side).data;
+        let ink = 0;
+        for (let i = 0; i < side * side; ++i) {
+            const alpha = pixels[4 * i + 3];
+            HEAPU8[dst + i] = alpha;
+            ink |= alpha;
+        }
+        return ink >= 128;
+    } catch (error) {
+        return 0;
+    }
+});
+#endif
+
 namespace Genesis
 {
     namespace Text
@@ -252,22 +285,7 @@ namespace Genesis
 
         bool Font::bake(uint32_t cp, bool preload) const
         {
-            for (auto &face : cache_->faces)
-            {
-                if (preload && &face != &cache_->faces.front()) return false;
-                if (!face.open()) continue;
-                auto &font = face.info;
-                int index = stbtt_FindGlyphIndex(&font, (int)cp);
-                if (index == 0 && cp != 0xFFFD && cp != 32) continue;
-                const float scale = stbtt_ScaleForMappingEmToPixels(&font, glyph_pixels_);
-                Glyph g;
-                int adv = 0, lsb = 0;
-                stbtt_GetGlyphHMetrics(&font, index, &adv, &lsb);
-                g.advance = adv * scale;
-
-                int x0, y0, x1, y1;
-                stbtt_GetGlyphBitmapBox(&font, index, scale, scale, &x0, &y0, &x1, &y1);
-                const int gw = x1 - x0, gh = y1 - y0;
+            auto store = [&](Glyph &g, int x0, int y0, int gw, int gh, auto rasterize) {
                 if (gw > 0 && gh > 0)
                 {
                     const int W = cache_->side, H = W;
@@ -286,7 +304,7 @@ namespace Genesis
                     cache_->dirty = true;
                     g.page = (uint32_t)pages_.size() - 1;
                     std::vector<uint8_t> cov((size_t)gw * gh, 0);
-                    stbtt_MakeGlyphBitmap(&font, cov.data(), gw, gh, gw, scale, scale, index);
+                    if (!rasterize(cov.data())) return false;
 
                     // Signed distance of every cell of the padded glyph box:
                     // distance to the nearest inside pixel minus distance to
@@ -331,7 +349,43 @@ namespace Genesis
                 }
                 glyphs_[cp] = g;
                 return true;
+            };
+
+            for (auto &face : cache_->faces)
+            {
+                if (preload && &face != &cache_->faces.front()) return false;
+                if (!face.open()) continue;
+                auto &font = face.info;
+                int index = stbtt_FindGlyphIndex(&font, (int)cp);
+                if (index == 0 && cp != 0xFFFD && cp != 32) continue;
+                const float scale = stbtt_ScaleForMappingEmToPixels(&font, glyph_pixels_);
+                Glyph g;
+                int adv = 0, lsb = 0;
+                stbtt_GetGlyphHMetrics(&font, index, &adv, &lsb);
+                g.advance = adv * scale;
+
+                int x0, y0, x1, y1;
+                stbtt_GetGlyphBitmapBox(&font, index, scale, scale, &x0, &y0, &x1, &y1);
+                const int gw = x1 - x0, gh = y1 - y0;
+                return store(g, x0, y0, gw, gh, [&](uint8_t *pixels) {
+                    stbtt_MakeGlyphBitmap(&font, pixels, gw, gh, gw, scale, scale, index);
+                    return true;
+                });
             }
+#if defined(__EMSCRIPTEN__)
+            if (!preload && ((cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+                             (cp >= 0x3001 && cp <= 0x30FF) || (cp >= 0xFF01 && cp <= 0xFF60)))
+            {
+                Glyph g;
+                g.advance = glyph_pixels_;
+                const int side = (int)std::ceil(glyph_pixels_ * 1.5f);
+                const int baseline = (int)std::lround(glyph_pixels_ * 1.1f);
+                return store(g, (int)std::lround((glyph_pixels_ - side) * 0.5f), -baseline, side, side,
+                             [&](uint8_t *pixels) {
+                                 return genesis_web_cjk_coverage(cp, glyph_pixels_, side, baseline, pixels) != 0;
+                             });
+            }
+#endif
             return false;
         }
 

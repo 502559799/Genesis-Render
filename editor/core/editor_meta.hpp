@@ -125,7 +125,7 @@ namespace Genesis
         };
 
         bool readCanvasItem2D(const ECS::World &world, ECS::Entity e, CanvasItem2D &out,
-                              CanvasSource requested = CanvasSource::CanvasItem);
+                              CanvasSource requested = CanvasSource::CanvasItem, Math::Vec2 design_size = {1280, 720});
         void setCanvasTransform2D(ECS::World &world, ECS::Entity e, CanvasSource source,
                                   const CanvasTransform2D &transform);
 

@@ -1,6 +1,7 @@
 """Opt-in Chrome/WebGPU acceptance. Requires playwright and a built Web Player."""
 import argparse
 import contextlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,19 @@ def run(root, args):
                 load(page, url, (360, 640))
                 box = page.locator("canvas").bounding_box()
                 assert abs(box["width"] / box["height"] - 9/16) < .01, box
+            # A native WebGPU run can use system font files. Verify the actual
+            # browser runtime also bakes the scene's CJK glyphs on demand.
+            scene = project / "scenes/main.scene.json"
+            doc = json.loads(scene.read_text(encoding="utf-8"))
+            doc["entities"].append(dict(name="WebCaption", components=dict(
+                ui_layout=dict(size=[180, 36]), ui_widget=dict(kind="label", id="web_caption", text="第 1 回合"))))
+            scene.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            result = genesis_cli.export_web_bundle(project, root / "caption")
+            assert result["ok"], result
+            with serve(root / "caption") as url:
+                state = load(page, url)
+                assert any(w.get("id") == "web_caption" for w in state["ui_widgets"]), state
+                assert state["missing_glyphs"] == 0, state
             page.route("**/game.gpkg", lambda route: route.fulfill(status=404))
             with serve(root / "packed") as url:
                 page.goto(url)

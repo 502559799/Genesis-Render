@@ -59,6 +59,12 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "genesis_get_scene_schema",
+        "description": "Read scene component JSON fields, UI bindings and prefab examples. Complements script RTTI.",
+        "inputSchema": {"type": "object", "properties": {"compact": {"type": "boolean"}},
+                        "additionalProperties": False},
+    },
+    {
         "name": "genesis_list_templates",
         "description": "List built-in Lua game templates, controls, default playtests and reusable modules.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -117,7 +123,8 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "genesis_playtest_open",
         "description": (
             "Open a headless or windowed Genesis playtest session on OpenGL, Vulkan, Metal, or WebGPU. "
-            "Returns session_id plus initial runtime inspection (entities, ui_widgets, __GENESIS_PLAYTEST__.snapshot)."
+            "Returns session_id, scene_ui (authored widgets before script start), entities, visible ui_widgets "
+            "and __GENESIS_PLAYTEST__.snapshot."
         ),
         "inputSchema": {
             "type": "object",
@@ -471,6 +478,10 @@ class GenesisMcpServer:
             if tf:
                 schema["types"] = {k: v for k, v in schema.get("types", {}).items() if tf in k.lower()}
             return {"ok": True, "type_count": len(schema.get("types", {})), "schema": schema}
+
+        if name == "genesis_get_scene_schema":
+            import studio_component_schema
+            return {"ok": True, "schema": studio_component_schema.reference(compact=args.get("compact", False))}
 
         if name == "genesis_list_templates":
             return {"ok": True, **game_catalog.CATALOG}

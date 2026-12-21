@@ -10,6 +10,7 @@ Commands:
 """
 
 import argparse
+import graphlib
 import json
 import re
 import shutil
@@ -308,6 +309,21 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
         comps = ent.get("components", {})
         if not isinstance(comps, dict):
             continue
+        prefab = ent.get("prefab", comps.get("prefab"))
+        if isinstance(prefab, dict) and isinstance(prefab.get("source"), str):
+            refs.append(("entity.prefab", prefab["source"]))
+        widgets = [comps.get("ui_widget")]
+        overrides = prefab.get("overrides") if isinstance(prefab, dict) else None
+        if isinstance(overrides, dict):
+            for member in overrides.values():
+                if isinstance(member, dict):
+                    widgets.append(member.get("ui_widget"))
+                    if isinstance(member.get("components"), dict):
+                        widgets.append(member["components"].get("ui_widget"))
+        for widget in widgets:
+            texture = widget.get("texture") if isinstance(widget, dict) else None
+            if isinstance(texture, str) and texture and not texture.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.ui_widget.texture", texture))
         if isinstance(comps.get("mesh"), dict) and isinstance(comps["mesh"].get("model"), str):
             refs.append(("components.mesh.model", comps["mesh"]["model"]))
         env = comps.get("environment")
@@ -535,7 +551,14 @@ def cmd_validate(args: argparse.Namespace) -> int:
         errors.append(f"[TARGET_INVALID] expected project directory with genesis.project.json or .scene.json: {target}")
 
     checked_scripts: Set[Path] = set()
-    for sf in scene_files:
+    pending = list(scene_files)
+    visited = set()
+    prefabs = graphlib.TopologicalSorter()
+    while pending:
+        sf = pending.pop()
+        if sf in visited:
+            continue
+        visited.add(sf)
         try:
             sdoc = json.loads(sf.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -544,14 +567,40 @@ def cmd_validate(args: argparse.Namespace) -> int:
         if not isinstance(sdoc, dict) or not isinstance(sdoc.get("entities"), list):
             errors.append(f"[SCENE_SCHEMA] {sf}: missing 'entities' array")
             continue
+        if sf.name.endswith(".prefab.json") and (sdoc.get("prefab_version") != 1 or not sdoc["entities"]):
+            errors.append(f"[PREFAB_SCHEMA] {sf.name}: expected prefab_version 1 and a root entity")
+            continue
         validate_media_fields(sdoc, sf.name, errors)
         for cat, rel in collect_scene_asset_refs(sdoc):
             resolved = resolve_asset(asset_root, rel)
             if not resolved.is_file():
                 errors.append(f"[ASSET_MISSING] {sf.name} ({cat}): '{rel}' not found under {asset_root}")
+            elif cat == "entity.prefab":
+                resolved = resolved.resolve()
+                if not resolved.is_relative_to(asset_root) or not resolved.name.endswith(".prefab.json"):
+                    errors.append(f"[PREFAB_PATH] {sf.name}: use a .prefab.json under the asset root")
+                else:
+                    prefabs.add(sf, resolved)
+                    pending.append(resolved)
             elif cat.endswith("script") or cat.endswith("script.path"):
                 if resolved.suffix.lower() in (".lua", ".js"):
                     checked_scripts.add(resolved)
+
+    # A shared template may be visited repeatedly. Only cycles and excessive
+    # nesting fail the engine's prefab loader.
+    try:
+        prefabs.prepare()
+    except graphlib.CycleError as exc:
+        errors.append("[PREFAB_CYCLE] " + " -> ".join(path.name for path in exc.args[1]))
+    else:
+        depth = 0
+        while prefabs.is_active():
+            batch = prefabs.get_ready()
+            if depth >= 16:
+                errors.append(f"[PREFAB_DEPTH] {batch[0].name}: nesting must be below 16")
+                break
+            prefabs.done(*batch)
+            depth += 1
 
     # Also validate all .lua and .js scripts under asset_root/scripts/
     scripts_dir = asset_root / "scripts"

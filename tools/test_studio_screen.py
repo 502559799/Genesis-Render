@@ -109,6 +109,19 @@ class ScreenTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "No generated sprite"):
                 check_screen(self.frame, sample, self.textures, required)
 
+    def test_scene_image_uses_texture_not_text_and_fits_before_clipping(self):
+        item = dict(kind="image", entity_id=3, label="Hero", asset="runner.png",
+                    image_rect=[0, 0, 32, 32], x=16, y=0, w=16, h=32, preserve_aspect=True,
+                    uv=[0, 0, 1, 1], tint=[1, 1, 1, 1])
+        required = {"sprite": {"textures/runner.png"}}
+        sample = dict(screen_sprites=[], ui_widgets=[item])
+        self.frame.paste("yellow", (16, 8, 24, 24))
+        self.frame.paste("cyan", (24, 8, 32, 24))
+        self.assertEqual(check_screen(self.frame, sample, self.textures, required)["sprites_matched"], 1)
+        item.update(asset="", label="runner.png")
+        with self.assertRaisesRegex(ValueError, "No generated sprite"):
+            check_screen(self.frame, sample, self.textures, required)
+
     def test_ui_only_duplicate_instance_and_tint(self):
         item = dict(kind="image", label="textures/runner.png", x=16, y=12, w=16, h=16,
                     uv=[0, 0, .5, 1], tint=[.5, 1, 1, 1])

@@ -77,9 +77,11 @@ namespace Genesis::Editor
             const auto rhi = engine_.config().backend;
             const char *backend = rhi == RHI::BackendType::Metal ? "metal" : rhi == RHI::BackendType::OpenGL ?
                                   "gl" : rhi == RHI::BackendType::Vulkan ? "vulkan" : "webgpu";
+            using UI = Studio::AgentTask::UI;
             s.task = std::make_shared<Studio::AgentTask>(root.string(), !s.editing, backend,
                                                          s.external_art, s.visual_review, s.external_3d, s.auto_rig,
-                                                         s.keep_checks, s.assembly_review);
+                                                         s.keep_checks, s.assembly_review,
+                                                         s.editing && !s.edit_component_ui ? UI::Preserve : UI::Components);
             s.resetConsent(); // Only this task retains the options across continuations.
         }
 
@@ -357,8 +359,17 @@ namespace Genesis::Editor
         }
         ImGui::TextUnformatted(s.editing ? "What should change?" : "What do you want to play?");
         ImGui::InputTextMultiline("##game_request", s.prompt, sizeof(s.prompt), ImVec2(-1, 82));
-        ImGui::TextWrapped("Review design sends this brief, recent turns, game design, Lua and scene text to your model. "
+        ImGui::TextWrapped("Review design sends this brief, recent turns, game design, Lua, scene and prefab text to your model. "
                            "Text billing starts here. You review the plan before assets, implementation and playtests.");
+        if (s.editing)
+        {
+            ImGui::Checkbox("Edit or migrate UI", &s.edit_component_ui);
+            ImGui::TextWrapped("%s", s.edit_component_ui
+                ? "Allow changes to authored layouts and UI prefabs. Move script menus and HUD into scene widgets."
+                : "Keep existing scene layouts and prefabs. Older script-based menus do not need to migrate.");
+        }
+        else
+            ImGui::TextWrapped("Scene UI: edit menus and HUD in the 2D workspace. Lua handles events and state.");
         if (s.editing && !s.chat.turns.empty())
         {
             ImGui::Checkbox("Keep previous checks", &s.keep_checks);

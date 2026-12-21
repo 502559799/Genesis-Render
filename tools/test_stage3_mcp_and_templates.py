@@ -91,6 +91,12 @@ def main() -> int:
         assert api["ok"] and "GameUI" in api["schema"]["types"], api
         assert api["schema"]["globals"].get("game_ui") == "GameUI", api
         print("[PASS] genesis_get_api_schema includes GameUI & game_ui")
+        assert "genesis_get_scene_schema" in tool_names
+        scene = client.call_tool("genesis_get_scene_schema", {})["schema"]
+        assert scene["components"]["ui_layout"]["offset"] == "vec2"
+        assert "button" in scene["components"]["ui_widget"]["kind"].split("|")
+        assert "genesis.ui_clicked" in scene["lua"]
+        print("[PASS] genesis_get_scene_schema includes serialized UI and Lua events")
 
         # 3. Play through 2d_ui_card end-to-end via semantic click_button (Title -> 3x Strike -> Victory!)
         card_dir = tmp / "card_duel"

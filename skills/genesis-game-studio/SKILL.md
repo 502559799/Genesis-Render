@@ -15,14 +15,14 @@ Follow this deterministic 5-phase pipeline when creating or iterating on a game 
    - `2d_ui_card`: Card battle, turn-based RPG, quiz, strategy, visual novel.
    - `3d_physics_arcade`: 3D rigid-body physics, launcher, platformer, sandbox.
 2. Call `genesis_init_project(dir, name, archetype, lang="lua")` (use `"lua"` for full Desktop + WebGPU parity; `"js"` when targeting V8 desktop builds).
-3. Call `genesis_get_api_schema(out_dir=...)` once to inspect exact reflected types, properties, and methods. **Never invent engine API names.**
+3. Call `genesis_get_api_schema(out_dir=...)` for script types and `genesis_get_scene_schema` for serialized component keys, fields and UI events (or use the schemas supplied by Studio). **Never invent engine API names.**
 
 ## Phase 2: Compact GDD
 Write `GAME_DESIGN.md` inside the project with:
 - Core loop, controls, win/loss/retry conditions.
 - Scene list (`genesis.project.json` -> `scenes`).
 - Asset manifest (textures, models, audio relative to `asset_root`).
-- Script module decomposition (`scripts/main.lua` + `scripts/lib/*.lua`).
+- Named UI controls, stable IDs, reusable prefabs and Lua bindings (`scripts/main.lua` + `scripts/lib/*.lua`).
 - `__GENESIS_PLAYTEST__` snapshot fields to verify gameplay state.
 
 ## Phase 3: Implement Modular Gameplay
@@ -35,8 +35,10 @@ Follow this 4-layer architecture so every game stays Editor-inspectable, lightwe
    - In Studio asset plans give sprites a `role`: `actor` (default), `target`, `effect` (transient), or `variant` (alternate pose or later level). For multiple new GLBs declare each model's `parts` with unique ownership before generation. Keep interactive objects separate, align the primary instance with its named translation-only parent pivot, and reuse the same pivot for collisions, scoring and FX. Never assume the front direction of an unknown mesh.
 2. **High-Frequency Transient FX -> Lua Object Pools + `CommandBuffer`**:
    - Ephemeral/high-count objects (bullet curtains, hit sparks, dash ghosts, floating damage/score popups, 3D aiming guide lines, particle trails) stay in Lua pools rendered via a single pre-created `CommandBuffer` (`after_post` or `after_transparent`), never polluting the Editor scene tree.
-3. **All UI / Title / HUD / End Screens -> `game_ui`**:
-   - Render Title, HUD, Pause, Victory, Game Over, and interactive action buttons exclusively via `game_ui:begin()` + `panel/label/button/progressBar/image` with semantic button IDs (`start`, `retry`, `menu`, action IDs) for cross-backend pixel parity and Playtest/Bench `click_button` automation.
+3. **Persistent menus, HUD and controls -> editable scene nodes**:
+   - Prefer `components.ui_layout` and `components.ui_widget` on named entities for title, pause, results, HUD, labels, images, progress bars and action buttons. Anchor and style in the scene, group reusable panels into `prefabs/*.prefab.json`. Give interactive controls unique stable IDs for `click_button`. Hide inactive panels, do not rebuild them every frame.
+   - Lua responds to `genesis.ui_clicked("start")`, `genesis.ui_changed(...)` and updates data with `genesis.ui_text`, `ui_value`, `ui_visible`. Do not reassign authored layout and style every tick. The CLI seed is an example of gameplay, not a requirement to keep its immediate HUD.
+   - Use `game_ui` only for unsupported transient interactions (e.g. joystick) or gameplay imagery. Preserve existing script UI on incremental edits unless migration is approved. Never render the same control twice.
 4. **Gameplay Logic & Playtest Probe -> Modular Lua (`scripts/main.lua` + `scripts/lib/*.lua`)**:
    - Keep Lua 5.4 modules sandboxed under `scripts/lib/*.lua`, drive ECS transforms/components cleanly, accumulate deterministic `dt` (never wall-clock `engine.time` for reset-sensitive visuals), and expose `__GENESIS_PLAYTEST__ = { snapshot, reset, setSeed }`.
 
@@ -46,7 +48,7 @@ Follow this 4-layer architecture so every game stays Editor-inspectable, lightwe
   - Call `genesis_generate_audio` for SFX presets (`jump`, `coin`, `laser`, `hit`, `explosion`, `victory`, etc.) and looping ABC-notation BGM.
   - For 3D games, call `genesis_generate_3d_asset(prompt=..., out_glb=..., project_dir=...)` to generate real 2K PBR GLB models via any configured external 3D provider (`~/.config/genesis-render/providers.local.json` or `GENESIS_3D_API_URL`), or `genesis_search_assets(media_type="model", copy_to_project=...)` to reuse built-in GLBs.
 - Keep helpers in `scripts/lib/*.lua` (`sprite_anim`, `tilemap`, `juice`, `math_util`) and load them via sandboxed `require("lib.xxx")`.
-- Use `game_ui:begin()` + `game_ui:panel/label/button/progressBar/image` for all Title/HUD/Pause/GameOver screens so Playtest can inspect and click buttons semantically via `click_button`.
+- Verify planned widget IDs and kinds in the Player's `scene_ui` at open and inspect actual visible `ui_widgets` during both project and package replay.
 - Always expose `__GENESIS_PLAYTEST__ = { snapshot = ..., reset = ..., setSeed = ... }`.
 - Use `storage:set/get/flush` for high scores or save progression.
 - Use `engine:loadScene("scenes/...", true)` for safe deferred scene transitions.

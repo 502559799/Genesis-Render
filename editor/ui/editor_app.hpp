@@ -174,11 +174,12 @@ namespace Genesis
                 bool benchmark = false;
                 bool keep_checks = true;
                 bool external_art = false, visual_review = false, external_3d = false, auto_rig = false;
-                bool assembly_review = false;
+                bool assembly_review = false, edit_component_ui = false;
 
                 void resetConsent()
                 {
                     keep_checks = true;
+                    edit_component_ui = false;
                     external_art = visual_review = assembly_review = external_3d = auto_rig = false;
                 }
 

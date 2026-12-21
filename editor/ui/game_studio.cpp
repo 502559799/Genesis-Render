@@ -29,13 +29,17 @@ namespace Genesis::Editor
         s.chat = {};
         s.project = {};
         s.tunable = Studio::read(current_scene_path_, s.project);
-        if (!s.tunable && !current_scene_path_.empty())
+        // Resolve once per project binding, never during viewport painting.
+        viewport_2d_.designSize = {1280, 720};
+        Game::ProjectManifest manifest;
+        std::error_code ec;
+        if (!current_scene_path_.empty() &&
+            fs::is_regular_file(fs::path(asset_root_) / "genesis.project.json", ec) &&
+            Game::ProjectManifest::loadFromPath(asset_root_, manifest))
         {
-            Game::ProjectManifest manifest;
-            std::error_code ec;
-            if (fs::is_regular_file(fs::path(asset_root_) / "genesis.project.json", ec) &&
-                Game::ProjectManifest::loadFromPath(asset_root_, manifest) &&
-                manifest.script_language == "lua" && manifest.entry_scene == "scenes/main.scene.json" &&
+            if (manifest.window_width && manifest.window_height)
+                viewport_2d_.designSize = {float(manifest.window_width), float(manifest.window_height)};
+            if (!s.tunable && manifest.script_language == "lua" && manifest.entry_scene == "scenes/main.scene.json" &&
                 fs::equivalent(current_scene_path_, manifest.resolvedEntryScene(), ec))
             {
                 s.project.scene = current_scene_path_;

@@ -36,7 +36,30 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 
 **测试范围**：[`tools/studio_agent.py`](../tools/studio_agent.py) 读取仓库 [Genesis Game Studio 工作流](../skills/genesis-game-studio/SKILL.md)，通过 `GenesisMcpServer` 调用现有 CLI、引擎 API 反射、Asset Hub 和 Player。初次实现后最多再修复两轮。使用当前后端，固定步长与随机种子，在临时副本中发送输入，检查 Lua 错误、`__GENESIS_PLAYTEST__.snapshot()` 状态变化及非空截图。再在独立目录回放 `.gpkg`，校验输入前后快照与工程一致。可勾选 `Also run four-backend Bench`，此时还要求四后端画面一致性检查通过、评分至少 85 分。自动检查不能证明玩法完全符合描述，应用后还需亲自试玩。
 
-**数据与限制**：只对信任的工程和模型使用。从 `Review design` 开始，设计与实现阶段会把描述、最近最多 6 轮记录、设计、相关 Lua 和场景文本、资源名与帧规格、引擎 API 以及必要的诊断发给配置的模型。Player 在确认写入前就会本地运行草稿。支持以工程根目录为 `asset_root`，包含 `genesis.project.json`、`scenes/main.scene.json`、`scripts/main.lua` 的标准 Lua 工程。模型能改入口脚本、`scripts/lib` 模块和场景，不能直接执行终端命令。默认本地制作图片和音频，不调用外部生图或 3D 服务。
+**数据与限制**：只对信任的工程和模型使用。从 `Review design` 开始，设计与实现阶段会把描述、最近最多 6 轮记录、设计、相关 Lua、场景和预制体文本、资源名与帧规格、引擎 API 以及必要的诊断发给配置的模型。Player 在确认写入前就会本地运行草稿。支持以工程根目录为 `asset_root`，包含 `genesis.project.json`、`scenes/main.scene.json`、`scripts/main.lua` 的标准 Lua 工程。模型能改入口脚本、`scripts/lib` 模块、场景和设计中批准的 UI 预制体，不能直接执行终端命令。默认本地制作图片和音频，不调用外部生图或 3D 服务。
+
+### 原生组件化生成
+
+Game Agent 新建游戏时，2D 和 3D 采用同一套分工。Local templates 和 CLI 种子工程保留已有实现。
+
+2D 工作区的 HUD 设计框读取工程清单中的 `window.width` 和 `window.height`，无有效清单时使用 1280×720。设计框展示保存的布局，运行时由脚本切换的面板、颜色与文字请在 `Game` 中确认。
+
+| 内容 | 放在哪里 | 如何修改 |
+|---|---|---|
+| 标题、菜单、HUD、按钮、结果页 | 场景中有名称的 `UILayout` 与 `UIWidget` 节点 | 在 2D 工作区调整锚点、位置、字号和颜色，重复控件用 [Prefab](UI_AND_PREFAB.md) |
+| 棋盘、角色、相机、灯光、音源、视频和序列帧 | 对应的场景组件 | 在 Inspector 调整资源、变换和组件属性 |
+| 规则、AI、输入和状态 | Lua 模块 | 在 `tick` 读取 `genesis.ui_clicked("undo")` 等事件，状态变化后更新文本、值和显隐 |
+| 选中环、轨迹、落点和瞬时特效 | 复用 CommandBuffer 或粒子组件 | 避免每帧重建节点。摇杆等特殊输入仍可用 GameUI |
+
+**编辑已有工程**时先保存场景。默认保留已有布局、父子关系、样式、绘制顺序和预制体覆盖，旧脚本界面可继续使用。需要重新排版或迁移旧界面时，勾选 `Edit or migrate UI` 再点 `Review design`。授权只随本次草稿及其续作生效。修改按钮 ID 会影响 Lua 和历史回放，应优先保留 ID。取消 `Keep previous checks` 仅重置历史回放，不授予布局修改权。
+
+**审阅与复验**
+
+1. 设计页的 `Scene UI` 列出控件 ID、类型、一个应能看到的控件和预制体路径。MCP 的 `genesis_get_scene_schema` 提供场景序列化字段、事件和示例，`genesis_get_api_schema` 提供当前 Player 的脚本接口。Agent 使用同源精简版场景说明。
+2. 自动检查会遍历入口场景引用的 Lua 和预制体，检查资源引用、循环依赖与旧式绘制调用。Player 在脚本启动前记录已加载的控件，包括隐藏的结果页。工程和独立包分别回放，检查控件 ID、类型、布局、实体归属及可见探针。可见的 ID 一致仍需人工确认遮挡、配色和不同屏幕下的可用性。静态检查覆盖常见的直接调用和局部别名，不能证明任意 Lua 都不会修改布局。
+3. 人工验收可在工程副本里移动一个面板，修改一个按钮的颜色并保存。让 Agent 只改得分或 AI，核对草稿差异没有还原布局。再执行 `Verify & Cover`，检查试玩和包回放。对复用的按钮，分别检查实例覆盖与模板修改的影响范围。
+
+本地无需模型账户即可回归。构建 `GenesisAgentTests` 和 `GenesisPlayer` 后执行 `./build/bin/genesis_agent_tests`，再运行 `python3 -m unittest discover -s tools -p 'test_studio*.py'`。在 Mac 上设置 `GENESIS_STUDIO_GPU=metal GENESIS_STUDIO_TEST_BACKEND=metal` 可启用真实 Player 和本地模型协议测试。
 
 ### 结构化设计审阅
 
@@ -79,6 +102,8 @@ export GENESIS_STUDIO_PYTHON="$PWD/.venv/bin/python"
 **Mac 复验**：在仓库根目录运行 `cmake --build build --target GenesisEditor GenesisPlayer GenesisTests -j 6`，再运行 `./build/bin/genesis_tests --filter video_sprite --all-backends`。保存工作并处理未完成草稿后，重启新版 Editor，在 `Game Center → Continue editing → Game Agent → Verify & Cover` 查看试玩截图、`2 frame pairs checked` 和最大通道均差。检查开局后背景、角色、特效和文字同时可见，再点 `Apply & Play`。切换窗口比例、移动、暂停和恢复，最后用 `./build/bin/genesis_player --package "/完整路径/packages/studio-verified.gpkg" --backend metal` 对照。验证旧游戏不会自动重写错误脚本。
 
 ### 游戏文字与图集
+
+Web Player 使用浏览器的 Canvas 2D 为主字体缺失的常用中日韩字形生成覆盖图，随后复用 SDF 图集。只有遇到新字形时才需要栅格化，实际字形取决于浏览器可用字体。旧 Web 导出需重新构建 Web Player 并再次导出才能使用该功能。
 
 - 重新构建 Editor 和 Player 后重启。`Game Center → Preview` 可直接看已有工程；以前保存的封面不会自动重绘。要离线检查并刷新封面，点 `Continue editing → Game Agent → Verify & Cover`，看完截图和提示后再 `Apply & Play`。不会重新设计关卡或重绘已有素材。
 - 游戏 HUD 和 3D 文字共用 SDF 字体缓存。英文字形预热，其余按需烘焙；图集分页追加，R8 纹理合计上限 16 MiB。中文依赖目标机器上的字体，不会把系统字体打进包。可在启动 Editor、Player 或 Demo 前设置 `GENESIS_FONT_FALLBACK` 指向可信的本机 `.ttf` 或 `.ttc` 文件（首个字库）；随后才尝试系统候选字体。缺字时查日志的 `U+…`，换有对应字形的字体后重启。没有覆盖所有文字系统、复杂排版或彩色表情。
