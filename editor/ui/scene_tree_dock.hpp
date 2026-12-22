@@ -11,6 +11,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace Genesis
 {
@@ -26,6 +27,7 @@ namespace Genesis
 
             void setAssetRoot(const std::string &root) { asset_root_ = root; }
             void draw();
+            void reveal(ECS::Entity entity);
 
             void openAddNodePopup(ECS::Entity parent = ECS::nullEntity());
 
@@ -57,6 +59,7 @@ namespace Genesis
             std::string asset_root_ = "assets";
 
             std::string filter_text_;
+            std::vector<uint64_t> reveal_path_;
             std::string modal_search_;
             bool open_add_modal_ = false;
             uint64_t add_parent_uid_ = 0;

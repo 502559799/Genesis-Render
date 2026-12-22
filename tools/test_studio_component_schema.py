@@ -133,6 +133,8 @@ class SceneSchemaTest(unittest.TestCase):
         self.assertEqual({f"genesis.{name}" for name in anim_calls}, self.full["anim_lua"].keys())
         nav_bt_calls = re.findall(r'\{"((?:nav|bt)_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
         self.assertEqual({f"genesis.{name}" for name in nav_bt_calls}, self.full["nav_bt_lua"].keys())
+        audio_calls = re.findall(r'\{"(audio_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
+        self.assertEqual({f"genesis.{name}" for name in audio_calls}, self.full["audio_lua"].keys())
 
     def test_ui_field_types(self):
         header = source("game/ui_layout.hpp")

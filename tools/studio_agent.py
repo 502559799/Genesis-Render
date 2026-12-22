@@ -249,6 +249,14 @@ def validate_bt(text):
     return doc
 
 
+def validate_bus_layout(text):
+    doc = json.loads(text)
+    if (not isinstance(doc, dict) or not isinstance(doc.get("buses"), list) or not doc["buses"] or
+            not any(isinstance(b, dict) and b.get("name") == "Master" for b in doc["buses"])):
+        raise ValueError("Audio bus layout must contain a non-empty 'buses' array including 'Master'.")
+    return doc
+
+
 def update_files(project, response, *, protected=(), api=None, ui=None, preserve=()):
     edits = response.get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 24:
@@ -301,6 +309,8 @@ def update_files(project, response, *, protected=(), api=None, ui=None, preserve
                 validate_anim_graph(text)
             elif rev.BT_TREE.fullmatch(name):
                 validate_bt(text)
+            elif rev.AUDIO_BUS.fullmatch(name):
+                validate_bus_layout(text)
             else:
                 scene = validate_scene(text)
                 if rev.PREFAB.fullmatch(name):
@@ -347,7 +357,7 @@ BUILD = """You are the implementation agent. The host executes the skill's tools
 "actions":[{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":10}]}.
 Give actual working code, never just parameters, comments, pseudocode or a plan. Keep each reply compact (aim for <5000 characters).
 Prefer 1-4 small exact old/new edits. Use content only for new files or essential rewrites. Never repeat unchanged files.
-Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, vfx/*.vfx.json, animations/*.animgraph.json, ai/*.bt.json, approved scene_ui.prefabs.
+Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, vfx/*.vfx.json, animations/*.animgraph.json, ai/*.bt.json, audio/*.bus.json, approved scene_ui.prefabs.
 Keep the entry scene and main script linked. Keep storage namespace, the supplied lib.studio tuning and user changes.
 Previous checks in preserve_checks run independently on your changes, using the original actions in recent.
 Keep those behaviors and asset bindings working. Never hardcode expected test values or detect a test run.

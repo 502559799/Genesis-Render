@@ -3,6 +3,8 @@
  */
 #include "editor/ui/viewport_3d.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "audio/audio_components.hpp"
+#include "audio/audio_server.hpp"
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
@@ -419,6 +421,105 @@ namespace Genesis
                         offscreen_cb_->drawLine3D(t + Math::Vec3(-0.28f, 0, 0), t + Math::Vec3(0.28f, 0, 0), tgt_col, path_lw);
                         offscreen_cb_->drawLine3D(t + Math::Vec3(0, 0, -0.28f), t + Math::Vec3(0, 0, 0.28f), tgt_col, path_lw);
                         offscreen_cb_->drawLine3D(t, t + Math::Vec3(0, 0.55f, 0), tgt_col, path_lw);
+                    }
+                });
+            }
+
+            // Render 3D Spatial Audio overlays: AudioReverbZone volumes & AudioStreamPlayer3D attenuation/cone/occlusion rays
+            if (engine_->hasAudio())
+            {
+                const float aud_lw = std::max(0.022f, camera_.worldUnitsPerPixel(Math::Vec3(0.0f), float(pixel_h)) * 1.65f);
+                const ECS::Entity primary_sel = selection_ ? selection_->primaryEntity(world) : ECS::nullEntity();
+                const Math::Vec3 listener_pos = engine_->audio().listener3D().position;
+
+                auto drawWireCircle = [&](const Math::Vec3 &center, const Math::Vec3 &ax, const Math::Vec3 &ay,
+                                          float radius, const Math::Color &col, float thick, int segs = 28) {
+                    Math::Vec3 prev = center + ax * radius;
+                    for (int i = 1; i <= segs; ++i)
+                    {
+                        const float a = (float(i) / float(segs)) * (Math::PI * 2.0f);
+                        const Math::Vec3 cur = center + (ax * std::cos(a) + ay * std::sin(a)) * radius;
+                        offscreen_cb_->drawLine3D(prev, cur, col, thick);
+                        prev = cur;
+                    }
+                };
+                auto drawWireBox = [&](const Math::Vec3 &center, const Math::Quat &rot, const Math::Vec3 &he,
+                                       const Math::Color &col, float thick) {
+                    Math::Vec3 c[8];
+                    for (int i = 0; i < 8; ++i)
+                        c[i] = center + rot.rotate(Math::Vec3((i & 1) ? he.x : -he.x,
+                                                              (i & 2) ? he.y : -he.y,
+                                                              (i & 4) ? he.z : -he.z));
+                    static constexpr int kE[12][2] = {{0,1},{1,5},{5,4},{4,0},{2,3},{3,7},{7,6},{6,2},{0,2},{1,3},{4,6},{5,7}};
+                    for (const auto &ed : kE) offscreen_cb_->drawLine3D(c[ed[0]], c[ed[1]], col, thick);
+                };
+
+                // AudioReverbZone volumes (violet inner core + soft outer blend boundary)
+                const Math::Color rz_inner(0.76f, 0.36f, 1.0f, 0.94f);
+                const Math::Color rz_outer(0.76f, 0.36f, 1.0f, 0.38f);
+                world.each<ECS::AudioReverbZoneComponent>([&](ECS::Entity re, const ECS::AudioReverbZoneComponent &rz) {
+                    if (!rz.enabled || (!rz.debug_draw && re != primary_sel)) return;
+                    const auto *tc = world.getComponent<ECS::TransformComponent>(re);
+                    if (!tc) return;
+                    const Math::Vec3 pos = (tc->world_revision != 0) ? tc->worldPosition() : tc->position;
+                    if (rz.shape == Audio::ReverbZoneShape::Sphere)
+                    {
+                        const float sm = std::max(std::fabs(tc->scale.x), std::max(std::fabs(tc->scale.y), std::fabs(tc->scale.z)));
+                        const float r = std::max(0.1f, rz.radius * sm);
+                        drawWireCircle(pos, {1, 0, 0}, {0, 0, 1}, r, rz_inner, aud_lw);
+                        drawWireCircle(pos, {1, 0, 0}, {0, 1, 0}, r, rz_inner, aud_lw * 0.8f);
+                        drawWireCircle(pos, {0, 0, 1}, {0, 1, 0}, r, rz_inner, aud_lw * 0.8f);
+                        if (rz.blend_distance > 0.05f)
+                            drawWireCircle(pos, {1, 0, 0}, {0, 0, 1}, r + rz.blend_distance, rz_outer, aud_lw * 0.75f);
+                    }
+                    else
+                    {
+                        const Math::Vec3 he(std::max(0.1f, rz.half_extents.x * std::fabs(tc->scale.x)),
+                                            std::max(0.1f, rz.half_extents.y * std::fabs(tc->scale.y)),
+                                            std::max(0.1f, rz.half_extents.z * std::fabs(tc->scale.z)));
+                        drawWireBox(pos, tc->rotation, he, rz_inner, aud_lw);
+                        if (rz.blend_distance > 0.05f)
+                            drawWireBox(pos, tc->rotation, he + Math::Vec3(rz.blend_distance), rz_outer, aud_lw * 0.7f);
+                    }
+                });
+
+                // AudioStreamPlayer3D attenuation sphere, directional cone, and acoustic occlusion ray
+                const Math::Color sp_unit(0.18f, 0.90f, 0.92f, 0.90f);
+                const Math::Color sp_max(0.18f, 0.70f, 0.86f, 0.36f);
+                const Math::Color sp_cone(1.0f, 0.84f, 0.28f, 0.92f);
+                world.each<ECS::AudioStreamPlayer3DComponent>([&](ECS::Entity se, const ECS::AudioStreamPlayer3DComponent &ap) {
+                    if (!ap.debug_draw && se != primary_sel) return;
+                    const auto *tc = world.getComponent<ECS::TransformComponent>(se);
+                    if (!tc) return;
+                    const Math::Vec3 pos = (tc->world_revision != 0) ? tc->worldPosition() : tc->position;
+                    const float ur = std::clamp(ap.unit_size, 0.25f, 30.0f);
+                    drawWireCircle(pos, {1, 0, 0}, {0, 0, 1}, ur, sp_unit, aud_lw);
+                    drawWireCircle(pos, {1, 0, 0}, {0, 1, 0}, ur * 0.35f, sp_unit, aud_lw * 0.75f, 20);
+                    if (ap.max_distance > ur + 0.1f && ap.max_distance <= 80.0f)
+                        drawWireCircle(pos, {1, 0, 0}, {0, 0, 1}, ap.max_distance, sp_max, aud_lw * 0.7f);
+
+                    if (ap.emission_angle_enabled)
+                    {
+                        const Math::Vec3 fwd = tc->forward();
+                        const Math::Vec3 rgt = tc->right();
+                        const Math::Vec3 upv = tc->up();
+                        const float cone_len = std::min(ur * 0.62f, 2.3f);
+                        const float ang = Math::toRadians(std::clamp(ap.emission_angle_degrees, 5.0f, 82.0f));
+                        const float rad = std::min(cone_len * std::tan(ang), 1.65f);
+                        const Math::Vec3 tip = pos + fwd * cone_len;
+                        drawWireCircle(tip, rgt, upv, rad, sp_cone, aud_lw * 0.9f, 22);
+                        offscreen_cb_->drawLine3D(pos, tip + rgt * rad, sp_cone, aud_lw * 0.85f);
+                        offscreen_cb_->drawLine3D(pos, tip - rgt * rad, sp_cone, aud_lw * 0.85f);
+                        offscreen_cb_->drawLine3D(pos, tip + upv * rad, sp_cone, aud_lw * 0.85f);
+                        offscreen_cb_->drawLine3D(pos, tip - upv * rad, sp_cone, aud_lw * 0.85f);
+                    }
+
+                    if (ap.occlusion_enabled && Math::length(pos - listener_pos) > 0.25f)
+                    {
+                        const bool occluded = ap.current_occlusion >= 0.20f;
+                        const Math::Color ray_col = occluded ? Math::Color(1.0f, 0.30f, 0.26f, 0.96f)
+                                                             : Math::Color(0.28f, 0.98f, 0.56f, 0.92f);
+                        offscreen_cb_->drawLine3D(listener_pos + Math::Vec3(0.0f, -0.15f, 0.0f), pos, ray_col, aud_lw * 1.25f);
                     }
                 });
             }

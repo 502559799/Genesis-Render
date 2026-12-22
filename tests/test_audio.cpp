@@ -21,13 +21,16 @@
  *  17. Deterministic lockstep clock progression for headless / --record capture
  */
 #include "test_framework.hpp"
+#include "test_gpu_utils.hpp"
 
 #include "audio/audio.hpp"
 #include "ecs/components.hpp"
 #include "ecs/systems.hpp"
 #include "engine/engine.hpp"
 #include "particles/particle_system.hpp"
+#include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
+#include "resource/procedural_mesh.hpp"
 #include "scene/scene_loader.hpp"
 
 #include <algorithm>
@@ -1007,3 +1010,321 @@ TEST(Audio, HostSuspensionPreservesVoicesAndSilencesBothMixPaths)
     CHECK(server.playbackPosition(music) > position);
 }
 
+//==============================================================================
+// 21. P4-4: 3D Acoustic Occlusion (gain attenuation + HF low-pass + recovery)
+//==============================================================================
+TEST(Audio, Spatial3DAcousticOcclusionAttenuationAndLowPass)
+{
+    AudioServer server;
+    initOfflineServer(server);
+
+    ECS::World world;
+    Physics::PhysicsSystem physics;
+    physics.initialize(&world);
+    AudioSystem audio_sys;
+    audio_sys.initialize(&server, nullptr, &world, &physics);
+
+    // Listener at (0, 1.5, 4) looking -Z
+    ECS::Entity lis = world.createEntity("Listener");
+    auto &ltr = world.addComponent<ECS::TransformComponent>(lis);
+    ltr.setPosition(Math::Vec3(0.0f, 1.5f, 4.0f));
+    world.addComponent<ECS::AudioListener3DComponent>(lis).current = true;
+
+    // 3D source at (0, 1.5, -4) emitting a 6 kHz tone (sensitive to occlusion LPF!)
+    ECS::Entity src = world.createEntity("Source3D");
+    auto &str = world.addComponent<ECS::TransformComponent>(src);
+    str.setPosition(Math::Vec3(0.0f, 1.5f, -4.0f));
+    auto &ap = world.addComponent<ECS::AudioStreamPlayer3DComponent>(src);
+    ap.stream = makeSineStream(6000.0f, 48000, 48000, 0.5f, true);
+    ap.bus = "SFX";
+    ap.unit_size = 6.0f;
+    ap.attenuation_filter_db = 0.0f; // isolate occlusion LPF from distance air-LPF
+    ap.occlusion_enabled = true;
+    ap.occlusion_damp_db = -14.0f;
+    ap.occlusion_cutoff_hz = 700.0f;
+    ap.occlusion_smoothing = 0.01f;
+    ap.autoplay = true;
+    ap.loop = true;
+
+    // Baseline clear line-of-sight
+    ECS::TransformSystem tr_sys;
+    tr_sys.update(world, 1.0f / 60.0f);
+    physics.update(world, 1.0f / 60.0f);
+    for (int i = 0; i < 6; ++i) audio_sys.update(world, 1.0f / 60.0f);
+    CHECK_NEAR(ap.current_occlusion, 0.0f, 0.05f);
+    const double clear_energy = computeStereoEnergy(server.mixFramesToVector(2048));
+    CHECK(clear_energy > 1e-4);
+
+    // Insert solid wall between Listener and Source
+    ECS::Entity wall = world.createEntity("Wall");
+    auto &wtr = world.addComponent<ECS::TransformComponent>(wall);
+    wtr.setPosition(Math::Vec3(0.0f, 1.5f, 0.0f));
+    wtr.setScale(Math::Vec3(4.0f, 3.0f, 0.4f));
+    auto &wmesh = world.addComponent<ECS::MeshComponent>(wall);
+    wmesh.model = Procedural::wrapMesh(Procedural::makeBox(1.0f, 1.0f, 1.0f), MaterialData{}, "WallBox");
+    auto &wrb = world.addComponent<ECS::RigidBodyComponent>(wall);
+    wrb.type = ECS::BodyType::Static;
+    auto &wcol = world.addComponent<ECS::ColliderComponent>(wall);
+    wcol.shape = ECS::ColliderShape::Box;
+    wcol.half_extents = Math::Vec3(2.0f, 1.5f, 0.2f);
+
+    tr_sys.update(world, 1.0f / 60.0f);
+    physics.update(world, 1.0f / 60.0f);
+    for (int i = 0; i < 10; ++i) audio_sys.update(world, 1.0f / 60.0f);
+    CHECK(ap.current_occlusion > 0.90f);
+    const double occluded_energy = computeStereoEnergy(server.mixFramesToVector(2048));
+    // Combined -14 dB attenuation + 700 Hz LPF on a 6 kHz tone must drop energy drastically!
+    CHECK(occluded_energy < clear_energy * 0.05);
+
+    // Slide wall away and confirm occlusion recovers to 0
+    wtr.setPosition(Math::Vec3(0.0f, -10.0f, 0.0f));
+    tr_sys.update(world, 1.0f / 60.0f);
+    physics.update(world, 1.0f / 60.0f);
+    for (int i = 0; i < 12; ++i) audio_sys.update(world, 1.0f / 60.0f);
+    CHECK(ap.current_occlusion < 0.08f);
+    const double recovered_energy = computeStereoEnergy(server.mixFramesToVector(2048));
+    CHECK(recovered_energy > occluded_energy * 10.0);
+}
+
+//==============================================================================
+// 22. P4-4: AudioReverbZone (Box/Sphere blend + aux send to Reverb bus)
+//==============================================================================
+TEST(Audio, Spatial3DReverbZoneBoxAndSphereAuxSend)
+{
+    AudioServer server;
+    initOfflineServer(server);
+    const int rev_idx = server.addBus("Reverb");
+    CHECK(rev_idx > 0);
+    const int fx_idx = server.addBusEffectByType(rev_idx, AudioEffectType::Reverb);
+    CHECK(fx_idx >= 0);
+    server.setBusEffectParam(rev_idx, fx_idx, "dry", 0.0f);
+    server.setBusEffectParam(rev_idx, fx_idx, "wet", 0.75f);
+
+    ECS::World world;
+    AudioSystem audio_sys;
+    audio_sys.initialize(&server, nullptr, &world);
+    ECS::TransformSystem tr_sys;
+
+    ECS::Entity lis = world.createEntity("Listener");
+    auto &ltr = world.addComponent<ECS::TransformComponent>(lis);
+    ltr.setPosition(Math::Vec3(0.0f, 1.5f, 12.0f));
+    world.addComponent<ECS::AudioListener3DComponent>(lis).current = true;
+
+    ECS::Entity zone_ent = world.createEntity("HallZone");
+    auto &ztr = world.addComponent<ECS::TransformComponent>(zone_ent);
+    ztr.setPosition(Math::Vec3(0.0f, 1.5f, 0.0f));
+    auto &rz = world.addComponent<ECS::AudioReverbZoneComponent>(zone_ent);
+    rz.shape = ReverbZoneShape::Box;
+    rz.half_extents = Math::Vec3(3.0f, 2.0f, 3.0f);
+    rz.blend_distance = 2.0f;
+    rz.reverb_bus = "Reverb";
+    rz.send_level = 0.9f;
+    rz.room_size = 0.91f;
+    rz.wet = 0.80f;
+
+    ECS::Entity src = world.createEntity("Chime");
+    auto &str = world.addComponent<ECS::TransformComponent>(src);
+    str.setPosition(Math::Vec3(0.0f, 1.5f, 0.0f)); // inside zone
+    auto &ap = world.addComponent<ECS::AudioStreamPlayer3DComponent>(src);
+    ap.stream = makeSineStream(520.0f, 48000, 48000, 0.5f, true);
+    ap.bus = "SFX";
+    ap.unit_size = 8.0f;
+    ap.autoplay = true;
+    ap.loop = true;
+
+    // Solo Reverb bus to verify aux send carries real signal!
+    server.setBusSolo(rev_idx, true);
+    tr_sys.update(world, 1.0f / 60.0f);
+    for (int i = 0; i < 6; ++i) audio_sys.update(world, 1.0f / 60.0f);
+    CHECK_EQ(ap.active_reverb_bus, std::string("Reverb"));
+    CHECK_NEAR(ap.current_reverb_send, 0.9f, 0.02f);
+    const double wet_inside = computeStereoEnergy(server.mixFramesToVector(2048));
+    CHECK(wet_inside > 1e-4);
+
+    // Move listener inside zone -> override_bus_reverb updates room_size & wet
+    world.getComponent<ECS::TransformComponent>(lis)->setPosition(Math::Vec3(0.0f, 1.5f, 1.0f));
+    tr_sys.update(world, 1.0f / 60.0f);
+    audio_sys.update(world, 1.0f / 60.0f);
+    CHECK_NEAR(world.getComponent<ECS::AudioReverbZoneComponent>(zone_ent)->current_weight, 1.0f, 0.01f);
+    CHECK_NEAR(server.getBusEffectParam(rev_idx, fx_idx, "room_size"), 0.91f, 0.01f);
+
+    // Move both source and listener outside blend_distance -> aux send drops to 0
+    world.getComponent<ECS::TransformComponent>(lis)->setPosition(Math::Vec3(20.0f, 1.5f, 0.0f));
+    world.getComponent<ECS::TransformComponent>(src)->setPosition(Math::Vec3(19.0f, 1.5f, 0.0f));
+    tr_sys.update(world, 1.0f / 60.0f);
+    audio_sys.update(world, 1.0f / 60.0f);
+    CHECK_NEAR(world.getComponent<ECS::AudioReverbZoneComponent>(zone_ent)->current_weight, 0.0f, 0.01f);
+    CHECK_NEAR(world.getComponent<ECS::AudioStreamPlayer3DComponent>(src)->current_reverb_send, 0.0f, 0.01f);
+}
+
+//==============================================================================
+// 23. P4-4: Mix Snapshots Crossfade & .bus.json Roundtrip
+//==============================================================================
+TEST(Audio, MixSnapshotsCrossfadeAndBusJsonRoundtrip)
+{
+    AudioServer server;
+    initOfflineServer(server);
+    const int music_idx = server.getBusIndex("Music");
+    CHECK(music_idx > 0);
+
+    server.setBusVolumeDb(music_idx, 0.0f);
+    server.saveSnapshot("Default");
+
+    server.setBusVolumeDb(music_idx, -16.0f);
+    server.saveSnapshot("Paused");
+
+    CHECK(server.hasSnapshot("Default") && server.hasSnapshot("Paused"));
+    CHECK(server.applySnapshot("Default", 0.0f));
+    CHECK_NEAR(server.getBusVolumeDb(music_idx), 0.0f, 0.01f);
+
+    // Smooth 0.20s crossfade from 0 dB -> -16 dB: halfway (0.10s) must be ~ -8 dB
+    CHECK(server.applySnapshot("Paused", 0.20f));
+    CHECK(server.isSnapshotTransitioning());
+    server.stepDeterministic(0.10);
+    CHECK_NEAR(server.getBusVolumeDb(music_idx), -8.0f, 1.0f);
+    server.stepDeterministic(0.12);
+    CHECK(!server.isSnapshotTransitioning());
+    CHECK_NEAR(server.getBusVolumeDb(music_idx), -16.0f, 0.05f);
+    CHECK_EQ(server.activeSnapshotName(), std::string("Paused"));
+
+    // Roundtrip JSON persistence preserves snapshots & active_snapshot
+    const std::string saved = server.saveBusLayoutJson(2);
+    AudioServer server2;
+    initOfflineServer(server2);
+    std::string err;
+    CHECK(server2.loadBusLayoutJson(saved, &err));
+    CHECK(server2.hasSnapshot("Default") && server2.hasSnapshot("Paused"));
+    CHECK_EQ(server2.activeSnapshotName(), std::string("Paused"));
+    CHECK(server2.applySnapshot("Default", 0.0f));
+    CHECK_NEAR(server2.getBusVolumeDb(server2.getBusIndex("Music")), 0.0f, 0.01f);
+}
+
+//==============================================================================
+// 24. P4-4: Sidechain Bus Auto-Ducking & Release Recovery
+//==============================================================================
+TEST(Audio, BusSidechainAutoDuckingAndReleaseRecovery)
+{
+    AudioServer server;
+    initOfflineServer(server);
+    const int music_idx = server.getBusIndex("Music");
+    const int sfx_idx = server.getBusIndex("SFX");
+    CHECK(music_idx > 0 && sfx_idx > 0);
+    server.setBusVolumeDb(music_idx, 0.0f);
+    server.setBusVolumeDb(sfx_idx, 0.0f);
+    server.clearBusEffects(music_idx);
+    server.clearBusEffects(sfx_idx);
+    server.clearBusEffects(0);
+
+    BusDuckingConfig duck;
+    duck.source_bus = "SFX";
+    duck.threshold_db = -28.0f;
+    duck.amount_db = -12.0f;
+    duck.attack_ms = 10.0f;
+    duck.release_ms = 40.0f;
+    server.setBusDucking(music_idx, duck);
+
+    VoiceParams mp;
+    mp.bus = "Music";
+    mp.loop = true;
+    const VoiceId mv = server.play(makeSineStream(220.0f, 48000, 48000, 0.5f, true), mp);
+    CHECK(mv != kInvalidVoiceId);
+
+    // Without SFX playing, Music has 0 dB ducking
+    server.stepDeterministic(0.08);
+    const BusMeterSnapshot m_idle = server.getBusMeter(music_idx);
+    CHECK_NEAR(m_idle.duck_gain_db, 0.0f, 0.2f);
+
+    // Trigger loud SFX voice -> Music must duck near -12 dB!
+    VoiceParams sp;
+    sp.bus = "SFX";
+    sp.loop = true;
+    const VoiceId sv = server.play(makeSineStream(880.0f, 48000, 48000, 0.6f, true), sp);
+    server.stepDeterministic(0.10);
+    const BusMeterSnapshot m_ducked = server.getBusMeter(music_idx);
+    CHECK(m_ducked.duck_gain_db < -8.0f);
+    CHECK(m_ducked.rms_left_db < m_idle.rms_left_db - 7.0f);
+
+    // Stop SFX -> Music ducking smoothly releases back near 0 dB
+    server.stop(sv);
+    server.stepDeterministic(0.25);
+    const BusMeterSnapshot m_released = server.getBusMeter(music_idx);
+    CHECK(m_released.duck_gain_db > -1.0f);
+
+    // Verify ducking config survives bus layout JSON roundtrip
+    const std::string json = server.saveBusLayoutJson(2);
+    AudioServer server2;
+    initOfflineServer(server2);
+    CHECK(server2.loadBusLayoutJson(json));
+    const BusDuckingConfig round = server2.getBusDucking(server2.getBusIndex("Music"));
+    CHECK_EQ(round.source_bus, std::string("SFX"));
+    CHECK_NEAR(round.amount_db, -12.0f, 0.01f);
+}
+
+//==============================================================================
+// 25. P4-4: Four-Backend Spatial Audio Studio Scene + Lua + AudioReactive
+//==============================================================================
+TEST_GPU(audio3d, spatial_audio_studio_scene_occlusion_reverb_snapshots_and_lua)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(320, 180, false, true)) { CHECK(false); return; }
+    const std::string scene_path = gpu_test::assetPath("scenes/audio_spatial_studio.scene.json");
+    const auto loaded = Scene::loadFromFile(te.engine, scene_path, GENESIS_ASSET_DIR);
+    CHECK(loaded.ok);
+    if (!loaded.ok) return;
+
+    // Verify spatial_studio.bus.json loaded with 6 buses, sidechain ducking & 4 snapshots
+    CHECK(te.engine.hasAudio());
+    AudioServer &as = te.engine.audio();
+    CHECK_EQ(as.busCount(), 6);
+    CHECK(as.getBusIndex("Reverb") > 0);
+    CHECK(as.hasSnapshot("Default") && as.hasSnapshot("ConcertHall") &&
+          as.hasSnapshot("MuffledPause") && as.hasSnapshot("DialogueFocus"));
+    CHECK_EQ(as.getBusDucking(as.getBusIndex("Music")).source_bus, std::string("SFX"));
+
+    ECS::World &world = te.engine.world();
+    ECS::Entity beacon = world.findEntity("OrbitingBeacon");
+    ECS::Entity wall = world.findEntity("AcousticWall");
+    ECS::Entity zone = world.findEntity("HallReverbZone");
+    CHECK(beacon.valid() && wall.valid() && zone.valid());
+    if (!beacon.valid() || !wall.valid() || !zone.valid()) return;
+
+    for (int i = 0; i < 45; ++i) world.update(1.0f / 60.0f);
+    const auto *ap = world.getComponent<ECS::AudioStreamPlayer3DComponent>(beacon);
+    CHECK(ap && ap->playing);
+    CHECK(ap->current_distance > 1.0f);
+    CHECK(as.getBusMeter(0).active);
+
+    // Verify Lua snapshot switch & 0 script errors
+    CHECK(as.applySnapshot("ConcertHall", 0.0f));
+    CHECK_EQ(as.activeSnapshotName(), std::string("ConcertHall"));
+    CHECK(as.applySnapshot("Default", 0.0f));
+
+    te.engine.tick();
+    CHECK(te.engine.collectScriptErrors().empty());
+
+    gpu_test::Image img;
+    CHECK(te.capture(img));
+    CHECK(img.valid());
+    const std::string out = std::string("/tmp/genesis_audio_studio_") + RHI::backendTypeName(gpu_test::g_backend) + ".png";
+    ResourceIO::writeImagePNG(out, img.width, img.height, img.rgba.data());
+    GEN_LOG_INFO("[audio3d] %s: buses=%d voices=%u occ=%.2f rev=%.2f luma=%.4f -> %s",
+                 RHI::backendTypeName(gpu_test::g_backend), as.busCount(), as.activeVoiceCount(),
+                 ap->current_occlusion, ap->current_reverb_send, img.averageLuminance(), out.c_str());
+    CHECK(img.averageLuminance() > 0.02f);
+}
+
+
+TEST(Audio, BuiltInEffectsExposeHelpForEveryControl)
+{
+    for (unsigned i = 0; i < static_cast<unsigned>(AudioEffectType::Count); ++i)
+    {
+        const auto type = static_cast<AudioEffectType>(i);
+        const auto help = audioEffectHelp(type);
+        CHECK(help.en && *help.en && help.zh && *help.zh);
+        const auto effect = createAudioEffect(type);
+        CHECK(effect && !effect->paramDescriptors().empty());
+        if (!effect) continue;
+        for (const auto &param : effect->paramDescriptors())
+            CHECK(param.help.en && *param.help.en && param.help.zh && *param.help.zh);
+    }
+}

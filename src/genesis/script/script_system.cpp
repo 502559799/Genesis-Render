@@ -13,6 +13,7 @@
 #include "assets/asset_pipeline.hpp"
 #include "assets/memory_budget.hpp"
 #include "assets/resource_closure.hpp"
+#include "audio/audio_components.hpp"
 #include "audio/audio_server.hpp"
 #include "engine/engine.hpp"
 #include "script/lua_reflection.hpp"
@@ -1089,6 +1090,223 @@ namespace Genesis
                 return 1;
             }
 
+            // ---- Audio Mixing & Spatial Audio (P4-4) --------------------
+            int resolveBusArg(lua_State *L, Audio::AudioServer &as, int idx)
+            {
+                if (lua_isinteger(L, idx)) return (int)lua_tointeger(L, idx);
+                if (lua_isstring(L, idx)) return as.getBusIndex(lua_tostring(L, idx));
+                return -1;
+            }
+
+            std::string resolveAudioAssetPath(const std::string &path)
+            {
+                if (path.empty() || ResourceIO::fileExists(path)) return path;
+                Engine *eng = Reflect::context().engine;
+                if (eng)
+                {
+                    if (!eng->packageRoot().empty())
+                    {
+                        std::string p = ResourceIO::joinPath(eng->packageRoot(), path);
+                        if (ResourceIO::fileExists(p)) return p;
+                    }
+                    if (!eng->config().asset_dir.empty())
+                    {
+                        std::string p = ResourceIO::joinPath(eng->config().asset_dir, path);
+                        if (ResourceIO::fileExists(p)) return p;
+                    }
+                }
+                return path;
+            }
+
+            int lua_audio_load_bus_layout(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const std::string path = resolveAudioAssetPath(luaL_checkstring(L, 1));
+                lua_pushboolean(L, eng->audio().loadBusLayoutFile(path) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_audio_set_bus_db(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                if (bus < 0) { lua_pushboolean(L, 0); return 1; }
+                eng->audio().setBusVolumeDb(bus, (float)luaL_checknumber(L, 2));
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_get_bus_db(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushnumber(L, 0.0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                lua_pushnumber(L, bus >= 0 ? eng->audio().getBusVolumeDb(bus) : 0.0);
+                return 1;
+            }
+
+            int lua_audio_set_bus_mute(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                if (bus < 0) { lua_pushboolean(L, 0); return 1; }
+                eng->audio().setBusMute(bus, lua_toboolean(L, 2) != 0);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_set_bus_solo(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                if (bus < 0) { lua_pushboolean(L, 0); return 1; }
+                eng->audio().setBusSolo(bus, lua_toboolean(L, 2) != 0);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_set_bus_bypass(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                if (bus < 0) { lua_pushboolean(L, 0); return 1; }
+                eng->audio().setBusBypassEffects(bus, lua_toboolean(L, 2) != 0);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_set_bus_ducking(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                if (bus < 0) { lua_pushboolean(L, 0); return 1; }
+                Audio::BusDuckingConfig cfg = eng->audio().getBusDucking(bus);
+                cfg.source_bus = lua_isstring(L, 2) ? lua_tostring(L, 2) : std::string();
+                if (lua_isnumber(L, 3)) cfg.threshold_db = (float)lua_tonumber(L, 3);
+                if (lua_isnumber(L, 4)) cfg.amount_db = (float)lua_tonumber(L, 4);
+                if (lua_isnumber(L, 5)) cfg.attack_ms = (float)lua_tonumber(L, 5);
+                if (lua_isnumber(L, 6)) cfg.release_ms = (float)lua_tonumber(L, 6);
+                eng->audio().setBusDucking(bus, cfg);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_add_effect(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushinteger(L, -1); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                const std::string tname = luaL_checkstring(L, 2);
+                Audio::AudioEffectType etype{};
+                if (bus < 0 || !Audio::parseAudioEffectType(tname, etype)) { lua_pushinteger(L, -1); return 1; }
+                lua_pushinteger(L, eng->audio().addBusEffectByType(bus, etype));
+                return 1;
+            }
+
+            int lua_audio_set_effect_param(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                const int fx = (int)luaL_checkinteger(L, 2);
+                const std::string key = luaL_checkstring(L, 3);
+                const float val = (float)luaL_checknumber(L, 4);
+                lua_pushboolean(L, (bus >= 0 && eng->audio().setBusEffectParam(bus, fx, key, val)) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_audio_save_snapshot(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                eng->audio().saveSnapshot(luaL_checkstring(L, 1));
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_audio_apply_snapshot(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushboolean(L, 0); return 1; }
+                const std::string name = luaL_checkstring(L, 1);
+                const float fade = lua_isnumber(L, 2) ? (float)lua_tonumber(L, 2) : 0.0f;
+                lua_pushboolean(L, eng->audio().applySnapshot(name, fade) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_audio_active_snapshot(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushstring(L, ""); return 1; }
+                const std::string n = eng->audio().activeSnapshotName();
+                lua_pushstring(L, n.c_str());
+                return 1;
+            }
+
+            int lua_audio_bus_meter(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                lua_newtable(L);
+                if (!eng || !eng->hasAudio()) return 1;
+                const int bus = resolveBusArg(L, eng->audio(), 1);
+                const Audio::BusMeterSnapshot m = eng->audio().getBusMeter(bus);
+                auto setNum = [&](const char *k, double v) { lua_pushnumber(L, v); lua_setfield(L, -2, k); };
+                auto setBool = [&](const char *k, bool v) { lua_pushboolean(L, v ? 1 : 0); lua_setfield(L, -2, k); };
+                setNum("peak_l", m.peak_left_db);
+                setNum("peak_r", m.peak_right_db);
+                setNum("rms_l", m.rms_left_db);
+                setNum("rms_r", m.rms_right_db);
+                setNum("duck_db", m.duck_gain_db);
+                setNum("volume_db", m.volume_db);
+                setBool("mute", m.mute);
+                setBool("solo", m.solo);
+                setBool("active", m.active);
+                return 1;
+            }
+
+            int lua_audio_play_3d(lua_State *L)
+            {
+                Engine *eng = Reflect::context().engine;
+                if (!eng || !eng->hasAudio()) { lua_pushinteger(L, 0); return 1; }
+                const std::string path = resolveAudioAssetPath(luaL_checkstring(L, 1));
+                const float x = (float)luaL_checknumber(L, 2);
+                const float y = (float)luaL_checknumber(L, 3);
+                const float z = (float)luaL_checknumber(L, 4);
+                Audio::AudioStreamPtr stream = eng->audio().loadStream(path, true);
+                if (!stream) { lua_pushinteger(L, 0); return 1; }
+                Audio::VoiceParams vp;
+                vp.spatial_mode = Audio::VoiceSpatialMode::Spatial3D;
+                vp.position_3d = Math::Vec3(x, y, z);
+                vp.volume_db = lua_isnumber(L, 5) ? (float)lua_tonumber(L, 5) : 0.0f;
+                vp.bus = (lua_isstring(L, 6) && lua_tostring(L, 6)[0]) ? lua_tostring(L, 6) : "SFX";
+                vp.pitch_scale = lua_isnumber(L, 7) ? (float)lua_tonumber(L, 7) : 1.0f;
+                vp.loop = lua_isboolean(L, 8) ? (lua_toboolean(L, 8) != 0) : false;
+                lua_pushinteger(L, (lua_Integer)eng->audio().play(stream, vp));
+                return 1;
+            }
+
+            int lua_audio_player_info(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                lua_newtable(L);
+                if (!ctx || !ctx->world || !e.valid()) return 1;
+                const auto *ap = ctx->world->getComponent<ECS::AudioStreamPlayer3DComponent>(e);
+                if (!ap) return 1;
+                lua_pushnumber(L, ap->current_distance); lua_setfield(L, -2, "distance");
+                lua_pushnumber(L, ap->current_occlusion); lua_setfield(L, -2, "occlusion");
+                lua_pushnumber(L, ap->current_reverb_send); lua_setfield(L, -2, "reverb_send");
+                lua_pushstring(L, ap->active_reverb_bus.c_str()); lua_setfield(L, -2, "reverb_bus");
+                lua_pushboolean(L, ap->playing ? 1 : 0); lua_setfield(L, -2, "playing");
+                return 1;
+            }
+
             int lua_spawn_vfx(lua_State *L)
             {
                 auto *ctx = context(L);
@@ -1887,6 +2105,21 @@ namespace Genesis
                 {"bt_get", lua_bt_get},
                 {"bt_status", lua_bt_status},
                 {"bt_reset", lua_bt_reset},
+                {"audio_load_bus_layout", lua_audio_load_bus_layout},
+                {"audio_set_bus_db", lua_audio_set_bus_db},
+                {"audio_get_bus_db", lua_audio_get_bus_db},
+                {"audio_set_bus_mute", lua_audio_set_bus_mute},
+                {"audio_set_bus_solo", lua_audio_set_bus_solo},
+                {"audio_set_bus_bypass", lua_audio_set_bus_bypass},
+                {"audio_set_bus_ducking", lua_audio_set_bus_ducking},
+                {"audio_add_effect", lua_audio_add_effect},
+                {"audio_set_effect_param", lua_audio_set_effect_param},
+                {"audio_save_snapshot", lua_audio_save_snapshot},
+                {"audio_apply_snapshot", lua_audio_apply_snapshot},
+                {"audio_active_snapshot", lua_audio_active_snapshot},
+                {"audio_bus_meter", lua_audio_bus_meter},
+                {"audio_play_3d", lua_audio_play_3d},
+                {"audio_player_info", lua_audio_player_info},
                 {"memory_budget_snapshot", lua_memory_budget_snapshot},
                 {"set_memory_budget", lua_set_memory_budget},
                 {"enforce_memory_budget", lua_enforce_memory_budget},

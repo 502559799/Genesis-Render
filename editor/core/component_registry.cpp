@@ -1295,8 +1295,21 @@ namespace Genesis
                         const auto *a = eng.world().getComponent<ECS::AudioStreamPlayer3DComponent>(e);
                         if (!a) return Json();
                         return Json{{"stream", a->stream_path}, {"bus", a->bus}, {"volume_db", a->volume_db},
-                                    {"pitch_scale", a->pitch_scale}, {"unit_size", a->unit_size},
-                                    {"max_distance", a->max_distance}, {"autoplay", a->autoplay}, {"loop", a->loop}};
+                                    {"pitch_scale", a->pitch_scale},
+                                    {"attenuation_model", static_cast<int>(a->attenuation_model)},
+                                    {"unit_size", a->unit_size}, {"max_db", a->max_db},
+                                    {"max_distance", a->max_distance}, {"panning_strength", a->panning_strength},
+                                    {"emission_angle_enabled", a->emission_angle_enabled},
+                                    {"emission_angle_degrees", a->emission_angle_degrees},
+                                    {"doppler_tracking", static_cast<int>(a->doppler_tracking)},
+                                    {"doppler_scale", a->doppler_scale},
+                                    {"occlusion_enabled", a->occlusion_enabled},
+                                    {"occlusion_damp_db", a->occlusion_damp_db},
+                                    {"occlusion_cutoff_hz", a->occlusion_cutoff_hz},
+                                    {"occlusion_smoothing", a->occlusion_smoothing},
+                                    {"reverb_send_scale", a->reverb_send_scale},
+                                    {"debug_draw", a->debug_draw},
+                                    {"autoplay", a->autoplay}, {"loop", a->loop}};
                     },
                     [](Engine &eng, ECS::Entity e, const Json &j) {
                         if (j.is_null()) return;
@@ -1305,14 +1318,67 @@ namespace Genesis
                         a.bus = j.value("bus", std::string("SFX"));
                         a.volume_db = j.value("volume_db", 0.0f);
                         a.pitch_scale = j.value("pitch_scale", 1.0f);
+                        a.attenuation_model = static_cast<Audio::AttenuationModel>(j.value("attenuation_model", 0));
                         a.unit_size = j.value("unit_size", 4.5f);
+                        a.max_db = j.value("max_db", a.max_db);
                         a.max_distance = j.value("max_distance", 0.0f);
+                        a.panning_strength = j.value("panning_strength", a.panning_strength);
+                        a.emission_angle_enabled = j.value("emission_angle_enabled", a.emission_angle_enabled);
+                        a.emission_angle_degrees = j.value("emission_angle_degrees", a.emission_angle_degrees);
+                        a.doppler_tracking = static_cast<Audio::DopplerTracking>(j.value("doppler_tracking", 1));
+                        a.doppler_scale = j.value("doppler_scale", a.doppler_scale);
+                        a.occlusion_enabled = j.value("occlusion_enabled", a.occlusion_enabled);
+                        a.occlusion_damp_db = j.value("occlusion_damp_db", a.occlusion_damp_db);
+                        a.occlusion_cutoff_hz = j.value("occlusion_cutoff_hz", a.occlusion_cutoff_hz);
+                        a.occlusion_smoothing = j.value("occlusion_smoothing", a.occlusion_smoothing);
+                        a.reverb_send_scale = j.value("reverb_send_scale", a.reverb_send_scale);
+                        a.debug_draw = j.value("debug_draw", a.debug_draw);
                         a.autoplay = j.value("autoplay", false);
                         a.loop = j.value("loop", false);
                         eng.world().addComponent<ECS::AudioStreamPlayer3DComponent>(e, a);
                     }
                 });
 
+                // 13b. AudioReverbZoneComponent (P4-4)
+                list.push_back({
+                    "audio_reverb_zone", "AudioReverbZone", "Audio",
+                    "3D spatial reverb zone with Sphere/Box bounds, smooth blend distance & auxiliary send.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::AudioReverbZoneComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { eng.world().addComponent<ECS::AudioReverbZoneComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::AudioReverbZoneComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *z = eng.world().getComponent<ECS::AudioReverbZoneComponent>(e);
+                        if (!z) return Json();
+                        return Json{{"enabled", z->enabled}, {"shape", Audio::reverbZoneShapeName(z->shape)},
+                                    {"radius", z->radius},
+                                    {"half_extents", Json::array({z->half_extents.x, z->half_extents.y, z->half_extents.z})},
+                                    {"blend_distance", z->blend_distance}, {"reverb_bus", z->reverb_bus},
+                                    {"send_level", z->send_level}, {"override_bus_reverb", z->override_bus_reverb},
+                                    {"room_size", z->room_size}, {"damping", z->damping},
+                                    {"wet", z->wet}, {"spread", z->spread},
+                                    {"priority", z->priority}, {"debug_draw", z->debug_draw}};
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null()) return;
+                        ECS::AudioReverbZoneComponent z;
+                        z.enabled = j.value("enabled", z.enabled);
+                        Audio::parseReverbZoneShape(j.value("shape", std::string("box")), z.shape);
+                        z.radius = j.value("radius", z.radius);
+                        if (j.contains("half_extents") && j["half_extents"].is_array() && j["half_extents"].size() == 3)
+                            z.half_extents = Math::Vec3(j["half_extents"][0], j["half_extents"][1], j["half_extents"][2]);
+                        z.blend_distance = j.value("blend_distance", z.blend_distance);
+                        z.reverb_bus = j.value("reverb_bus", z.reverb_bus);
+                        z.send_level = j.value("send_level", z.send_level);
+                        z.override_bus_reverb = j.value("override_bus_reverb", z.override_bus_reverb);
+                        z.room_size = j.value("room_size", z.room_size);
+                        z.damping = j.value("damping", z.damping);
+                        z.wet = j.value("wet", z.wet);
+                        z.spread = j.value("spread", z.spread);
+                        z.priority = j.value("priority", z.priority);
+                        z.debug_draw = j.value("debug_draw", z.debug_draw);
+                        eng.world().addComponent<ECS::AudioReverbZoneComponent>(e, z);
+                    }
+                });
                 // 14. AudioStreamPlayer2DComponent
                 list.push_back({
                     "audio_player_2d", "AudioStreamPlayer2D", "Audio",

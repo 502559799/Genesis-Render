@@ -11,6 +11,7 @@
 #include "editor/core/editor_meta.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Genesis
@@ -20,7 +21,11 @@ namespace Genesis
         class SelectionManager
         {
         public:
-            void clear() { selected_uids_.clear(); }
+            // An inspected bus is not a scene node. Editing it must not leave
+            // a hidden node targeted by Delete, Duplicate or viewport gizmos.
+            void inspectAudioBus(const std::string &name) { selected_uids_.clear(); audio_bus_ = name; }
+            const std::string &inspectedAudioBus() const { return audio_bus_; }
+            void clear() { selected_uids_.clear(); audio_bus_.clear(); }
             bool empty() const { return selected_uids_.empty(); }
             size_t count() const { return selected_uids_.size(); }
 
@@ -35,13 +40,14 @@ namespace Genesis
             ECS::Entity primaryEntity(const ECS::World &world) const;
             std::vector<ECS::Entity> entities(const ECS::World &world) const;
             const std::vector<uint64_t> &uids() const { return selected_uids_; }
-            void setUids(const std::vector<uint64_t> &uids) { selected_uids_ = uids; }
+            void setUids(const std::vector<uint64_t> &uids) { audio_bus_.clear(); selected_uids_ = uids; }
 
             // Removes any UIDs that are no longer alive in `world`.
             void pruneDead(const ECS::World &world);
 
         private:
             std::vector<uint64_t> selected_uids_;
+            std::string audio_bus_;
         };
 
     } // namespace Editor

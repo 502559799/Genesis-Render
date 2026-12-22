@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "active_snapshot": "Default",
+  "buses": [
+    {
+      "name": "Master",
+      "send": "",
+      "volume_db": 0.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Limiter",
+          "enabled": true,
+          "params": {
+            "ceiling_db": -0.5,
+            "threshold_db": -2.0,
+            "release_ms": 80.0
+          }
+        },
+        {
+          "type": "SpectrumAnalyzer",
+          "enabled": true,
+          "params": {
+            "floor_db": -62.0,
+            "smoothing": 0.60
+          }
+        }
+      ]
+    },
+    {
+      "name": "Music",
+      "send": "Master",
+      "volume_db": -3.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "ducking": {
+        "source_bus": "SFX",
+        "threshold_db": -26.0,
+        "amount_db": -10.5,
+        "attack_ms": 18.0,
+        "release_ms": 260.0
+      },
+      "effects": [
+        {
+          "type": "EQ",
+          "enabled": true,
+          "params": {
+            "low_db": 1.8,
+            "mid_db": 0.0,
+            "high_db": 1.2,
+            "low_freq": 120.0,
+            "mid_freq": 1000.0,
+            "high_freq": 6500.0
+          }
+        },
+        {
+          "type": "StereoEnhance",
+          "enabled": true,
+          "params": {
+            "pan_pullout": 1.15,
+            "time_pullout_ms": 3.5,
+            "surround": 0.14
+          }
+        }
+      ]
+    },
+    {
+      "name": "SFX",
+      "send": "Master",
+      "volume_db": -1.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Compressor",
+          "enabled": true,
+          "params": {
+            "threshold_db": -14.0,
+            "ratio": 3.2,
+            "attack_ms": 8.0,
+            "release_ms": 120.0,
+            "gain_db": 1.2
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reverb",
+      "send": "Master",
+      "volume_db": -2.5,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "Reverb",
+          "enabled": true,
+          "params": {
+            "room_size": 0.84,
+            "damping": 0.34,
+            "spread": 0.92,
+            "predelay_ms": 22.0,
+            "dry": 0.0,
+            "wet": 0.72
+          }
+        }
+      ]
+    },
+    {
+      "name": "Ambient",
+      "send": "Master",
+      "volume_db": -5.5,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": [
+        {
+          "type": "LowPassFilter",
+          "enabled": false,
+          "params": {
+            "cutoff_hz": 2400.0,
+            "resonance": 0.707
+          }
+        },
+        {
+          "type": "Reverb",
+          "enabled": true,
+          "params": {
+            "room_size": 0.76,
+            "damping": 0.42,
+            "spread": 0.85,
+            "predelay_ms": 18.0,
+            "dry": 0.75,
+            "wet": 0.38
+          }
+        }
+      ]
+    },
+    {
+      "name": "UI",
+      "send": "Master",
+      "volume_db": -2.0,
+      "mute": false,
+      "solo": false,
+      "bypass_effects": false,
+      "effects": []
+    }
+  ],
+  "snapshots": [
+    {
+      "name": "Default",
+      "buses": [
+        { "name": "Master", "volume_db": 0.0, "mute": false, "bypass_effects": false },
+        { "name": "Music", "volume_db": -3.0, "mute": false, "bypass_effects": false },
+        { "name": "SFX", "volume_db": -1.0, "mute": false, "bypass_effects": false },
+        {
+          "name": "Reverb", "volume_db": -2.5, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "Reverb", "enabled": true, "params": { "room_size": 0.84, "wet": 0.72 } }]
+        },
+        {
+          "name": "Ambient", "volume_db": -5.5, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "LowPassFilter", "enabled": false, "params": { "cutoff_hz": 2400.0 } }]
+        },
+        { "name": "UI", "volume_db": -2.0, "mute": false, "bypass_effects": false }
+      ]
+    },
+    {
+      "name": "ConcertHall",
+      "buses": [
+        { "name": "Master", "volume_db": 0.5, "mute": false, "bypass_effects": false },
+        { "name": "Music", "volume_db": -2.0, "mute": false, "bypass_effects": false },
+        { "name": "SFX", "volume_db": -0.5, "mute": false, "bypass_effects": false },
+        {
+          "name": "Reverb", "volume_db": 1.5, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "Reverb", "enabled": true, "params": { "room_size": 0.94, "wet": 0.88 } }]
+        },
+        {
+          "name": "Ambient", "volume_db": -3.5, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "LowPassFilter", "enabled": false, "params": { "cutoff_hz": 4000.0 } }]
+        },
+        { "name": "UI", "volume_db": -2.0, "mute": false, "bypass_effects": false }
+      ]
+    },
+    {
+      "name": "MuffledPause",
+      "buses": [
+        { "name": "Master", "volume_db": -3.5, "mute": false, "bypass_effects": false },
+        { "name": "Music", "volume_db": -12.0, "mute": false, "bypass_effects": false },
+        { "name": "SFX", "volume_db": -14.0, "mute": false, "bypass_effects": false },
+        {
+          "name": "Reverb", "volume_db": -10.0, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "Reverb", "enabled": true, "params": { "room_size": 0.60, "wet": 0.40 } }]
+        },
+        {
+          "name": "Ambient", "volume_db": -11.0, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "LowPassFilter", "enabled": true, "params": { "cutoff_hz": 750.0 } }]
+        },
+        { "name": "UI", "volume_db": -1.0, "mute": false, "bypass_effects": false }
+      ]
+    },
+    {
+      "name": "DialogueFocus",
+      "buses": [
+        { "name": "Master", "volume_db": 0.0, "mute": false, "bypass_effects": false },
+        { "name": "Music", "volume_db": -14.5, "mute": false, "bypass_effects": false },
+        { "name": "SFX", "volume_db": 1.0, "mute": false, "bypass_effects": false },
+        {
+          "name": "Reverb", "volume_db": -6.0, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "Reverb", "enabled": true, "params": { "room_size": 0.55, "wet": 0.35 } }]
+        },
+        {
+          "name": "Ambient", "volume_db": -12.0, "mute": false, "bypass_effects": false,
+          "effects": [{ "type": "LowPassFilter", "enabled": true, "params": { "cutoff_hz": 1400.0 } }]
+        },
+        { "name": "UI", "volume_db": -1.5, "mute": false, "bypass_effects": false }
+      ]
+    }
+  ]
+}

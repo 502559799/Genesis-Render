@@ -4,6 +4,7 @@
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 #include "animation/animation_components.hpp"
+#include "audio/audio_components.hpp"
 #include "navigation/nav_components.hpp"
 #include "navigation/bt_components.hpp"
 #include "particles/particle_types.hpp"
@@ -234,6 +235,26 @@ namespace Genesis::Editor
             field("behavior_tree.active", &ECS::BehaviorTreeComponent::active),
             field("behavior_tree.tick_interval", &ECS::BehaviorTreeComponent::tick_interval, number(0, 10)),
             field("behavior_tree.tree", &ECS::BehaviorTreeComponent::tree_asset, {{"type", "string"}, {"maxBytes", 255}}),
+            field("audio_player_3d.bus", &ECS::AudioStreamPlayer3DComponent::bus, {{"type", "string"}, {"maxBytes", 64}}),
+            field("audio_player_3d.volume_db", &ECS::AudioStreamPlayer3DComponent::volume_db, number(-80, 24)),
+            field("audio_player_3d.pitch_scale", &ECS::AudioStreamPlayer3DComponent::pitch_scale, number(0.1, 4)),
+            field("audio_player_3d.unit_size", &ECS::AudioStreamPlayer3DComponent::unit_size, number(0.1, 200)),
+            field("audio_player_3d.max_distance", &ECS::AudioStreamPlayer3DComponent::max_distance, number(0, 500)),
+            field("audio_player_3d.occlusion_enabled", &ECS::AudioStreamPlayer3DComponent::occlusion_enabled),
+            field("audio_player_3d.occlusion_damp_db", &ECS::AudioStreamPlayer3DComponent::occlusion_damp_db, number(-48, 0)),
+            field("audio_player_3d.occlusion_cutoff_hz", &ECS::AudioStreamPlayer3DComponent::occlusion_cutoff_hz, number(150, 18000)),
+            field("audio_player_3d.reverb_send_scale", &ECS::AudioStreamPlayer3DComponent::reverb_send_scale, number(0, 2)),
+            field("audio_player_3d.debug_draw", &ECS::AudioStreamPlayer3DComponent::debug_draw),
+            field("audio_reverb_zone.enabled", &ECS::AudioReverbZoneComponent::enabled),
+            field("audio_reverb_zone.radius", &ECS::AudioReverbZoneComponent::radius, number(0.1, 200)),
+            field("audio_reverb_zone.half_extents", &ECS::AudioReverbZoneComponent::half_extents, vectorRule(3, 0.1, 200)),
+            field("audio_reverb_zone.blend_distance", &ECS::AudioReverbZoneComponent::blend_distance, number(0, 100)),
+            field("audio_reverb_zone.reverb_bus", &ECS::AudioReverbZoneComponent::reverb_bus, {{"type", "string"}, {"maxBytes", 64}}),
+            field("audio_reverb_zone.send_level", &ECS::AudioReverbZoneComponent::send_level, number(0, 1.5)),
+            field("audio_reverb_zone.room_size", &ECS::AudioReverbZoneComponent::room_size, number(0, 1)),
+            field("audio_reverb_zone.damping", &ECS::AudioReverbZoneComponent::damping, number(0, 1)),
+            field("audio_reverb_zone.wet", &ECS::AudioReverbZoneComponent::wet, number(0, 1)),
+            field("audio_reverb_zone.debug_draw", &ECS::AudioReverbZoneComponent::debug_draw),
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),

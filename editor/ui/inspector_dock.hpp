@@ -19,6 +19,7 @@ namespace Genesis
 {
     namespace Editor
     {
+        class AudioMixerPanel;
         class InspectorDock
         {
         public:
@@ -27,7 +28,7 @@ namespace Genesis
                             SelectionManager *selection,
                             UndoRedoManager *undo_redo);
 
-            void draw();
+            void draw(AudioMixerPanel &mixer);
 
             std::function<void(const std::string &msg)> onLog;
             std::function<void(ECS::Entity root)> onApplyPrefab;
@@ -38,6 +39,8 @@ namespace Genesis
             std::function<void()> onFocusAnimationEditor;
             std::function<void(ECS::Entity entity)> onSaveBehaviorTree;
             std::function<void()> onFocusNavBtEditor;
+            std::function<void(const std::string &)> onFocusAudioMixer;
+            void drawMixerLink(const std::string &bus);
             void setAssetRoot(const std::string &root) { asset_root_ = root; }
 
         private:

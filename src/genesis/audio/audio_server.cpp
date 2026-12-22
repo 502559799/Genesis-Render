@@ -37,8 +37,14 @@ namespace Genesis
                 deterministic_ = config.deterministic;
                 suspended_ = false;
                 simulation_suspended_ = false;
+                preview_monitor_ = false;
                 playback_speed_scale_ = 1.0f;
                 deterministic_frame_accum_ = 0.0;
+                preview_frame_accum_ = 0.0;
+                current_bus_layout_path_.clear();
+                snapshots_.clear();
+                active_snapshot_name_.clear();
+                snapshot_transition_ = SnapshotTransition{};
                 total_mixed_frames_ = 0;
                 callback_count_ = 0;
                 voice_scratch_.resize(buffer_frames_);
@@ -53,6 +59,12 @@ namespace Genesis
                 {
                     GEN_LOG_WARN("[AudioServer] failed to load bus layout '%s': %s (using built-in default)",
                                  config.default_bus_layout_path.c_str(), err.c_str());
+                }
+                else
+                {
+                    // Engine default bus layout is not a scene-authored custom override.
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    current_bus_layout_path_.clear();
                 }
             }
 
@@ -133,6 +145,11 @@ namespace Genesis
             std::lock_guard<std::mutex> lock(mutex_);
             voices_.clear();
             buses_.clear();
+            snapshots_.clear();
+            active_snapshot_name_.clear();
+            snapshot_transition_ = SnapshotTransition{};
+            current_bus_layout_path_.clear();
+            preview_monitor_ = false;
             stream_cache_.clear();
             stream_lru_.clear();
             remap_callbacks_.clear();
@@ -160,6 +177,18 @@ namespace Genesis
         {
             std::lock_guard<std::mutex> lock(mutex_);
             simulation_suspended_ = suspended;
+        }
+
+        void AudioServer::setPreviewMonitor(bool enabled)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            preview_monitor_ = enabled;
+        }
+
+        bool AudioServer::previewMonitor() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return preview_monitor_;
         }
 
         float AudioServer::playbackSpeedScale() const
@@ -466,9 +495,18 @@ namespace Genesis
                                              : "Master";
                     }
                 }
+                for (auto &b : buses_)
+                {
+                    if (b.ducking.source_bus == removed_name) b.ducking.source_bus.clear();
+                }
                 for (auto &v : voices_)
                 {
                     if (v.params.bus == removed_name) v.params.bus = fallback_send;
+                    if (v.params.aux_send_bus == removed_name)
+                    {
+                        v.params.aux_send_bus.clear();
+                        v.params.aux_send_level = 0.0f;
+                    }
                 }
                 cbs = remap_callbacks_;
             }
@@ -509,9 +547,21 @@ namespace Genesis
                 {
                     if (buses_[i].send == old_name) buses_[i].send = final_name;
                 }
+                for (auto &b : buses_)
+                {
+                    if (b.ducking.source_bus == old_name) b.ducking.source_bus = final_name;
+                }
+                for (auto &snap : snapshots_)
+                {
+                    for (auto &be : snap.buses)
+                    {
+                        if (be.name == old_name) be.name = final_name;
+                    }
+                }
                 for (auto &v : voices_)
                 {
                     if (v.params.bus == old_name) v.params.bus = final_name;
+                    if (v.params.aux_send_bus == old_name) v.params.aux_send_bus = final_name;
                 }
                 cbs = remap_callbacks_;
             }
@@ -602,6 +652,31 @@ namespace Genesis
             buses_[static_cast<size_t>(bus_idx)].bypass_effects = bypass;
         }
 
+        BusDuckingConfig AudioServer::getBusDucking(int bus_idx) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return BusDuckingConfig{};
+            return buses_[static_cast<size_t>(bus_idx)].ducking;
+        }
+
+        void AudioServer::setBusDucking(int bus_idx, const BusDuckingConfig &config)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (bus_idx < 0 || bus_idx >= static_cast<int>(buses_.size())) return;
+            BusState &b = buses_[static_cast<size_t>(bus_idx)];
+            BusDuckingConfig clean = config;
+            if (clean.source_bus == b.name || findBusIndexLocked(clean.source_bus) < 0)
+            {
+                clean.source_bus.clear();
+            }
+            clean.threshold_db = Math::clampf(clean.threshold_db, -80.0f, 0.0f);
+            clean.amount_db = Math::clampf(clean.amount_db, -60.0f, 0.0f);
+            clean.attack_ms = Math::clampf(clean.attack_ms, 1.0f, 1000.0f);
+            clean.release_ms = Math::clampf(clean.release_ms, 5.0f, 5000.0f);
+            b.ducking = std::move(clean);
+            if (b.ducking.source_bus.empty()) b.duck_env_db = 0.0f;
+        }
+
         BusMeterSnapshot AudioServer::getBusMeter(int bus_idx) const
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -618,6 +693,7 @@ namespace Genesis
             snap.peak_right_db = linearToDb(b.peak_r_lin);
             snap.rms_left_db = linearToDb(b.rms_l_lin);
             snap.rms_right_db = linearToDb(b.rms_r_lin);
+            snap.duck_gain_db = b.duck_env_db;
             snap.active = (b.peak_l_lin > 1e-4f || b.peak_r_lin > 1e-4f);
             return snap;
         }
@@ -640,6 +716,7 @@ namespace Genesis
                 s.peak_right_db = linearToDb(b.peak_r_lin);
                 s.rms_left_db = linearToDb(b.rms_l_lin);
                 s.rms_right_db = linearToDb(b.rms_r_lin);
+                s.duck_gain_db = b.duck_env_db;
                 s.active = (b.peak_l_lin > 1e-4f || b.peak_r_lin > 1e-4f);
                 out.push_back(std::move(s));
             }
@@ -784,6 +861,10 @@ namespace Genesis
         {
             std::lock_guard<std::mutex> lock(mutex_);
             buses_.clear();
+            snapshots_.clear();
+            active_snapshot_name_.clear();
+            snapshot_transition_ = SnapshotTransition{};
+            current_bus_layout_path_.clear();
 
             auto appendBus = [&](const char *name, const char *send, float vol_db) -> BusState &
             {
@@ -857,6 +938,16 @@ namespace Genesis
                 jb["mute"] = b.mute;
                 jb["solo"] = b.solo;
                 jb["bypass_effects"] = b.bypass_effects;
+                if (!b.ducking.source_bus.empty())
+                {
+                    jb["ducking"] = json{
+                        {"source_bus", b.ducking.source_bus},
+                        {"threshold_db", b.ducking.threshold_db},
+                        {"amount_db", b.ducking.amount_db},
+                        {"attack_ms", b.ducking.attack_ms},
+                        {"release_ms", b.ducking.release_ms},
+                    };
+                }
 
                 json fx_arr = json::array();
                 for (const auto &fx : b.effects)
@@ -878,6 +969,47 @@ namespace Genesis
             }
 
             root["buses"] = std::move(bus_arr);
+            if (!snapshots_.empty())
+            {
+                json snaps = json::array();
+                for (const auto &snap : snapshots_)
+                {
+                    json js;
+                    js["name"] = snap.name;
+                    json sbus = json::array();
+                    for (const auto &be : snap.buses)
+                    {
+                        json jbe;
+                        jbe["name"] = be.name;
+                        jbe["volume_db"] = be.volume_db;
+                        jbe["mute"] = be.mute;
+                        jbe["bypass_effects"] = be.bypass_effects;
+                        if (!be.effects.empty())
+                        {
+                            json jfx_arr = json::array();
+                            for (const auto &fe : be.effects)
+                            {
+                                json jfe;
+                                jfe["type"] = fe.type;
+                                jfe["enabled"] = fe.enabled;
+                                json jparams = json::object();
+                                for (const auto &kv : fe.params) jparams[kv.first] = kv.second;
+                                jfe["params"] = std::move(jparams);
+                                jfx_arr.push_back(std::move(jfe));
+                            }
+                            jbe["effects"] = std::move(jfx_arr);
+                        }
+                        sbus.push_back(std::move(jbe));
+                    }
+                    js["buses"] = std::move(sbus);
+                    snaps.push_back(std::move(js));
+                }
+                root["snapshots"] = std::move(snaps);
+            }
+            if (!active_snapshot_name_.empty())
+            {
+                root["active_snapshot"] = active_snapshot_name_;
+            }
             return root.dump(indent);
         }
 
@@ -931,6 +1063,15 @@ namespace Genesis
                 b.solo = jb.value("solo", false);
                 b.bypass_effects = jb.value("bypass_effects", false);
                 b.analyzer.reset(sample_rate_);
+                if (jb.contains("ducking") && jb["ducking"].is_object())
+                {
+                    const json &jd = jb["ducking"];
+                    b.ducking.source_bus = jd.value("source_bus", std::string());
+                    b.ducking.threshold_db = Math::clampf(jd.value("threshold_db", -24.0f), -80.0f, 0.0f);
+                    b.ducking.amount_db = Math::clampf(jd.value("amount_db", -10.0f), -60.0f, 0.0f);
+                    b.ducking.attack_ms = Math::clampf(jd.value("attack_ms", 15.0f), 1.0f, 1000.0f);
+                    b.ducking.release_ms = Math::clampf(jd.value("release_ms", 220.0f), 5.0f, 5000.0f);
+                }
 
                 if (jb.contains("effects") && jb["effects"].is_array())
                 {
@@ -1012,10 +1153,81 @@ namespace Genesis
                 }
             }
 
+            // Validate sidechain ducking targets against the resolved bus list
+            for (auto &b : buses_)
+            {
+                if (!b.ducking.source_bus.empty())
+                {
+                    if (b.ducking.source_bus == b.name || findBusIndexLocked(b.ducking.source_bus) < 0)
+                    {
+                        b.ducking.source_bus.clear();
+                    }
+                }
+                b.duck_env_db = 0.0f;
+            }
+
+            // Optional Mix Snapshots
+            snapshots_.clear();
+            snapshot_transition_ = SnapshotTransition{};
+            active_snapshot_name_.clear();
+            if (root.contains("snapshots") && root["snapshots"].is_array())
+            {
+                for (const auto &js : root["snapshots"])
+                {
+                    if (!js.is_object()) continue;
+                    AudioMixSnapshot snap;
+                    snap.name = js.value("name", std::string());
+                    if (snap.name.empty()) continue;
+                    if (js.contains("buses") && js["buses"].is_array())
+                    {
+                        for (const auto &jbe : js["buses"])
+                        {
+                            if (!jbe.is_object()) continue;
+                            BusSnapshotEntry be;
+                            be.name = jbe.value("name", std::string());
+                            if (be.name.empty()) continue;
+                            be.volume_db = Math::clampf(jbe.value("volume_db", 0.0f), -80.0f, 24.0f);
+                            be.mute = jbe.value("mute", false);
+                            be.bypass_effects = jbe.value("bypass_effects", false);
+                            if (jbe.contains("effects") && jbe["effects"].is_array())
+                            {
+                                for (const auto &jfe : jbe["effects"])
+                                {
+                                    if (!jfe.is_object()) continue;
+                                    EffectSnapshotEntry fe;
+                                    fe.type = jfe.value("type", std::string());
+                                    fe.enabled = jfe.value("enabled", true);
+                                    if (jfe.contains("params") && jfe["params"].is_object())
+                                    {
+                                        for (auto it = jfe["params"].begin(); it != jfe["params"].end(); ++it)
+                                        {
+                                            if (it.value().is_number())
+                                                fe.params.emplace_back(it.key(), it.value().get<float>());
+                                        }
+                                    }
+                                    be.effects.push_back(std::move(fe));
+                                }
+                            }
+                            snap.buses.push_back(std::move(be));
+                        }
+                    }
+                    snapshots_.push_back(std::move(snap));
+                }
+            }
+            if (root.contains("active_snapshot") && root["active_snapshot"].is_string())
+            {
+                active_snapshot_name_ = root["active_snapshot"].get<std::string>();
+            }
+
             // Ensure active voices point to valid buses (fallback to Master if removed)
             for (auto &v : voices_)
             {
                 if (findBusIndexLocked(v.params.bus) < 0) v.params.bus = "Master";
+                if (!v.params.aux_send_bus.empty() && findBusIndexLocked(v.params.aux_send_bus) < 0)
+                {
+                    v.params.aux_send_bus.clear();
+                    v.params.aux_send_level = 0.0f;
+                }
             }
 
             return true;
@@ -1042,7 +1254,256 @@ namespace Genesis
                 if (error) *error = "Failed to read bus layout file: " + path;
                 return false;
             }
-            return loadBusLayoutJson(text, error);
+            if (!loadBusLayoutJson(text, error)) return false;
+            std::lock_guard<std::mutex> lock(mutex_);
+            current_bus_layout_path_ = path;
+            return true;
+        }
+
+        std::string AudioServer::busLayoutPath() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return current_bus_layout_path_;
+        }
+
+        void AudioServer::setBusLayoutPath(const std::string &path)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            current_bus_layout_path_ = path;
+        }
+
+        //======================================================================
+        // Mix Snapshots & Smooth Transitions
+        //======================================================================
+        AudioMixSnapshot AudioServer::captureSnapshotLocked(const std::string &name) const
+        {
+            AudioMixSnapshot snap;
+            snap.name = name;
+            snap.buses.reserve(buses_.size());
+            for (const auto &b : buses_)
+            {
+                BusSnapshotEntry be;
+                be.name = b.name;
+                be.volume_db = b.volume_db;
+                be.mute = b.mute;
+                be.bypass_effects = b.bypass_effects;
+                for (const auto &fx : b.effects)
+                {
+                    if (!fx) continue;
+                    EffectSnapshotEntry fe;
+                    fe.type = fx->typeName();
+                    fe.enabled = fx->enabled();
+                    for (const auto &d : fx->paramDescriptors())
+                    {
+                        fe.params.emplace_back(d.key, fx->getParam(d.key));
+                    }
+                    be.effects.push_back(std::move(fe));
+                }
+                snap.buses.push_back(std::move(be));
+            }
+            return snap;
+        }
+
+        void AudioServer::applySnapshotInterpolatedLocked(const AudioMixSnapshot &from,
+                                                          const AudioMixSnapshot &to,
+                                                          float t)
+        {
+            const float u = Math::clampf(t, 0.0f, 1.0f);
+            auto findBusEntry = [](const AudioMixSnapshot &s, const std::string &bus_name) -> const BusSnapshotEntry * {
+                for (const auto &be : s.buses)
+                    if (be.name == bus_name) return &be;
+                return nullptr;
+            };
+
+            for (auto &b : buses_)
+            {
+                const BusSnapshotEntry *te = findBusEntry(to, b.name);
+                if (!te) continue;
+                const BusSnapshotEntry *fe = findBusEntry(from, b.name);
+
+                const float v0 = fe ? (fe->mute ? -60.0f : fe->volume_db) : (b.mute ? -60.0f : b.volume_db);
+                const float v1 = te->mute ? -60.0f : te->volume_db;
+                const bool m0 = fe ? fe->mute : b.mute;
+                const bool m1 = te->mute;
+
+                if (u >= 1.0f)
+                {
+                    b.volume_db = te->volume_db;
+                    b.mute = te->mute;
+                    b.bypass_effects = te->bypass_effects;
+                }
+                else
+                {
+                    // Click-free mute transitions: unmute immediately to fade up, mute only at end of fade down.
+                    b.volume_db = v0 + (v1 - v0) * u;
+                    if (m0 && !m1) b.mute = false;
+                    else if (!m0 && m1) b.mute = false;
+                    else b.mute = m1;
+                    b.bypass_effects = (u >= 0.5f) ? te->bypass_effects : (fe ? fe->bypass_effects : b.bypass_effects);
+                }
+
+                for (size_t ei = 0; ei < b.effects.size() && ei < te->effects.size(); ++ei)
+                {
+                    auto &fx = b.effects[ei];
+                    const auto &tfe = te->effects[ei];
+                    if (!fx || fx->typeName() != tfe.type) continue;
+                    const EffectSnapshotEntry *ffe = (fe && ei < fe->effects.size() && fe->effects[ei].type == tfe.type)
+                                                         ? &fe->effects[ei]
+                                                         : nullptr;
+                    fx->setEnabled((u >= 0.5f || !ffe) ? tfe.enabled : ffe->enabled);
+                    for (const auto &kv : tfe.params)
+                    {
+                        float p0 = fx->getParam(kv.first);
+                        if (ffe)
+                        {
+                            for (const auto &fkv : ffe->params)
+                            {
+                                if (fkv.first == kv.first) { p0 = fkv.second; break; }
+                            }
+                        }
+                        fx->setParam(kv.first, p0 + (kv.second - p0) * u);
+                    }
+                }
+            }
+        }
+
+        void AudioServer::advanceSnapshotTransitionLocked(float dt_seconds)
+        {
+            if (!snapshot_transition_.active || dt_seconds <= 0.0f) return;
+            snapshot_transition_.elapsed += dt_seconds;
+            const float dur = std::max(1e-5f, snapshot_transition_.duration);
+            const float t = Math::clampf(snapshot_transition_.elapsed / dur, 0.0f, 1.0f);
+            applySnapshotInterpolatedLocked(snapshot_transition_.from, snapshot_transition_.to, t);
+            if (t >= 1.0f)
+            {
+                snapshot_transition_.active = false;
+            }
+        }
+
+        void AudioServer::saveSnapshot(const std::string &name)
+        {
+            if (name.empty()) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            AudioMixSnapshot snap = captureSnapshotLocked(name);
+            for (auto &existing : snapshots_)
+            {
+                if (existing.name == name)
+                {
+                    existing = std::move(snap);
+                    active_snapshot_name_ = name;
+                    return;
+                }
+            }
+            snapshots_.push_back(std::move(snap));
+            active_snapshot_name_ = name;
+        }
+
+        bool AudioServer::removeSnapshot(const std::string &name)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto it = snapshots_.begin(); it != snapshots_.end(); ++it)
+            {
+                if (it->name == name)
+                {
+                    snapshots_.erase(it);
+                    if (active_snapshot_name_ == name) active_snapshot_name_.clear();
+                    if (snapshot_transition_.active && snapshot_transition_.target_name == name)
+                        snapshot_transition_.active = false;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool AudioServer::hasSnapshot(const std::string &name) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &s : snapshots_)
+                if (s.name == name) return true;
+            return false;
+        }
+
+        std::vector<std::string> AudioServer::snapshotNames() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::vector<std::string> out;
+            out.reserve(snapshots_.size());
+            for (const auto &s : snapshots_) out.push_back(s.name);
+            return out;
+        }
+
+        bool AudioServer::getSnapshot(const std::string &name, AudioMixSnapshot &out) const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto &s : snapshots_)
+            {
+                if (s.name == name) { out = s; return true; }
+            }
+            return false;
+        }
+
+        void AudioServer::setSnapshot(const AudioMixSnapshot &snapshot)
+        {
+            if (snapshot.name.empty()) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto &existing : snapshots_)
+            {
+                if (existing.name == snapshot.name) { existing = snapshot; return; }
+            }
+            snapshots_.push_back(snapshot);
+        }
+
+        bool AudioServer::applySnapshot(const std::string &name, float fade_seconds)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const AudioMixSnapshot *target = nullptr;
+            for (const auto &s : snapshots_)
+            {
+                if (s.name == name) { target = &s; break; }
+            }
+            if (!target) return false;
+
+            AudioMixSnapshot from = captureSnapshotLocked(active_snapshot_name_);
+            active_snapshot_name_ = name;
+            if (fade_seconds <= 1e-4f)
+            {
+                snapshot_transition_.active = false;
+                applySnapshotInterpolatedLocked(from, *target, 1.0f);
+                return true;
+            }
+
+            snapshot_transition_.active = true;
+            snapshot_transition_.target_name = name;
+            snapshot_transition_.from = std::move(from);
+            snapshot_transition_.to = *target;
+            snapshot_transition_.elapsed = 0.0f;
+            snapshot_transition_.duration = fade_seconds;
+            return true;
+        }
+
+        std::string AudioServer::activeSnapshotName() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return active_snapshot_name_;
+        }
+
+        bool AudioServer::isSnapshotTransitioning() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return snapshot_transition_.active;
+        }
+
+        float AudioServer::snapshotTransitionProgress() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!snapshot_transition_.active) return 1.0f;
+            return Math::clampf(snapshot_transition_.elapsed / std::max(1e-5f, snapshot_transition_.duration), 0.0f, 1.0f);
+        }
+
+        void AudioServer::advanceTransitions(float dt_seconds)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            advanceSnapshotTransitionLocked(dt_seconds);
         }
 
         void AudioServer::addBusRemapCallback(BusRemapCallback cb)
@@ -1505,6 +1966,21 @@ namespace Genesis
                 out_lpf_alpha = Math::clampf(dt / (rc + dt), 0.05f, 1.0f);
             }
 
+            // 3D acoustic occlusion (gain attenuation + log-frequency low-pass muffling)
+            const float occ = Math::clampf(p.occlusion_factor, 0.0f, 1.0f);
+            float occ_gain = 1.0f;
+            if (occ > 1e-4f)
+            {
+                occ_gain = dbToLinear(Math::clampf(p.occlusion_damp_db, -60.0f, 0.0f) * occ);
+                const float nyq = 0.45f * static_cast<float>(sample_rate_);
+                const float target_hz = Math::clampf(p.occlusion_cutoff_hz, 150.0f, nyq);
+                const float cutoff = nyq * std::pow(target_hz / nyq, occ);
+                const float rc = 1.0f / (2.0f * Math::PI * std::max(80.0f, cutoff));
+                const float dt = 1.0f / static_cast<float>(sample_rate_);
+                const float occ_alpha = Math::clampf(dt / (rc + dt), 0.015f, 1.0f);
+                out_lpf_alpha = std::min(out_lpf_alpha, occ_alpha);
+            }
+
             // Radial Doppler frequency shift
             if (p.doppler_tracking != DopplerTracking::Disabled && dist > 1e-3f)
             {
@@ -1518,20 +1994,24 @@ namespace Genesis
                 out_pitch_mult = Math::clampf(num / den, 0.5f, 2.0f);
             }
 
-            const float total = base_gain * dist_gain * cone_gain;
+            const float total = base_gain * dist_gain * cone_gain * occ_gain;
             out_gain_l = total * pl;
             out_gain_r = total * pr;
         }
 
-        void AudioServer::mixBlockLocked(StereoFrame *out_frames, uint32_t frame_count)
+        void AudioServer::mixBlockLocked(StereoFrame *out_frames, uint32_t frame_count, bool ignore_simulation_suspend)
         {
             if (!out_frames || frame_count == 0) return;
 
-            if (suspendedLocked() || buses_.empty())
+            const bool blocked = suspended_ || (!ignore_simulation_suspend && simulation_suspended_ && !preview_monitor_);
+            if (blocked || buses_.empty())
             {
                 std::memset(out_frames, 0, sizeof(StereoFrame) * frame_count);
                 return;
             }
+
+            const float block_dt = static_cast<float>(frame_count) / static_cast<float>(std::max<uint32_t>(1u, sample_rate_));
+            advanceSnapshotTransitionLocked(block_dt);
 
             if (voice_scratch_.size() < frame_count)
             {
@@ -1566,12 +2046,30 @@ namespace Genesis
                 int bus_idx = findBusIndexLocked(v.params.bus);
                 if (bus_idx < 0) bus_idx = 0;
 
-                float target_l = 0.0f, target_r = 0.0f, doppler_pitch = 1.0f, lpf_alpha = 1.0f;
-                computeVoiceSpatialLocked(v, target_l, target_r, doppler_pitch, lpf_alpha);
+                float raw_l = 0.0f, raw_r = 0.0f, doppler_pitch = 1.0f, lpf_alpha = 1.0f;
+                computeVoiceSpatialLocked(v, raw_l, raw_r, doppler_pitch, lpf_alpha);
+                float target_l = raw_l, target_r = raw_r;
                 if (!isDirectVoiceAudibleLocked(bus_idx, any_solo))
                 {
                     target_l = 0.0f;
                     target_r = 0.0f;
+                }
+
+                int aux_bus_idx = -1;
+                float target_aux_l = 0.0f, target_aux_r = 0.0f;
+                if (!v.params.aux_send_bus.empty() && v.params.aux_send_level > 1e-4f)
+                {
+                    const int cand = findBusIndexLocked(v.params.aux_send_bus);
+                    if (cand >= 0 && cand != bus_idx)
+                    {
+                        aux_bus_idx = cand;
+                        if (isDirectVoiceAudibleLocked(aux_bus_idx, any_solo))
+                        {
+                            const float aux_w = Math::clampf(v.params.aux_send_level, 0.0f, 2.0f);
+                            target_aux_l = raw_l * aux_w;
+                            target_aux_r = raw_r * aux_w;
+                        }
+                    }
                 }
 
                 // Fresh voices start immediately at target gain so ultra-short SFX (e.g. 8ms)
@@ -1580,6 +2078,8 @@ namespace Genesis
                 {
                     v.prev_gain_l = target_l;
                     v.prev_gain_r = target_r;
+                    v.prev_aux_gain_l = target_aux_l;
+                    v.prev_aux_gain_r = target_aux_r;
                     v.gain_initialized = true;
                 }
 
@@ -1587,10 +2087,16 @@ namespace Genesis
                     Math::clampf(v.params.pitch_scale * doppler_pitch * playback_speed_scale_, 0.05f, 8.0f);
                 const uint32_t got = v.playback->mix(voice_scratch_.data(), frame_count, sample_rate_, effective_pitch);
 
-                if (got > 0 && (target_l > 1e-7f || target_r > 1e-7f ||
-                                v.prev_gain_l > 1e-7f || v.prev_gain_r > 1e-7f))
+                const bool has_direct = (target_l > 1e-7f || target_r > 1e-7f ||
+                                         v.prev_gain_l > 1e-7f || v.prev_gain_r > 1e-7f);
+                const bool has_aux = (aux_bus_idx >= 0) &&
+                                     (target_aux_l > 1e-7f || target_aux_r > 1e-7f ||
+                                      v.prev_aux_gain_l > 1e-7f || v.prev_aux_gain_r > 1e-7f);
+
+                if (got > 0 && (has_direct || has_aux))
                 {
                     auto &dst = buses_[static_cast<size_t>(bus_idx)].mix_buffer;
+                    auto *aux_dst = (has_aux && aux_bus_idx >= 0) ? &buses_[static_cast<size_t>(aux_bus_idx)].mix_buffer : nullptr;
                     const uint32_t ramp_len = std::min<uint32_t>(got, 64u);
                     const float inv_ramp = (ramp_len > 0) ? (1.0f / static_cast<float>(ramp_len)) : 1.0f;
                     const bool is_3d = (v.params.spatial_mode == VoiceSpatialMode::Spatial3D);
@@ -1617,13 +2123,25 @@ namespace Genesis
                             s = {v.lpf_state_l, v.lpf_state_r};
                         }
 
-                        dst[i].left += s.left * gl;
-                        dst[i].right += s.right * gr;
+                        if (has_direct)
+                        {
+                            dst[i].left += s.left * gl;
+                            dst[i].right += s.right * gr;
+                        }
+                        if (aux_dst)
+                        {
+                            const float agl = v.prev_aux_gain_l + (target_aux_l - v.prev_aux_gain_l) * t;
+                            const float agr = v.prev_aux_gain_r + (target_aux_r - v.prev_aux_gain_r) * t;
+                            (*aux_dst)[i].left += s.left * agl;
+                            (*aux_dst)[i].right += s.right * agr;
+                        }
                     }
                 }
 
                 v.prev_gain_l = target_l;
                 v.prev_gain_r = target_r;
+                v.prev_aux_gain_l = target_aux_l;
+                v.prev_aux_gain_r = target_aux_r;
 
                 if (!v.playback->isPlaying())
                 {
@@ -1686,6 +2204,7 @@ namespace Genesis
             //------------------------------------------------------------------
             // Step 3: Process effects, volume, metering, FFT, and cascade Send!
             //------------------------------------------------------------------
+            std::vector<bool> bus_processed(bus_count, false);
             for (size_t idx : topo_order)
             {
                 BusState &b = buses_[idx];
@@ -1698,7 +2217,10 @@ namespace Genesis
                     b.peak_r_lin *= 0.7f;
                     b.rms_l_lin = 0.0f;
                     b.rms_r_lin = 0.0f;
+                    b.duck_env_db *= 0.8f;
+                    if (std::abs(b.duck_env_db) < 0.05f) b.duck_env_db = 0.0f;
                     b.analyzer.pushFrames(buf.data(), frame_count, sample_rate_);
+                    bus_processed[idx] = true;
                     continue;
                 }
 
@@ -1713,7 +2235,51 @@ namespace Genesis
                     }
                 }
 
-                const float bus_gain = dbToLinear(b.volume_db);
+                // Optional sidechain auto-ducking triggered by `b.ducking.source_bus`
+                if (!b.ducking.source_bus.empty())
+                {
+                    const int sc_idx = findBusIndexLocked(b.ducking.source_bus);
+                    float target_duck_db = 0.0f;
+                    if (sc_idx >= 0 && sc_idx != static_cast<int>(idx) && !buses_[static_cast<size_t>(sc_idx)].mute)
+                    {
+                        const BusState &sc = buses_[static_cast<size_t>(sc_idx)];
+                        float sc_rms = 0.0f;
+                        if (bus_processed[static_cast<size_t>(sc_idx)])
+                        {
+                            sc_rms = std::sqrt(0.5f * (sc.rms_l_lin * sc.rms_l_lin + sc.rms_r_lin * sc.rms_r_lin));
+                        }
+                        else
+                        {
+                            double sq = 0.0;
+                            const float sc_gain = dbToLinear(sc.volume_db);
+                            for (uint32_t i = 0; i < frame_count; ++i)
+                            {
+                                const float l = sc.mix_buffer[i].left * sc_gain;
+                                const float r = sc.mix_buffer[i].right * sc_gain;
+                                sq += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+                            }
+                            sc_rms = static_cast<float>(std::sqrt(sq / static_cast<double>(frame_count)));
+                        }
+                        const float sc_db = linearToDb(sc_rms);
+                        if (sc_db > b.ducking.threshold_db)
+                        {
+                            const float knee = Math::clampf((sc_db - b.ducking.threshold_db) / 6.0f, 0.25f, 1.0f);
+                            target_duck_db = b.ducking.amount_db * knee;
+                        }
+                    }
+                    const float tau = (target_duck_db < b.duck_env_db)
+                                          ? std::max(0.001f, b.ducking.attack_ms * 0.001f)
+                                          : std::max(0.005f, b.ducking.release_ms * 0.001f);
+                    const float coeff = 1.0f - std::exp(-block_dt / tau);
+                    b.duck_env_db += (target_duck_db - b.duck_env_db) * coeff;
+                    if (std::abs(b.duck_env_db) < 0.02f && target_duck_db == 0.0f) b.duck_env_db = 0.0f;
+                }
+                else
+                {
+                    b.duck_env_db = 0.0f;
+                }
+
+                const float bus_gain = dbToLinear(b.volume_db + b.duck_env_db);
                 float peak_l = 0.0f, peak_r = 0.0f;
                 double sum_sq_l = 0.0, sum_sq_r = 0.0;
 
@@ -1734,6 +2300,7 @@ namespace Genesis
                 b.rms_r_lin = static_cast<float>(std::sqrt(sum_sq_r / static_cast<double>(frame_count)));
 
                 b.analyzer.pushFrames(buf.data(), frame_count, sample_rate_);
+                bus_processed[idx] = true;
 
                 // Cascade into downstream Send bus (always processed AFTER `idx` in topo_order!)
                 if (idx > 0)
@@ -1815,6 +2382,28 @@ namespace Genesis
                     mixBlockLocked(temp.data(), chunk);
                 }
                 offset += chunk;
+                remaining -= chunk;
+            }
+        }
+
+        void AudioServer::stepPreviewMeters(double dt_seconds)
+        {
+            if (dt_seconds <= 0.0) return;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (suspended_ || !simulation_suspended_ || preview_monitor_) return;
+
+            preview_frame_accum_ += std::min(dt_seconds, 0.05) * static_cast<double>(sample_rate_);
+            const uint32_t total_frames = static_cast<uint32_t>(std::floor(preview_frame_accum_));
+            preview_frame_accum_ -= static_cast<double>(total_frames);
+            if (total_frames == 0) return;
+
+            std::vector<StereoFrame> scratch;
+            uint32_t remaining = total_frames;
+            while (remaining > 0)
+            {
+                const uint32_t chunk = std::min<uint32_t>(remaining, buffer_frames_);
+                scratch.resize(chunk);
+                mixBlockLocked(scratch.data(), chunk, /*ignore_simulation_suspend=*/true);
                 remaining -= chunk;
             }
         }

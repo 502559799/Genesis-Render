@@ -1260,8 +1260,39 @@ namespace Genesis
                     .enumProperty("doppler_tracking", names({"disabled", "idle", "physics"}),
                                   [](ASP3 &p) { return (int)p.doppler_tracking; },
                                   [](ASP3 &p, int v) { p.doppler_tracking = (Audio::DopplerTracking)v; })
-                    .property("doppler_scale", &ASP3::doppler_scale).range(0.0f, 4.0f);
+                    .property("doppler_scale", &ASP3::doppler_scale).range(0.0f, 4.0f)
+                    .property("occlusion_enabled", &ASP3::occlusion_enabled)
+                    .property("occlusion_damp_db", &ASP3::occlusion_damp_db).range(-48.0f, 0.0f)
+                    .property("occlusion_cutoff_hz", &ASP3::occlusion_cutoff_hz).range(150.0f, 18000.0f)
+                    .property("occlusion_smoothing", &ASP3::occlusion_smoothing).range(0.0f, 2.0f)
+                    .property("reverb_send_scale", &ASP3::reverb_send_scale).range(0.0f, 2.0f)
+                    .property("debug_draw", &ASP3::debug_draw)
+                    .readonly("current_occlusion", [](ASP3 &p) { return p.current_occlusion; })
+                    .readonly("current_distance", [](ASP3 &p) { return p.current_distance; })
+                    .readonly("current_reverb_send", [](ASP3 &p) { return p.current_reverb_send; })
+                    .readonly("active_reverb_bus", [](ASP3 &p) { return p.active_reverb_bus; });
                 bindComponent<ASP3>();
+
+                using ARZ = ECS::AudioReverbZoneComponent;
+                registerClass<ARZ>("AudioReverbZone", "3D spatial reverb zone with smooth boundary blend")
+                    .property("enabled", &ARZ::enabled)
+                    .enumProperty("shape", names({"sphere", "box"}),
+                                  [](ARZ &z) { return (int)z.shape; },
+                                  [](ARZ &z, int v) { z.shape = (Audio::ReverbZoneShape)v; })
+                    .property("radius", &ARZ::radius).range(0.1f, 200.0f)
+                    .property("half_extents", &ARZ::half_extents)
+                    .property("blend_distance", &ARZ::blend_distance).range(0.0f, 100.0f)
+                    .property("reverb_bus", &ARZ::reverb_bus)
+                    .property("send_level", &ARZ::send_level).range(0.0f, 1.5f)
+                    .property("override_bus_reverb", &ARZ::override_bus_reverb)
+                    .property("room_size", &ARZ::room_size).range(0.0f, 1.0f)
+                    .property("damping", &ARZ::damping).range(0.0f, 1.0f)
+                    .property("wet", &ARZ::wet).range(0.0f, 1.0f)
+                    .property("spread", &ARZ::spread).range(0.0f, 1.0f)
+                    .property("priority", &ARZ::priority)
+                    .property("debug_draw", &ARZ::debug_draw)
+                    .readonly("current_weight", [](ARZ &z) { return z.current_weight; });
+                bindComponent<ARZ>();
 
                 using AR = ECS::AudioReactiveComponent;
                 registerClass<AR>("AudioReactive", "Bus spectrum & beat-sequence reactive driver")
@@ -1886,9 +1917,30 @@ namespace Genesis
                     .method("getBusIndex", [](AS &a, std::string name) { return (int64_t)a.getBusIndex(name); })
                     .method("getBusName", [](AS &a, int64_t idx) { return a.getBusName((int)idx); })
                     .method("setBusSend", [](AS &a, int64_t idx, std::string send) { return a.setBusSend((int)idx, send); })
+                    .method("getBusVolumeDb", [](AS &a, int64_t idx) { return a.getBusVolumeDb((int)idx); })
                     .method("setBusVolumeDb", [](AS &a, int64_t idx, float db) { a.setBusVolumeDb((int)idx, db); })
                     .method("setBusMute", [](AS &a, int64_t idx, bool m) { a.setBusMute((int)idx, m); })
                     .method("setBusSolo", [](AS &a, int64_t idx, bool s) { a.setBusSolo((int)idx, s); })
+                    .method("setBusBypassEffects", [](AS &a, int64_t idx, bool b) { a.setBusBypassEffects((int)idx, b); })
+                    .method("setBusDucking", [](AS &a, int64_t idx, std::string src, Value thresh, Value amt)
+                            {
+                                Audio::BusDuckingConfig cfg;
+                                cfg.source_bus = std::move(src);
+                                cfg.threshold_db = floatArg(thresh, -24.0f);
+                                cfg.amount_db = floatArg(amt, -10.0f);
+                                a.setBusDucking((int)idx, cfg);
+                            }, "(bus_idx, source_bus, [threshold_db=-24], [amount_db=-10])")
+                    .method("saveSnapshot", [](AS &a, std::string name) { a.saveSnapshot(name); })
+                    .method("applySnapshot", [](AS &a, std::string name, Value fade) {
+                        return a.applySnapshot(name, floatArg(fade, 0.0f));
+                    }, "(name, [fade_seconds=0]) -> bool")
+                    .readonly("active_snapshot", [](AS &a) { return a.activeSnapshotName(); })
+                    .method("loadBusLayout", [](AS &a, std::string path) {
+                        return a.loadBusLayoutFile(resolveScriptAssetPath(path));
+                    })
+                    .method("saveBusLayout", [](AS &a, std::string path) {
+                        return a.saveBusLayoutFile(resolveScriptAssetPath(path));
+                    })
                     .method("playFile", [](AS &a, std::string path, Value volume_db, Value bus, Value pitch, Value loop) -> int64_t
                             {
                                 const std::string resolved = resolveScriptAssetPath(path);

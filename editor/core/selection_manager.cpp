@@ -11,7 +11,7 @@ namespace Genesis
     {
         void SelectionManager::selectSingle(uint64_t uid)
         {
-            selected_uids_.clear();
+            clear();
             if (uid != 0) selected_uids_.push_back(uid);
         }
 
@@ -35,6 +35,7 @@ namespace Genesis
         void SelectionManager::addUid(uint64_t uid)
         {
             if (uid == 0) return;
+            audio_bus_.clear();
             auto it = std::find(selected_uids_.begin(), selected_uids_.end(), uid);
             if (it != selected_uids_.end()) selected_uids_.erase(it);
             selected_uids_.push_back(uid);

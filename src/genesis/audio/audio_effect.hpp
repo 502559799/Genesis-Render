@@ -1,7 +1,7 @@
 /*
  * Genesis Render - AudioEffect DSP chain (Godot master AudioEffect suite)
  *
- * Implements 16 calibrated stereo real-time DSP effects with reflective
+ * Implements 17 calibrated stereo real-time DSP effects with reflective
  * parameter descriptors for UI inspector binding, JSON bus-layout persistence,
  * and scripting automation.
  */
@@ -46,6 +46,14 @@ namespace Genesis
         const char *audioEffectDisplayName(AudioEffectType type);
         bool parseAudioEffectType(const std::string &name, AudioEffectType &out_type);
 
+        // Static strings shared by editor, demo and tools. Never serialized into a mix.
+        struct AudioHelpText
+        {
+            const char *en;
+            const char *zh;
+        };
+        AudioHelpText audioEffectHelp(AudioEffectType type);
+
         struct EffectParamDesc
         {
             std::string key;
@@ -56,6 +64,7 @@ namespace Genesis
             float default_value = 0.0f;
             bool logarithmic = false;
             bool integer_step = false;
+            AudioHelpText help{};
         };
 
         class AudioEffect

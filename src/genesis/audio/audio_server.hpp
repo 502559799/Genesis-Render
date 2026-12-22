@@ -92,6 +92,15 @@ namespace Genesis
             // 3D Doppler
             DopplerTracking doppler_tracking = DopplerTracking::Disabled;
             float doppler_scale = 1.0f;
+
+            // 3D acoustic occlusion (0 = clear LOS, 1 = fully occluded)
+            float occlusion_factor = 0.0f;
+            float occlusion_damp_db = -12.0f;
+            float occlusion_cutoff_hz = 900.0f;
+
+            // Optional auxiliary send (e.g. spatial ReverbZone -> "Reverb" bus)
+            std::string aux_send_bus;
+            float aux_send_level = 0.0f;
         };
 
         struct Listener2DState
@@ -130,6 +139,9 @@ namespace Genesis
             void setSuspended(bool suspended);
             // Independent of any existing host pause, including for the hardware callback.
             void setSimulationSuspended(bool suspended);
+            // Editor live audition override: permits audio preview even when simulation is suspended.
+            void setPreviewMonitor(bool enabled);
+            bool previewMonitor() const;
             bool hasHardwareDevice() const { return sdl_device_id_ != 0; }
             const std::string &driverName() const { return driver_name_; }
 
@@ -178,6 +190,9 @@ namespace Genesis
             bool isBusBypassingEffects(int bus_idx) const;
             void setBusBypassEffects(int bus_idx, bool bypass);
 
+            BusDuckingConfig getBusDucking(int bus_idx) const;
+            void setBusDucking(int bus_idx, const BusDuckingConfig &config);
+
             BusMeterSnapshot getBusMeter(int bus_idx) const;
             std::vector<BusMeterSnapshot> getAllBusMeters() const;
 
@@ -208,6 +223,23 @@ namespace Genesis
             bool loadBusLayoutJson(const std::string &json_text, std::string *error = nullptr);
             bool saveBusLayoutFile(const std::string &path, std::string *error = nullptr) const;
             bool loadBusLayoutFile(const std::string &path, std::string *error = nullptr);
+            std::string busLayoutPath() const;
+            void setBusLayoutPath(const std::string &path);
+
+            //------------------------------------------------------------------
+            // Mix Snapshots & Smooth Crossfade Transitions
+            //------------------------------------------------------------------
+            void saveSnapshot(const std::string &name);
+            bool removeSnapshot(const std::string &name);
+            bool hasSnapshot(const std::string &name) const;
+            std::vector<std::string> snapshotNames() const;
+            bool getSnapshot(const std::string &name, AudioMixSnapshot &out) const;
+            void setSnapshot(const AudioMixSnapshot &snapshot);
+            bool applySnapshot(const std::string &name, float fade_seconds = 0.0f);
+            std::string activeSnapshotName() const;
+            bool isSnapshotTransitioning() const;
+            float snapshotTransitionProgress() const;
+            void advanceTransitions(float dt_seconds);
 
             // Bus rename / removal observer so ECS components stay in sync automatically
             using BusRemapCallback = std::function<void(const std::string &old_name, const std::string &new_name)>;
@@ -263,6 +295,8 @@ namespace Genesis
             // Advances exact sample count corresponding to `dt_seconds` (fractional
             // sub-sample accumulator guarantees drift-free lockstep over hours).
             void stepDeterministic(double dt_seconds, std::vector<StereoFrame> *captured_out = nullptr);
+            // Silently advances meters/FFT/voices for Editor 3D viewport preview while suspended.
+            void stepPreviewMeters(double dt_seconds);
 
             // Mixes an exact number of stereo frames immediately and returns them.
             void mixFrames(StereoFrame *out_frames, uint32_t frame_count);
@@ -280,6 +314,9 @@ namespace Genesis
                 bool mute = false;
                 bool solo = false;
                 bool bypass_effects = false;
+
+                BusDuckingConfig ducking{};
+                float duck_env_db = 0.0f;
 
                 std::vector<AudioEffectPtr> effects;
                 std::vector<StereoFrame> mix_buffer;
@@ -300,6 +337,8 @@ namespace Genesis
 
                 float prev_gain_l = 0.0f;
                 float prev_gain_r = 0.0f;
+                float prev_aux_gain_l = 0.0f;
+                float prev_aux_gain_r = 0.0f;
                 bool gain_initialized = false;
 
                 // One-pole 3D air/cone high-frequency absorption filter state
@@ -307,19 +346,32 @@ namespace Genesis
                 float lpf_state_r = 0.0f;
             };
 
+            struct SnapshotTransition
+            {
+                bool active = false;
+                std::string target_name;
+                AudioMixSnapshot from;
+                AudioMixSnapshot to;
+                float elapsed = 0.0f;
+                float duration = 0.0f;
+            };
+
             static void sdlAudioCallback(void *userdata, uint8_t *stream, int len);
 
-            bool suspendedLocked() const { return suspended_ || simulation_suspended_; }
+            bool suspendedLocked() const { return suspended_ || (simulation_suspended_ && !preview_monitor_); }
             int findBusIndexLocked(const std::string &name) const;
             std::string makeUniqueBusNameLocked(const std::string &desired, int ignore_idx = -1) const;
             bool wouldCreateCycleLocked(int src_idx, int dst_idx) const;
             bool isDirectVoiceAudibleLocked(int bus_idx, bool any_solo) const;
+            AudioMixSnapshot captureSnapshotLocked(const std::string &name) const;
+            void applySnapshotInterpolatedLocked(const AudioMixSnapshot &from, const AudioMixSnapshot &to, float t);
+            void advanceSnapshotTransitionLocked(float dt_seconds);
             void computeVoiceSpatialLocked(const VoiceState &v,
                                            float &out_gain_l,
                                            float &out_gain_r,
                                            float &out_pitch_mult,
                                            float &out_lpf_alpha) const;
-            void mixBlockLocked(StereoFrame *out_frames, uint32_t frame_count);
+            void mixBlockLocked(StereoFrame *out_frames, uint32_t frame_count, bool ignore_simulation_suspend = false);
             void notifyBusRemapUnlocked(const std::vector<BusRemapCallback> &cbs,
                                         const std::string &old_name,
                                         const std::string &new_name);
@@ -335,8 +387,14 @@ namespace Genesis
             bool deterministic_ = false;
             bool suspended_ = false;
             bool simulation_suspended_ = false;
+            bool preview_monitor_ = false;
             float playback_speed_scale_ = 1.0f;
             double deterministic_frame_accum_ = 0.0;
+            double preview_frame_accum_ = 0.0;
+            std::string current_bus_layout_path_;
+            std::vector<AudioMixSnapshot> snapshots_;
+            std::string active_snapshot_name_;
+            SnapshotTransition snapshot_transition_{};
 
             std::vector<BusState> buses_;
             std::vector<VoiceState> voices_;

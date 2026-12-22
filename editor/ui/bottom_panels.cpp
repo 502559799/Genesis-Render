@@ -42,6 +42,10 @@ namespace Genesis
             nav_bt_editor_.onLog = [this](const std::string &msg, int sev) {
                 addLog((LogSeverity)sev, msg);
             };
+            audio_mixer_.initialize(engine, selection, undo_redo);
+            audio_mixer_.onLog = [this](const std::string &msg, int sev) {
+                addLog((LogSeverity)sev, msg);
+            };
             frame_ms_ring_.assign(160, 16.6f);
             if (engine_ && engine_->device())
             {
@@ -196,6 +200,7 @@ namespace Genesis
             drawVfxTimeline(io_simulation_playing, on_restart_sim);
             animation_editor_.draw(io_simulation_playing, on_restart_sim);
             nav_bt_editor_.draw(io_simulation_playing, on_restart_sim);
+            audio_mixer_.draw();
             drawHistoryPanel();
             drawDebuggerPanel();
             drawResourcesPanel();

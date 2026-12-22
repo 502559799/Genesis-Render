@@ -2,6 +2,7 @@
  * Genesis Render Editor - Godot 4 Style Full-Featured Inspector Dock
  */
 #include "editor/ui/inspector_dock.hpp"
+#include "editor/ui/audio_mixer_panel.hpp"
 #include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "editor/ui/vfx_editor_widgets.hpp"
@@ -11,6 +12,7 @@
 #include "animation/animation_system.hpp"
 #include "navigation/navigation_system.hpp"
 #include "navigation/behavior_tree_system.hpp"
+#include "audio/audio_server.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -368,10 +370,22 @@ namespace Genesis
             }
         }
 
-        void InspectorDock::draw()
+        void InspectorDock::drawMixerLink(const std::string &bus)
+        {
+            if (ImGui::SmallButton("Mixer") && onFocusAudioMixer) onFocusAudioMixer(bus);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect audio bus '%s' in the mixer.", bus.c_str());
+        }
+
+        void InspectorDock::draw(AudioMixerPanel &mixer)
         {
             if (!ImGui::Begin("Inspector"))
             {
+                ImGui::End();
+                return;
+            }
+            if (selection_ && !selection_->inspectedAudioBus().empty() && engine_ && engine_->hasAudio())
+            {
+                mixer.drawInspector();
                 ImGui::End();
                 return;
             }
@@ -1270,6 +1284,68 @@ namespace Genesis
             {
                 auto *ap = world.getComponent<ECS::AudioStreamPlayer3DComponent>(entity);
                 if (!ap) return;
+                auto drawTransport = [&](auto *player) {
+                    const bool active_play = player->playing && !player->paused;
+                    if (ImGui::SmallButton(active_play ? "Pause" : "Play"))
+                    {
+                        if (!player->playing)
+                        {
+                            if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                            player->playing = true;
+                            player->paused = false;
+                            player->play_requested = true;
+                        }
+                        else
+                        {
+                            player->paused = !player->paused;
+                        }
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Stop"))
+                    {
+                        player->playing = false;
+                        player->paused = false;
+                        player->playback_position = 0.0;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Restart"))
+                    {
+                        if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                        player->seek_to_seconds = 0.0;
+                        player->play_requested = true;
+                        player->playing = true;
+                        player->paused = false;
+                    }
+                    ImGui::SameLine();
+                    drawMixerLink(player->bus);
+                    const double total_len = player->stream ? player->stream->lengthSeconds() : 0.0;
+                    float pos_f = static_cast<float>(player->playback_position);
+                    if (total_len > 0.0)
+                    {
+                        char overlay[64];
+                        std::snprintf(overlay, sizeof(overlay), "%.2f / %.2f s", pos_f, total_len);
+                        if (ImGui::SliderFloat("Seek", &pos_f, 0.0f, static_cast<float>(total_len), overlay))
+                            player->seek_to_seconds = static_cast<double>(pos_f);
+                    }
+                    else if (player->playing)
+                    {
+                        ImGui::TextDisabled("Time: %.2f s", pos_f);
+                    }
+                };
+                auto drawBusCombo = [&](const char *label, std::string &bus_name) {
+                    if (!engine_->hasAudio()) return;
+                    auto &as = engine_->audio();
+                    if (ImGui::BeginCombo(label, bus_name.c_str()))
+                    {
+                        const int bc = as.busCount();
+                        for (int i = 0; i < bc; ++i)
+                        {
+                            const std::string bn = as.getBusName(i);
+                            if (ImGui::Selectable(bn.c_str(), bn == bus_name)) bus_name = bn;
+                        }
+                        ImGui::EndCombo();
+                    }
+                };
                 char abuf[256] = {};
                 std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
                 if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
@@ -1279,15 +1355,103 @@ namespace Genesis
                         ap->stream_path = stripResPrefix(std::string((const char *)pl->Data));
                     ImGui::EndDragDropTarget();
                 }
+                drawBusCombo("Output Bus", ap->bus);
+                drawTransport(ap);
+                ImGui::TextDisabled("Dist: %.1fm | Occlusion: %.0f%% | Reverb: %.0f%%%s%s",
+                                    ap->current_distance,
+                                    ap->current_occlusion * 100.0f,
+                                    ap->current_reverb_send * 100.0f,
+                                    ap->active_reverb_bus.empty() ? "" : " -> ",
+                                    ap->active_reverb_bus.c_str());
                 ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
                 ImGui::DragFloat("Pitch Scale", &ap->pitch_scale, 0.02f, 0.1f, 4.0f);
+                const char *att_items[] = {"Inverse Distance", "Inverse Square", "Logarithmic", "Disabled"};
+                int att_idx = static_cast<int>(ap->attenuation_model);
+                if (ImGui::Combo("Attenuation", &att_idx, att_items, 4))
+                    ap->attenuation_model = static_cast<Audio::AttenuationModel>(att_idx);
                 ImGui::DragFloat("Unit Size", &ap->unit_size, 0.2f, 0.1f, 200.0f);
+                ImGui::DragFloat("Max dB", &ap->max_db, 0.2f, -24.0f, 12.0f);
                 ImGui::DragFloat("Max Distance", &ap->max_distance, 0.5f, 0.0f, 500.0f);
+                ImGui::SliderFloat("Panning Strength", &ap->panning_strength, 0.0f, 2.5f);
+                if (ImGui::TreeNode("Directional Cone & Doppler"))
+                {
+                    ImGui::Checkbox("Emission Cone", &ap->emission_angle_enabled);
+                    if (ap->emission_angle_enabled)
+                    {
+                        ImGui::SliderFloat("Cone Half-Angle (deg)", &ap->emission_angle_degrees, 5.0f, 180.0f);
+                        ImGui::SliderFloat("Outside Cone Atten (dB)", &ap->emission_angle_filter_attenuation_db, -36.0f, 0.0f);
+                    }
+                    ImGui::DragFloat("Air LPF Cutoff (Hz)", &ap->attenuation_filter_cutoff_hz, 50.0f, 400.0f, 18000.0f);
+                    ImGui::SliderFloat("Air LPF Atten (dB)", &ap->attenuation_filter_db, -36.0f, 0.0f);
+                    const char *dop_items[] = {"Disabled", "Idle Step", "Physics Step"};
+                    int dop_idx = static_cast<int>(ap->doppler_tracking);
+                    if (ImGui::Combo("Doppler Tracking", &dop_idx, dop_items, 3))
+                        ap->doppler_tracking = static_cast<Audio::DopplerTracking>(dop_idx);
+                    ImGui::SliderFloat("Doppler Scale", &ap->doppler_scale, 0.0f, 3.0f);
+                    ImGui::TreePop();
+                }
+                if (ImGui::TreeNodeEx("Acoustic Occlusion & Reverb Send", ImGuiTreeNodeFlags_DefaultOpen))
+                {
+                    ImGui::Checkbox("Occlusion Enabled", &ap->occlusion_enabled);
+                    if (ap->occlusion_enabled)
+                    {
+                        ImGui::SliderFloat("Occlusion Damp (dB)", &ap->occlusion_damp_db, -40.0f, 0.0f);
+                        ImGui::SliderFloat("Occlusion Cutoff (Hz)", &ap->occlusion_cutoff_hz, 200.0f, 8000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+                        ImGui::SliderFloat("Occlusion Smooth (s)", &ap->occlusion_smoothing, 0.0f, 1.0f);
+                    }
+                    ImGui::SliderFloat("Reverb Send Scale", &ap->reverb_send_scale, 0.0f, 1.5f);
+                    ImGui::Checkbox("Debug Gizmo", &ap->debug_draw);
+                    ImGui::TreePop();
+                }
                 ImGui::Checkbox("Autoplay", &ap->autoplay);
                 ImGui::SameLine();
                 ImGui::Checkbox("Loop", &ap->loop);
                 ImGui::SameLine();
                 ImGui::Checkbox("Playing", &ap->playing);
+            }
+            else if (desc.id == "audio_reverb_zone")
+            {
+                auto *rz = world.getComponent<ECS::AudioReverbZoneComponent>(entity);
+                if (!rz) return;
+                ImGui::Checkbox("Enabled", &rz->enabled);
+                ImGui::SameLine();
+                ImGui::Checkbox("Debug Gizmo", &rz->debug_draw);
+                ImGui::SameLine();
+                drawMixerLink(rz->reverb_bus);
+                ImGui::ProgressBar(Math::clampf(rz->current_weight, 0.0f, 1.0f), ImVec2(-1.0f, 14.0f),
+                                   ("Listener Weight: " + std::to_string(int(rz->current_weight * 100.0f)) + "%").c_str());
+                const char *shapes[] = {"Sphere", "Box"};
+                int sh = static_cast<int>(rz->shape);
+                if (ImGui::Combo("Zone Shape", &sh, shapes, 2))
+                    rz->shape = static_cast<Audio::ReverbZoneShape>(sh);
+                if (rz->shape == Audio::ReverbZoneShape::Sphere)
+                    ImGui::DragFloat("Radius", &rz->radius, 0.2f, 0.2f, 200.0f);
+                else
+                    ImGui::DragFloat3("Half Extents", &rz->half_extents.x, 0.2f, 0.2f, 200.0f);
+                ImGui::DragFloat("Blend Distance", &rz->blend_distance, 0.1f, 0.0f, 50.0f);
+                if (engine_->hasAudio())
+                {
+                    auto &as = engine_->audio();
+                    if (ImGui::BeginCombo("Reverb Bus", rz->reverb_bus.c_str()))
+                    {
+                        for (int i = 0; i < as.busCount(); ++i)
+                        {
+                            const std::string bn = as.getBusName(i);
+                            if (ImGui::Selectable(bn.c_str(), bn == rz->reverb_bus)) rz->reverb_bus = bn;
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                ImGui::SliderFloat("Aux Send Level", &rz->send_level, 0.0f, 1.5f);
+                ImGui::Checkbox("Override Bus Reverb DSP", &rz->override_bus_reverb);
+                if (rz->override_bus_reverb)
+                {
+                    ImGui::SliderFloat("Room Size", &rz->room_size, 0.0f, 1.0f);
+                    ImGui::SliderFloat("Damping", &rz->damping, 0.0f, 1.0f);
+                    ImGui::SliderFloat("Wet Mix", &rz->wet, 0.0f, 1.0f);
+                    ImGui::SliderFloat("Spread", &rz->spread, 0.0f, 1.0f);
+                }
+                ImGui::DragInt("Priority", &rz->priority);
             }
             else if (desc.id == "audio_player_2d")
             {
@@ -1296,6 +1460,43 @@ namespace Genesis
                 char abuf[256] = {};
                 std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
                 if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
+                if (engine_->hasAudio() && ImGui::BeginCombo("Output Bus", ap->bus.c_str()))
+                {
+                    for (int i = 0; i < engine_->audio().busCount(); ++i)
+                    {
+                        const std::string bn = engine_->audio().getBusName(i);
+                        if (ImGui::Selectable(bn.c_str(), bn == ap->bus)) ap->bus = bn;
+                    }
+                    ImGui::EndCombo();
+                }
+                const bool active_play = ap->playing && !ap->paused;
+                if (ImGui::SmallButton(active_play ? "Pause" : "Play"))
+                {
+                    if (!ap->playing)
+                    {
+                        if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                        ap->playing = true; ap->paused = false; ap->play_requested = true;
+                    }
+                    else ap->paused = !ap->paused;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Stop")) { ap->playing = false; ap->paused = false; ap->playback_position = 0.0; }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Restart"))
+                {
+                    if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                    ap->seek_to_seconds = 0.0; ap->play_requested = true; ap->playing = true; ap->paused = false;
+                }
+                ImGui::SameLine();
+                drawMixerLink(ap->bus);
+                if (ap->stream && ap->stream->lengthSeconds() > 0.0)
+                {
+                    float pos_f = static_cast<float>(ap->playback_position);
+                    char ov[64];
+                    std::snprintf(ov, sizeof(ov), "%.2f / %.2f s", pos_f, ap->stream->lengthSeconds());
+                    if (ImGui::SliderFloat("Seek", &pos_f, 0.0f, static_cast<float>(ap->stream->lengthSeconds()), ov))
+                        ap->seek_to_seconds = static_cast<double>(pos_f);
+                }
                 ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
                 ImGui::DragFloat("Max Distance (px)", &ap->max_distance, 5.0f, 10.0f, 10000.0f);
                 ImGui::Checkbox("Autoplay", &ap->autoplay);
@@ -1309,6 +1510,43 @@ namespace Genesis
                 char abuf[256] = {};
                 std::snprintf(abuf, sizeof(abuf), "%s", ap->stream_path.c_str());
                 if (ImGui::InputText("Audio Stream", abuf, sizeof(abuf))) ap->stream_path = abuf;
+                if (engine_->hasAudio() && ImGui::BeginCombo("Output Bus", ap->bus.c_str()))
+                {
+                    for (int i = 0; i < engine_->audio().busCount(); ++i)
+                    {
+                        const std::string bn = engine_->audio().getBusName(i);
+                        if (ImGui::Selectable(bn.c_str(), bn == ap->bus)) ap->bus = bn;
+                    }
+                    ImGui::EndCombo();
+                }
+                const bool active_play = ap->playing && !ap->paused;
+                if (ImGui::SmallButton(active_play ? "Pause" : "Play"))
+                {
+                    if (!ap->playing)
+                    {
+                        if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                        ap->playing = true; ap->paused = false; ap->play_requested = true;
+                    }
+                    else ap->paused = !ap->paused;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Stop")) { ap->playing = false; ap->paused = false; ap->playback_position = 0.0; }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Restart"))
+                {
+                    if (engine_->hasAudio()) engine_->audio().setPreviewMonitor(true);
+                    ap->seek_to_seconds = 0.0; ap->play_requested = true; ap->playing = true; ap->paused = false;
+                }
+                ImGui::SameLine();
+                drawMixerLink(ap->bus);
+                if (ap->stream && ap->stream->lengthSeconds() > 0.0)
+                {
+                    float pos_f = static_cast<float>(ap->playback_position);
+                    char ov[64];
+                    std::snprintf(ov, sizeof(ov), "%.2f / %.2f s", pos_f, ap->stream->lengthSeconds());
+                    if (ImGui::SliderFloat("Seek", &pos_f, 0.0f, static_cast<float>(ap->stream->lengthSeconds()), ov))
+                        ap->seek_to_seconds = static_cast<double>(pos_f);
+                }
                 ImGui::DragFloat("Volume (dB)", &ap->volume_db, 0.2f, -80.0f, 24.0f);
                 ImGui::SliderFloat("Pan", &ap->pan, -1.0f, 1.0f);
                 ImGui::Checkbox("Autoplay", &ap->autoplay);
@@ -1325,11 +1563,32 @@ namespace Genesis
                 auto *ar = world.getComponent<ECS::AudioReactiveComponent>(entity);
                 if (!ar) return;
                 ImGui::Checkbox("Enabled", &ar->enabled);
+                ImGui::SameLine();
+                drawMixerLink(ar->bus);
+                if (engine_->hasAudio() && ImGui::BeginCombo("Source Bus", ar->bus.c_str()))
+                {
+                    for (int i = 0; i < engine_->audio().busCount(); ++i)
+                    {
+                        const std::string bn = engine_->audio().getBusName(i);
+                        if (ImGui::Selectable(bn.c_str(), bn == ar->bus)) ar->bus = bn;
+                    }
+                    ImGui::EndCombo();
+                }
+                const char *bands[] = {"Full", "SubBass", "Bass", "LowMid", "Mid", "HighMid", "Treble"};
+                int bi = static_cast<int>(ar->band);
+                if (ImGui::Combo("Band", &bi, bands, 7))
+                    ar->band = static_cast<Audio::ReactiveBand>(bi);
+                ImGui::ProgressBar(Math::clampf(ar->current_level, 0.0f, 1.0f), ImVec2(-1.0f, 12.0f));
                 ImGui::DragFloat("Gain", &ar->gain, 0.05f, 0.0f, 20.0f);
                 ImGui::SliderFloat("Smoothing", &ar->smoothing, 0.0f, 0.99f);
                 ImGui::Checkbox("Drive Particles", &ar->drive_particles);
                 ImGui::Checkbox("Burst On Beat", &ar->burst_on_beat);
                 ImGui::Checkbox("Drive Transform Scale", &ar->drive_scale);
+                if (ar->drive_scale)
+                {
+                    ImGui::DragFloat3("Base Scale", &ar->base_scale.x, 0.05f, 0.05f, 20.0f);
+                    ImGui::DragFloat3("Reactive Scale +", &ar->reactive_scale_add.x, 0.05f, 0.0f, 20.0f);
+                }
             }
             else if (desc.id == "tag")
             {

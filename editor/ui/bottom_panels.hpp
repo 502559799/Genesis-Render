@@ -11,6 +11,7 @@
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/animation_editor.hpp"
+#include "editor/ui/audio_mixer_panel.hpp"
 #include "editor/ui/nav_bt_editor.hpp"
 #include "engine/engine.hpp"
 
@@ -47,7 +48,8 @@ namespace Genesis
             void initialize(Engine *engine, SelectionManager *selection, UndoRedoManager *undo_redo);
             void shutdown();
 
-            void setAssetRoot(const std::string &root) { asset_root_ = root; animation_editor_.setAssetRoot(root); nav_bt_editor_.setAssetRoot(root); }
+            void setAssetRoot(const std::string &root) { asset_root_ = root; animation_editor_.setAssetRoot(root); nav_bt_editor_.setAssetRoot(root); audio_mixer_.setAssetRoot(root); }
+            AudioMixerPanel &audioMixer() { return audio_mixer_; }
             void tick(float dt, bool simulation_playing);
             void draw(bool &io_simulation_playing, std::function<void()> on_restart_sim);
 
@@ -118,6 +120,7 @@ namespace Genesis
             std::string last_evict_summary_;
             AnimationEditor animation_editor_;
             NavBtEditor nav_bt_editor_;
+            AudioMixerPanel audio_mixer_;
         };
 
     } // namespace Editor

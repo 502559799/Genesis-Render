@@ -223,7 +223,7 @@ namespace Genesis
                 return ImportResourceType::JsonScene;
             if (endsWithLower(fname, ".material.json") || endsWithLower(fname, ".mat.json"))
                 return ImportResourceType::MaterialAsset;
-            if (fname.find("bus_layout") != std::string::npos && ext == "json")
+            if ((fname.find("bus_layout") != std::string::npos && ext == "json") || endsWithLower(fname, ".bus.json"))
                 return ImportResourceType::AudioBusLayout;
 
             if (ext == "lua" || ext == "js")

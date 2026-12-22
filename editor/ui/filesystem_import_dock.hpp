@@ -6,6 +6,7 @@
 
 #include "editor/bridge/asset_pipeline_bridge.hpp"
 #include "assets/resource_closure.hpp"
+#include "audio/audio_types.hpp"
 #include "engine/engine.hpp"
 
 #include <functional>
@@ -33,6 +34,7 @@ namespace Genesis
             std::function<void(const std::string &vfx_abs_path)> onInstantiateVfxRequested;
             std::function<void(const std::string &animgraph_abs_path)> onApplyAnimGraphRequested;
             std::function<void(const std::string &bt_abs_path)> onApplyBehaviorTreeRequested;
+            std::function<void(const std::string &bus_abs_path)> onLoadBusLayoutRequested;
             std::function<void(const std::string &msg)> onLog;
 
         private:
@@ -53,6 +55,8 @@ namespace Genesis
             uint64_t closure_cached_rev_ = 0;
             Assets::DependencyClosureReport cached_closure_;
             std::vector<std::string> cached_reverse_deps_;
+            Audio::VoiceId preview_audio_voice_ = Audio::kInvalidVoiceId;
+            std::string preview_audio_vpath_;
         };
 
     } // namespace Editor

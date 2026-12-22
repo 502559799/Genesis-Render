@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Genesis
 {
@@ -97,6 +99,15 @@ namespace Genesis
             return "InverseDistance";
         }
 
+        inline bool parseAttenuationModel(const std::string &name, AttenuationModel &out)
+        {
+            if (name == "InverseDistance" || name == "inverse") { out = AttenuationModel::InverseDistance; return true; }
+            if (name == "InverseSquareDistance" || name == "inverse_square") { out = AttenuationModel::InverseSquareDistance; return true; }
+            if (name == "Logarithmic" || name == "logarithmic") { out = AttenuationModel::Logarithmic; return true; }
+            if (name == "Disabled" || name == "disabled") { out = AttenuationModel::Disabled; return true; }
+            return false;
+        }
+
         // Godot AudioStreamPlayer3D::DopplerTracking
         enum class DopplerTracking : uint32_t
         {
@@ -114,6 +125,32 @@ namespace Genesis
             case DopplerTracking::PhysicsStep: return "PhysicsStep";
             }
             return "Disabled";
+        }
+
+        inline bool parseDopplerTracking(const std::string &name, DopplerTracking &out)
+        {
+            if (name == "Disabled" || name == "disabled") { out = DopplerTracking::Disabled; return true; }
+            if (name == "IdleStep" || name == "idle") { out = DopplerTracking::IdleStep; return true; }
+            if (name == "PhysicsStep" || name == "physics") { out = DopplerTracking::PhysicsStep; return true; }
+            return false;
+        }
+
+        enum class ReverbZoneShape : uint32_t
+        {
+            Sphere = 0,
+            Box = 1,
+        };
+
+        inline const char *reverbZoneShapeName(ReverbZoneShape s)
+        {
+            return (s == ReverbZoneShape::Box) ? "box" : "sphere";
+        }
+
+        inline bool parseReverbZoneShape(const std::string &name, ReverbZoneShape &out)
+        {
+            if (name == "sphere" || name == "Sphere") { out = ReverbZoneShape::Sphere; return true; }
+            if (name == "box" || name == "Box") { out = ReverbZoneShape::Box; return true; }
+            return false;
         }
 
         enum class AudioWaveform : uint32_t
@@ -166,6 +203,18 @@ namespace Genesis
             return "Full";
         }
 
+        inline bool parseReactiveBand(const std::string &name, ReactiveBand &out)
+        {
+            if (name == "Full" || name == "full") { out = ReactiveBand::Full; return true; }
+            if (name == "SubBass" || name == "sub_bass") { out = ReactiveBand::SubBass; return true; }
+            if (name == "Bass" || name == "bass") { out = ReactiveBand::Bass; return true; }
+            if (name == "LowMid" || name == "low_mid") { out = ReactiveBand::LowMid; return true; }
+            if (name == "Mid" || name == "mid") { out = ReactiveBand::Mid; return true; }
+            if (name == "HighMid" || name == "high_mid") { out = ReactiveBand::HighMid; return true; }
+            if (name == "Treble" || name == "treble") { out = ReactiveBand::Treble; return true; }
+            return false;
+        }
+
         struct AudioBandLevels
         {
             float sub_bass = 0.0f;       // 20 - 60 Hz
@@ -207,6 +256,37 @@ namespace Genesis
             uint32_t sample_rate = kDefaultSampleRate;
         };
 
+        struct BusDuckingConfig
+        {
+            std::string source_bus;      // empty == ducking disabled
+            float threshold_db = -24.0f; // sidechain trigger level in dB
+            float amount_db = -10.0f;    // target gain reduction in dB (<= 0)
+            float attack_ms = 15.0f;
+            float release_ms = 220.0f;
+        };
+
+        struct EffectSnapshotEntry
+        {
+            std::string type;
+            bool enabled = true;
+            std::vector<std::pair<std::string, float>> params;
+        };
+
+        struct BusSnapshotEntry
+        {
+            std::string name;
+            float volume_db = 0.0f;
+            bool mute = false;
+            bool bypass_effects = false;
+            std::vector<EffectSnapshotEntry> effects;
+        };
+
+        struct AudioMixSnapshot
+        {
+            std::string name;
+            std::vector<BusSnapshotEntry> buses;
+        };
+
         struct BusMeterSnapshot
         {
             std::string name;
@@ -219,6 +299,7 @@ namespace Genesis
             float peak_right_db = kSilenceFloorDb;
             float rms_left_db = kSilenceFloorDb;
             float rms_right_db = kSilenceFloorDb;
+            float duck_gain_db = 0.0f; // <= 0 when sidechain ducking is active
             bool active = false;
         };
 

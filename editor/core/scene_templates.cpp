@@ -43,7 +43,11 @@ namespace Genesis
         void SceneTemplates::resetSceneClean(Engine &engine, UidGenerator &uids)
         {
             if (engine.device()) engine.device()->waitIdle();
-            if (engine.hasAudio()) engine.audio().stopAll();
+            if (engine.hasAudio())
+            {
+                engine.audio().stopAll();
+                engine.audio().setBusLayoutPath("");
+            }
             // The world may no longer contain every script that registered commands.
             engine.render().clearScriptCommandBuffers();
             if (engine.hasGameUI())
@@ -922,6 +926,62 @@ namespace Genesis
             st.orbit_yaw_deg = 14.0f;
             st.orbit_pitch_deg = 38.0f;
             st.fov_deg = 46.0f;
+            return st;
+        }
+
+        EditorCameraPersistState SceneTemplates::buildAudioShowcase(Engine &engine,
+                                                                    UidGenerator &uids,
+                                                                    const std::string &asset_root)
+        {
+            const std::string scene_path = ResourceIO::joinPath(asset_root, "scenes/audio_spatial_studio.scene.json");
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 1.4f, -0.8f);
+            st.orbit_distance = 13.5f;
+            st.orbit_yaw_deg = 22.0f;
+            st.orbit_pitch_deg = 26.0f;
+            st.fov_deg = 48.0f;
+
+            if (ResourceIO::fileExists(scene_path))
+            {
+                std::string name;
+                EditorCameraPersistState loaded_cam;
+                if (SceneIoBridge::loadSceneFromFile(engine, scene_path, asset_root, uids, &name, &loaded_cam))
+                {
+                    return st;
+                }
+            }
+
+            // Minimal procedural fallback if scene file is absent in custom workspace
+            resetSceneClean(engine, uids);
+            auto &world = engine.world();
+            ECS::Entity cam = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D,
+                                               Math::Vec3(0.0f, 3.2f, 9.5f));
+            auto &c = world.addComponent<ECS::CameraComponent>(cam);
+            c.active = true;
+            c.fov_degrees = 48.0f;
+            world.addComponent<ECS::AudioListener3DComponent>(cam);
+
+            ECS::Entity zone = createTaggedNode(world, uids, "HallReverbZone", EditorNodeKind::Node3D,
+                                                Math::Vec3(-3.4f, 1.8f, -1.5f));
+            ECS::AudioReverbZoneComponent rz;
+            rz.shape = Audio::ReverbZoneShape::Box;
+            rz.half_extents = Math::Vec3(3.0f, 1.8f, 3.2f);
+            rz.blend_distance = 1.5f;
+            rz.reverb_bus = "Reverb";
+            rz.debug_draw = true;
+            world.addComponent<ECS::AudioReverbZoneComponent>(zone, rz);
+
+            ECS::Entity src = createTaggedNode(world, uids, "OrbitingBeacon", EditorNodeKind::MeshInstance3D,
+                                               Math::Vec3(-0.4f, 1.6f, -3.2f));
+            setEntityPrimitiveMesh(engine, src, "sphere", 0.45f, 24);
+            ECS::AudioStreamPlayer3DComponent ap;
+            ap.bus = "SFX";
+            ap.occlusion_enabled = true;
+            ap.emission_angle_enabled = true;
+            ap.debug_draw = true;
+            ap.autoplay = true;
+            ap.loop = true;
+            world.addComponent<ECS::AudioStreamPlayer3DComponent>(src, ap);
             return st;
         }
     } // namespace Editor

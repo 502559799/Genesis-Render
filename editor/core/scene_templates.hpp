@@ -59,6 +59,13 @@ namespace Genesis
             static EditorCameraPersistState buildNavBtShowcase(Engine &engine,
                                                                UidGenerator &uids,
                                                                const std::string &asset_root = "assets");
+
+            // P4-4 Spatial Audio & Audio Mixer Showcase: orbiting 3D Doppler + occlusion
+            // emitter, toggleable acoustic barrier wall, Hall AudioReverbZone, AudioReactive
+            // spectrum particle pillars, and 6-bus spatial_studio.bus.json with snapshots/ducking.
+            static EditorCameraPersistState buildAudioShowcase(Engine &engine,
+                                                               UidGenerator &uids,
+                                                               const std::string &asset_root = "assets");
         };
 
     } // namespace Editor

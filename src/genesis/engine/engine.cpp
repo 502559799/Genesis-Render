@@ -235,7 +235,7 @@ namespace Genesis
             });
 
             audio_system_ = world_->scheduler().addSystem<Audio::AudioSystem>();
-            audio_system_->initialize(audio_server_.get(), particles_, world_.get());
+            audio_system_->initialize(audio_server_.get(), particles_, world_.get(), physics_);
         }
 
         if (config_.enable_script)

@@ -22,6 +22,10 @@ namespace Genesis
     {
         class ParticleSystem;
     }
+    namespace Physics
+    {
+        class PhysicsSystem;
+    }
 
     namespace Audio
     {
@@ -34,10 +38,16 @@ namespace Genesis
             const char *name() const override { return "AudioSystem"; }
             int32_t order() const override { return 105; }
 
-            bool initialize(AudioServer *server, Particles::ParticleSystem *particles = nullptr, ECS::World *world = nullptr);
+            bool initialize(AudioServer *server,
+                            Particles::ParticleSystem *particles = nullptr,
+                            ECS::World *world = nullptr,
+                            Physics::PhysicsSystem *physics = nullptr);
             void shutdown();
 
             void update(ECS::World &world, float delta_time) override;
+            // Advances spatial telemetry, reverb zones, occlusion, audio-reactive coupling,
+            // and silent preview metering for Editor 3D viewport when simulation is suspended.
+            void stepForPreview(ECS::World &world, float delta_time);
 
             AudioServer *server() const { return server_; }
 
@@ -54,14 +64,25 @@ namespace Genesis
             void syncPlayer(ECS::Entity entity, Player &player, VoiceId OwnedVoices::*slot, Configure configure);
             void syncPlayers1D(ECS::World &world);
             void syncPlayers2D(ECS::World &world);
+            void syncReverbZones(ECS::World &world);
             void syncPlayers3D(ECS::World &world, float dt);
+            float computeOcclusion(ECS::World &world,
+                                   ECS::Entity source_entity,
+                                   const Math::Vec3 &listener_pos,
+                                   const Math::Vec3 &source_pos) const;
+            void evaluateBestReverbZone(ECS::World &world,
+                                        const Math::Vec3 &point,
+                                        std::string &out_bus,
+                                        float &out_send) const;
             void cleanupOrphanVoices(ECS::World &world);
             void updateAudioReactive(ECS::World &world, float dt);
             void remapWorldBusNames(const std::string &old_name, const std::string &new_name);
 
             AudioServer *server_ = nullptr;
             Particles::ParticleSystem *particles_ = nullptr;
+            Physics::PhysicsSystem *physics_ = nullptr;
             ECS::World *bound_world_ = nullptr;
+            ECS::Entity active_listener_3d_ = ECS::nullEntity();
             std::unordered_map<uint64_t, OwnedVoices> entity_voices_;
         };
 

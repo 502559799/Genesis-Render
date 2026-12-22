@@ -20,6 +20,9 @@
 #include "animation/skeleton.hpp"
 #include "navigation/navigation_system.hpp"
 #include "navigation/behavior_tree_system.hpp"
+#include "audio/audio_components.hpp"
+#include "audio/audio_server.hpp"
+#include "audio/audio_system.hpp"
 #include "particles/vfx_asset.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
@@ -242,6 +245,14 @@ namespace Genesis
             inspector_.onFocusAnimationEditor = []() { ImGui::SetWindowFocus("Animation Editor"); };
             inspector_.onSaveBehaviorTree = [this](ECS::Entity e) { saveEntityBehaviorTree(e); };
             inspector_.onFocusNavBtEditor = []() { ImGui::SetWindowFocus("AI & Nav Editor"); };
+            inspector_.onFocusAudioMixer = [this](const std::string &bus) {
+                bottom_panels_.audioMixer().inspectBus(bus);
+                ImGui::SetWindowFocus("Audio Mixer");
+            };
+            bottom_panels_.audioMixer().onRevealNode = [this](ECS::Entity e) {
+                scene_tree_.reveal(e);
+                ImGui::SetWindowFocus("Scene");
+            };
             bottom_panels_.onSpawnVfxTemplate = [this](int tid) { spawnVfxTemplateInteractive(tid); };
             bottom_panels_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             bottom_panels_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
@@ -264,6 +275,20 @@ namespace Genesis
             };
             fs_dock_.onApplyBehaviorTreeRequested = [this](const std::string &p) {
                 applyBehaviorTreeFromPath(p, selection_.primaryEntity(engine_.world()));
+            };
+            fs_dock_.onLoadBusLayoutRequested = [this](const std::string &p) {
+                if (!engine_.hasAudio()) return;
+                std::string err;
+                if (engine_.audio().loadBusLayoutFile(p, &err))
+                {
+                    bottom_panels_.audioMixer().inspectBus("Master");
+                    ImGui::SetWindowFocus("Audio Mixer");
+                    bottom_panels_.addLog(LogSeverity::Success, "Loaded Audio Bus Layout: " + p);
+                }
+                else
+                {
+                    bottom_panels_.addLog(LogSeverity::Error, "Load Audio Bus Layout failed: " + err);
+                }
             };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
@@ -802,6 +827,8 @@ namespace Genesis
                         if (auto *skel = engine_.world().scheduler().find("SkeletonSystem"))
                             skel->update(engine_.world(), vfx_dt);
                     }
+                    if (engine_.hasAudio() && engine_.audioSystem())
+                        engine_.audioSystem()->stepForPreview(engine_.world(), vfx_dt);
                     engine_.particles().update(engine_.world(), vfx_dt);
                 }
                 selection_.pruneDead(engine_.world());
@@ -990,7 +1017,7 @@ namespace Genesis
             fs_dock_.drawImportDock();
             scene_tree_.draw();
             fs_dock_.drawFileSystemDock();
-            inspector_.draw();
+            inspector_.draw(bottom_panels_.audioMixer());
             bottom_panels_.draw(preview_playback_.vfx_playing, [this]() {
                 engine_.world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &) {
                     engine_.particles().restart(engine_.world(), e);
@@ -1005,14 +1032,22 @@ namespace Genesis
             {
                 bool has_anim_tree = false;
                 bool has_bt = false;
+                bool has_reverb_zone = false;
                 engine_.world().each<ECS::AnimationTreeComponent>([&](ECS::Entity, ECS::AnimationTreeComponent &) {
                     has_anim_tree = true;
                 });
                 engine_.world().each<ECS::BehaviorTreeComponent>([&](ECS::Entity, ECS::BehaviorTreeComponent &) {
                     has_bt = true;
                 });
+                engine_.world().each<ECS::AudioReverbZoneComponent>([&](ECS::Entity, ECS::AudioReverbZoneComponent &) {
+                    has_reverb_zone = true;
+                });
                 ImGui::SetWindowFocus("Scene");
-                ImGui::SetWindowFocus(has_bt ? "AI & Nav Editor" : (has_anim_tree ? "Animation Editor" : "VFX Timeline"));
+                if (has_reverb_zone && selection_.empty() && selection_.inspectedAudioBus().empty())
+                    bottom_panels_.audioMixer().inspectBus("Master");
+                ImGui::SetWindowFocus(has_reverb_zone ? "Audio Mixer"
+                                      : (has_bt ? "AI & Nav Editor"
+                                         : (has_anim_tree ? "Animation Editor" : "VFX Timeline")));
                 ImGui::SetWindowFocus("Viewport");
             }
 
@@ -1047,6 +1082,7 @@ namespace Genesis
             ImGui::DockBuilderDockWindow("VFX Timeline", dock_bottom);
             ImGui::DockBuilderDockWindow("Animation Editor", dock_bottom);
             ImGui::DockBuilderDockWindow("AI & Nav Editor", dock_bottom);
+            ImGui::DockBuilderDockWindow("Audio Mixer", dock_bottom);
             ImGui::DockBuilderDockWindow("Output", dock_bottom);
             ImGui::DockBuilderDockWindow("History", dock_bottom);
             ImGui::DockBuilderDockWindow("AI Copilot", dock_bottom);
@@ -1137,6 +1173,20 @@ namespace Genesis
                     applyCameraPersistState(st);
                     ImGui::SetWindowFocus("AI & Nav Editor");
                     bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-3 Navigation & Behavior Tree Showcase scene");
+                }
+                if (ImGui::MenuItem("Load Template: Spatial Audio & Mixer Showcase (P4-4)"))
+                {
+                    const auto st = SceneTemplates::buildAudioShowcase(engine_, uids_, asset_root_);
+                    current_scene_name_ = "Spatial Audio & Mixer Showcase";
+                    current_scene_path_.clear();
+                    bindStudioProject();
+                    selection_.clear();
+                    bottom_panels_.audioMixer().inspectBus("Music");
+                    undo_redo_.clear();
+                    bottom_panels_.resetTimeline();
+                    applyCameraPersistState(st);
+                    ImGui::SetWindowFocus("Audio Mixer");
+                    bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-4 Spatial Audio & Mixer Showcase scene");
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Scene (.scene.json)...", "Cmd+O"))

@@ -283,6 +283,11 @@ def validate_media_fields(scene_doc, scene_name, errors):
 def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
     """Returns list of (category, relative_path) referenced by a Schema v2 .scene.json."""
     refs: List[Tuple[str, str]] = []
+    aud = scene_doc.get("audio")
+    if isinstance(aud, dict):
+        bl = aud.get("bus_layout")
+        if isinstance(bl, str) and bl and not bl.startswith(("builtin:", "rt:", "ext://")):
+            refs.append(("audio.bus_layout", bl))
     for mat in scene_doc.get("materials", []):
         if not isinstance(mat, dict):
             continue
@@ -587,6 +592,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     vfx_files: Set[Path] = set()
     anim_files: Set[Path] = set()
     bt_files: Set[Path] = set()
+    bus_files: Set[Path] = set()
     pending = list(scene_files)
     visited = set()
     prefabs = graphlib.TopologicalSorter()
@@ -636,6 +642,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
                     errors.append(f"[BT_PATH] {sf.name}: use a .bt.json under the asset root")
                 else:
                     bt_files.add(resolved)
+            elif cat == "audio.bus_layout":
+                resolved = resolved.resolve()
+                if not resolved.is_relative_to(asset_root) or not (resolved.name.endswith(".bus.json") or "bus_layout" in resolved.name):
+                    errors.append(f"[AUDIO_BUS_PATH] {sf.name}: use an audio/*.bus.json under the asset root")
+                else:
+                    bus_files.add(resolved)
             elif cat.endswith("script") or cat.endswith("script.path"):
                 if resolved.suffix.lower() in (".lua", ".js"):
                     checked_scripts.add(resolved)
@@ -738,6 +750,22 @@ def cmd_validate(args: argparse.Namespace) -> int:
         rtype = bdoc["root"].get("type")
         if rtype not in valid_bt_nodes:
             errors.append(f"[BT_SCHEMA] {bp.name}: unknown root node type '{rtype}'")
+
+    audio_dir = asset_root / "audio"
+    if audio_dir.is_dir():
+        for ap in sorted(audio_dir.rglob("*.bus.json")):
+            bus_files.add(ap.resolve())
+    for ap in sorted(bus_files):
+        try:
+            adoc = json.loads(ap.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[AUDIO_BUS_JSON] {ap.name}: {exc}")
+            continue
+        if not isinstance(adoc, dict) or not isinstance(adoc.get("buses"), list) or len(adoc["buses"]) == 0:
+            errors.append(f"[AUDIO_BUS_SCHEMA] {ap.name}: expected object with non-empty 'buses' array")
+            continue
+        if not any(isinstance(b, dict) and b.get("name") == "Master" for b in adoc["buses"]):
+            errors.append(f"[AUDIO_BUS_SCHEMA] {ap.name}: bus layout must include a 'Master' bus")
 
     # Also validate all .lua and .js scripts under asset_root/scripts/
     scripts_dir = asset_root / "scripts"

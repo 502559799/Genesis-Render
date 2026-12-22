@@ -2,6 +2,7 @@
  * Genesis Render Editor - FileSystem (AssetPipeline VFS) & Schema-Driven Import Sidecar Dock
  */
 #include "editor/ui/filesystem_import_dock.hpp"
+#include "audio/audio_server.hpp"
 #include "editor/ui/editor_theme.hpp"
 
 #include "imgui.h"
@@ -185,6 +186,11 @@ namespace Genesis
                         {
                             if (onApplyBehaviorTreeRequested) onApplyBehaviorTreeRequested(entry.physical_path);
                         }
+                        else if (entry.resource_type == Assets::ImportResourceType::AudioBusLayout ||
+                                 (entry.name.size() >= 9 && entry.name.substr(entry.name.size() - 9) == ".bus.json"))
+                        {
+                            if (onLoadBusLayoutRequested) onLoadBusLayoutRequested(entry.physical_path);
+                        }
                         else if (entry.resource_type == Assets::ImportResourceType::AssetPackage ||
                                  (entry.name.size() >= 5 && entry.name.substr(entry.name.size() - 5) == ".gpkg"))
                         {
@@ -259,6 +265,69 @@ namespace Genesis
                 else if (info.contains("probe_note"))
                     ImGui::TextWrapped("Video probe: %s", info.value("probe_note", "").c_str());
                 ImGui::TextDisabled("Video Player > Apply Import Defaults");
+            }
+            if (rec->import_type == Assets::ImportResourceType::AudioStream)
+            {
+                if (rec->metadata.empty())
+                {
+                    engine_->assets().reimport(rec->virtual_path);
+                    rec = engine_->assets().findAsset(selected_vpath_);
+                }
+                if (rec && rec->metadata.is_object() && !rec->metadata.empty())
+                {
+                    ImGui::TextDisabled("%s | %u Hz | %u ch | %.2fs | RMS %.1f dB",
+                                        rec->metadata.value("source_format", "Audio").c_str(),
+                                        rec->metadata.value("sample_rate", 48000u),
+                                        rec->metadata.value("channels", 2u),
+                                        rec->metadata.value("duration_sec", 0.0),
+                                        rec->metadata.value("rms_db", -80.0));
+                    if (rec->metadata.contains("waveform_peaks") && rec->metadata["waveform_peaks"].is_array())
+                    {
+                        std::vector<float> peaks;
+                        peaks.reserve(rec->metadata["waveform_peaks"].size());
+                        for (const auto &v : rec->metadata["waveform_peaks"])
+                            if (v.is_number()) peaks.push_back(v.get<float>());
+                        if (!peaks.empty())
+                        {
+                            ImGui::PlotHistogram("##audio_wave", peaks.data(), static_cast<int>(peaks.size()), 0,
+                                                 "Waveform Envelope", 0.0f, 1.0f, ImVec2(-1.0f, 56.0f));
+                        }
+                    }
+                }
+                if (rec && engine_->hasAudio())
+                {
+                    auto &as = engine_->audio();
+                    const bool playing = (preview_audio_voice_ != Audio::kInvalidVoiceId &&
+                                          as.isPlaying(preview_audio_voice_) &&
+                                          preview_audio_vpath_ == rec->virtual_path);
+                    if (ImGui::SmallButton(playing ? "Stop Audition" : "Play Audio Preview"))
+                    {
+                        if (preview_audio_voice_ != Audio::kInvalidVoiceId)
+                        {
+                            as.stop(preview_audio_voice_);
+                            preview_audio_voice_ = Audio::kInvalidVoiceId;
+                            preview_audio_vpath_.clear();
+                        }
+                        if (!playing)
+                        {
+                            as.setPreviewMonitor(true);
+                            std::string err;
+                            if (auto st = as.loadStream(rec->source_path, true, &err))
+                            {
+                                Audio::VoiceParams vp;
+                                vp.bus = "Master";
+                                vp.loop = st->defaultLoop();
+                                preview_audio_voice_ = as.play(st, vp);
+                                preview_audio_vpath_ = rec->virtual_path;
+                                if (onLog) onLog("Auditioning audio asset: " + rec->virtual_path);
+                            }
+                            else if (onLog)
+                            {
+                                onLog("Audio preview failed: " + err);
+                            }
+                        }
+                    }
+                }
             }
             ImGui::Separator();
 

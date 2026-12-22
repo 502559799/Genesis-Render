@@ -109,7 +109,22 @@ namespace Genesis
                         fcfg.OversampleV = loaded_custom_primary ? 2 : 1;
                         fcfg.PixelSnapH = !loaded_custom_primary;
                         const float cjk_px = loaded_custom_primary ? baked_px : 14.0f;
-                        io.Fonts->AddFontFromFileTTF(fp, cjk_px, &fcfg, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+                        const ImWchar *ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon();
+                        if (enable_docking)
+                        {
+                            // ImGui keeps the ranges by pointer. Fill gaps in the editor's
+                            // common character subset without baking the entire CJK block.
+                            static const auto editor_ranges = [ranges]() {
+                                ImFontGlyphRangesBuilder builder;
+                                builder.AddRanges(ranges);
+                                builder.AddText("拟擎橙辑频");
+                                ImVector<ImWchar> result;
+                                builder.BuildRanges(&result);
+                                return result;
+                            }();
+                            ranges = editor_ranges.Data;
+                        }
+                        io.Fonts->AddFontFromFileTTF(fp, cjk_px, &fcfg, ranges);
                         break;
                     }
                 }

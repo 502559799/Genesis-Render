@@ -1192,6 +1192,14 @@ namespace Genesis
                 }
             }
 
+            // Stage scene-level audio bus layout (.bus.json / default_bus_layout.json) if referenced
+            if (scene_doc.contains("audio") && scene_doc["audio"].is_object() &&
+                scene_doc["audio"].contains("bus_layout") && scene_doc["audio"]["bus_layout"].is_string() &&
+                !scene_doc["audio"]["bus_layout"].get<std::string>().empty())
+            {
+                if (!media.jsonAsset(scene_doc["audio"]["bus_layout"], "audio/")) return res;
+            }
+
             const std::string scene_rel = "scenes/" + slug + ".scene.json";
             if (!writeStaged(scene_rel, scene_doc.dump(2) + "\n")) return res;
 

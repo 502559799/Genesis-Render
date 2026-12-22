@@ -210,7 +210,8 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"gain_db", "Gain", "dB", -40.0f, 24.0f, 0.0f, false, false},
+                        {"gain_db", "Gain", "dB", -40.0f, 24.0f, 0.0f, false, false,
+                         {"Boost or trim the level before the next effect. Zero leaves it unchanged.", "调节送入下一个效果的音量。0 dB 保持原大小。"}},
                     };
                     return kParams;
                 }
@@ -274,8 +275,10 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"cutoff_hz", "Cutoff", "Hz", 20.0f, 20000.0f, 1200.0f, true, false},
-                        {"resonance", "Resonance (Q)", "", 0.1f, 12.0f, 0.7071f, false, false},
+                        {"cutoff_hz", "Cutoff", "Hz", 20.0f, 20000.0f, 1200.0f, true, false,
+                         {"Set the filter edge, or the center for Band-Pass and Notch. Higher values target higher notes.", "调节过滤的边界频率。带通和带阻使用中心频率，数值越大对应的音越高。"}},
+                        {"resonance", "Resonance (Q)", "", 0.1f, 12.0f, 0.7071f, false, false,
+                         {"Higher Q sharpens the filter near cutoff or narrows the affected band.", "提高 Q 会加强边界附近的共振，或让处理的频段更窄。"}},
                     };
                     return kParams;
                 }
@@ -379,13 +382,20 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"low_db", "Low Gain", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"mid_db", "Mid Gain", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"high_db", "High Gain", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"low_freq", "Low Shelf", "Hz", 40.0f, 500.0f, 120.0f, true, false},
-                        {"mid_freq", "Mid Freq", "Hz", 200.0f, 6000.0f, 1000.0f, true, false},
-                        {"mid_q", "Mid Q", "", 0.25f, 8.0f, 1.0f, false, false},
-                        {"high_freq", "High Shelf", "Hz", 1500.0f, 16000.0f, 6500.0f, true, false},
+                        {"low_db", "Low Gain", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Raise bass for more weight or cut it to reduce rumble.", "提高低音让声音更厚，降低可减少低频杂音。"}},
+                        {"mid_db", "Mid Gain", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Lift the middle band for more presence in speech.", "提高中音，让人声更突出。"}},
+                        {"high_db", "High Gain", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Boost for brightness or cut to soften sharp highs.", "提高让声音更明亮，降低让高音更柔和。"}},
+                        {"low_freq", "Low Shelf", "Hz", 40.0f, 500.0f, 120.0f, true, false,
+                         {"Raise this edge to include more of the lower mids in the bass adjustment.", "调高后，低音调节会影响更多中低音。"}},
+                        {"mid_freq", "Mid Freq", "Hz", 200.0f, 6000.0f, 1000.0f, true, false,
+                         {"Move the middle band to the pitch range you want to boost or cut.", "选择中音调节的中心频率。"}},
+                        {"mid_q", "Mid Q", "", 0.25f, 8.0f, 1.0f, false, false,
+                         {"Higher values focus the mid adjustment on a narrower range.", "数值越高，中音调节影响的频段越窄。"}},
+                        {"high_freq", "High Shelf", "Hz", 1500.0f, 16000.0f, 6500.0f, true, false,
+                         {"Lower this edge to include more of the upper mids in the treble adjustment.", "调低后，高音调节会影响更多中高音。"}},
                     };
                     return kParams;
                 }
@@ -473,12 +483,18 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"band_32_db", "32 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"band_100_db", "100 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"band_320_db", "320 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"band_1000_db", "1 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"band_3200_db", "3.2 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false},
-                        {"band_10000_db", "10 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false},
+                        {"band_32_db", "32 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Adjust deep sub-bass such as distant explosions.", "控制极低音，例如远处爆炸的低沉感。"}},
+                        {"band_100_db", "100 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Adjust bass weight in drums and impacts.", "控制低音，例如鼓声和打击声的厚度。"}},
+                        {"band_320_db", "320 Hz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Add warmth or cut to clear muddy low mids.", "提高让声音更温暖，降低可减少中低音的混杂感。"}},
+                        {"band_1000_db", "1 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Adjust the middle of speech and instruments.", "控制人声和乐器的中音。"}},
+                        {"band_3200_db", "3.2 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Bring out speech detail or soften harsh attacks.", "提高可突出对白细节，降低可减少尖声。"}},
+                        {"band_10000_db", "10 kHz", "dB", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Adjust the brightness of high detail such as cymbals.", "控制高音细节的明亮程度。"}},
                     };
                     return kParams;
                 }
@@ -564,12 +580,18 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"threshold_db", "Threshold", "dB", -60.0f, 0.0f, -16.0f, false, false},
-                        {"ratio", "Ratio", ":1", 1.0f, 20.0f, 4.0f, false, false},
-                        {"attack_ms", "Attack", "ms", 0.1f, 200.0f, 8.0f, true, false},
-                        {"release_ms", "Release", "ms", 5.0f, 1500.0f, 120.0f, true, false},
-                        {"gain_db", "Makeup Gain", "dB", -12.0f, 24.0f, 0.0f, false, false},
-                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false},
+                        {"threshold_db", "Threshold", "dB", -60.0f, 0.0f, -16.0f, false, false,
+                         {"Lower this level to compress more of the sound.", "降低门限会让更多声音受到压缩。"}},
+                        {"ratio", "Ratio", ":1", 1.0f, 20.0f, 4.0f, false, false,
+                         {"At 4 to 1, each 4 dB above threshold becomes 1 dB.", "设为 4 时，超过门限的每 4 dB 会压到 1 dB。"}},
+                        {"attack_ms", "Attack", "ms", 0.1f, 200.0f, 8.0f, true, false,
+                         {"Shorter times catch sharp hits. Longer times let the first impact through.", "时间越短，越快压低突然出现的强音。调长可保留打击的起音。"}},
+                        {"release_ms", "Release", "ms", 5.0f, 1500.0f, 120.0f, true, false,
+                         {"Time for the gain to recover after a loud sound. Longer feels smoother.", "强音结束后音量恢复的时间。调长会更平滑。"}},
+                        {"gain_db", "Makeup Gain", "dB", -12.0f, 24.0f, 0.0f, false, false,
+                         {"Restore level lost to compression. Compare with bypass at similar loudness.", "补回压缩后损失的音量，方便在相近音量下比较效果。"}},
+                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false,
+                         {"Blend original and processed sound. Zero is original, one is fully processed.", "混合原声和处理后的声音。0 为原声，1 为完全处理。"}},
                     };
                     return kParams;
                 }
@@ -654,9 +676,12 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"ceiling_db", "Ceiling", "dB", -24.0f, 0.0f, -0.3f, false, false},
-                        {"threshold_db", "Threshold", "dB", -30.0f, 0.0f, -6.0f, false, false},
-                        {"release_ms", "Release", "ms", 5.0f, 1000.0f, 80.0f, true, false},
+                        {"ceiling_db", "Ceiling", "dB", -24.0f, 0.0f, -0.3f, false, false,
+                         {"Set the maximum output peak. A negative value leaves room below full scale.", "设置输出峰值上限。负值可以为最大电平留出余量。"}},
+                        {"threshold_db", "Threshold", "dB", -30.0f, 0.0f, -6.0f, false, false,
+                         {"Below the ceiling, this is where loud peaks start to soften.", "设在上限以下时，超过这个电平的强音开始平滑压低。"}},
+                        {"release_ms", "Release", "ms", 5.0f, 1000.0f, 80.0f, true, false,
+                         {"Longer times hold the level down longer after a peak.", "调长后，峰值过后音量恢复得更慢。"}},
                     };
                     return kParams;
                 }
@@ -833,12 +858,18 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"room_size", "Room Size", "", 0.0f, 1.0f, 0.72f, false, false},
-                        {"damping", "Damping", "", 0.0f, 1.0f, 0.45f, false, false},
-                        {"spread", "Stereo Spread", "", 0.0f, 1.0f, 0.85f, false, false},
-                        {"predelay_ms", "Pre-delay", "ms", 0.0f, 250.0f, 15.0f, false, false},
-                        {"dry", "Dry", "", 0.0f, 1.0f, 0.85f, false, false},
-                        {"wet", "Wet", "", 0.0f, 1.0f, 0.32f, false, false},
+                        {"room_size", "Room Size", "", 0.0f, 1.0f, 0.72f, false, false,
+                         {"Increase for a longer tail and the impression of a larger room.", "调大让混响持续更久，听起来像更大的房间。"}},
+                        {"damping", "Damping", "", 0.0f, 1.0f, 0.45f, false, false,
+                         {"Higher values absorb more high frequencies for a darker tail.", "调高会吸收更多高音，让混响尾音更暗。"}},
+                        {"spread", "Stereo Spread", "", 0.0f, 1.0f, 0.85f, false, false,
+                         {"Increase to separate the left and right reflections.", "调大让左右两侧的反射声分得更开。"}},
+                        {"predelay_ms", "Pre-delay", "ms", 0.0f, 250.0f, 15.0f, false, false,
+                         {"Wait before feeding the reverb. Increase to keep the original attack clear.", "原声进入混响前的等待时间。调长让起音更清楚。"}},
+                        {"dry", "Dry", "", 0.0f, 1.0f, 0.85f, false, false,
+                         {"Level of the original sound. Set to zero on a reverb return to hear reflections only.", "原声音量。在独立混响总线上设为 0 可以只保留反射声。"}},
+                        {"wet", "Wet", "", 0.0f, 1.0f, 0.32f, false, false,
+                         {"Level of the room reflections. Increase to hear more space.", "反射声的音量。调大让空间感更强。"}},
                     };
                     return kParams;
                 }
@@ -955,12 +986,18 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"delay_ms", "Delay Time", "ms", 1.0f, 2500.0f, 250.0f, false, false},
-                        {"feedback_db", "Feedback", "dB", -60.0f, -1.0f, -9.0f, false, false},
-                        {"lowpass_hz", "Feedback LPF", "Hz", 400.0f, 18000.0f, 9000.0f, true, false},
-                        {"pan", "Echo Pan", "", -1.0f, 1.0f, 0.0f, false, false},
-                        {"dry", "Dry", "", 0.0f, 1.0f, 1.0f, false, false},
-                        {"wet", "Wet", "", 0.0f, 1.0f, 0.35f, false, false},
+                        {"delay_ms", "Delay Time", "ms", 1.0f, 2500.0f, 250.0f, false, false,
+                         {"Time between repeats. Larger values spread the echoes apart.", "回声之间的时间。调大让每次回声相隔更远。"}},
+                        {"feedback_db", "Feedback", "dB", -60.0f, -1.0f, -9.0f, false, false,
+                         {"Closer to zero feeds more echo back for longer repeats.", "越接近 0，送回的声音越多，回声持续越久。"}},
+                        {"lowpass_hz", "Feedback LPF", "Hz", 400.0f, 18000.0f, 9000.0f, true, false,
+                         {"Lower to make each repeat lose more treble.", "调低让每次回声失去更多高音。"}},
+                        {"pan", "Echo Pan", "", -1.0f, 1.0f, 0.0f, false, false,
+                         {"Move the echo left with negative values or right with positive values.", "回声的位置。负值偏左，正值偏右。"}},
+                        {"dry", "Dry", "", 0.0f, 1.0f, 1.0f, false, false,
+                         {"Level of the original sound before echoes.", "回声出现前的原声音量。"}},
+                        {"wet", "Wet", "", 0.0f, 1.0f, 0.35f, false, false,
+                         {"Raise to make the repeats louder.", "调高让回声更响。"}},
                     };
                     return kParams;
                 }
@@ -1081,11 +1118,16 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"rate_hz", "LFO Rate", "Hz", 0.05f, 10.0f, 1.1f, false, false},
-                        {"depth_ms", "Depth", "ms", 0.1f, 15.0f, 3.5f, false, false},
-                        {"delay_ms", "Base Delay", "ms", 2.0f, 40.0f, 14.0f, false, false},
-                        {"dry", "Dry", "", 0.0f, 1.0f, 0.85f, false, false},
-                        {"wet", "Wet", "", 0.0f, 1.0f, 0.45f, false, false},
+                        {"rate_hz", "LFO Rate", "Hz", 0.05f, 10.0f, 1.1f, false, false,
+                         {"How fast the extra voices wobble. Higher values move faster.", "副本声音的变化速度。越高变化越快。"}},
+                        {"depth_ms", "Depth", "ms", 0.1f, 15.0f, 3.5f, false, false,
+                         {"Increase for a stronger pitch wobble in the added voices.", "调大让副本的音高变化更明显。"}},
+                        {"delay_ms", "Base Delay", "ms", 2.0f, 40.0f, 14.0f, false, false,
+                         {"Average time offset between the original and the added voices.", "原声与合唱副本之间的基础延时。"}},
+                        {"dry", "Dry", "", 0.0f, 1.0f, 0.85f, false, false,
+                         {"Level of the original voice in the chorus.", "合唱中原声的音量。"}},
+                        {"wet", "Wet", "", 0.0f, 1.0f, 0.45f, false, false,
+                         {"Increase to hear more of the moving voices.", "调高让合唱副本更明显。"}},
                     };
                     return kParams;
                 }
@@ -1172,10 +1214,14 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"mode", "Mode (0=Clip,1=OD,2=Crush,3=Fold)", "", 0.0f, 3.0f, 0.0f, false, true},
-                        {"drive", "Drive", "", 0.0f, 1.0f, 0.45f, false, false},
-                        {"post_gain_db", "Post Gain", "dB", -24.0f, 12.0f, -2.0f, false, false},
-                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false},
+                        {"mode", "Mode (0=Clip,1=OD,2=Crush,3=Fold)", "", 0.0f, 3.0f, 0.0f, false, true,
+                         {"0 clips peaks, 1 overdrives, 2 reduces bit depth and 3 folds the waveform.", "0 切掉峰值，1 过载，2 降低位数，3 折叠波形。"}},
+                        {"drive", "Drive", "", 0.0f, 1.0f, 0.45f, false, false,
+                         {"Increase for stronger distortion and more grit.", "调高让失真更强，声音更粗。"}},
+                        {"post_gain_db", "Post Gain", "dB", -24.0f, 12.0f, -2.0f, false, false,
+                         {"Trim the output after distortion to avoid a jump in loudness.", "调节失真后的输出，防止音量突然变大。"}},
+                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false,
+                         {"Zero keeps the original. One gives only the distorted signal.", "0 保留原声，1 只听失真后的声音。"}},
                     };
                     return kParams;
                 }
@@ -1278,9 +1324,12 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"semitones", "Semitones", "st", -24.0f, 24.0f, 0.0f, false, false},
-                        {"pitch_scale", "Fine Scale", "x", 0.5f, 2.0f, 1.0f, false, false},
-                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false},
+                        {"semitones", "Semitones", "st", -24.0f, 24.0f, 0.0f, false, false,
+                         {"Shift by musical steps. Plus 12 raises pitch one octave.", "按半音改变音高。增加 12 个半音提高一个八度。"}},
+                        {"pitch_scale", "Fine Scale", "x", 0.5f, 2.0f, 1.0f, false, false,
+                         {"Multiply the shifted pitch. One leaves it unchanged.", "在半音变化的基础上再调整音高倍数。1 保持不变。"}},
+                        {"mix", "Mix", "", 0.0f, 1.0f, 1.0f, false, false,
+                         {"Zero keeps the original. One gives only the shifted voice.", "0 保留原声，1 只听变调后的声音。"}},
                     };
                     return kParams;
                 }
@@ -1343,7 +1392,8 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"pan", "Pan", "", -1.0f, 1.0f, 0.0f, false, false},
+                        {"pan", "Pan", "", -1.0f, 1.0f, 0.0f, false, false,
+                         {"Negative moves left, positive moves right and zero centers the sound.", "负值偏左，正值偏右，0 居中。"}},
                     };
                     return kParams;
                 }
@@ -1424,9 +1474,12 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"pan_pullout", "Width", "x", 0.0f, 3.0f, 1.25f, false, false},
-                        {"time_pullout_ms", "Haas Delay", "ms", 0.0f, 35.0f, 4.0f, false, false},
-                        {"surround", "Surround", "", 0.0f, 1.0f, 0.2f, false, false},
+                        {"pan_pullout", "Width", "x", 0.0f, 3.0f, 1.25f, false, false,
+                         {"Zero collapses to mono. Above one widens left and right differences.", "0 合成单声道，大于 1 放大左右差异。"}},
+                        {"time_pullout_ms", "Haas Delay", "ms", 0.0f, 35.0f, 4.0f, false, false,
+                         {"Delay the right side slightly to add a sense of width.", "给右声道增加短延时，形成更宽的听感。"}},
+                        {"surround", "Surround", "", 0.0f, 1.0f, 0.2f, false, false,
+                         {"With Haas delay on, raise this to favor the delayed right channel over the direct one.", "开启延时后，调高会减少右声道的原声，让延时声更突出。"}},
                     };
                     return kParams;
                 }
@@ -1487,8 +1540,10 @@ namespace Genesis
                 const std::vector<EffectParamDesc> &paramDescriptors() const override
                 {
                     static const std::vector<EffectParamDesc> kParams = {
-                        {"floor_db", "Floor", "dB", -90.0f, -30.0f, -62.0f, false, false},
-                        {"smoothing", "Smoothing", "", 0.0f, 0.95f, 0.62f, false, false},
+                        {"floor_db", "Floor", "dB", -90.0f, -30.0f, -62.0f, false, false,
+                         {"Lower the analysis floor to include quieter frequencies.", "调低分析下限，让更轻的声音也能进入频谱。"}},
+                        {"smoothing", "Smoothing", "", 0.0f, 0.95f, 0.62f, false, false,
+                         {"Higher values make the spectrum steadier but slower to respond.", "调高让频谱更平稳，反应也更慢。"}},
                     };
                     return kParams;
                 }
@@ -1569,6 +1624,66 @@ namespace Genesis
             case AudioEffectType::Count: break;
             }
             return "Amplify";
+        }
+
+        AudioHelpText audioEffectHelp(AudioEffectType type)
+        {
+            switch (type)
+            {
+            case AudioEffectType::Amplify:
+                return {"Raise or lower the signal at this point in the chain, for example before a compressor.",
+                        "在效果链的这个位置改变音量，例如先把人声放大再送进压缩器。"};
+            case AudioEffectType::LowPassFilter:
+                return {"Keep bass and soften highs. Lower the cutoff for a muffled underwater sound.",
+                        "保留低音，减少高音。降低截止频率可以模拟水下听感。"};
+            case AudioEffectType::HighPassFilter:
+                return {"Keep highs and cut low rumble. Useful for cleaning up dialogue.",
+                        "保留高音，减少低音。可去掉对白中的低频杂音。"};
+            case AudioEffectType::BandPassFilter:
+                return {"Keep a band around a center frequency for a radio or telephone voice.",
+                        "只保留中心频率附近的声音，模拟电话或收音机。"};
+            case AudioEffectType::NotchFilter:
+                return {"Cut a narrow band to remove a steady whine without losing the rest of a voice.",
+                        "减少指定频率附近的声音，可去掉持续的尖声。"};
+            case AudioEffectType::EQ:
+                return {"Balance bass, midrange and treble. Try lifting the mids to bring out speech.",
+                        "分别调节低、中、高音。提高中音可让对白更清楚。"};
+            case AudioEffectType::EQ6:
+                return {"Adjust six frequency bands independently for finer control of tone.",
+                        "分别调节六个频段，更细地改变音色。"};
+            case AudioEffectType::Compressor:
+                return {"Tame loud passages so quiet words and loud shouts sit closer together.",
+                        "压低过响的部分，让轻声说话和大声叫喊的音量更接近。"};
+            case AudioEffectType::Limiter:
+                return {"Cap sudden peaks. Use near the end of Master to keep loud hits in check.",
+                        "限制突然出现的高电平。可放在 Master 末端控制爆炸声的峰值。"};
+            case AudioEffectType::Reverb:
+                return {"Add reflections that linger after a sound. Try it on footsteps in a hall.",
+                        "增加声音结束后的空间反射，模拟大厅里的脚步声。"};
+            case AudioEffectType::Delay:
+                return {"Repeat a sound as distinct echoes. Try it on a call across a canyon.",
+                        "让声音隔一段时间重复，模拟山谷中的回声。"};
+            case AudioEffectType::Chorus:
+                return {"Blend in slightly shifting copies for a fuller, gently moving sound.",
+                        "加入轻微变化的副本，让声音更丰富，带有合唱感。"};
+            case AudioEffectType::Distortion:
+                return {"Drive the signal for grit, from soft overdrive to digital crunch.",
+                        "改变波形，给声音增加从轻微失真到电子破音的效果。"};
+            case AudioEffectType::PitchShift:
+                return {"Change pitch without changing playback speed. Try a lower monster voice.",
+                        "保持播放速度，改变音高。例如降低人声来制作怪物声音。"};
+            case AudioEffectType::Panner:
+                return {"Place a sound to the left or right in the stereo mix.",
+                        "调节声音在左右耳之间的位置。"};
+            case AudioEffectType::StereoEnhance:
+                return {"Widen a stereo image using channel differences and a short delay.",
+                        "利用左右声道的差异和短延时，让声音听起来更宽。"};
+            case AudioEffectType::SpectrumAnalyzer:
+                return {"Measure the frequency balance without changing the sound. Bus meters have their own analysis.",
+                        "分析各频段的强弱，声音保持原样。总线的频谱显示另有独立分析。"};
+            case AudioEffectType::Count: break;
+            }
+            return {};
         }
 
         bool parseAudioEffectType(const std::string &name, AudioEffectType &out_type)

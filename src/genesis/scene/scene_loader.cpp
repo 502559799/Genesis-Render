@@ -1021,11 +1021,50 @@ namespace Genesis
                         ap3.bus = s(j, "bus", "SFX");
                         ap3.volume_db = f(j, "volume_db", 0.0f);
                         ap3.pitch_scale = f(j, "pitch_scale", 1.0f);
+                        Audio::parseAttenuationModel(s(j, "attenuation_model", "inverse"), ap3.attenuation_model);
                         ap3.unit_size = f(j, "unit_size", 4.5f);
+                        ap3.max_db = f(j, "max_db", ap3.max_db);
                         ap3.max_distance = f(j, "max_distance", 0.0f);
+                        ap3.panning_strength = f(j, "panning_strength", ap3.panning_strength);
+                        ap3.attenuation_exponent = f(j, "attenuation_exponent", ap3.attenuation_exponent);
+                        ap3.emission_angle_enabled = b(j, "emission_angle_enabled", ap3.emission_angle_enabled);
+                        ap3.emission_angle_degrees = f(j, "emission_angle_degrees", ap3.emission_angle_degrees);
+                        ap3.emission_angle_filter_attenuation_db =
+                            f(j, "emission_angle_filter_attenuation_db", ap3.emission_angle_filter_attenuation_db);
+                        ap3.attenuation_filter_cutoff_hz =
+                            f(j, "attenuation_filter_cutoff_hz", ap3.attenuation_filter_cutoff_hz);
+                        ap3.attenuation_filter_db = f(j, "attenuation_filter_db", ap3.attenuation_filter_db);
+                        Audio::parseDopplerTracking(s(j, "doppler_tracking", "idle"), ap3.doppler_tracking);
+                        ap3.doppler_scale = f(j, "doppler_scale", ap3.doppler_scale);
+                        ap3.occlusion_enabled = b(j, "occlusion_enabled", ap3.occlusion_enabled);
+                        ap3.occlusion_damp_db = f(j, "occlusion_damp_db", ap3.occlusion_damp_db);
+                        ap3.occlusion_cutoff_hz = f(j, "occlusion_cutoff_hz", ap3.occlusion_cutoff_hz);
+                        ap3.occlusion_smoothing = f(j, "occlusion_smoothing", ap3.occlusion_smoothing);
+                        ap3.reverb_send_scale = f(j, "reverb_send_scale", ap3.reverb_send_scale);
+                        ap3.debug_draw = b(j, "debug_draw", ap3.debug_draw);
                         ap3.autoplay = b(j, "autoplay", false);
                         ap3.loop = b(j, "loop", false);
                         world.addComponent<ECS::AudioStreamPlayer3DComponent>(entity, ap3);
+                    }
+                    if (c.contains("audio_reverb_zone") && c["audio_reverb_zone"].is_object())
+                    {
+                        const Json &j = c["audio_reverb_zone"];
+                        ECS::AudioReverbZoneComponent rz;
+                        rz.enabled = b(j, "enabled", rz.enabled);
+                        Audio::parseReverbZoneShape(s(j, "shape", "box"), rz.shape);
+                        rz.radius = f(j, "radius", rz.radius);
+                        rz.half_extents = vec3(j, "half_extents", rz.half_extents);
+                        rz.blend_distance = f(j, "blend_distance", rz.blend_distance);
+                        rz.reverb_bus = s(j, "reverb_bus", rz.reverb_bus);
+                        rz.send_level = f(j, "send_level", rz.send_level);
+                        rz.override_bus_reverb = b(j, "override_bus_reverb", rz.override_bus_reverb);
+                        rz.room_size = f(j, "room_size", rz.room_size);
+                        rz.damping = f(j, "damping", rz.damping);
+                        rz.wet = f(j, "wet", rz.wet);
+                        rz.spread = f(j, "spread", rz.spread);
+                        rz.priority = (int32_t)f(j, "priority", (float)rz.priority);
+                        rz.debug_draw = b(j, "debug_draw", rz.debug_draw);
+                        world.addComponent<ECS::AudioReverbZoneComponent>(entity, rz);
                     }
                     if (c.contains("audio_reactive") && c["audio_reactive"].is_object())
                     {
@@ -1033,11 +1072,20 @@ namespace Genesis
                         ECS::AudioReactiveComponent ar;
                         ar.enabled = b(j, "enabled", true);
                         ar.bus = s(j, "bus", "Master");
+                        Audio::parseReactiveBand(s(j, "band", "bass"), ar.band);
                         ar.gain = f(j, "gain", 1.0f);
                         ar.smoothing = f(j, "smoothing", 0.25f);
                         ar.drive_particles = b(j, "drive_particles", true);
+                        ar.base_emission_rate = f(j, "base_emission_rate", ar.base_emission_rate);
+                        ar.reactive_emission_rate = f(j, "reactive_emission_rate", ar.reactive_emission_rate);
+                        ar.modulate_color = b(j, "modulate_color", ar.modulate_color);
+                        ar.idle_color = color(j, "idle_color", ar.idle_color);
+                        ar.peak_color = color(j, "peak_color", ar.peak_color);
                         ar.burst_on_beat = b(j, "burst_on_beat", true);
                         ar.beat_burst_count = (uint32_t)std::max(0.0f, f(j, "beat_burst_count", 36.0f));
+                        ar.drive_scale = b(j, "drive_scale", ar.drive_scale);
+                        ar.base_scale = vec3(j, "base_scale", ar.base_scale);
+                        ar.reactive_scale_add = vec3(j, "reactive_scale_add", ar.reactive_scale_add);
                         world.addComponent<ECS::AudioReactiveComponent>(entity, ar);
                     }
                     const char *pe_key = c.contains("particle_emitter") ? "particle_emitter"
@@ -1435,6 +1483,23 @@ namespace Genesis
                 ps.sleeping = b(j, "sleeping", true);
             }
 
+            // ---- audio bus layout & mix snapshot ------------------------
+            if (document.contains("audio") && document["audio"].is_object() && engine.hasAudio())
+            {
+                const Json &aj = document["audio"];
+                const std::string layout_ref = s(aj, "bus_layout");
+                if (!layout_ref.empty())
+                {
+                    const std::string full = resolve(root, layout_ref);
+                    std::string aerr;
+                    if (!engine.audio().loadBusLayoutFile(full, &aerr))
+                        GEN_LOG_WARN("[Scene] audio.bus_layout '%s': %s", full.c_str(), aerr.c_str());
+                }
+                const std::string snap = s(aj, "active_snapshot");
+                if (!snap.empty() && engine.audio().hasSnapshot(snap))
+                    engine.audio().applySnapshot(snap, 0.0f);
+            }
+
             LoadResult ent_res = loadEntitiesFromDocument(engine, document, root, debug_name);
             if (!ent_res.ok)
             {
@@ -1645,6 +1710,16 @@ namespace Genesis
                     norm_root.push_back('/');
                 if (path.rfind(norm_root, 0) == 0)
                     return path.substr(norm_root.size());
+                std::error_code ec;
+                const std::filesystem::path p = std::filesystem::weakly_canonical(std::filesystem::u8path(path), ec);
+                const std::filesystem::path r = std::filesystem::weakly_canonical(std::filesystem::u8path(root), ec);
+                if (!ec)
+                {
+                    const std::filesystem::path rel = p.lexically_relative(r);
+                    const std::string rel_str = rel.generic_string();
+                    if (!rel_str.empty() && rel_str.rfind("..", 0) != 0)
+                        return rel_str;
+                }
                 return path;
             }
 
@@ -1821,6 +1896,16 @@ namespace Genesis
                 pj["sleeping"] = ps.sleeping;
                 pj["debug_draw"] = ps.debug_draw;
                 doc["physics"] = std::move(pj);
+            }
+
+            if (engine.hasAudio())
+            {
+                Json aj;
+                const std::string lp = engine.audio().busLayoutPath();
+                if (!lp.empty()) aj["bus_layout"] = makeRelative(lp, asset_root);
+                const std::string snap = engine.audio().activeSnapshotName();
+                if (!snap.empty()) aj["active_snapshot"] = snap;
+                if (!aj.empty()) doc["audio"] = std::move(aj);
             }
 
             std::vector<ECS::Entity> top_entities;
@@ -2315,26 +2400,84 @@ namespace Genesis
                 }
                 if (const auto *ap3 = world.getComponent<ECS::AudioStreamPlayer3DComponent>(e))
                 {
+                    const char *att_name =
+                        ap3->attenuation_model == Audio::AttenuationModel::InverseSquareDistance ? "inverse_square"
+                        : ap3->attenuation_model == Audio::AttenuationModel::Logarithmic ? "logarithmic"
+                        : ap3->attenuation_model == Audio::AttenuationModel::Disabled ? "disabled" : "inverse";
+                    const char *dop_name =
+                        ap3->doppler_tracking == Audio::DopplerTracking::Disabled ? "disabled"
+                        : ap3->doppler_tracking == Audio::DopplerTracking::PhysicsStep ? "physics" : "idle";
                     comps["audio_player_3d"] = Json{
                         {"stream", makeRelative(ap3->stream_path, asset_root)},
                         {"bus", ap3->bus},
                         {"volume_db", ap3->volume_db},
                         {"pitch_scale", ap3->pitch_scale},
+                        {"attenuation_model", att_name},
                         {"unit_size", ap3->unit_size},
+                        {"max_db", ap3->max_db},
                         {"max_distance", ap3->max_distance},
+                        {"panning_strength", ap3->panning_strength},
+                        {"attenuation_exponent", ap3->attenuation_exponent},
+                        {"emission_angle_enabled", ap3->emission_angle_enabled},
+                        {"emission_angle_degrees", ap3->emission_angle_degrees},
+                        {"emission_angle_filter_attenuation_db", ap3->emission_angle_filter_attenuation_db},
+                        {"attenuation_filter_cutoff_hz", ap3->attenuation_filter_cutoff_hz},
+                        {"attenuation_filter_db", ap3->attenuation_filter_db},
+                        {"doppler_tracking", dop_name},
+                        {"doppler_scale", ap3->doppler_scale},
+                        {"occlusion_enabled", ap3->occlusion_enabled},
+                        {"occlusion_damp_db", ap3->occlusion_damp_db},
+                        {"occlusion_cutoff_hz", ap3->occlusion_cutoff_hz},
+                        {"occlusion_smoothing", ap3->occlusion_smoothing},
+                        {"reverb_send_scale", ap3->reverb_send_scale},
+                        {"debug_draw", ap3->debug_draw},
                         {"autoplay", ap3->autoplay},
                         {"loop", ap3->loop}};
                 }
+                if (const auto *rz = world.getComponent<ECS::AudioReverbZoneComponent>(e))
+                {
+                    comps["audio_reverb_zone"] = Json{
+                        {"enabled", rz->enabled},
+                        {"shape", Audio::reverbZoneShapeName(rz->shape)},
+                        {"radius", rz->radius},
+                        {"half_extents", toJsonVec3(rz->half_extents)},
+                        {"blend_distance", rz->blend_distance},
+                        {"reverb_bus", rz->reverb_bus},
+                        {"send_level", rz->send_level},
+                        {"override_bus_reverb", rz->override_bus_reverb},
+                        {"room_size", rz->room_size},
+                        {"damping", rz->damping},
+                        {"wet", rz->wet},
+                        {"spread", rz->spread},
+                        {"priority", rz->priority},
+                        {"debug_draw", rz->debug_draw}};
+                }
                 if (const auto *ar = world.getComponent<ECS::AudioReactiveComponent>(e))
                 {
+                    const char *band_name =
+                        ar->band == Audio::ReactiveBand::Full ? "full"
+                        : ar->band == Audio::ReactiveBand::SubBass ? "sub_bass"
+                        : ar->band == Audio::ReactiveBand::LowMid ? "low_mid"
+                        : ar->band == Audio::ReactiveBand::Mid ? "mid"
+                        : ar->band == Audio::ReactiveBand::HighMid ? "high_mid"
+                        : ar->band == Audio::ReactiveBand::Treble ? "treble" : "bass";
                     comps["audio_reactive"] = Json{
                         {"enabled", ar->enabled},
                         {"bus", ar->bus},
+                        {"band", band_name},
                         {"gain", ar->gain},
                         {"smoothing", ar->smoothing},
                         {"drive_particles", ar->drive_particles},
+                        {"base_emission_rate", ar->base_emission_rate},
+                        {"reactive_emission_rate", ar->reactive_emission_rate},
+                        {"modulate_color", ar->modulate_color},
+                        {"idle_color", toJsonColor(ar->idle_color)},
+                        {"peak_color", toJsonColor(ar->peak_color)},
                         {"burst_on_beat", ar->burst_on_beat},
-                        {"beat_burst_count", ar->beat_burst_count}};
+                        {"beat_burst_count", ar->beat_burst_count},
+                        {"drive_scale", ar->drive_scale},
+                        {"base_scale", toJsonVec3(ar->base_scale)},
+                        {"reactive_scale_add", toJsonVec3(ar->reactive_scale_add)}};
                 }
                 if (const auto *txt = world.getComponent<ECS::TextComponent>(e))
                 {

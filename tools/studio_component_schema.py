@@ -67,11 +67,11 @@ _COMPONENTS = {
     "tilemap": ("TileMap", dict(columns="int", rows="int", tile_size="int", cells="int[]"),
                 dict(_VISUAL_2D, position="vec2", atlas_columns="int", atlas_rows="int", solid="bool", one_way_id="int")),
     "sprite": ("SpriteAnimation",
-               dict(texture="string", sequence="string", size="number", screen_space="bool", screen_position="vec3"),
-               dict(_MEDIA, columns="int", rows="int", frame_count="int", fps="number",
+               dict(texture="string", sequence="string", size="number", screen_space="bool"),
+               dict(_MEDIA, screen_position="vec3", columns="int", rows="int", frame_count="int", fps="number",
                     play_mode="loop|pingpong|once|reverse", start_frame="int", end_frame="int")),
-    "video": ("Video", dict(path="string", size="number", screen_space="bool", screen_position="vec3"),
-              dict(_MEDIA, poster="string", autoplay="bool", audio_enabled="bool", volume="number",
+    "video": ("Video", dict(path="string", size="number", screen_space="bool"),
+              dict(_MEDIA, screen_position="vec3", poster="string", autoplay="bool", audio_enabled="bool", volume="number",
                    bus="string", max_dimension="int", keep_aspect="bool")),
     "skeleton": ("Skeleton", dict(gpu_skinning="bool", animation_lod="bool"),
                  dict(lod_near="number", lod_far="number",
@@ -101,10 +101,27 @@ _COMPONENTS = {
     "audio_player": ("AudioStreamPlayer", _AUDIO, dict(_MIX, pan="number")),
     "audio_player_2d": ("AudioStreamPlayer2D", _AUDIO,
                         dict(_MIX, max_distance="number", attenuation="number", panning_strength="number")),
-    "audio_player_3d": ("AudioStreamPlayer3D", _AUDIO, dict(_MIX, unit_size="number", max_distance="number")),
+    "audio_player_3d": ("AudioStreamPlayer3D", _AUDIO,
+                        dict(_MIX, attenuation_model="inverse|inverse_square|logarithmic|disabled",
+                             unit_size="number", max_db="number", max_distance="number",
+                             panning_strength="number", attenuation_exponent="number",
+                             emission_angle_enabled="bool", emission_angle_degrees="number",
+                             emission_angle_filter_attenuation_db="number",
+                             attenuation_filter_cutoff_hz="number", attenuation_filter_db="number",
+                             doppler_tracking="disabled|idle|physics", doppler_scale="number",
+                             occlusion_enabled="bool", occlusion_damp_db="number",
+                             occlusion_cutoff_hz="number", occlusion_smoothing="number",
+                             reverb_send_scale="number", debug_draw="bool")),
+    "audio_reverb_zone": ("AudioReverbZone", dict(shape="sphere|box", reverb_bus="string"),
+                          dict(enabled="bool", radius="number", half_extents="vec3", blend_distance="number",
+                               send_level="number", override_bus_reverb="bool", room_size="number",
+                               damping="number", wet="number", spread="number", priority="int", debug_draw="bool")),
     "audio_reactive": ("AudioReactive", dict(bus="string", gain="number"),
-                       dict(enabled="bool", smoothing="number", drive_particles="bool",
-                            burst_on_beat="bool", beat_burst_count="int")),
+                       dict(enabled="bool", band="full|sub_bass|bass|low_mid|mid|high_mid|treble",
+                            smoothing="number", drive_particles="bool", base_emission_rate="number",
+                            reactive_emission_rate="number", modulate_color="bool", idle_color="rgba",
+                            peak_color="rgba", burst_on_beat="bool", beat_burst_count="int",
+                            drive_scale="bool", base_scale="vec3", reactive_scale_add="vec3")),
     "camera_capture": ("CameraCapture", dict(enabled="bool", device="int", mirror="bool", background="bool"),
                        dict(width="int", height="int", fps="int", inference_fps="int")),
     "face_tracker": ("FaceTracker", dict(_TRACKER, pucker_threshold="number"), {}),
@@ -142,7 +159,7 @@ _COMPONENTS = {
 }
 
 _SCENE = dict(version=2, name="string", entities="entity[]", materials="material[]",
-              material_files="string[]", render="object", physics="object")
+              material_files="string[]", render="object", physics="object", audio="object")
 _ENTITY = dict(
     name="string", parent="entity name", components="object", material="material name",
     transform=dict(position="vec3", rotation="quat", euler="vec3", scale="vec3"),
@@ -217,7 +234,9 @@ _NOTES = {
               "prefab or components; component keys alone are shorthand. Cannot rename/reparent via patches. "
               "Inline instance fields also merge into root. Avoid cycles; depth >=16 rejected.",
     "script": "Studio requires project Lua paths, not engine-only inline code or JS.",
-    "audio": "Use stream (e.g. audio/hit.wav), not the reflected stream_path. Use Lua :play(0) to restart.",
+    "audio": "Use stream (e.g. audio/hit.wav), not the reflected stream_path. Scene audio.bus_layout loads a reusable "
+             "audio/*.bus.json (buses, 17 DSP effects, sidechain ducking, mix snapshots). Use components.audio_player_3d "
+             "(with occlusion_enabled + Doppler + emission cone) and components.audio_reverb_zone for 3D acoustics.",
     "animation": "sprite/video size is a single width. Use sprite.texture + atlas counts or sprite.sequence. "
                  "skeleton only configures a skeleton initialized by a skinned/animated mesh.model. "
                  "Use components.animation_player for single-clip playback or standalone animations/*.anim.json clips, "
@@ -299,6 +318,26 @@ def reference(compact=False):
             "genesis.bt_get": "(target, key) -> value",
             "genesis.bt_status": "(target) -> status, active_leaf",
             "genesis.bt_reset": "(target) -> bool",
+        }
+        result["audio_bus_asset"] = dict(version=1, active_snapshot="string",
+                                         buses="bus[] (name, send, volume_db, mute, solo, bypass_effects, ducking?, effects[])",
+                                         snapshots="snapshot[] (name, buses[])")
+        result["audio_lua"] = {
+            "genesis.audio_load_bus_layout": "(path) -> bool",
+            "genesis.audio_set_bus_db": "(bus, db) -> bool",
+            "genesis.audio_get_bus_db": "(bus) -> number",
+            "genesis.audio_set_bus_mute": "(bus, mute) -> bool",
+            "genesis.audio_set_bus_solo": "(bus, solo) -> bool",
+            "genesis.audio_set_bus_bypass": "(bus, bypass) -> bool",
+            "genesis.audio_set_bus_ducking": "(bus, source_bus, threshold_db, amount_db[, attack_ms[, release_ms]]) -> bool",
+            "genesis.audio_add_effect": "(bus, type_name) -> effect_idx",
+            "genesis.audio_set_effect_param": "(bus, effect_idx, key, value) -> bool",
+            "genesis.audio_save_snapshot": "(name) -> bool",
+            "genesis.audio_apply_snapshot": "(name[, fade_seconds]) -> bool",
+            "genesis.audio_active_snapshot": "() -> string",
+            "genesis.audio_bus_meter": "(bus) -> {peak_l, peak_r, rms_l, rms_r, duck_db, volume_db, mute, solo, active}",
+            "genesis.audio_play_3d": "(path, x, y, z[, volume_db[, bus[, pitch[, loop]]]]) -> voice_id",
+            "genesis.audio_player_info": "(target) -> {distance, occlusion, reverb_send, reverb_bus, playing}",
         }
         result["ui"].update(_UI_DETAILS)
         result["notes"] = _NOTES

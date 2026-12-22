@@ -460,6 +460,16 @@ namespace Genesis
                 });
         }
 
+        void SceneTreeDock::reveal(ECS::Entity entity)
+        {
+            auto &world = engine_->world();
+            selection_->selectEntity(world, entity);
+            filter_text_.clear();
+            reveal_path_.clear();
+            for (auto e = entity; e.valid() && reveal_path_.size() < world.entityCount(); e = world.parentOf(e))
+                reveal_path_.push_back(uidOf(world, e));
+        }
+
         void SceneTreeDock::draw()
         {
             // Components can be added or restored while the Scene dock is collapsed.
@@ -531,6 +541,7 @@ namespace Genesis
                 drawEntityRow(e);
             }
 
+            reveal_path_.clear();
             if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered())
                 selection_->clear();
 
@@ -572,7 +583,11 @@ namespace Genesis
 
             const ImVec2 row_pos = ImGui::GetCursorScreenPos();
             const float avail_w = ImGui::GetContentRegionAvail().x;
+            if (!reveal_path_.empty() && std::find(reveal_path_.begin() + 1, reveal_path_.end(), meta->uid) != reveal_path_.end())
+                ImGui::SetNextItemOpen(true);
             const bool open = ImGui::TreeNodeEx("##node", flags, "");
+            if (!reveal_path_.empty() && reveal_path_.front() == meta->uid)
+                ImGui::SetScrollHereY(0.5f);
 
             if (ImGui::IsItemClicked(ImGuiMouseButton_Left) &&
                 ImGui::GetMousePos().x < row_pos.x + avail_w - 46.0f)

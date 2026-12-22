@@ -125,7 +125,7 @@ namespace Genesis
                     "path", "source", "model", "hdr", "texture", "base_color",
                     "metallic_roughness", "normal", "occlusion", "emissive",
                     "sequence", "atlas", "sheet", "poster", "stream", "asset",
-                    "material_files", "audio_bus_layout", "font", "scene", "prefab",
+                    "material_files", "audio_bus_layout", "bus_layout", "font", "scene", "prefab",
                     "frames", "vfx_asset", "graph", "tree", "navmesh_asset", "clips"
                 };
                 return kKeys.count(key) > 0;

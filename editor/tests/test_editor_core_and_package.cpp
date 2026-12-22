@@ -348,7 +348,8 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 36);
+        ED_CHECK(descs.size() == 37);
+        ED_CHECK(findComponentDescriptor("audio_reverb_zone") != nullptr);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
         ED_CHECK(findComponentDescriptor("FaceTrackerComponent") == findComponentDescriptor("face_tracker"));
@@ -1782,6 +1783,123 @@ int main()
             fs::remove_all(extract_dir, ec);
         }
         fs::remove(nav_gpkg, ec);
+    }
+
+    // 17. P4-4: Spatial Audio & Mixer Showcase, audio_reverb_zone/audio_player_3d MCP, .bus.json & .gpkg closure
+    {
+        const auto ast = SceneTemplates::buildAudioShowcase(engine, uids, asset_root);
+        ED_CHECK(ast.orbit_distance > 5.0f);
+        ECS::World &w = engine.world();
+        ECS::Entity beacon = w.findEntity("OrbitingBeacon");
+        ECS::Entity zone = w.findEntity("HallReverbZone");
+        ECS::Entity wall = w.findEntity("AcousticWall");
+        ED_CHECK(beacon.valid() && zone.valid() && wall.valid());
+        ED_CHECK(w.hasComponent<ECS::AudioStreamPlayer3DComponent>(beacon));
+        ED_CHECK(w.hasComponent<ECS::AudioReverbZoneComponent>(zone));
+        ED_CHECK(engine.hasAudio() && engine.audio().busCount() == 6);
+        ED_CHECK(engine.audio().hasSnapshot("ConcertHall"));
+        ED_CHECK(engine.audio().getBusDucking(engine.audio().getBusIndex("Music")).source_bus == "SFX");
+
+        const auto *rzdesc = findComponentDescriptor("audio_reverb_zone");
+        ED_CHECK(rzdesc != nullptr && rzdesc->has(engine, zone));
+        const auto rzsnap = rzdesc->capture_json(engine, zone);
+        ED_CHECK(rzsnap.is_object() && rzsnap.value("reverb_bus", "") == "Reverb");
+        rzdesc->remove(engine, zone);
+        ED_CHECK(!rzdesc->has(engine, zone));
+        rzdesc->restore_json(engine, zone, rzsnap);
+        ED_CHECK(rzdesc->has(engine, zone));
+
+        // MCP edits + Undo/Redo on audio_player_3d & audio_reverb_zone
+        UndoRedoManager aud_undo;
+        SelectionManager aud_sel;
+        AudioMixerPanel mixer;
+        mixer.initialize(&engine, &aud_sel, &aud_undo);
+        aud_sel.selectEntity(w, beacon);
+        auto *player = w.getComponent<ECS::AudioStreamPlayer3DComponent>(beacon);
+        auto *reactive = w.getComponent<ECS::AudioReactiveComponent>(w.findEntity("SpectrumPillar_HighMid"));
+        auto *master_link = w.getComponent<ECS::AudioReactiveComponent>(w.findEntity("SpectrumPillar_Bass"));
+        mixer.inspectBus(player->bus);
+        ED_CHECK(aud_sel.empty() && aud_sel.inspectedAudioBus() == "SFX");
+        ED_CHECK(mixer.renameInspectedBus("Impacts"));
+        ED_CHECK(player->bus == "Impacts" && reactive && reactive->bus == "Impacts");
+        ED_CHECK(aud_undo.undo() && player->bus == "SFX" && aud_sel.inspectedAudioBus() == "SFX");
+        ED_CHECK(aud_undo.redo() && player->bus == "Impacts" && aud_sel.inspectedAudioBus() == "Impacts");
+        ED_CHECK(aud_undo.undo());
+        ED_CHECK(mixer.removeInspectedBus());
+        ED_CHECK(player->bus == "Master" && reactive && reactive->bus == "Master");
+        ED_CHECK(aud_sel.inspectedAudioBus() == "Master" && !mixer.removeInspectedBus());
+        ED_CHECK(aud_undo.undo() && player->bus == "SFX" && reactive && reactive->bus == "SFX");
+        ED_CHECK(master_link && master_link->bus == "Master");
+        ED_CHECK(aud_undo.redo() && player->bus == "Master");
+        ED_CHECK(aud_undo.undo() && player->bus == "SFX");
+        ED_CHECK(engine.audio().getBusDucking(engine.audio().getBusIndex("Music")).source_bus == "SFX");
+        aud_sel.selectEntity(w, beacon);
+        ED_CHECK(aud_sel.primaryEntity(w) == beacon && aud_sel.inspectedAudioBus().empty());
+        mixer.inspectBus("Reverb");
+        aud_sel.setUids({uidOf(w, zone)});
+        ED_CHECK(aud_sel.inspectedAudioBus().empty() && aud_sel.primaryEntity(w) == zone);
+        mixer.inspectBus("Missing");
+        ED_CHECK(!mixer.removeInspectedBus() && !mixer.renameInspectedBus("Another"));
+        aud_sel.clear();
+        aud_undo.clear();
+        EditorCommands acmds(engine, aud_sel, aud_undo);
+        const std::string beacon_uid = std::to_string(uidOf(w, beacon));
+        const std::string zone_uid = std::to_string(uidOf(w, zone));
+        const auto ainsp = acmds.execute({{"op", "inspect"}, {"uids", {beacon_uid, zone_uid}}}, "", false, {});
+        ED_CHECK(ainsp.value("ok", false));
+        const std::string aver = ainsp.at("version").get<std::string>();
+        const auto aapplied = acmds.execute({
+            {"op", "apply"},
+            {"version", aver},
+            {"edits", {
+                {{"uid", beacon_uid}, {"path", "audio_player_3d.occlusion_damp_db"}, {"value", -20.0}},
+                {{"uid", beacon_uid}, {"path", "audio_player_3d.occlusion_enabled"}, {"value", false}},
+                {{"uid", zone_uid}, {"path", "audio_reverb_zone.wet"}, {"value", 0.92}}
+            }}
+        }, "", false, {});
+        ED_CHECK(aapplied.value("ok", false));
+        ED_CHECK(std::fabs(w.getComponent<ECS::AudioStreamPlayer3DComponent>(beacon)->occlusion_damp_db + 20.0f) < 1e-4f);
+        ED_CHECK(!w.getComponent<ECS::AudioStreamPlayer3DComponent>(beacon)->occlusion_enabled);
+        ED_CHECK(std::fabs(w.getComponent<ECS::AudioReverbZoneComponent>(zone)->wet - 0.92f) < 1e-4f);
+        ED_CHECK(aud_undo.undo());
+        ED_CHECK(w.getComponent<ECS::AudioStreamPlayer3DComponent>(beacon)->occlusion_enabled);
+
+        // Export audio_spatial_studio.scene.json -> .gpkg -> verify .bus.json & streams closure & reload!
+        const std::string aud_scene = ResourceIO::joinPath(asset_root, "scenes/audio_spatial_studio.scene.json");
+        std::string lname, lerr;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, aud_scene, asset_root, uids, &lname, nullptr, &lerr));
+        const fs::path aud_gpkg = fs::temp_directory_path() / "genesis_editor_p44_audio_studio.gpkg";
+        PackageExportOptions aopts;
+        aopts.package_name = "AudioStudioP44";
+        aopts.package_path = aud_gpkg.string();
+        aopts.asset_root = asset_root;
+        aopts.source_scene = aud_scene;
+        const auto aexp = PackageExporter::exportSceneToGpkg(engine, aopts);
+        ED_CHECK(aexp.ok);
+        std::error_code ec;
+        if (aexp.ok)
+        {
+            AssetPackage pkg;
+            ED_CHECK(pkg.loadFromFile(aud_gpkg.string()));
+            ED_CHECK(pkg.exists("audio/spatial_studio.bus.json"));
+            ED_CHECK(pkg.exists("audio/spatial_chime.mp3"));
+            ED_CHECK(pkg.exists("audio/neon_pulse.mp3"));
+            ED_CHECK(pkg.exists("scripts/audio_spatial_studio.lua"));
+            SceneTemplates::resetSceneClean(engine, uids);
+            engine.audio().resetDefaultBusLayout();
+            const fs::path extract_dir = fs::temp_directory_path() / "genesis_editor_p44_audio_extract";
+            fs::remove_all(extract_dir, ec);
+            ED_CHECK(pkg.extractAll(extract_dir.string()));
+            const auto rl = Scene::loadFromFile(engine, (extract_dir / "scenes/AudioStudioP44.scene.json").string(),
+                                                extract_dir.string());
+            ED_CHECK(rl.ok && engine.world().findEntity("HallReverbZone").valid());
+            ED_CHECK(engine.world().hasComponent<ECS::AudioReverbZoneComponent>(
+                engine.world().findEntity("HallReverbZone")));
+            ED_CHECK(engine.audio().busCount() == 6);
+            ED_CHECK(engine.audio().hasSnapshot("DialogueFocus"));
+            fs::remove_all(extract_dir, ec);
+        }
+        fs::remove(aud_gpkg, ec);
     }
 
     vfs.unbind();
