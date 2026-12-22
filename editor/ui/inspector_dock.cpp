@@ -5,6 +5,9 @@
 #include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "editor/ui/vfx_editor_widgets.hpp"
+#include "editor/ui/animation_editor.hpp"
+#include "animation/animation_io.hpp"
+#include "animation/animation_system.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -1073,6 +1076,11 @@ namespace Genesis
                 if (auto *tr = world.getComponent<ECS::TrailRendererComponent>(entity))
                     drawTrailRendererEditor(entity, *tr);
             }
+            else if (desc.id == "animation_tree")
+            {
+                if (auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity))
+                    drawAnimationTreeEditor(entity, *at);
+            }
             else if (desc.id == "environment")
             {
                 auto *env = world.getComponent<ECS::EnvironmentComponent>(entity);
@@ -1386,6 +1394,40 @@ namespace Genesis
                     control(sk->ik.pole, [](auto &v) { return ImGui::DragFloat3("Pole", &v.x, .01f); });
                     control(sk->ik.weight, [](float &v) { return ImGui::SliderFloat("IK weight", &v, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp); });
                 }
+                ImGui::TreePop();
+            }
+            if (auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(entity);
+                ap && ap->library && ap->library->size() > 0 &&
+                ImGui::TreeNodeEx("Animation Player", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity);
+                const bool tree_driving = at && at->enabled && at->tree.active && at->tree.root;
+                if (tree_driving)
+                {
+                    ImGui::TextColored(Theme::vec4(Theme::kWarning),
+                                       "Overridden by AnimationTree");
+                }
+                ImGui::BeginDisabled(tree_driving);
+                const std::string cur = tree_driving ? std::string("(Driven by AnimationTree)")
+                                                     : ap->player.currentClip();
+                if (ImGui::BeginCombo("Clip##ap", cur.empty() ? "(none)" : cur.c_str()))
+                {
+                    for (const auto &cname : ap->library->names())
+                    {
+                        if (ImGui::Selectable(cname.c_str(), cur == cname))
+                            ap->player.crossFade(cname, 0.2f);
+                    }
+                    ImGui::EndCombo();
+                }
+                float spd = ap->player.speed();
+                if (ImGui::DragFloat("Speed##ap", &spd, 0.05f, -3.0f, 3.0f, "%.2fx")) ap->player.setSpeed(spd);
+                ImGui::Checkbox("Apply Root Motion##ap", &ap->apply_root_motion);
+                if (ImGui::SmallButton(ap->player.isPaused() ? "Resume##ap" : "Pause##ap"))
+                    ap->player.pause(!ap->player.isPaused());
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open Animation Editor##ap") && onFocusAnimationEditor)
+                    onFocusAnimationEditor();
                 ImGui::TreePop();
             }
 
@@ -2165,6 +2207,68 @@ namespace Genesis
             }
             ImGui::EndChild();
             ImGui::EndPopup();
+        }
+
+        void InspectorDock::drawAnimationTreeEditor(ECS::Entity entity, ECS::AnimationTreeComponent &at)
+        {
+            const auto *adesc = findComponentDescriptor("animation_tree");
+            ImGui::Checkbox("Enabled##at", &at.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Active##at", &at.tree.active);
+            if (!at.tree.graph_asset.empty())
+                ImGui::TextDisabled("Graph: %s", at.tree.graph_asset.c_str());
+            if (auto *sm = Animation::findStateMachine(at.tree.root))
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kSuccess), "State: %s%s",
+                                   sm->currentState().empty() ? "(none)" : sm->currentState().c_str(),
+                                   sm->transitioning() ? " (blending)" : "");
+                for (size_t i = 0; i < sm->states.size(); ++i)
+                {
+                    if (i > 0 && i % 3 != 0) ImGui::SameLine();
+                    if (ImGui::SmallButton((sm->states[i].name + "##qt").c_str()))
+                        sm->travel(sm->states[i].name);
+                }
+            }
+            for (const auto &kv : at.tree.parameters())
+            {
+                float v = kv.second;
+                if (ImGui::SliderFloat((kv.first + "##atp").c_str(), &v, -1.0f, 1.5f, "%.2f"))
+                {
+                    at.tree.setParameter(kv.first, v);
+                    if (auto *sm = Animation::findStateMachine(at.tree.root)) sm->setFloat(kv.first, v);
+                }
+            }
+            for (const auto &kv : at.tree.boolParameters())
+            {
+                bool b = kv.second;
+                if (ImGui::Checkbox((kv.first + "##atb").c_str(), &b))
+                {
+                    at.tree.setBool(kv.first, b);
+                    if (auto *sm = Animation::findStateMachine(at.tree.root)) sm->setCondition(kv.first, b);
+                }
+            }
+            if (ImGui::SmallButton("Open Animation Editor##at") && onFocusAnimationEditor)
+                onFocusAnimationEditor();
+            if (onSaveAnimGraph)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save .animgraph.json##at")) onSaveAnimGraph(entity);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Locomotion Preset##at"))
+            {
+                const std::string before = adesc ? adesc->capture_json(*engine_, entity).dump() : std::string();
+                AnimationEditor::applyLocomotionPreset(*engine_, entity, true);
+                if (adesc && undo_redo_ && !before.empty())
+                {
+                    const std::string after = adesc->capture_json(*engine_, entity).dump();
+                    const uint64_t uid = uidOf(engine_->world(), entity);
+                    Engine *eng = engine_;
+                    undo_redo_->push("Apply Locomotion Preset",
+                        [eng, uid, before]() { findComponentDescriptor("animation_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                        [eng, uid, after]()  { findComponentDescriptor("animation_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+                }
+            }
         }
 
     } // namespace Editor

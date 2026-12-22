@@ -46,6 +46,13 @@ namespace Genesis
             static EditorCameraPersistState buildVfxShowcase(Engine &engine,
                                                              UidGenerator &uids,
                                                              const std::string &asset_root = "assets");
+
+            // P4-2 Animation State Machine & BlendSpace Showcase: rigged humanoid with
+            // StateMachine (Locomotion BS1D + Wave + Death + Upper-Body Mask + Events)
+            // and companion rigged humanoid with BlendSpace 2D.
+            static EditorCameraPersistState buildAnimationShowcase(Engine &engine,
+                                                                   UidGenerator &uids,
+                                                                   const std::string &asset_root = "assets");
         };
 
     } // namespace Editor

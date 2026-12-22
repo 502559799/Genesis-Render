@@ -3,6 +3,7 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "animation/animation_components.hpp"
 #include "particles/particle_types.hpp"
 #include "scene/vision_json.hpp"
 
@@ -162,6 +163,40 @@ namespace Genesis::Editor
             field("trail_renderer.width_end", &ECS::TrailRendererComponent::width_end, number(0, 20)),
             field("trail_renderer.local_coords", &ECS::TrailRendererComponent::local_coords),
             field("trail_renderer.texture", &ECS::TrailRendererComponent::texture, {{"type", "string"}, {"maxBytes", 255}}),
+            field("animation_tree.enabled", &ECS::AnimationTreeComponent::enabled),
+            EditorProperty{
+                "animation_tree.active", {{"type", "boolean"}},
+                [](const ECS::World &w, ECS::Entity e) -> Json {
+                    const auto *at = w.getComponent<ECS::AnimationTreeComponent>(e);
+                    return at ? Json(at->tree.active) : Json();
+                },
+                [](ECS::World &w, ECS::Entity e, const Json &v) {
+                    if (auto *at = w.getComponent<ECS::AnimationTreeComponent>(e))
+                        at->tree.active = v.get<bool>();
+                }
+            },
+            EditorProperty{
+                "animation_tree.graph", {{"type", "string"}, {"maxBytes", 255}},
+                [](const ECS::World &w, ECS::Entity e) -> Json {
+                    const auto *at = w.getComponent<ECS::AnimationTreeComponent>(e);
+                    return at ? Json(at->tree.graph_asset) : Json();
+                },
+                [](ECS::World &w, ECS::Entity e, const Json &v) {
+                    if (auto *at = w.getComponent<ECS::AnimationTreeComponent>(e))
+                        at->tree.graph_asset = v.get<std::string>();
+                }
+            },
+            EditorProperty{
+                "animation_tree.initial_state", {{"type", "string"}, {"maxBytes", 128}},
+                [](const ECS::World &w, ECS::Entity e) -> Json {
+                    const auto *at = w.getComponent<ECS::AnimationTreeComponent>(e);
+                    return at ? Json(at->tree.initial_state) : Json();
+                },
+                [](ECS::World &w, ECS::Entity e, const Json &v) {
+                    if (auto *at = w.getComponent<ECS::AnimationTreeComponent>(e))
+                        at->tree.initial_state = v.get<std::string>();
+                }
+            },
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),

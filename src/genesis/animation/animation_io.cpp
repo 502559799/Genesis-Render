@@ -1,6 +1,7 @@
 #include "animation/animation_io.hpp"
 
 #include "external/json.hpp"
+#include "resource/resource_types.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -78,10 +79,29 @@ namespace Genesis
                 if (auto clip = std::dynamic_pointer_cast<ClipNode>(node))
                     return {{"type", "clip"}, {"clip", clip->clip}, {"time", clip->time}, {"speed", clip->speed}};
                 if (auto blend = std::dynamic_pointer_cast<Blend2Node>(node))
-                    return {{"type", "blend2"}, {"weight", blend->weight}, {"a", nodeToJson(blend->a)}, {"b", nodeToJson(blend->b)}};
+                {
+                    Json j = {{"type", "blend2"}, {"weight", blend->weight},
+                              {"a", nodeToJson(blend->a)}, {"b", nodeToJson(blend->b)}};
+                    if (!blend->weight_parameter.empty()) j["weight_parameter"] = blend->weight_parameter;
+                    if (blend->filter_enabled || !blend->bone_mask.empty())
+                    {
+                        j["filter_enabled"] = blend->filter_enabled;
+                        j["bone_mask"] = blend->bone_mask;
+                    }
+                    return j;
+                }
                 if (auto add = std::dynamic_pointer_cast<Add2Node>(node))
-                    return {{"type", "add2"}, {"weight", add->weight}, {"base", nodeToJson(add->base)},
-                            {"additive", nodeToJson(add->additive)}, {"reference", nodeToJson(add->reference)}};
+                {
+                    Json j = {{"type", "add2"}, {"weight", add->weight}, {"base", nodeToJson(add->base)},
+                              {"additive", nodeToJson(add->additive)}, {"reference", nodeToJson(add->reference)}};
+                    if (!add->weight_parameter.empty()) j["weight_parameter"] = add->weight_parameter;
+                    if (add->filter_enabled || !add->bone_mask.empty())
+                    {
+                        j["filter_enabled"] = add->filter_enabled;
+                        j["bone_mask"] = add->bone_mask;
+                    }
+                    return j;
+                }
                 if (auto bs = std::dynamic_pointer_cast<BlendSpace1DNode>(node))
                 {
                     Json j = {{"type", "blend_space_1d"}, {"parameter", bs->parameter}, {"position", bs->position}};
@@ -90,11 +110,27 @@ namespace Genesis
                         j["points"].push_back({{"pos", pt.pos}, {"node", nodeToJson(pt.node)}});
                     return j;
                 }
+                if (auto bs2 = std::dynamic_pointer_cast<BlendSpace2DNode>(node))
+                {
+                    Json j = {{"type", "blend_space_2d"},
+                              {"parameter_x", bs2->parameter_x},
+                              {"parameter_y", bs2->parameter_y},
+                              {"position", {bs2->position.x, bs2->position.y}}};
+                    j["points"] = Json::array();
+                    for (const auto &pt : bs2->points)
+                        j["points"].push_back({{"pos", {pt.pos.x, pt.pos.y}}, {"node", nodeToJson(pt.node)}});
+                    return j;
+                }
                 if (auto machine = std::dynamic_pointer_cast<StateMachineNode>(node))
                 {
-                    Json j = {{"type", "state_machine"}};
+                    Json j = {{"type", "state_machine"}, {"states", Json::array()}, {"transitions", Json::array()}};
                     for (const auto &state : machine->machine.states)
-                        j["states"].push_back({{"name", state.name}, {"clip", state.clip}, {"speed", state.speed}});
+                    {
+                        Json sj = {{"name", state.name}, {"clip", state.clip}, {"speed", state.speed}};
+                        if (state.motion) sj["motion"] = nodeToJson(state.motion);
+                        if (state.has_editor_pos) sj["editor_pos"] = {state.editor_pos.x, state.editor_pos.y};
+                        j["states"].push_back(std::move(sj));
+                    }
                     for (const auto &transition : machine->machine.transitions)
                         j["transitions"].push_back({{"from", transition.from}, {"to", transition.to},
                             {"mode", (uint32_t)transition.mode}, {"advance_mode", (uint32_t)transition.advance_mode},
@@ -120,6 +156,13 @@ namespace Genesis
                     {
                         auto node = std::make_shared<Blend2Node>();
                         node->weight = json.value("weight", 0.5f);
+                        node->weight_parameter = json.value("weight_parameter", "");
+                        node->filter_enabled = json.value("filter_enabled", false);
+                        if (json.contains("bone_mask") && json["bone_mask"].is_array())
+                        {
+                            for (const auto &b : json["bone_mask"])
+                                if (b.is_number_integer()) node->bone_mask.push_back(b.get<int32_t>());
+                        }
                         node->a = nodeFromJson(json.at("a"), error); node->b = nodeFromJson(json.at("b"), error);
                         return node;
                     }
@@ -127,6 +170,13 @@ namespace Genesis
                     {
                         auto node = std::make_shared<Add2Node>();
                         node->weight = json.value("weight", 1.0f);
+                        node->weight_parameter = json.value("weight_parameter", "");
+                        node->filter_enabled = json.value("filter_enabled", false);
+                        if (json.contains("bone_mask") && json["bone_mask"].is_array())
+                        {
+                            for (const auto &b : json["bone_mask"])
+                                if (b.is_number_integer()) node->bone_mask.push_back(b.get<int32_t>());
+                        }
                         node->base = nodeFromJson(json.at("base"), error);
                         node->additive = nodeFromJson(json.at("additive"), error);
                         node->reference = nodeFromJson(json.at("reference"), error);
@@ -141,11 +191,43 @@ namespace Genesis
                             node->addPoint(pt.at("pos").get<float>(), nodeFromJson(pt.at("node"), error));
                         return node;
                     }
+                    if (type == "blend_space_2d")
+                    {
+                        auto node = std::make_shared<BlendSpace2DNode>();
+                        node->parameter_x = json.value("parameter_x", "");
+                        node->parameter_y = json.value("parameter_y", "");
+                        if (json.contains("position") && json["position"].is_array() && json["position"].size() >= 2)
+                            node->position = Math::Vec2(json["position"][0].get<float>(), json["position"][1].get<float>());
+                        for (const auto &pt : json.value("points", Json::array()))
+                        {
+                            const auto &pos = pt.at("pos");
+                            if (!pos.is_array() || pos.size() < 2) throw std::runtime_error("blend_space_2d point pos requires [x, y]");
+                            node->addPoint(Math::Vec2(pos[0].get<float>(), pos[1].get<float>()),
+                                           nodeFromJson(pt.at("node"), error));
+                        }
+                        return node;
+                    }
                     if (type == "state_machine")
                     {
                         auto node = std::make_shared<StateMachineNode>();
                         for (const auto &state : json.value("states", Json::array()))
-                            node->machine.states.push_back({state.at("name"), state.at("clip"), state.value("speed", 1.0f)});
+                        {
+                            AnimationState st;
+                            st.name = state.at("name").get<std::string>();
+                            st.clip = state.value("clip", std::string());
+                            st.speed = state.value("speed", 1.0f);
+                            if (state.contains("motion") && state["motion"].is_object())
+                            {
+                                st.motion = nodeFromJson(state["motion"], error);
+                                if (!st.motion) return nullptr;
+                            }
+                            if (state.contains("editor_pos") && state["editor_pos"].is_array() && state["editor_pos"].size() >= 2)
+                            {
+                                st.editor_pos = Math::Vec2(state["editor_pos"][0].get<float>(), state["editor_pos"][1].get<float>());
+                                st.has_editor_pos = true;
+                            }
+                            node->machine.states.push_back(std::move(st));
+                        }
                         for (const auto &transition : json.value("transitions", Json::array()))
                             node->machine.transitions.push_back({transition.at("from"), transition.at("to"),
                                 (TransitionMode)transition.value("mode", 0u), (AdvanceMode)transition.value("advance_mode", 2u),
@@ -241,7 +323,25 @@ namespace Genesis
 
         std::string treeToJson(const AnimationTree &tree, int indent)
         {
-            return Json({{"version", 1}, {"kind", "Genesis.AnimationTree"}, {"active", tree.active}, {"root", nodeToJson(tree.root)}}).dump(indent);
+            Json j = {{"version", 1},
+                      {"kind", "Genesis.AnimationTree"},
+                      {"active", tree.active},
+                      {"initial_state", tree.initial_state},
+                      {"parameters", Json::object()},
+                      {"bool_parameters", Json::object()},
+                      {"clip_events", Json::object()},
+                      {"root", nodeToJson(tree.root)}};
+            for (const auto &kv : tree.parameters()) j["parameters"][kv.first] = kv.second;
+            for (const auto &kv : tree.boolParameters()) j["bool_parameters"][kv.first] = kv.second;
+            for (const auto &kv : tree.clipEvents())
+            {
+                Json arr = Json::array();
+                for (const auto &ev : kv.second)
+                    arr.push_back({{"time", ev.time}, {"name", ev.name},
+                                   {"value", valueToJson(ev.value)}, {"node_index", ev.node_index}});
+                j["clip_events"][kv.first] = std::move(arr);
+            }
+            return j.dump(indent);
         }
 
         bool treeFromJson(const std::string &text, AnimationTree &out, std::string *error)
@@ -255,10 +355,51 @@ namespace Genesis
                 if (!root) return false;
                 AnimationTree candidate;
                 candidate.active = j.value("active", true);
+                candidate.initial_state = j.value("initial_state", std::string());
                 candidate.root = root;
+                if (j.contains("parameters") && j["parameters"].is_object())
+                {
+                    for (auto it = j["parameters"].begin(); it != j["parameters"].end(); ++it)
+                        if (it.value().is_number()) candidate.setParameter(it.key(), it.value().get<float>());
+                }
+                if (j.contains("bool_parameters") && j["bool_parameters"].is_object())
+                {
+                    for (auto it = j["bool_parameters"].begin(); it != j["bool_parameters"].end(); ++it)
+                        if (it.value().is_boolean()) candidate.setBool(it.key(), it.value().get<bool>());
+                }
+                if (j.contains("clip_events") && j["clip_events"].is_object())
+                {
+                    for (auto it = j["clip_events"].begin(); it != j["clip_events"].end(); ++it)
+                    {
+                        if (!it.value().is_array()) continue;
+                        std::vector<AnimationEvent> events;
+                        for (const auto &evj : it.value())
+                        {
+                            AnimationEvent ev;
+                            ev.time = evj.at("time").get<float>();
+                            ev.name = evj.at("name").get<std::string>();
+                            ev.node_index = evj.value("node_index", -1);
+                            if (evj.contains("value") && evj["value"].is_object())
+                            {
+                                if (!valueFromJson(evj["value"], ev.value, error)) return false;
+                            }
+                            else if (evj.contains("value") && evj["value"].is_string())
+                                ev.value = evj["value"].get<std::string>();
+                            else if (evj.contains("value") && evj["value"].is_number())
+                                ev.value = evj["value"].get<float>();
+                            else if (evj.contains("value") && evj["value"].is_boolean())
+                                ev.value = evj["value"].get<bool>();
+                            events.push_back(std::move(ev));
+                        }
+                        candidate.setClipEvents(it.key(), std::move(events));
+                    }
+                }
                 if (!candidate.validate(error)) return false;
-                out.root = root;
-                out.active = candidate.active;
+                const AnimationLibrary *existing_lib = out.library();
+                const std::string existing_asset = out.graph_asset;
+                out = std::move(candidate);
+                out.setLibrary(existing_lib);
+                out.graph_asset = existing_asset;
                 return true;
             }
             catch (const std::exception &ex) { if (error) *error = ex.what(); return false; }
@@ -270,5 +411,27 @@ namespace Genesis
         bool saveTree(const std::string &path, const AnimationTree &tree, std::string *error) { return writeText(path, treeToJson(tree), error); }
         bool loadTree(const std::string &path, AnimationTree &out, std::string *error)
         { std::string text; return readText(path, text, error) && treeFromJson(text, out, error); }
+
+        bool loadTreeFromResource(const std::string &path, const std::string &asset_root,
+                                  AnimationTree &out, std::string *error)
+        {
+            if (path.empty())
+            {
+                if (error) *error = "empty animation graph path";
+                return false;
+            }
+            std::string text;
+            const std::filesystem::path p(path);
+            const std::string resolved = (p.is_absolute() || asset_root.empty())
+                ? path
+                : ResourceIO::joinPath(asset_root, path);
+            if (!ResourceIO::readFileText(resolved, text) && !ResourceIO::readFileText(path, text))
+            {
+                if (error) *error = "cannot read animation graph: " + path;
+                return false;
+            }
+            if (!treeFromJson(text, out, error)) return false;
+            return true;
+        }
     } // namespace Animation
 } // namespace Genesis

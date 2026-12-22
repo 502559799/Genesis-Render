@@ -133,6 +133,8 @@ namespace Genesis
             void instantiateVfxFromPath(const std::string &path, ECS::Entity parent = ECS::nullEntity(),
                                         const Math::Vec3 *override_pos = nullptr);
             void spawnVfxTemplateInteractive(int template_id);
+            void saveEntityAnimGraph(ECS::Entity entity);
+            void applyAnimGraphFromPath(const std::string &path, ECS::Entity target = ECS::nullEntity());
 
             int executeAutomatedSelfTest(const EditorLaunchOptions &options);
 

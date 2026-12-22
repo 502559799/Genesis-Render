@@ -15,6 +15,9 @@
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
+#include "animation/animation_io.hpp"
+#include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
 #include "particles/vfx_asset.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
@@ -233,8 +236,11 @@ namespace Genesis
             inspector_.onRevertPrefab = [this](ECS::Entity e) { revertPrefabInstance(e); };
             inspector_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
             inspector_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
+            inspector_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
+            inspector_.onFocusAnimationEditor = []() { ImGui::SetWindowFocus("Animation Editor"); };
             bottom_panels_.onSpawnVfxTemplate = [this](int tid) { spawnVfxTemplateInteractive(tid); };
             bottom_panels_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
+            bottom_panels_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
             scene_tree_.onFocusRequested = [this]() {
                 if (workspace_ == WorkspaceTab::Space2D) viewport_2d_.focusSelection();
                 else viewport_3d_.focusSelection();
@@ -247,6 +253,9 @@ namespace Genesis
             };
             fs_dock_.onInstantiateVfxRequested = [this](const std::string &p) {
                 instantiateVfxFromPath(p, selection_.primaryEntity(engine_.world()));
+            };
+            fs_dock_.onApplyAnimGraphRequested = [this](const std::string &p) {
+                applyAnimGraphFromPath(p, selection_.primaryEntity(engine_.world()));
             };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
@@ -267,6 +276,11 @@ namespace Genesis
                 if (vpath.size() >= 9 && vpath.substr(vpath.size() - 9) == ".vfx.json")
                 {
                     instantiateVfxFromPath(asset_bridge_.toPhysical(vpath), ECS::nullEntity(), &drop_pos);
+                    return;
+                }
+                if (vpath.size() >= 15 && vpath.substr(vpath.size() - 15) == ".animgraph.json")
+                {
+                    applyAnimGraphFromPath(asset_bridge_.toPhysical(vpath), selection_.primaryEntity(engine_.world()));
                     return;
                 }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");
@@ -765,6 +779,12 @@ namespace Genesis
                 {
                     if (auto *transforms = engine_.world().scheduler().find("TransformSystem"))
                         transforms->update(engine_.world(), vfx_dt);
+                    if (engine_.hasAnimation())
+                    {
+                        engine_.animation().stepPlayersForPreview(engine_.world(), vfx_dt);
+                        if (auto *skel = engine_.world().scheduler().find("SkeletonSystem"))
+                            skel->update(engine_.world(), vfx_dt);
+                    }
                     engine_.particles().update(engine_.world(), vfx_dt);
                 }
                 selection_.pruneDead(engine_.world());
@@ -966,8 +986,12 @@ namespace Genesis
 
             if (just_built_layout)
             {
+                bool has_anim_tree = false;
+                engine_.world().each<ECS::AnimationTreeComponent>([&](ECS::Entity, ECS::AnimationTreeComponent &) {
+                    has_anim_tree = true;
+                });
                 ImGui::SetWindowFocus("Scene");
-                ImGui::SetWindowFocus("VFX Timeline");
+                ImGui::SetWindowFocus(has_anim_tree ? "Animation Editor" : "VFX Timeline");
                 ImGui::SetWindowFocus("Viewport");
             }
 
@@ -1000,6 +1024,7 @@ namespace Genesis
             ImGui::DockBuilderDockWindow("Inspector", dock_right);
             ImGui::DockBuilderDockWindow("Viewport", dock_main);
             ImGui::DockBuilderDockWindow("VFX Timeline", dock_bottom);
+            ImGui::DockBuilderDockWindow("Animation Editor", dock_bottom);
             ImGui::DockBuilderDockWindow("Output", dock_bottom);
             ImGui::DockBuilderDockWindow("History", dock_bottom);
             ImGui::DockBuilderDockWindow("AI Copilot", dock_bottom);
@@ -1060,6 +1085,21 @@ namespace Genesis
                     bottom_panels_.resetTimeline();
                     applyCameraPersistState(st);
                     bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-1 VFX Studio Showcase scene");
+                }
+                if (ImGui::MenuItem("Load Template: Animation State Machine Showcase (P4-2)"))
+                {
+                    const auto st = SceneTemplates::buildAnimationShowcase(engine_, uids_, asset_root_);
+                    current_scene_name_ = "Animation State Machine Showcase";
+                    current_scene_path_.clear();
+                    bindStudioProject();
+                    selection_.clear();
+                    if (ECS::Entity hero = engine_.world().findEntity("Hero_StateMachine"); hero.valid())
+                        selection_.selectEntity(engine_.world(), hero, false);
+                    undo_redo_.clear();
+                    bottom_panels_.resetTimeline();
+                    applyCameraPersistState(st);
+                    ImGui::SetWindowFocus("Animation Editor");
+                    bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-2 Animation State Machine Showcase scene");
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Scene (.scene.json)...", "Cmd+O"))
@@ -1729,6 +1769,88 @@ namespace Genesis
                     }
                 });
             bottom_panels_.addLog(LogSeverity::Success, "Spawned VFX Combo: " + spawned_name);
+        }
+
+        void EditorApp::saveEntityAnimGraph(ECS::Entity entity)
+        {
+            ECS::World &world = engine_.world();
+            if (!entity.valid() || !world.isAlive(entity)) return;
+            auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity);
+            if (!at || !at->tree.root)
+            {
+                bottom_panels_.addLog(LogSeverity::Warning, "Selected entity has no AnimationTree root to save");
+                return;
+            }
+            std::string slug = world.entityName(entity);
+            for (char &c : slug)
+                c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+            if (slug.empty()) slug = "character";
+            const fs::path dst = fs::path(asset_root_) / "animations" / (slug + ".animgraph.json");
+            std::string err;
+            if (!Animation::saveTree(dst.string(), at->tree, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Save Animation Graph failed: " + err);
+                return;
+            }
+            const std::string rel = "animations/" + slug + ".animgraph.json";
+            at->tree.graph_asset = rel;
+            if (engine_.hasAssets()) engine_.assets().scan();
+            bottom_panels_.addLog(LogSeverity::Success, "Saved Animation Graph -> " + rel);
+        }
+
+        void EditorApp::applyAnimGraphFromPath(const std::string &path, ECS::Entity target)
+        {
+            ECS::World &world = engine_.world();
+            if (!target.valid() || !world.isAlive(target))
+            {
+                world.each<ECS::AnimationPlayerComponent>([&](ECS::Entity e, ECS::AnimationPlayerComponent &) {
+                    if (!target.valid()) target = e;
+                });
+            }
+            if (!target.valid())
+            {
+                bottom_panels_.addLog(LogSeverity::Warning, "Select an animated character before applying .animgraph.json");
+                return;
+            }
+            if (engine_.hasAnimation() && !world.hasComponent<ECS::AnimationPlayerComponent>(target))
+                engine_.animation().setupModel(world, target);
+            auto *at = world.getComponent<ECS::AnimationTreeComponent>(target);
+            if (!at) at = &world.addComponent<ECS::AnimationTreeComponent>(target);
+            const auto *adesc = findComponentDescriptor("animation_tree");
+            const std::string before = adesc ? adesc->capture_json(engine_, target).dump() : std::string();
+            std::string err;
+            if (!Animation::loadTreeFromResource(path, asset_root_, at->tree, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Load Animation Graph failed: " + err);
+                return;
+            }
+            std::error_code ec;
+            const fs::path rel = fs::relative(fs::path(path), fs::path(asset_root_), ec);
+            at->tree.graph_asset = (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0)
+                ? rel.generic_string() : path;
+            at->enabled = true;
+            at->tree.active = true;
+            if (auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(target); ap && ap->library)
+            {
+                at->tree.setLibrary(ap->library.get());
+                ap->synced_clip_events_revision = 0;
+                if (auto *sm = Animation::findStateMachine(at->tree.root))
+                {
+                    if (!at->tree.initial_state.empty()) sm->start(at->tree.initial_state, *ap->library);
+                    else if (!sm->states.empty()) sm->start(sm->states.front().name, *ap->library);
+                }
+            }
+            if (adesc && !before.empty())
+            {
+                const std::string after = adesc->capture_json(engine_, target).dump();
+                const uint64_t uid = uidOf(world, target);
+                Engine *eng = &engine_;
+                undo_redo_.push("Apply Animation Graph",
+                    [eng, uid, before]() { findComponentDescriptor("animation_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                    [eng, uid, after]()  { findComponentDescriptor("animation_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+            }
+            ImGui::SetWindowFocus("Animation Editor");
+            bottom_panels_.addLog(LogSeverity::Success, "Applied Animation Graph -> " + world.entityName(target));
         }
 
         void EditorApp::applyPrefabInstance(ECS::Entity root)

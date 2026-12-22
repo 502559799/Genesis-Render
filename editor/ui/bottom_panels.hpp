@@ -10,6 +10,7 @@
 #include "assets/resource_closure.hpp"
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
+#include "editor/ui/animation_editor.hpp"
 #include "engine/engine.hpp"
 
 #include <atomic>
@@ -45,7 +46,7 @@ namespace Genesis
             void initialize(Engine *engine, SelectionManager *selection, UndoRedoManager *undo_redo);
             void shutdown();
 
-            void setAssetRoot(const std::string &root) { asset_root_ = root; }
+            void setAssetRoot(const std::string &root) { asset_root_ = root; animation_editor_.setAssetRoot(root); }
             void tick(float dt, bool simulation_playing);
             void draw(bool &io_simulation_playing, std::function<void()> on_restart_sim);
 
@@ -60,6 +61,7 @@ namespace Genesis
             std::function<void(const std::string &model_rel_path, const std::string &node_name, bool replace_selected)> onSpawnAiModel;
             std::function<void(int vfx_template_id)> onSpawnVfxTemplate;
             std::function<void(ECS::Entity root)> onSaveAsVfx;
+            std::function<void(ECS::Entity entity)> onSaveAnimGraph;
 
         private:
             void drawOutputConsole();
@@ -112,6 +114,7 @@ namespace Genesis
             bool has_unused_audit_ = false;
             Assets::UnusedAssetReport unused_audit_;
             std::string last_evict_summary_;
+            AnimationEditor animation_editor_;
         };
 
     } // namespace Editor

@@ -195,25 +195,7 @@ namespace Genesis
         {
             AnimationTree *animation_tree = tree(world, entity);
             if (!animation_tree || !animation_tree->root) return nullptr;
-            std::function<AnimationStateMachine *(const std::shared_ptr<AnimationNode> &, int)> find =
-                [&](const std::shared_ptr<AnimationNode> &node, int depth) -> AnimationStateMachine *
-            {
-                if (!node || depth > 16) return nullptr;
-                if (auto *machine = dynamic_cast<StateMachineNode *>(node.get())) return &machine->machine;
-                if (auto *blend = dynamic_cast<Blend2Node *>(node.get()))
-                {
-                    if (auto *found = find(blend->a, depth + 1)) return found;
-                    return find(blend->b, depth + 1);
-                }
-                if (auto *add = dynamic_cast<Add2Node *>(node.get()))
-                {
-                    if (auto *found = find(add->base, depth + 1)) return found;
-                    if (auto *found = find(add->additive, depth + 1)) return found;
-                    return find(add->reference, depth + 1);
-                }
-                return nullptr;
-            };
-            return find(animation_tree->root, 0);
+            return findStateMachine(animation_tree->root, 16);
         }
 
         void AnimationSystem::updatePlayers(ECS::World &world, float dt)
@@ -221,15 +203,64 @@ namespace Genesis
             animated_characters_ = 0;
             world.each<ECS::AnimationPlayerComponent>([&](ECS::Entity entity, ECS::AnimationPlayerComponent &component)
             {
+                component.fired_events.clear();
                 if (!component.enabled) return;
                 if (!component.initialized) setupModel(world, entity);
                 if (!component.library) return;
                 component.player.setLibrary(component.library.get());
+                ECS::AnimationTreeComponent *tree_component = world.getComponent<ECS::AnimationTreeComponent>(entity);
+                // Synchronize entity-local clip_events overlays without mutating shared ModelData clips.
+                if (tree_component && tree_component->apply_clip_events &&
+                    component.synced_clip_events_revision != tree_component->tree.clipEventsRevision())
+                {
+                    const ECS::MeshComponent *mesh = world.getComponent<ECS::MeshComponent>(entity);
+                    const auto &overlays = tree_component->tree.clipEvents();
+                    // Reset all clips whose base exists in ModelData so removed events disappear cleanly.
+                    if (mesh && mesh->model)
+                    {
+                        for (const auto &base_clip : mesh->model->animations)
+                        {
+                            if (!base_clip) continue;
+                            auto it = overlays.find(base_clip->name);
+                            if (it != overlays.end())
+                            {
+                                auto clone = std::make_shared<AnimationClip>(*base_clip);
+                                clone->events.insert(clone->events.end(), it->second.begin(), it->second.end());
+                                clone->sort();
+                                component.library->remove(base_clip->name);
+                                std::string err;
+                                component.library->add(clone, &err);
+                            }
+                            else
+                            {
+                                // Restore original shared clip when overlay was cleared.
+                                component.library->remove(base_clip->name);
+                                std::string err;
+                                component.library->add(base_clip, &err);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (const auto &kv : overlays)
+                        {
+                            if (auto existing = component.library->find(kv.first))
+                            {
+                                auto clone = std::make_shared<AnimationClip>(*existing);
+                                clone->events = kv.second;
+                                clone->sort();
+                                component.library->remove(kv.first);
+                                std::string err;
+                                component.library->add(clone, &err);
+                            }
+                        }
+                    }
+                    component.synced_clip_events_revision = tree_component->tree.clipEventsRevision();
+                }
                 AnimationPose pose;
                 ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
                 auto *ragdoll = world.getComponent<ECS::RagdollComponent>(entity);
                 bool sample = true;
-                ECS::AnimationTreeComponent *tree_component = world.getComponent<ECS::AnimationTreeComponent>(entity);
                 const bool use_tree = tree_component && tree_component->enabled &&
                                       tree_component->tree.active && tree_component->tree.root;
                 if (skeleton && skeleton->initialized)
@@ -259,13 +290,19 @@ namespace Genesis
                     tree_component->tree.setLibrary(component.library.get());
                     if (AnimationStateMachine *machine = stateMachine(world, entity))
                     {
-                        if (const AnimationState *state = nullptr; !machine->currentState().empty())
+                        if (machine->currentState().empty() && !tree_component->tree.initial_state.empty())
+                            machine->start(tree_component->tree.initial_state, *component.library);
+                        if (!machine->currentState().empty())
                         {
+                            const AnimationState *state = nullptr;
                             for (const auto &candidate : machine->states)
                                 if (candidate.name == machine->currentState()) { state = &candidate; break; }
-                            if (state && component.player.currentClip() != state->clip) component.player.play(state->clip);
+                            if (state && !state->motion && !state->clip.empty() &&
+                                component.player.currentClip() != state->clip)
+                                component.player.play(state->clip);
                         }
-                        component.player.advance(dt); // root motion/events follow the tree's active clip
+                        if (component.player.rootMotionSettings().enabled)
+                            component.player.advance(dt, false); // root motion follows active clip
                     }
                     pose = tree_component->tree.advance(dt);
                 }
@@ -309,7 +346,18 @@ namespace Genesis
                     }
                 }
                 for (const PropertyPose &property : pose.properties) applyProperty(world, entity, property);
-                for (const AnimationEvent &event : pose.events) applyEvent(world, entity, event);
+                for (const AnimationEvent &event : pose.events)
+                {
+                    component.fired_events.push_back(event);
+                    char buf[192];
+                    std::snprintf(buf, sizeof(buf), "[%.2fs] %s", event.time, event.name.c_str());
+                    component.recent_event_log.emplace_back(buf);
+                    if (component.recent_event_log.size() > 16u)
+                        component.recent_event_log.erase(component.recent_event_log.begin());
+                    if (use_tree && component.player.callbacks().custom_event)
+                        component.player.callbacks().custom_event(event);
+                    applyEvent(world, entity, event);
+                }
 
                 const RootMotionDelta root_delta = component.player.consumeRootMotion();
                 if (component.apply_root_motion && (!ragdoll || !ragdoll->active))

@@ -177,6 +177,10 @@ namespace Genesis
                         {
                             if (onInstantiateVfxRequested) onInstantiateVfxRequested(entry.physical_path);
                         }
+                        else if (entry.name.size() >= 15 && entry.name.substr(entry.name.size() - 15) == ".animgraph.json")
+                        {
+                            if (onApplyAnimGraphRequested) onApplyAnimGraphRequested(entry.physical_path);
+                        }
                         else if (entry.resource_type == Assets::ImportResourceType::AssetPackage ||
                                  (entry.name.size() >= 5 && entry.name.substr(entry.name.size() - 5) == ".gpkg"))
                         {

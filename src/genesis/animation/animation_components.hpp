@@ -21,6 +21,10 @@ namespace Genesis
             bool enabled = true;
             bool initialized = false;
             bool apply_root_motion = true;
+            // Events fired during the most recent AnimationSystem tick (for Lua & Editor).
+            std::vector<Animation::AnimationEvent> fired_events;
+            std::vector<std::string> recent_event_log;
+            uint64_t synced_clip_events_revision = 0;
         };
 
         struct AnimationTreeComponent
@@ -29,6 +33,7 @@ namespace Genesis
 
             Animation::AnimationTree tree;
             bool enabled = true;
+            bool apply_clip_events = true;
         };
     } // namespace ECS
 } // namespace Genesis

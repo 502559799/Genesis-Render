@@ -217,3 +217,74 @@ TEST_GPU(particles, stress_10k_particles_and_trails_gpu)
     CHECK(st.particles >= 9000u);
     CHECK(st.trails >= 1u);
 }
+
+TEST_GPU(animation3d, animation_studio_state_machine_blendspace2d_mask_and_events)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(320, 180, false, true)) { CHECK(false); return; }
+    const std::string scene_path = gpu_test::assetPath("scenes/animation_studio.scene.json");
+    const auto loaded = Scene::loadFromFile(te.engine, scene_path, GENESIS_ASSET_DIR);
+    CHECK(loaded.ok);
+    if (!loaded.ok) return;
+
+    ECS::World &world = te.engine.world();
+    ECS::Entity hero_a = world.findEntity("Hero_StateMachine");
+    ECS::Entity hero_b = world.findEntity("Hero_BlendSpace2D");
+    ECS::Entity dust = world.findEntity("FootstepDust");
+    CHECK(hero_a.valid() && hero_b.valid() && dust.valid());
+    if (!hero_a.valid() || !hero_b.valid()) return;
+
+    auto *at_a = world.getComponent<ECS::AnimationTreeComponent>(hero_a);
+    auto *at_b = world.getComponent<ECS::AnimationTreeComponent>(hero_b);
+    CHECK(at_a && at_a->tree.root && at_b && at_b->tree.root);
+    auto *sm = Animation::findStateMachine(at_a->tree.root);
+    CHECK(sm != nullptr);
+    if (!sm) return;
+
+    // Advance 55 frames in Locomotion (BlendSpace1D at speed=0.55 -> Walk): footstep events fire and burst FootstepDust
+    for (int i = 0; i < 55; ++i) world.update(1.0f / 60.0f);
+    CHECK_EQ(sm->currentState(), std::string("Locomotion"));
+    const auto *dust_pe = world.getComponent<ECS::ParticleEmitterComponent>(dust);
+    CHECK(dust_pe && dust_pe->emitted > 0u);
+    const auto *ap_a = world.getComponent<ECS::AnimationPlayerComponent>(hero_a);
+    CHECK(ap_a && !ap_a->recent_event_log.empty());
+
+    // Trigger Wave transition and verify smooth blend + wave_peak event
+    at_a->tree.trigger("wave");
+    for (int i = 0; i < 36; ++i) world.update(1.0f / 60.0f);
+    CHECK_EQ(sm->currentState(), std::string("Wave"));
+    // Verify Wave raises Hand.R (node 9) above UpperArm.R (node 7) in model space!
+    if (const auto *sk_a = world.getComponent<ECS::SkeletonComponent>(hero_a);
+        sk_a && sk_a->global_poses.size() > 9u)
+    {
+        const float shoulder_y = sk_a->global_poses[7].translation().y;
+        const float hand_y = sk_a->global_poses[9].translation().y;
+        CHECK(hand_y > shoulder_y + 0.35f);
+    }
+    // Verify AtEnd automatically returns Wave -> Locomotion after the 2.0s Wave cycle completes
+    for (int i = 0; i < 100; ++i) world.update(1.0f / 60.0f);
+    CHECK_EQ(sm->currentState(), std::string("Locomotion"));
+
+    // Activate upper-body wave mask in Locomotion after returning, then test Any-State Death -> Revive
+    at_a->tree.setBool("dead", true);
+    for (int i = 0; i < 20; ++i) world.update(1.0f / 60.0f);
+    CHECK_EQ(sm->currentState(), std::string("Death"));
+    at_a->tree.setBool("dead", false);
+    at_a->tree.setParameter("upper_wave", 0.75f);
+    for (int i = 0; i < 24; ++i) world.update(1.0f / 60.0f);
+    CHECK_EQ(sm->currentState(), std::string("Locomotion"));
+
+    te.engine.tick();
+    CHECK(te.engine.collectScriptErrors().empty());
+    CHECK(te.engine.animation().animatedCharacters() >= 2u);
+
+    gpu_test::Image img;
+    CHECK(te.capture(img));
+    CHECK(img.valid());
+    const std::string out = std::string("/tmp/genesis_anim_studio_") + RHI::backendTypeName(gpu_test::g_backend) + ".png";
+    ResourceIO::writeImagePNG(out, img.width, img.height, img.rgba.data());
+    GEN_LOG_INFO("[anim] %s: chars=%zu dust_emitted=%u state=%s luma=%.4f -> %s",
+                 RHI::backendTypeName(gpu_test::g_backend), te.engine.animation().animatedCharacters(),
+                 dust_pe ? dust_pe->emitted : 0u, sm->currentState().c_str(), img.averageLuminance(), out.c_str());
+    CHECK(img.averageLuminance() > 0.02f);
+}

@@ -77,6 +77,10 @@ _COMPONENTS = {
     "skeleton": ("Skeleton", dict(gpu_skinning="bool", animation_lod="bool"),
                  dict(lod_near="number", lod_far="number",
                       ik=dict(enabled="bool", tip="int", weight="number", target="vec3", pole="vec3"))),
+    "animation_tree": ("AnimationTree", dict(graph="string", active="bool"),
+                       dict(version=1, kind="string", enabled="bool", initial_state="string",
+                            parameters="object", bool_parameters="object",
+                            clip_events="object", root="object")),
     "audio_listener_2d": ("AudioListener2D", dict(current="bool"), dict(pan_range="number")),
     "audio_listener_3d": ("AudioListener3D", dict(current="bool"), {}),
     "audio_player": ("AudioStreamPlayer", dict(_AUDIO, **_MIX), dict(pan="number")),
@@ -203,7 +207,8 @@ _NOTES = {
     "audio": "Use stream (e.g. audio/hit.wav), not the reflected stream_path. Use Lua :play(0) to restart.",
     "animation": "sprite/video size is a single width. Use sprite.texture + atlas counts or sprite.sequence. "
                  "skeleton only configures a skeleton initialized by a skinned/animated mesh.model. "
-                 "AnimationPlayer and AnimationTree are runtime Lua types, not JSON component keys.",
+                 "Use components.animation_tree (with animations/*.animgraph.json or inline root) for StateMachine, "
+                 "BlendSpace1D/2D, layered bone masks and clip_events; AnimationPlayer is a runtime Lua type.",
     "vision": "Physical camera only on request. device 0..63, width 160..3840, height 120..2160, fps and "
               "inference_fps 1..60. Tracker source = capture entity name or '' for active capture; hand_index "
               "0 or 1, pucker_threshold 0..1. Never serialize live status, tracking or landmarks.",
@@ -228,11 +233,11 @@ def reference(compact=False):
         components={key: dict(core) if compact else {**core, **extra}
                     for key, (_, core, extra) in _COMPONENTS.items()},
         types="vecN=number[N], quat=[x,y,z,w], euler=degrees, rgba=number[4] 0..1, |=choices. "
-              "Project-relative paths; mesh kind OR model.",
+              "Relative paths; mesh kind OR model.",
         ui=dict(_UI), lua=_LUA, examples=dict(_EXAMPLES),
     )
     if compact:
-        result["scope"] = "Selected fields; use JSON keys, not Lua types (e.g. AnimationPlayer). '' patches prefab root."
+        result["scope"] = "Selected fields; use JSON keys, not Lua types. '' patches prefab root."
     else:
         result["lua_types"] = dict(transform="Transform", mesh="Mesh", prefab="PrefabInstance",
                                    **{key: entry[0] for key, entry in _COMPONENTS.items()})
@@ -247,6 +252,21 @@ def reference(compact=False):
             "genesis.vfx_finished": "(target) -> bool",
             "genesis.vfx_preset": "(target, preset_name) -> bool",
             "genesis.vfx_clear_trail": "(target) -> bool",
+        }
+        result["anim_graph_asset"] = dict(version=1, kind="Genesis.AnimationTree", active="bool",
+                                          initial_state="string", parameters="object", bool_parameters="object",
+                                          clip_events="object",
+                                          root="clip|blend2|add2|blend_space_1d|blend_space_2d|state_machine")
+        result["anim_lua"] = {
+            "genesis.anim_play": "(target, clip[, fade_seconds]) -> bool",
+            "genesis.anim_travel": "(target, state) -> bool",
+            "genesis.anim_state": "(target) -> current_state, previous_state, transition_weight",
+            "genesis.anim_set_float": "(target, name, value) -> bool",
+            "genesis.anim_get_float": "(target, name[, fallback]) -> number",
+            "genesis.anim_set_bool": "(target, name, value) -> bool",
+            "genesis.anim_trigger": "(target, name) -> bool",
+            "genesis.anim_event": "(target[, name]) -> bool or string|nil",
+            "genesis.anim_load_graph": "(target, path) -> bool, error",
         }
         result["ui"].update(_UI_DETAILS)
         result["notes"] = _NOTES

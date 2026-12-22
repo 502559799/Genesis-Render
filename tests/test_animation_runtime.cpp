@@ -239,3 +239,137 @@ TEST(animation, blend_space_1d_anystate_float_conditions_and_exact_cycle_root_mo
     CHECK(cubic_track.interpolation == Interpolation::Cubic);
     CHECK_NEAR(std::get<float>(cubic_track.keys[1].in_tangent), 0.0f, 1e-5);
 }
+
+TEST(animation, blend_space_2d_bone_masks_nested_state_motion_and_events)
+{
+    AnimationLibrary library;
+    auto makeTwoBoneClip = [](const std::string &name, float duration, LoopMode loop, float b0x, float b2y) {
+        auto clip = std::make_shared<AnimationClip>();
+        clip->name = name; clip->duration = duration; clip->loop_mode = loop;
+        AnimationTrack t0; t0.node_index = 0; t0.channel = Channel::Position;
+        t0.addKey({0.0f, Math::Vec3(b0x, 0.0f, 0.0f)});
+        t0.addKey({duration, Math::Vec3(b0x, 0.0f, 0.0f)});
+        AnimationTrack t2; t2.node_index = 2; t2.channel = Channel::Position;
+        t2.addKey({0.0f, Math::Vec3(0.0f, b2y, 0.0f)});
+        t2.addKey({duration, Math::Vec3(0.0f, b2y, 0.0f)});
+        clip->tracks.push_back(t0);
+        clip->tracks.push_back(t2);
+        return clip;
+    };
+    auto idle = makeTwoBoneClip("Idle", 1.0f, LoopMode::Repeat, 0.0f, 0.0f);
+    auto walk = makeTwoBoneClip("Walk", 1.0f, LoopMode::Repeat, 2.0f, 0.0f);
+    walk->events.push_back({0.25f, "footstep", std::string("left"), 0});
+    auto run = makeTwoBoneClip("Run", 1.0f, LoopMode::Repeat, 4.0f, 0.0f);
+    auto wave = makeTwoBoneClip("Wave", 1.0f, LoopMode::None, 10.0f, 3.0f);
+    wave->events.push_back({0.4f, "wave_peak", 1.0f, 2});
+    CHECK(library.add(idle));
+    CHECK(library.add(walk));
+    CHECK(library.add(run));
+    CHECK(library.add(wave));
+
+    // 1. BlendSpace2D exact point + symmetric midpoint blending + JSON roundtrip
+    auto bs2 = std::make_shared<BlendSpace2DNode>();
+    bs2->parameter_x = "mx"; bs2->parameter_y = "my";
+    auto p_idle = std::make_shared<ClipNode>(); p_idle->clip = "Idle";
+    auto p_walk = std::make_shared<ClipNode>(); p_walk->clip = "Walk";
+    auto p_run = std::make_shared<ClipNode>(); p_run->clip = "Run";
+    bs2->addPoint(Math::Vec2(0.0f, 0.0f), p_idle);
+    bs2->addPoint(Math::Vec2(1.0f, 0.0f), p_walk);
+    bs2->addPoint(Math::Vec2(0.0f, 1.0f), p_run);
+    AnimationTree bs2_tree;
+    bs2_tree.setLibrary(&library);
+    bs2_tree.root = bs2;
+    std::string err;
+    CHECK(bs2_tree.validate(&err));
+    bs2_tree.setParameter("mx", 1.0f); bs2_tree.setParameter("my", 0.0f);
+    AnimationPose exact = bs2_tree.advance(0.3f);
+    CHECK_NEAR(exact.nodes[0].position.x, 2.0f, 1e-4);
+    CHECK_EQ(exact.events.size(), 1u);
+    CHECK_EQ(exact.events[0].name, std::string("footstep"));
+    bs2_tree.setParameter("mx", 0.5f); bs2_tree.setParameter("my", 0.0f);
+    AnimationPose mid2d = bs2_tree.advance(0.0f);
+    CHECK(mid2d.nodes[0].position.x > 0.7f && mid2d.nodes[0].position.x < 1.8f);
+
+    AnimationTree bs2_restored;
+    CHECK(treeFromJson(treeToJson(bs2_tree), bs2_restored, &err));
+    bs2_restored.setLibrary(&library);
+    CHECK_NEAR(bs2_restored.getParameter("mx", -1.0f), 0.5f, 1e-5);
+
+    // 2. Blend2 bone mask + weight_parameter: bone 2 blends to Wave (y=3), bone 0 stays Walk (x=2)
+    auto masked_b2 = std::make_shared<Blend2Node>();
+    auto base_walk = std::make_shared<ClipNode>(); base_walk->clip = "Walk";
+    auto over_wave = std::make_shared<ClipNode>(); over_wave->clip = "Wave";
+    masked_b2->a = base_walk;
+    masked_b2->b = over_wave;
+    masked_b2->weight = 0.0f;
+    masked_b2->weight_parameter = "upper_w";
+    masked_b2->filter_enabled = true;
+    masked_b2->bone_mask = {2};
+    AnimationTree mask_tree;
+    mask_tree.setLibrary(&library);
+    mask_tree.root = masked_b2;
+    mask_tree.setParameter("upper_w", 1.0f);
+    CHECK(mask_tree.validate(&err));
+    AnimationPose mp = mask_tree.advance(0.45f);
+    CHECK_NEAR(mp.nodes[0].position.x, 2.0f, 1e-4);
+    CHECK_NEAR(mp.nodes[2].position.y, 3.0f, 1e-4);
+    // Both base footstep (0.25s) and upper-body wave_peak (0.40s) events propagate!
+    CHECK_EQ(mp.events.size(), 2u);
+
+    // 3. StateMachine with nested BlendSpace1D motion + editor_pos + tree parameter/trigger sync + JSON roundtrip
+    auto bs1 = std::make_shared<BlendSpace1DNode>();
+    bs1->parameter = "speed";
+    auto c0 = std::make_shared<ClipNode>(); c0->clip = "Idle";
+    auto c1 = std::make_shared<ClipNode>(); c1->clip = "Walk";
+    auto c2 = std::make_shared<ClipNode>(); c2->clip = "Run";
+    bs1->addPoint(0.0f, c0); bs1->addPoint(0.5f, c1); bs1->addPoint(1.0f, c2);
+
+    auto sm_node = std::make_shared<StateMachineNode>();
+    sm_node->machine.states = {
+        {"Locomotion", "Idle", 1.0f, bs1, Math::Vec2(100.0f, 80.0f), true},
+        {"Wave", "Wave", 1.0f, nullptr, Math::Vec2(320.0f, 80.0f), true}
+    };
+    sm_node->machine.transitions = {
+        {"Locomotion", "Wave", TransitionMode::Immediate, AdvanceMode::Auto, 0.2f, 1, true, "wave"},
+        {"Wave", "Locomotion", TransitionMode::AtEnd, AdvanceMode::Auto, 0.1f, 1, true, ""}
+    };
+    AnimationTree sm_tree;
+    sm_tree.setLibrary(&library);
+    sm_tree.initial_state = "Locomotion";
+    sm_tree.setParameter("speed", 0.5f);
+    sm_tree.setBool("dead", false);
+    sm_tree.setClipEvents("Run", {{0.2f, "sprint_step", std::string("r"), 0}});
+    sm_tree.root = sm_node;
+    CHECK(sm_tree.validate(&err));
+
+    AnimationPose loco_pose = sm_tree.advance(0.3f);
+    CHECK_NEAR(loco_pose.nodes[0].position.x, 2.0f, 1e-4);
+    CHECK_EQ(sm_node->machine.currentState(), std::string("Locomotion"));
+    CHECK_EQ(loco_pose.events.size(), 1u);
+    CHECK_EQ(loco_pose.events[0].name, std::string("footstep"));
+
+    // Trigger synced from AnimationTree transitions out of nested BlendSpace state into Wave
+    sm_tree.trigger("wave");
+    AnimationPose blend_pose = sm_tree.advance(0.1f);
+    CHECK_EQ(sm_node->machine.currentState(), std::string("Wave"));
+    CHECK(sm_node->machine.transitioning());
+    CHECK(!sm_tree.hasTrigger("wave"));
+    CHECK(blend_pose.nodes[0].position.x > 1.9f);
+
+    // AtEnd automatically returns from Wave to Locomotion once clip duration - fade is reached (even for Repeat clips)
+    wave->loop_mode = LoopMode::Repeat;
+    for (int i = 0; i < 12; ++i) sm_tree.advance(0.1f);
+    CHECK_EQ(sm_node->machine.currentState(), std::string("Locomotion"));
+
+    // JSON roundtrip preserves nested motion, editor_pos, parameters, bool_parameters and clip_events
+    AnimationTree sm_restored;
+    CHECK(treeFromJson(treeToJson(sm_tree), sm_restored, &err));
+    CHECK_EQ(sm_restored.initial_state, std::string("Locomotion"));
+    CHECK_NEAR(sm_restored.getParameter("speed", -1.0f), 0.5f, 1e-5);
+    CHECK(sm_restored.hasBool("dead") && !sm_restored.getBool("dead", true));
+    CHECK(sm_restored.clipEvents().count("Run") == 1u);
+    auto *rsm = findStateMachine(sm_restored.root);
+    CHECK(rsm != nullptr && rsm->states.size() == 2u);
+    CHECK(rsm && rsm->states[0].motion != nullptr && rsm->states[0].has_editor_pos);
+    CHECK(rsm && std::fabs(rsm->states[0].editor_pos.x - 100.0f) < 1e-4f);
+}

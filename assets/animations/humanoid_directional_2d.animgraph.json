@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "kind": "Genesis.AnimationTree",
+  "active": true,
+  "initial_state": "",
+  "parameters": {
+    "move_x": 0.25,
+    "move_y": 0.55
+  },
+  "bool_parameters": {},
+  "clip_events": {
+    "Walk": [
+      { "time": 0.25, "name": "step_2d", "value": { "type": "float", "value": 1.0 }, "node_index": 12 }
+    ]
+  },
+  "root": {
+    "type": "blend_space_2d",
+    "parameter_x": "move_x",
+    "parameter_y": "move_y",
+    "position": [0.25, 0.55],
+    "points": [
+      { "pos": [0.0, 0.0], "node": { "type": "clip", "clip": "Idle", "time": 0.0, "speed": 1.0 } },
+      { "pos": [0.0, 0.55], "node": { "type": "clip", "clip": "Walk", "time": 0.0, "speed": 1.0 } },
+      { "pos": [0.0, 1.0], "node": { "type": "clip", "clip": "Run", "time": 0.0, "speed": 1.0 } },
+      { "pos": [1.0, 0.0], "node": { "type": "clip", "clip": "Wave", "time": 0.0, "speed": 1.0 } },
+      { "pos": [-1.0, 0.0], "node": { "type": "clip", "clip": "Walk", "time": 0.0, "speed": 0.85 } }
+    ]
+  }
+}

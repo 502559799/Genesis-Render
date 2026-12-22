@@ -32,6 +32,8 @@ namespace Genesis
             std::function<void(ECS::Entity root)> onRevertPrefab;
             std::function<void(ECS::Entity root)> onUnpackPrefab;
             std::function<void(ECS::Entity root)> onSaveAsVfx;
+            std::function<void(ECS::Entity entity)> onSaveAnimGraph;
+            std::function<void()> onFocusAnimationEditor;
             void setAssetRoot(const std::string &root) { asset_root_ = root; }
 
         private:
@@ -48,6 +50,7 @@ namespace Genesis
                                          Render::TextureSlot slot_kind);
             void drawParticleEmitterEditor(ECS::Entity entity, ECS::ParticleEmitterComponent &pe);
             void drawTrailRendererEditor(ECS::Entity entity, ECS::TrailRendererComponent &tr);
+            void drawAnimationTreeEditor(ECS::Entity entity, ECS::AnimationTreeComponent &at);
             void drawAddComponentPopup(ECS::Entity entity);
 
             void beginCompEditIfActivated(const ComponentDescriptor &desc, ECS::Entity entity);

@@ -1,0 +1,251 @@
+{
+  "version": 2,
+  "name": "P4-2 Animation State Machine Studio",
+  "editor": {
+    "generator": "Genesis Editor 2.0",
+    "viewport": {
+      "orbit_target": [0.0, 1.05, 0.0],
+      "orbit_distance": 6.2,
+      "orbit_yaw": 8.0,
+      "orbit_pitch": 15.0,
+      "fov": 45.0
+    }
+  },
+  "render": {
+    "ambient_intensity": 0.72,
+    "exposure": 1.12,
+    "shadows": true,
+    "skybox": false,
+    "ibl": false
+  },
+  "materials": [
+    {
+      "name": "AnimFloorMat",
+      "base_color": [0.11, 0.14, 0.19, 1.0],
+      "roughness": 0.78,
+      "metallic": 0.10
+    },
+    {
+      "name": "AnimPedestalMat",
+      "base_color": [0.18, 0.24, 0.34, 1.0],
+      "roughness": 0.42,
+      "metallic": 0.35
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": { "position": [0.85, 2.55, 6.0] },
+      "components": {
+        "camera": { "fov": 45.0, "active": true, "clear_color": [0.05, 0.07, 0.10, 1.0] },
+        "camera_controller": {
+          "mode": "orbit",
+          "orbit_target": [0.0, 1.05, 0.0],
+          "orbit_distance": 6.2,
+          "orbit_yaw": 8.0,
+          "orbit_pitch": 15.0
+        },
+        "script": { "language": "lua", "path": "scripts/animation_studio.lua" }
+      }
+    },
+    {
+      "name": "KeyLight",
+      "transform": { "position": [4.0, 7.0, 5.0], "euler": [-45.0, 32.0, 0.0] },
+      "components": {
+        "light": { "type": "directional", "color": [1.0, 0.96, 0.90, 1.0], "intensity": 2.6, "cast_shadow": true }
+      }
+    },
+    {
+      "name": "RimLight",
+      "transform": { "position": [-3.0, 3.0, -2.5] },
+      "components": {
+        "light": { "type": "point", "color": [0.35, 0.78, 1.0, 1.0], "intensity": 4.2, "range": 12.0 }
+      }
+    },
+    {
+      "name": "StageFloor",
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "mesh": { "kind": "plane", "size": 16.0, "detail": 16 },
+      "material": "AnimFloorMat"
+    },
+    {
+      "name": "Pedestal_A",
+      "transform": { "position": [-1.6, -0.04, 0.0], "scale": [1.5, 0.08, 1.5] },
+      "mesh": { "kind": "cylinder", "size": 1.0, "detail": 28 },
+      "material": "AnimPedestalMat"
+    },
+    {
+      "name": "Pedestal_B",
+      "transform": { "position": [1.6, -0.04, 0.0], "scale": [1.5, 0.08, 1.5] },
+      "mesh": { "kind": "cylinder", "size": 1.0, "detail": 28 },
+      "material": "AnimPedestalMat"
+    },
+    {
+      "name": "Hero_StateMachine",
+      "transform": { "position": [-1.6, 0.0, 0.0], "euler": [0.0, 14.0, 0.0] },
+      "mesh": { "model": "models/genesis_humanoid.glb" },
+      "components": {
+        "skeleton": { "gpu_skinning": false, "animation_lod": false },
+        "animation_tree": {
+          "enabled": true,
+          "active": true,
+          "graph": "animations/humanoid_locomotion.animgraph.json"
+        }
+      }
+    },
+    {
+      "name": "Hero_BlendSpace2D",
+      "transform": { "position": [1.6, 0.0, 0.0], "euler": [0.0, -14.0, 0.0] },
+      "mesh": { "model": "models/genesis_humanoid.glb" },
+      "components": {
+        "skeleton": { "gpu_skinning": false, "animation_lod": false },
+        "animation_tree": {
+          "enabled": true,
+          "active": true,
+          "graph": "animations/humanoid_directional_2d.animgraph.json"
+        }
+      }
+    },
+    {
+      "name": "FootstepDust",
+      "transform": { "position": [-1.6, 0.08, 0.0] },
+      "components": {
+        "particle_emitter": {
+          "version": 1,
+          "enabled": true,
+          "emitting": false,
+          "capacity": 64,
+          "emission_rate": 0.0,
+          "lifetime_min": 0.35,
+          "lifetime_max": 0.65,
+          "speed_min": 0.5,
+          "speed_max": 1.4,
+          "direction": [0.0, 1.0, 0.0],
+          "spread": 65.0,
+          "gravity": [0.0, -1.6, 0.0],
+          "base_size": 0.16,
+          "texture": "builtin:soft",
+          "blend_mode": 1,
+          "additive": true,
+          "color_gradient": [
+            { "time": 0.0, "color": [0.45, 0.92, 1.0, 0.95] },
+            { "time": 1.0, "color": [0.22, 0.52, 0.95, 0.0] }
+          ],
+          "size_curve": [
+            { "time": 0.0, "size": 0.6 },
+            { "time": 1.0, "size": 1.8 }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Label_A",
+      "transform": { "position": [-1.6, 2.45, 0.0] },
+      "components": {
+        "text": { "text": "StateMachine + Mask", "size": 0.16, "screen_space": false, "billboard": true, "outline": 0.2, "color": [0.45, 0.95, 0.72, 1.0] }
+      }
+    },
+    {
+      "name": "Label_B",
+      "transform": { "position": [1.6, 2.45, 0.0] },
+      "components": {
+        "text": { "text": "BlendSpace 2D (XY)", "size": 0.16, "screen_space": false, "billboard": true, "outline": 0.2, "color": [0.45, 0.85, 1.0, 1.0] }
+      }
+    },
+    {
+      "name": "AnimHUD",
+      "components": {
+        "ui_layout": { "anchor_min": [0.0, 0.0], "anchor_max": [0.0, 0.0], "offset": [14, 14], "size": [296, 212], "layout": "vertical", "padding": [10, 8], "spacing": 5 },
+        "ui_widget": { "kind": "panel", "id": "anim_hud_panel", "bg_color": [0.08, 0.10, 0.14, 0.82], "border_color": [0.28, 0.56, 0.78, 0.9], "border_width": 1.5 }
+      }
+    },
+    {
+      "name": "HUD_Title",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 20] },
+        "ui_widget": { "kind": "label", "id": "anim_title", "text": "Animation State Machine (P4-2)", "font_size": 15, "text_color": [0.92, 0.96, 1.0, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_Stats",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "label", "id": "anim_stats", "text": "State: Locomotion | Speed: 0.55", "font_size": 13, "text_color": [0.55, 0.92, 0.75, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_SpeedLabel",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 14] },
+        "ui_widget": { "kind": "label", "id": "anim_speed_lbl", "text": "Locomotion Speed (Idle -> Walk -> Run)", "font_size": 12, "text_color": [0.76, 0.84, 0.94, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_SpeedSlider",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "slider", "id": "anim_speed", "text": "", "value": 0.55, "min_value": 0.0, "max_value": 1.0, "accent_color": [0.28, 0.68, 0.95, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_MaskLabel",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 14] },
+        "ui_widget": { "kind": "label", "id": "anim_mask_lbl", "text": "Upper-Body Wave Mask Weight", "font_size": 12, "text_color": [0.95, 0.82, 0.56, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_UpperWaveSlider",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "slider", "id": "anim_upper_wave", "text": "", "value": 0.0, "min_value": 0.0, "max_value": 1.0, "accent_color": [0.95, 0.68, 0.25, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_Buttons",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 30], "layout": "horizontal", "padding": [0, 0], "spacing": 6 },
+        "ui_widget": { "kind": "panel", "bg_color": [0.0, 0.0, 0.0, 0.0], "border_width": 0.0 }
+      }
+    },
+    {
+      "name": "Btn_Wave",
+      "parent": "HUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [84, 28], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "anim_wave", "text": "Wave (W)", "font_size": 13, "bg_color": [0.18, 0.42, 0.64, 1.0] }
+      }
+    },
+    {
+      "name": "Btn_Death",
+      "parent": "HUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [84, 28], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "anim_death", "text": "KO (K)", "font_size": 13, "bg_color": [0.58, 0.22, 0.24, 1.0] }
+      }
+    },
+    {
+      "name": "Btn_Sweep",
+      "parent": "HUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [84, 28], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "anim_run", "text": "Sprint (R)", "font_size": 13, "bg_color": [0.22, 0.52, 0.36, 1.0] }
+      }
+    },
+    {
+      "name": "HUD_EventLine",
+      "parent": "AnimHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "label", "id": "anim_event_line", "text": "Events: waiting...", "font_size": 12, "text_color": [0.98, 0.84, 0.42, 1.0] }
+      }
+    }
+  ]
+}

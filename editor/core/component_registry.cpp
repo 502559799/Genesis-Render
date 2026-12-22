@@ -5,6 +5,7 @@
 #include "editor/core/editor_meta.hpp"
 
 #include "animation/animation_system.hpp"
+#include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "scene/skeleton_json.hpp"
 #include "assets/asset_pipeline.hpp"
@@ -683,6 +684,100 @@ namespace Genesis
                         Particles::loadTrailConfig(j.dump(), tr);
                         tr.initialized = false;
                         eng.world().addComponent<ECS::TrailRendererComponent>(e, std::move(tr));
+                    }
+                });
+
+                // 5c. AnimationTreeComponent
+                list.push_back({
+                    "animation_tree", "AnimationTree", "Animation",
+                    "Visual animation state machine, BlendSpace 1D/2D, layered bone masks and clip events.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::AnimationTreeComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        if (eng.hasAnimation() && !eng.world().hasComponent<ECS::AnimationPlayerComponent>(e))
+                            eng.animation().setupModel(eng.world(), e);
+                        ECS::AnimationTreeComponent at;
+                        auto sm = std::make_shared<Animation::StateMachineNode>();
+                        std::vector<std::string> clips;
+                        if (const auto *ap = eng.world().getComponent<ECS::AnimationPlayerComponent>(e); ap && ap->library)
+                            clips = ap->library->names();
+                        if (clips.empty()) clips = {"Idle", "Walk", "Run"};
+                        for (size_t i = 0; i < clips.size() && i < 4; ++i)
+                        {
+                            Animation::AnimationState st;
+                            st.name = clips[i];
+                            st.clip = clips[i];
+                            st.speed = 1.0f;
+                            st.editor_pos = Math::Vec2(60.0f + (float)i * 210.0f, 80.0f);
+                            st.has_editor_pos = true;
+                            sm->machine.states.push_back(std::move(st));
+                        }
+                        if (sm->machine.states.size() >= 2)
+                        {
+                            sm->machine.transitions.push_back({sm->machine.states[0].name, sm->machine.states[1].name,
+                                Animation::TransitionMode::Immediate, Animation::AdvanceMode::Auto, 0.25f, 1, true, "speed >= 0.2"});
+                            sm->machine.transitions.push_back({sm->machine.states[1].name, sm->machine.states[0].name,
+                                Animation::TransitionMode::Immediate, Animation::AdvanceMode::Auto, 0.25f, 1, true, "speed < 0.2"});
+                            at.tree.setParameter("speed", 0.0f);
+                        }
+                        at.tree.initial_state = sm->machine.states.empty() ? std::string() : sm->machine.states.front().name;
+                        at.tree.root = sm;
+                        at.tree.active = true;
+                        at.enabled = true;
+                        auto &added = eng.world().addComponent<ECS::AnimationTreeComponent>(e, std::move(at));
+                        if (const auto *ap = eng.world().getComponent<ECS::AnimationPlayerComponent>(e); ap && ap->library)
+                        {
+                            added.tree.setLibrary(ap->library.get());
+                            if (!added.tree.initial_state.empty())
+                                if (auto *m = Animation::findStateMachine(added.tree.root))
+                                    m->start(added.tree.initial_state, *ap->library);
+                        }
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::AnimationTreeComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *at = eng.world().getComponent<ECS::AnimationTreeComponent>(e);
+                        if (!at) return Json();
+                        try
+                        {
+                            Json j = Json::parse(Animation::treeToJson(at->tree, 0));
+                            j["enabled"] = at->enabled;
+                            j["graph"] = at->tree.graph_asset;
+                            return j;
+                        }
+                        catch (...) { return Json(); }
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        ECS::AnimationTreeComponent at;
+                        at.enabled = j.value("enabled", true);
+                        const std::string g = j.value("graph", std::string());
+                        if (!g.empty())
+                        {
+                            const std::string root = !eng.packageRoot().empty() ? eng.packageRoot() : eng.config().asset_dir;
+                            Animation::loadTreeFromResource(g, root, at.tree);
+                            at.tree.graph_asset = g;
+                        }
+                        if (j.contains("root") && j["root"].is_object())
+                        {
+                            Json norm = j;
+                            if (!norm.contains("version")) norm["version"] = 1;
+                            if (!norm.contains("kind")) norm["kind"] = "Genesis.AnimationTree";
+                            Animation::treeFromJson(norm.dump(), at.tree);
+                        }
+                        if (j.contains("active") && j["active"].is_boolean())
+                            at.tree.active = j["active"].get<bool>();
+                        if (j.contains("initial_state") && j["initial_state"].is_string())
+                            at.tree.initial_state = j["initial_state"].get<std::string>();
+                        auto &added = eng.world().addComponent<ECS::AnimationTreeComponent>(e, std::move(at));
+                        if (auto *ap = eng.world().getComponent<ECS::AnimationPlayerComponent>(e); ap && ap->library)
+                        {
+                            added.tree.setLibrary(ap->library.get());
+                            ap->synced_clip_events_revision = 0;
+                            if (auto *m = Animation::findStateMachine(added.tree.root))
+                            {
+                                if (!added.tree.initial_state.empty()) m->start(added.tree.initial_state, *ap->library);
+                                else if (!m->states.empty()) m->start(m->states.front().name, *ap->library);
+                            }
+                        }
                     }
                 });
 

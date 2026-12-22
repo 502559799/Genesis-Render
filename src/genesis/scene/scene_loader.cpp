@@ -9,6 +9,7 @@
 #include "scene/prefab.hpp"
 
 #include "animation/animation_system.hpp"
+#include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "scene/skeleton_json.hpp"
 #include "engine/engine.hpp"
@@ -167,6 +168,22 @@ namespace Genesis
                             std::string tr_err;
                             if (!Particles::loadTrailConfig(c->at("trail_renderer").dump(), tr_check, &tr_err))
                                 throw std::runtime_error("trail_renderer: " + tr_err);
+                        }
+                        if (c->contains("animation_tree") && c->at("animation_tree").is_object())
+                        {
+                            const Json &atj = c->at("animation_tree");
+                            if (atj.contains("graph") && !atj["graph"].is_string())
+                                throw std::runtime_error("animation_tree.graph must be a string");
+                            if (atj.contains("root") && atj["root"].is_object())
+                            {
+                                Json normalized = atj;
+                                if (!normalized.contains("version")) normalized["version"] = 1;
+                                if (!normalized.contains("kind")) normalized["kind"] = "Genesis.AnimationTree";
+                                Animation::AnimationTree check_tree;
+                                std::string at_err;
+                                if (!Animation::treeFromJson(normalized.dump(), check_tree, &at_err))
+                                    throw std::runtime_error("animation_tree: " + at_err);
+                            }
                         }
                         VisionJson::validate(*c);
                     }
@@ -475,6 +492,82 @@ namespace Genesis
                     if (c.contains("skeleton"))
                         if (auto *skeleton = world.getComponent<ECS::SkeletonComponent>(entity))
                             applySkeletonSettings(*skeleton, c["skeleton"]);
+                    if (c.contains("animation_tree") && c["animation_tree"].is_object())
+                    {
+                        const Json &atj = c["animation_tree"];
+                        ECS::AnimationTreeComponent at;
+                        at.enabled = b(atj, "enabled", true);
+                        const std::string graph_ref = s(atj, "graph");
+                        if (!graph_ref.empty())
+                        {
+                            std::string at_err;
+                            if (Animation::loadTreeFromResource(graph_ref, root, at.tree, &at_err))
+                            {
+                                at.tree.graph_asset = graph_ref;
+                            }
+                            else
+                            {
+                                GEN_LOG_WARN("[Scene] entity '%s' animation_tree graph '%s': %s",
+                                             name.c_str(), graph_ref.c_str(), at_err.c_str());
+                            }
+                        }
+                        if (atj.contains("root") && atj["root"].is_object())
+                        {
+                            Json normalized = atj;
+                            if (!normalized.contains("version")) normalized["version"] = 1;
+                            if (!normalized.contains("kind")) normalized["kind"] = "Genesis.AnimationTree";
+                            std::string at_err;
+                            if (!Animation::treeFromJson(normalized.dump(), at.tree, &at_err))
+                            {
+                                GEN_LOG_WARN("[Scene] entity '%s' animation_tree inline root: %s",
+                                             name.c_str(), at_err.c_str());
+                            }
+                        }
+                        if (atj.contains("active") && atj["active"].is_boolean())
+                            at.tree.active = atj["active"].get<bool>();
+                        if (atj.contains("initial_state") && atj["initial_state"].is_string())
+                            at.tree.initial_state = atj["initial_state"].get<std::string>();
+                        if (atj.contains("parameters") && atj["parameters"].is_object())
+                        {
+                            for (auto it = atj["parameters"].begin(); it != atj["parameters"].end(); ++it)
+                                if (it.value().is_number())
+                                    at.tree.setParameter(it.key(), it.value().get<float>());
+                        }
+                        if (atj.contains("bool_parameters") && atj["bool_parameters"].is_object())
+                        {
+                            for (auto it = atj["bool_parameters"].begin(); it != atj["bool_parameters"].end(); ++it)
+                                if (it.value().is_boolean())
+                                    at.tree.setBool(it.key(), it.value().get<bool>());
+                        }
+                        if (atj.contains("clip_events") && atj["clip_events"].is_object())
+                        {
+                            // Inline clip_events override graph asset events for specified clips.
+                            Json wrapper = {{"version", 1}, {"kind", "Genesis.AnimationTree"},
+                                            {"active", true}, {"clip_events", atj["clip_events"]},
+                                            {"root", {{"type", "clip"}, {"clip", "__placeholder"}}}};
+                            Animation::AnimationTree ev_tmp;
+                            if (Animation::treeFromJson(wrapper.dump(), ev_tmp))
+                            {
+                                for (const auto &kv : ev_tmp.clipEvents())
+                                    at.tree.setClipEvents(kv.first, kv.second);
+                            }
+                        }
+                        auto &added = world.addComponent<ECS::AnimationTreeComponent>(entity, std::move(at));
+                        if (auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(entity))
+                        {
+                            if (ap->library)
+                            {
+                                added.tree.setLibrary(ap->library.get());
+                                if (auto *sm = Animation::findStateMachine(added.tree.root))
+                                {
+                                    if (!added.tree.initial_state.empty())
+                                        sm->start(added.tree.initial_state, *ap->library);
+                                    else if (!sm->states.empty())
+                                        sm->start(sm->states.front().name, *ap->library);
+                                }
+                            }
+                        }
+                    }
                     if (c.contains("terrain3d"))
                         world.addComponent<ECS::Terrain3DComponent>(entity, c.at("terrain3d").get<ECS::Terrain3DComponent>());
                     if (c.contains("tilemap"))
@@ -1898,6 +1991,21 @@ namespace Genesis
                                 trj["texture"] = makeRelative(tpath, asset_root);
                         }
                         comps["trail_renderer"] = std::move(trj);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                if (const auto *at = world.getComponent<ECS::AnimationTreeComponent>(e))
+                {
+                    try
+                    {
+                        Json atj = Json::parse(Animation::treeToJson(at->tree, 0));
+                        atj["enabled"] = at->enabled;
+                        atj["graph"] = at->tree.graph_asset.empty()
+                            ? std::string()
+                            : makeRelative(at->tree.graph_asset, asset_root);
+                        comps["animation_tree"] = std::move(atj);
                     }
                     catch (...)
                     {

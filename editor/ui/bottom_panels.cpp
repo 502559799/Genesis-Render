@@ -28,6 +28,13 @@ namespace Genesis
             engine_ = engine;
             selection_ = selection;
             undo_redo_ = undo_redo;
+            animation_editor_.initialize(engine, selection, undo_redo);
+            animation_editor_.onSaveAnimGraph = [this](ECS::Entity e) {
+                if (onSaveAnimGraph) onSaveAnimGraph(e);
+            };
+            animation_editor_.onLog = [this](const std::string &msg, int sev) {
+                addLog((LogSeverity)sev, msg);
+            };
             frame_ms_ring_.assign(160, 16.6f);
             if (engine_ && engine_->device())
             {
@@ -180,6 +187,7 @@ namespace Genesis
         {
             drawOutputConsole();
             drawVfxTimeline(io_simulation_playing, on_restart_sim);
+            animation_editor_.draw(io_simulation_playing, on_restart_sim);
             drawHistoryPanel();
             drawDebuggerPanel();
             drawResourcesPanel();

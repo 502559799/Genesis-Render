@@ -100,6 +100,9 @@ class SceneSchemaTest(unittest.TestCase):
         trails = source("particles/particle_system.cpp").split("std::string saveTrailConfig(")[1]
         trails = trails.split("return t.dump")[0]
         self.assertEqual(set(re.findall(r't\["(\w+)"\]', trails)), self.components["trail_renderer"].keys())
+        anim_io = source("animation/animation_io.cpp").split("std::string treeToJson(")[1].split(";")[0]
+        anim_keys = json_keys(anim_io) | {"enabled", "graph"}
+        self.assertEqual(anim_keys, self.components["animation_tree"].keys())
 
     def test_reflection_and_ui_calls(self):
         bindings = source("reflection/engine_bindings.cpp")
@@ -121,6 +124,8 @@ class SceneSchemaTest(unittest.TestCase):
         self.assertEqual({f"genesis.{name}" for name in calls}, self.full["lua"].keys())
         vfx_calls = re.findall(r'\{"(vfx_\w+|spawn_vfx)",\s*lua_\w+\}', source("script/script_system.cpp"))
         self.assertEqual({f"genesis.{name}" for name in vfx_calls}, self.full["vfx_lua"].keys())
+        anim_calls = re.findall(r'\{"(anim_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
+        self.assertEqual({f"genesis.{name}" for name in anim_calls}, self.full["anim_lua"].keys())
 
     def test_ui_field_types(self):
         header = source("game/ui_layout.hpp")

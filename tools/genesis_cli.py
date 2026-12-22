@@ -361,6 +361,11 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
             tex = tr.get("texture")
             if isinstance(tex, str) and tex and not tex.startswith(("builtin:", "rt:", "ext://")):
                 refs.append(("components.trail_renderer.texture", tex))
+        at = comps.get("animation_tree")
+        if isinstance(at, dict):
+            gref = at.get("graph")
+            if isinstance(gref, str) and gref and not gref.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.animation_tree.graph", gref))
     return refs
 
 
@@ -565,6 +570,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     checked_scripts: Set[Path] = set()
     vfx_files: Set[Path] = set()
+    anim_files: Set[Path] = set()
     pending = list(scene_files)
     visited = set()
     prefabs = graphlib.TopologicalSorter()
@@ -602,6 +608,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
                     errors.append(f"[VFX_PATH] {sf.name}: use a .vfx.json under the asset root")
                 else:
                     vfx_files.add(resolved)
+            elif cat == "components.animation_tree.graph":
+                resolved = resolved.resolve()
+                if not resolved.is_relative_to(asset_root) or not resolved.name.endswith(".animgraph.json"):
+                    errors.append(f"[ANIM_PATH] {sf.name}: use a .animgraph.json under the asset root")
+                else:
+                    anim_files.add(resolved)
             elif cat.endswith("script") or cat.endswith("script.path"):
                 if resolved.suffix.lower() in (".lua", ".js"):
                     checked_scripts.add(resolved)
@@ -658,6 +670,26 @@ def cmd_validate(args: argparse.Namespace) -> int:
                     errors.append(f"[ASSET_MISSING] {vp.name} (texture): '{tex}' not found under {asset_root}")
         else:
             errors.append(f"[VFX_SCHEMA] {vp.name}: expected vfx_version 1 or emitter version 1")
+
+    anim_dir = asset_root / "animations"
+    if anim_dir.is_dir():
+        for ap in sorted(anim_dir.rglob("*.animgraph.json")):
+            anim_files.add(ap.resolve())
+
+    valid_anim_nodes = {"clip", "blend2", "add2", "blend_space_1d", "blend_space_2d", "state_machine"}
+    for ap in sorted(anim_files):
+        try:
+            adoc = json.loads(ap.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[ANIM_JSON] {ap.name}: {exc}")
+            continue
+        if (not isinstance(adoc, dict) or adoc.get("version") != 1 or
+                adoc.get("kind") != "Genesis.AnimationTree" or not isinstance(adoc.get("root"), dict)):
+            errors.append(f"[ANIM_SCHEMA] {ap.name}: expected version 1, kind 'Genesis.AnimationTree' and root object")
+            continue
+        rtype = adoc["root"].get("type")
+        if rtype not in valid_anim_nodes:
+            errors.append(f"[ANIM_SCHEMA] {ap.name}: unknown root node type '{rtype}'")
 
     # Also validate all .lua and .js scripts under asset_root/scripts/
     scripts_dir = asset_root / "scripts"

@@ -62,6 +62,8 @@ namespace Genesis
             AnimationTree *tree(ECS::World &world, ECS::Entity entity);
             AnimationStateMachine *stateMachine(ECS::World &world, ECS::Entity entity);
             size_t animatedCharacters() const { return animated_characters_; }
+            // Steps skeletal players/trees explicitly for live Editor preview while game simulation is suspended.
+            void stepPlayersForPreview(ECS::World &world, float dt) { updatePlayers(world, dt); }
             void invalidateVideo(const std::string &path);
             static void advanceSprite(ECS::SpriteAnimationComponent &sprite, float dt, float fps, bool loop);
             void invalidateSpriteTexture(const std::string &path);

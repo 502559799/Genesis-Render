@@ -195,6 +195,30 @@ def validate_vfx(text):
     return doc
 
 
+def validate_anim_graph(text):
+    doc = json.loads(text)
+    valid_nodes = {"clip", "blend2", "add2", "blend_space_1d", "blend_space_2d", "state_machine"}
+    if (not isinstance(doc, dict) or doc.get("version") != 1 or
+            doc.get("kind") != "Genesis.AnimationTree" or not isinstance(doc.get("root"), dict) or
+            doc["root"].get("type") not in valid_nodes):
+        raise ValueError("Animation graph must contain version 1, kind 'Genesis.AnimationTree', and a valid root node.")
+
+    def inspect(obj):
+        if isinstance(obj, dict):
+            if "script" in obj or "code" in obj:
+                raise ValueError("Animation graphs cannot contain script or inline code.")
+            for value in obj.values():
+                inspect(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                inspect(item)
+        elif isinstance(obj, str) and (obj.startswith(("/", "~", "ext://")) or "\\" in obj
+                                      or ".." in obj.split("/") or re.match(r"^\w:/", obj)):
+            raise ValueError("Animation graph references must stay inside the project.")
+    inspect(doc)
+    return doc
+
+
 def update_files(project, response, *, protected=(), api=None, ui=None, preserve=()):
     edits = response.get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 24:
@@ -243,6 +267,8 @@ def update_files(project, response, *, protected=(), api=None, ui=None, preserve
         if name.endswith(".json"):
             if rev.VFX.fullmatch(name):
                 validate_vfx(text)
+            elif rev.ANIM_GRAPH.fullmatch(name):
+                validate_anim_graph(text)
             else:
                 scene = validate_scene(text)
                 if rev.PREFAB.fullmatch(name):
@@ -289,7 +315,7 @@ BUILD = """You are the implementation agent. The host executes the skill's tools
 "actions":[{"type":"press","key":"space","frames":2},{"type":"press","key":"d","frames":10}]}.
 Give actual working code, never just parameters, comments, pseudocode or a plan. Keep each reply compact (aim for <5000 characters).
 Prefer 1-4 small exact old/new edits. Use content only for new files or essential rewrites. Never repeat unchanged files.
-Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, vfx/*.vfx.json, approved scene_ui.prefabs.
+Paths: scripts/main.lua, scripts/lib/*.lua (except studio.lua), scenes/*.scene.json, vfx/*.vfx.json, animations/*.animgraph.json, approved scene_ui.prefabs.
 Keep the entry scene and main script linked. Keep storage namespace, the supplied lib.studio tuning and user changes.
 Previous checks in preserve_checks run independently on your changes, using the original actions in recent.
 Keep those behaviors and asset bindings working. Never hardcode expected test values or detect a test run.

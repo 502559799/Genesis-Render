@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "kind": "Genesis.AnimationTree",
+  "active": true,
+  "initial_state": "Locomotion",
+  "parameters": {
+    "speed": 0.55,
+    "upper_wave": 0.0
+  },
+  "bool_parameters": {
+    "dead": false
+  },
+  "clip_events": {
+    "Walk": [
+      { "time": 0.22, "name": "footstep", "value": { "type": "string", "value": "left" }, "node_index": 12 },
+      { "time": 0.68, "name": "footstep", "value": { "type": "string", "value": "right" }, "node_index": 15 }
+    ],
+    "Run": [
+      { "time": 0.15, "name": "footstep", "value": { "type": "string", "value": "sprint_l" }, "node_index": 12 },
+      { "time": 0.48, "name": "footstep", "value": { "type": "string", "value": "sprint_r" }, "node_index": 15 }
+    ],
+    "Wave": [
+      { "time": 0.45, "name": "wave_peak", "value": { "type": "float", "value": 1.0 }, "node_index": 9 }
+    ]
+  },
+  "root": {
+    "type": "blend2",
+    "weight": 0.0,
+    "weight_parameter": "upper_wave",
+    "filter_enabled": true,
+    "bone_mask": [2, 3, 4, 5, 6, 7, 8, 9],
+    "a": {
+      "type": "state_machine",
+      "states": [
+        {
+          "name": "Locomotion",
+          "clip": "Idle",
+          "speed": 1.0,
+          "editor_pos": [22.0, 10.0],
+          "motion": {
+            "type": "blend_space_1d",
+            "parameter": "speed",
+            "position": 0.55,
+            "points": [
+              { "pos": 0.0, "node": { "type": "clip", "clip": "Idle", "time": 0.0, "speed": 1.0 } },
+              { "pos": 0.5, "node": { "type": "clip", "clip": "Walk", "time": 0.0, "speed": 1.0 } },
+              { "pos": 1.0, "node": { "type": "clip", "clip": "Run", "time": 0.0, "speed": 1.0 } }
+            ]
+          }
+        },
+        {
+          "name": "Wave",
+          "clip": "Wave",
+          "speed": 1.0,
+          "editor_pos": [268.0, 6.0]
+        },
+        {
+          "name": "Death",
+          "clip": "Death",
+          "speed": 1.0,
+          "editor_pos": [268.0, 60.0]
+        }
+      ],
+      "transitions": [
+        { "from": "Locomotion", "to": "Wave", "mode": 0, "advance_mode": 2, "duration": 0.22, "priority": 1, "reset": true, "condition": "wave" },
+        { "from": "Wave", "to": "Locomotion", "mode": 2, "advance_mode": 2, "duration": 0.25, "priority": 1, "reset": true, "condition": "" },
+        { "from": "Wave", "to": "Locomotion", "mode": 0, "advance_mode": 2, "duration": 0.2, "priority": 2, "reset": true, "condition": "speed >= 0.75" },
+        { "from": "*", "to": "Death", "mode": 0, "advance_mode": 2, "duration": 0.25, "priority": 0, "reset": true, "condition": "dead" },
+        { "from": "Death", "to": "Locomotion", "mode": 0, "advance_mode": 2, "duration": 0.3, "priority": 1, "reset": true, "condition": "!dead" }
+      ]
+    },
+    "b": {
+      "type": "clip",
+      "clip": "Wave",
+      "time": 0.0,
+      "speed": 1.0
+    }
+  }
+}

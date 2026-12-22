@@ -2,8 +2,12 @@
  * Genesis Render Editor - Built-in Scene Templates & 1:1 `3d particles` Replica
  */
 #include "editor/core/scene_templates.hpp"
+#include "animation/animation_io.hpp"
+#include "animation/animation_system.hpp"
+#include "animation/skeleton.hpp"
 #include "audio/audio_server.hpp"
 #include "editor/core/component_registry.hpp"
+#include "editor/ui/animation_editor.hpp"
 #include "game/game_ui.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -651,6 +655,122 @@ namespace Genesis
             st.orbit_yaw_deg = 8.0f;
             st.orbit_pitch_deg = 19.0f;
             st.fov_deg = 48.0f;
+            return st;
+        }
+
+        EditorCameraPersistState SceneTemplates::buildAnimationShowcase(Engine &engine,
+                                                                        UidGenerator &uids,
+                                                                        const std::string &asset_root)
+        {
+            resetSceneClean(engine, uids);
+            ECS::World &world = engine.world();
+            auto &rs = engine.render().settings();
+            rs.ambient_intensity = 0.72f;
+            rs.exposure = 1.12f;
+            rs.shadows_enabled = true;
+            rs.show_skybox = false;
+            rs.use_ibl = false;
+
+            {
+                ECS::Entity cam = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D,
+                                                   Math::Vec3(0.9f, 2.4f, 5.2f));
+                auto &cc = world.addComponent<ECS::CameraComponent>(cam);
+                cc.fov_degrees = 45.0f;
+                cc.active = true;
+                cc.clear_color = Math::Color(0.05f, 0.07f, 0.10f, 1.0f);
+                auto &ctrl = world.addComponent<ECS::CameraControllerComponent>(cam);
+                ctrl.mode = ECS::CameraControllerComponent::Mode::Orbit;
+                ctrl.orbit_target = Math::Vec3(0.0f, 1.05f, 0.0f);
+                ctrl.orbit_distance = 6.2f;
+                ctrl.orbit_yaw_degrees = 8.0f;
+                ctrl.orbit_pitch_degrees = 15.0f;
+            }
+            {
+                ECS::Entity sun = createTaggedNode(world, uids, "KeyLight", EditorNodeKind::DirectionalLight3D,
+                                                   Math::Vec3(4.0f, 7.0f, 5.0f));
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(sun))
+                {
+                    tc->rotation = Math::Quat::fromEulerYXZ(Math::toRadians(32.0f), Math::toRadians(-46.0f), 0.0f);
+                    tc->local_dirty = true;
+                }
+                auto &lt = world.addComponent<ECS::LightComponent>(sun);
+                lt.type = ECS::LightType::Directional;
+                lt.color = Math::Color(1.0f, 0.96f, 0.90f, 1.0f);
+                lt.intensity = 2.6f;
+                lt.cast_shadow = true;
+            }
+            {
+                ECS::Entity rim = createTaggedNode(world, uids, "RimLight", EditorNodeKind::OmniLight3D,
+                                                   Math::Vec3(-2.6f, 2.8f, -2.2f));
+                auto &lt = world.addComponent<ECS::LightComponent>(rim);
+                lt.type = ECS::LightType::Point;
+                lt.color = Math::Color(0.36f, 0.76f, 1.0f, 1.0f);
+                lt.intensity = 4.5f;
+                lt.range = 10.0f;
+            }
+            {
+                ECS::Entity floor = createTaggedNode(world, uids, "StageFloor", EditorNodeKind::MeshInstance3D,
+                                                     Math::Vec3(0.0f, 0.0f, 0.0f));
+                setEntityPrimitiveMesh(engine, floor, "plane", 14.0f, 2);
+                if (auto gm = makeEntityMaterialUnique(engine, floor, "AnimStageFloorMat"))
+                {
+                    gm->base_color = Math::Color(0.11f, 0.14f, 0.19f, 1.0f);
+                    gm->roughness = 0.76f;
+                    gm->metallic = 0.08f;
+                    gm->touch();
+                }
+            }
+
+            auto addLabel = [&](const std::string &name, const Math::Vec3 &pos, const std::string &text,
+                                const Math::Color &col) {
+                ECS::Entity lbl = createTaggedNode(world, uids, name, EditorNodeKind::Label3D, pos);
+                auto &txt = world.addComponent<ECS::TextComponent>(lbl);
+                txt.text = text;
+                txt.screen_space = false;
+                txt.billboard = true;
+                txt.size = 0.22f;
+                txt.outline = 0.22f;
+                txt.color = col;
+            };
+
+            const std::string humanoid_path = engine.hasAssets()
+                ? std::string("models/genesis_humanoid.glb")
+                : ResourceIO::joinPath(asset_root, "models/genesis_humanoid.glb");
+            // Character A: StateMachine (Locomotion BS1D + Wave + Death + Upper-Body Bone Mask + Events)
+            ECS::Entity hero_sm = createTaggedNode(world, uids, "Hero_StateMachine", EditorNodeKind::MeshInstance3D,
+                                                   Math::Vec3(-1.6f, 0.0f, 0.0f));
+            if (setEntityModelMesh(engine, hero_sm, humanoid_path, false))
+            {
+                Animation::SkeletonSystem::initializeSkeleton(world, hero_sm);
+                if (engine.hasAnimation()) engine.animation().setupModel(world, hero_sm);
+                AnimationEditor::applyLocomotionPreset(engine, hero_sm, true);
+                if (auto *at = world.getComponent<ECS::AnimationTreeComponent>(hero_sm))
+                {
+                    at->tree.graph_asset = "animations/humanoid_locomotion.animgraph.json";
+                    at->tree.setParameter("speed", 0.55f);
+                }
+            }
+            addLabel("Label_StateMachine", Math::Vec3(-1.6f, 2.45f, 0.0f),
+                     "StateMachine + Mask", Math::Color(0.45f, 0.96f, 0.72f, 1.0f));
+
+            // Character B: BlendSpace 2D (Directional Move X / Move Y)
+            ECS::Entity hero_bs2 = createTaggedNode(world, uids, "Hero_BlendSpace2D", EditorNodeKind::MeshInstance3D,
+                                                    Math::Vec3(1.6f, 0.0f, 0.0f));
+            if (setEntityModelMesh(engine, hero_bs2, humanoid_path, false))
+            {
+                Animation::SkeletonSystem::initializeSkeleton(world, hero_bs2);
+                if (engine.hasAnimation()) engine.animation().setupModel(world, hero_bs2);
+                AnimationEditor::applyBlendSpace2DPreset(engine, hero_bs2);
+            }
+            addLabel("Label_BlendSpace2D", Math::Vec3(1.6f, 2.45f, 0.0f),
+                     "BlendSpace 2D (XY)", Math::Color(0.45f, 0.85f, 1.0f, 1.0f));
+
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 1.05f, 0.0f);
+            st.orbit_distance = 6.2f;
+            st.orbit_yaw_deg = 8.0f;
+            st.orbit_pitch_deg = 15.0f;
+            st.fov_deg = 45.0f;
             return st;
         }
     } // namespace Editor

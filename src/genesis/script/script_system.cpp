@@ -4,6 +4,8 @@
 #include "script/script_system.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
+#include "animation/animation_io.hpp"
+#include "animation/animation_system.hpp"
 #include "particles/vfx_asset.hpp"
 #include "scene/prefab.hpp"
 #include "assets/asset_pipeline.hpp"
@@ -680,6 +682,222 @@ namespace Genesis
                 const ECS::Entity e = resolveEntityArg(L, ctx, 1);
                 if (!eng || !eng->hasParticles() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
                 eng->particles().clearTrail(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_anim_play(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string clip = luaL_checkstring(L, 2);
+                const float fade = (float)luaL_optnumber(L, 3, 0.0);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e);
+                if (!ap)
+                {
+                    if (Engine *eng = Reflect::context().engine; eng && eng->hasAnimation())
+                    {
+                        eng->animation().setupModel(*ctx->world, e);
+                        ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e);
+                    }
+                }
+                if (!ap) { lua_pushboolean(L, 0); return 1; }
+                const bool ok = fade > 0.0f ? ap->player.crossFade(clip, fade) : ap->player.play(clip);
+                lua_pushboolean(L, ok ? 1 : 0);
+                return 1;
+            }
+
+            int lua_anim_travel(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string target = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) { lua_pushboolean(L, 0); return 1; }
+                auto *sm = Animation::findStateMachine(at->tree.root);
+                if (!sm) { lua_pushboolean(L, 0); return 1; }
+                if (sm->currentState().empty())
+                {
+                    if (auto *ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e); ap && ap->library)
+                    {
+                        at->tree.setLibrary(ap->library.get());
+                        if (!at->tree.initial_state.empty()) sm->start(at->tree.initial_state, *ap->library);
+                        else if (!sm->states.empty()) sm->start(sm->states.front().name, *ap->library);
+                    }
+                }
+                lua_pushboolean(L, sm->travel(target) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_anim_state(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid())
+                {
+                    lua_pushstring(L, "");
+                    lua_pushstring(L, "");
+                    lua_pushnumber(L, 1.0);
+                    return 3;
+                }
+                if (auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e))
+                {
+                    if (auto *sm = Animation::findStateMachine(at->tree.root))
+                    {
+                        lua_pushstring(L, sm->currentState().c_str());
+                        lua_pushstring(L, sm->previousState().c_str());
+                        lua_pushnumber(L, sm->transitionWeight());
+                        return 3;
+                    }
+                }
+                if (auto *ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e))
+                {
+                    lua_pushstring(L, ap->player.currentClip().c_str());
+                    lua_pushstring(L, "");
+                    lua_pushnumber(L, ap->player.currentWeight());
+                    return 3;
+                }
+                lua_pushstring(L, "");
+                lua_pushstring(L, "");
+                lua_pushnumber(L, 1.0);
+                return 3;
+            }
+
+            int lua_anim_set_float(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string param = luaL_checkstring(L, 2);
+                const float val = (float)luaL_checknumber(L, 3);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) { lua_pushboolean(L, 0); return 1; }
+                at->tree.setParameter(param, val);
+                if (auto *sm = Animation::findStateMachine(at->tree.root)) sm->setFloat(param, val);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_anim_get_float(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string param = luaL_checkstring(L, 2);
+                const float fallback = (float)luaL_optnumber(L, 3, 0.0);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushnumber(L, fallback); return 1; }
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) { lua_pushnumber(L, fallback); return 1; }
+                lua_pushnumber(L, at->tree.getParameter(param, fallback));
+                return 1;
+            }
+
+            int lua_anim_set_bool(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string param = luaL_checkstring(L, 2);
+                const bool val = lua_toboolean(L, 3) != 0;
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) { lua_pushboolean(L, 0); return 1; }
+                at->tree.setBool(param, val);
+                if (auto *sm = Animation::findStateMachine(at->tree.root)) sm->setCondition(param, val);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_anim_trigger(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string name = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) { lua_pushboolean(L, 0); return 1; }
+                at->tree.trigger(name);
+                if (auto *sm = Animation::findStateMachine(at->tree.root)) sm->trigger(name);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_anim_event(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const bool has_name = !lua_isnoneornil(L, 2);
+                const std::string wanted = has_name ? luaL_checkstring(L, 2) : std::string();
+                if (!ctx || !ctx->world || !e.valid())
+                {
+                    if (has_name) lua_pushboolean(L, 0);
+                    else lua_pushnil(L);
+                    return 1;
+                }
+                auto *ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e);
+                if (!ap)
+                {
+                    if (has_name) lua_pushboolean(L, 0);
+                    else lua_pushnil(L);
+                    return 1;
+                }
+                if (!has_name)
+                {
+                    if (ap->fired_events.empty()) lua_pushnil(L);
+                    else lua_pushstring(L, ap->fired_events.back().name.c_str());
+                    return 1;
+                }
+                for (const auto &ev : ap->fired_events)
+                {
+                    if (ev.name == wanted)
+                    {
+                        lua_pushboolean(L, 1);
+                        return 1;
+                    }
+                }
+                lua_pushboolean(L, 0);
+                return 1;
+            }
+
+            int lua_anim_load_graph(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string path = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid())
+                {
+                    lua_pushboolean(L, 0);
+                    lua_pushstring(L, "invalid entity");
+                    return 2;
+                }
+                if (eng && eng->hasAnimation() && !ctx->world->hasComponent<ECS::AnimationPlayerComponent>(e))
+                    eng->animation().setupModel(*ctx->world, e);
+                auto *at = ctx->world->getComponent<ECS::AnimationTreeComponent>(e);
+                if (!at) at = &ctx->world->addComponent<ECS::AnimationTreeComponent>(e);
+                std::string err;
+                const std::string asset_root = eng
+                    ? (!eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir)
+                    : std::string();
+                if (!Animation::loadTreeFromResource(path, asset_root, at->tree, &err))
+                {
+                    lua_pushboolean(L, 0);
+                    lua_pushstring(L, err.c_str());
+                    return 2;
+                }
+                at->tree.graph_asset = path;
+                at->enabled = true;
+                at->tree.active = true;
+                if (auto *ap = ctx->world->getComponent<ECS::AnimationPlayerComponent>(e); ap && ap->library)
+                {
+                    at->tree.setLibrary(ap->library.get());
+                    ap->synced_clip_events_revision = 0; // force re-sync clip events
+                    if (auto *sm = Animation::findStateMachine(at->tree.root))
+                    {
+                        if (!at->tree.initial_state.empty()) sm->start(at->tree.initial_state, *ap->library);
+                        else if (!sm->states.empty()) sm->start(sm->states.front().name, *ap->library);
+                    }
+                }
                 lua_pushboolean(L, 1);
                 return 1;
             }
@@ -1462,6 +1680,15 @@ namespace Genesis
                 {"vfx_finished", lua_vfx_finished},
                 {"vfx_preset", lua_vfx_preset},
                 {"vfx_clear_trail", lua_vfx_clear_trail},
+                {"anim_play", lua_anim_play},
+                {"anim_travel", lua_anim_travel},
+                {"anim_state", lua_anim_state},
+                {"anim_set_float", lua_anim_set_float},
+                {"anim_get_float", lua_anim_get_float},
+                {"anim_set_bool", lua_anim_set_bool},
+                {"anim_trigger", lua_anim_trigger},
+                {"anim_event", lua_anim_event},
+                {"anim_load_graph", lua_anim_load_graph},
                 {"memory_budget_snapshot", lua_memory_budget_snapshot},
                 {"set_memory_budget", lua_set_memory_budget},
                 {"enforce_memory_budget", lua_enforce_memory_budget},

@@ -350,7 +350,11 @@ namespace Genesis
                                 const bool is_vfx = token.text.size() > 9 &&
                                                     token.text.substr(0, 4) == "vfx/" &&
                                                     token.text.substr(token.text.size() - 9) == ".vfx.json";
-                                if (!texture && !audio && !is_prefab && !is_vfx) continue;
+                                const bool is_anim = token.text.size() > 15 &&
+                                                     token.text.substr(0, 11) == "animations/" &&
+                                                     (token.text.substr(token.text.size() - 15) == ".animgraph.json" ||
+                                                      (token.text.size() > 10 && token.text.substr(token.text.size() - 10) == ".anim.json"));
+                                if (!texture && !audio && !is_prefab && !is_vfx && !is_anim) continue;
                                 const std::string asset(token.text);
                                 if (is_prefab)
                                 {
@@ -362,6 +366,12 @@ namespace Genesis
                                 {
                                     Json vfx_ref = asset;
                                     if (!vfxAsset(vfx_ref)) return false;
+                                    continue;
+                                }
+                                if (is_anim)
+                                {
+                                    Json anim_ref = asset;
+                                    if (!animGraphAsset(anim_ref)) return false;
                                     continue;
                                 }
                                 const auto ext = ResourceIO::pathExtension(asset);
@@ -602,6 +612,10 @@ namespace Genesis
                         !vfxAsset(comps["particle_emitter"]["vfx_asset"])) return false;
                     if (comps.contains("trail_renderer") && comps["trail_renderer"].contains("texture") &&
                         !resource(comps["trail_renderer"]["texture"])) return false;
+                    if (comps.contains("animation_tree") && comps["animation_tree"].is_object() &&
+                        comps["animation_tree"].contains("graph") && comps["animation_tree"]["graph"].is_string() &&
+                        !comps["animation_tree"]["graph"].get<std::string>().empty() &&
+                        !animGraphAsset(comps["animation_tree"]["graph"])) return false;
                     for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
                         if (comps.contains(key) && comps[key].contains("texture") && !resource(comps[key]["texture"])) return false;
                     if (comps.contains("sprite") && !sprite(comps["sprite"])) return false;
@@ -716,6 +730,44 @@ namespace Genesis
                     if (!ResourceIO::writeFile(dst.string(), out_text.data(), out_text.size()))
                     {
                         error = "Cannot stage VFX asset: " + rel;
+                        return false;
+                    }
+                    copies.insert(rel);
+                    source_val = rel;
+                    return true;
+                }
+
+                bool animGraphAsset(Json &source_val)
+                {
+                    if (!source_val.is_string()) return true;
+                    const std::string ref = source_val.get<std::string>();
+                    if (ref.empty()) return true;
+                    const std::string file = resolve(ref, root);
+                    std::error_code ec;
+                    if (!fs::is_regular_file(file, ec))
+                    {
+                        error = "Missing animation graph asset: " + ref;
+                        return false;
+                    }
+                    const auto key = ResourceIO::canonicalPathIdentity(file);
+                    if (auto it = paths.find(key); it != paths.end())
+                    {
+                        source_val = it->second;
+                        return true;
+                    }
+                    std::string rel = ref;
+                    if (rel.rfind("res://", 0) == 0) rel = rel.substr(6);
+                    if (fs::path(rel).is_absolute() || rel.find("..") != std::string::npos)
+                        rel = "animations/" + fs::path(file).filename().string();
+                    paths[key] = rel;
+                    Json doc = descriptor(file);
+                    if (!doc.is_object()) return false;
+                    const fs::path dst = stage / rel;
+                    fs::create_directories(dst.parent_path(), ec);
+                    const std::string out_text = doc.dump(2) + "\n";
+                    if (!ResourceIO::writeFile(dst.string(), out_text.data(), out_text.size()))
+                    {
+                        error = "Cannot stage animation graph asset: " + rel;
                         return false;
                     }
                     copies.insert(rel);
@@ -1019,6 +1071,10 @@ namespace Genesis
                         !media.vfxAsset(comps["particle_emitter"]["vfx_asset"])) return res;
                     if (comps.contains("trail_renderer") && comps["trail_renderer"].contains("texture") &&
                         !media.resource(comps["trail_renderer"]["texture"])) return res;
+                    if (comps.contains("animation_tree") && comps["animation_tree"].is_object() &&
+                        comps["animation_tree"].contains("graph") && comps["animation_tree"]["graph"].is_string() &&
+                        !comps["animation_tree"]["graph"].get<std::string>().empty() &&
+                        !media.animGraphAsset(comps["animation_tree"]["graph"])) return res;
                     for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
                         if (comps.contains(key) && comps[key].contains("texture") && !media.resource(comps[key]["texture"])) return res;
                     if (comps.contains("prefab") && comps["prefab"].is_object() && comps["prefab"].contains("source") &&

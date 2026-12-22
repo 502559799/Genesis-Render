@@ -39,6 +39,9 @@ namespace Genesis
         public:
             std::shared_ptr<AnimationNode> a, b;
             float weight = 0.5f;
+            std::string weight_parameter;
+            bool filter_enabled = false;
+            std::vector<int32_t> bone_mask;
             AnimationPose evaluate(AnimationTree &tree, float dt) override;
             bool validate(std::string *error) const override;
         };
@@ -48,6 +51,9 @@ namespace Genesis
         public:
             std::shared_ptr<AnimationNode> base, additive, reference;
             float weight = 1.0f;
+            std::string weight_parameter;
+            bool filter_enabled = false;
+            std::vector<int32_t> bone_mask;
             AnimationPose evaluate(AnimationTree &tree, float dt) override;
             bool validate(std::string *error) const override;
         };
@@ -73,6 +79,28 @@ namespace Genesis
             bool validate(std::string *error) const override;
         };
 
+        // 2D parameter-driven blend space (e.g. directional locomotion X/Y or aim offsets).
+        // Reads `parameter_x` / `parameter_y` from AnimationTree parameters when present,
+        // otherwise falls back to `position`.
+        class BlendSpace2DNode : public AnimationNode
+        {
+        public:
+            struct Point
+            {
+                Math::Vec2 pos = Math::Vec2(0.0f, 0.0f);
+                std::shared_ptr<AnimationNode> node;
+            };
+
+            std::string parameter_x;
+            std::string parameter_y;
+            Math::Vec2 position = Math::Vec2(0.0f, 0.0f);
+            std::vector<Point> points;
+
+            void addPoint(const Math::Vec2 &pos, std::shared_ptr<AnimationNode> node);
+            AnimationPose evaluate(AnimationTree &tree, float dt) override;
+            bool validate(std::string *error) const override;
+        };
+
         enum class TransitionMode : uint8_t { Immediate, Sync, AtEnd };
         enum class AdvanceMode : uint8_t { Disabled, Enabled, Auto };
 
@@ -92,6 +120,9 @@ namespace Genesis
             std::string name;
             std::string clip;
             float speed = 1.0f;
+            std::shared_ptr<AnimationNode> motion; // optional sub-graph (e.g. BlendSpace1D/2D)
+            Math::Vec2 editor_pos = Math::Vec2(0.0f, 0.0f);
+            bool has_editor_pos = false;
         };
 
         class AnimationStateMachine
@@ -103,6 +134,11 @@ namespace Genesis
             bool start(const std::string &state, const AnimationLibrary &library);
             bool travel(const std::string &target);
             void setCondition(const std::string &name, bool value) { conditions_[name] = value; }
+            bool getCondition(const std::string &name, bool fallback = false) const
+            {
+                auto it = conditions_.find(name);
+                return it != conditions_.end() ? it->second : fallback;
+            }
             void setFloat(const std::string &name, float value) { floats_[name] = value; }
             float getFloat(const std::string &name, float fallback = 0.0f) const
             {
@@ -111,17 +147,26 @@ namespace Genesis
             }
             void trigger(const std::string &name) { triggers_.insert(name); }
             void clearTrigger(const std::string &name) { triggers_.erase(name); }
+            bool hasTrigger(const std::string &name) const { return triggers_.count(name) != 0; }
             AnimationPose evaluate(const AnimationLibrary &library, float dt);
+            AnimationPose evaluate(AnimationTree &tree, float dt);
             bool validate(std::string *error) const;
 
             const std::string &currentState() const { return current_; }
             const std::string &previousState() const { return previous_; }
             float stateTime() const { return state_time_; }
+            float fadeTime() const { return fade_time_; }
+            float fadeDuration() const { return fade_duration_; }
             float transitionWeight() const;
             bool transitioning() const { return !previous_.empty(); }
             bool hasTravelRequest() const { return !route_.empty(); }
+            const std::vector<std::string> &route() const { return route_; }
+            const std::unordered_map<std::string, bool> &conditions() const { return conditions_; }
+            const std::unordered_map<std::string, float> &floats() const { return floats_; }
+            const std::unordered_set<std::string> &triggers() const { return triggers_; }
 
         private:
+            AnimationPose evaluateImpl(const AnimationLibrary &library, AnimationTree *tree, float dt);
             const AnimationState *findState(const std::string &name) const;
             bool conditionPassed(const AnimationTransition &transition);
             bool beginTransition(const std::string &target, const AnimationTransition &transition, const AnimationLibrary &library);
@@ -148,6 +193,8 @@ namespace Genesis
         public:
             std::shared_ptr<AnimationNode> root;
             bool active = true;
+            std::string graph_asset;   // optional reusable .animgraph.json relative path
+            std::string initial_state; // optional initial state name for embedded StateMachineNode
 
             void setLibrary(const AnimationLibrary *library) { library_ = library; }
             const AnimationLibrary *library() const { return library_; }
@@ -158,15 +205,46 @@ namespace Genesis
                 return it != parameters_.end() ? it->second : fallback;
             }
             bool hasParameter(const std::string &name) const { return parameters_.count(name) != 0; }
+            void removeParameter(const std::string &name) { parameters_.erase(name); }
             const std::unordered_map<std::string, float> &parameters() const { return parameters_; }
+
+            void setBool(const std::string &name, bool value) { bool_parameters_[name] = value; }
+            bool getBool(const std::string &name, bool fallback = false) const
+            {
+                auto it = bool_parameters_.find(name);
+                return it != bool_parameters_.end() ? it->second : fallback;
+            }
+            bool hasBool(const std::string &name) const { return bool_parameters_.count(name) != 0; }
+            void removeBool(const std::string &name) { bool_parameters_.erase(name); }
+            const std::unordered_map<std::string, bool> &boolParameters() const { return bool_parameters_; }
+
+            void trigger(const std::string &name) { triggers_.insert(name); }
+            void clearTrigger(const std::string &name) { triggers_.erase(name); }
+            bool hasTrigger(const std::string &name) const { return triggers_.count(name) != 0; }
+            const std::unordered_set<std::string> &triggers() const { return triggers_; }
+
+            // Per-clip custom AnimationEvent overlays stored in .animgraph.json so imported
+            // .glb clips stay immutable while gameplay/editor events persist cleanly.
+            void setClipEvents(const std::string &clip_name, std::vector<AnimationEvent> events);
+            void clearClipEvents(const std::string &clip_name);
+            const std::unordered_map<std::string, std::vector<AnimationEvent>> &clipEvents() const { return clip_events_; }
+            uint64_t clipEventsRevision() const { return clip_events_revision_; }
+
             AnimationPose advance(float dt);
             bool validate(std::string *error) const;
 
         private:
             const AnimationLibrary *library_ = nullptr;
             std::unordered_map<std::string, float> parameters_;
+            std::unordered_map<std::string, bool> bool_parameters_;
+            std::unordered_set<std::string> triggers_;
+            std::unordered_map<std::string, std::vector<AnimationEvent>> clip_events_;
+            uint64_t clip_events_revision_ = 0;
             bool evaluating_ = false; // rejects accidental recursive evaluation
         };
+
+        // Helper to locate the first StateMachineNode in an animation node hierarchy.
+        AnimationStateMachine *findStateMachine(const std::shared_ptr<AnimationNode> &root, int max_depth = 16);
     } // namespace Animation
 } // namespace Genesis
 

@@ -982,6 +982,12 @@ namespace Genesis
                     .property("time", [](AP &p) { return p.player.currentTime(); }, [](AP &p, float time) { p.player.seek(time); })
                     .property("speed", [](AP &p) { return p.player.speed(); }, [](AP &p, float speed) { p.player.setSpeed(speed); })
                     .readonly("playing", [](AP &p) { return p.player.isPlaying(); })
+                    .readonly("last_event", [](AP &p) { return p.fired_events.empty() ? std::string() : p.fired_events.back().name; })
+                    .method("hasEvent", [](AP &p, const std::string &name) {
+                        for (const auto &ev : p.fired_events)
+                            if (ev.name == name) return true;
+                        return false;
+                    })
                     .method("pause", [](AP &p) { p.player.pause(true); })
                     .method("resume", [](AP &p) { p.player.resume(); })
                     .method("stop", [](AP &p) { p.player.stop(); })
@@ -989,9 +995,53 @@ namespace Genesis
                 bindComponent<AP>();
 
                 using AT = ECS::AnimationTreeComponent;
-                registerClass<AT>("AnimationTree", "Clip/Blend2/Add2/state-machine animation graph")
+                registerClass<AT>("AnimationTree", "Clip/Blend2/Add2/BlendSpace1D/BlendSpace2D/state-machine animation graph")
                     .property("enabled", &AT::enabled)
-                    .property("active", [](AT &t) { return t.tree.active; }, [](AT &t, bool active) { t.tree.active = active; });
+                    .property("active", [](AT &t) { return t.tree.active; }, [](AT &t, bool active) { t.tree.active = active; })
+                    .property("graph", [](AT &t) { return t.tree.graph_asset; }, [](AT &t, const std::string &path) { t.tree.graph_asset = path; })
+                    .property("initial_state", [](AT &t) { return t.tree.initial_state; }, [](AT &t, const std::string &st) { t.tree.initial_state = st; })
+                    .readonly("current_state", [](AT &t) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return sm ? sm->currentState() : std::string();
+                    })
+                    .readonly("previous_state", [](AT &t) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return sm ? sm->previousState() : std::string();
+                    })
+                    .readonly("transitioning", [](AT &t) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return sm ? sm->transitioning() : false;
+                    })
+                    .readonly("transition_weight", [](AT &t) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return sm ? sm->transitionWeight() : 1.0f;
+                    })
+                    .method("travel", [](AT &t, const std::string &target) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return sm ? sm->travel(target) : false;
+                    })
+                    .method("start", [](AT &t, const std::string &state) {
+                        auto *sm = Animation::findStateMachine(t.tree.root);
+                        return (sm && t.tree.library()) ? sm->start(state, *t.tree.library()) : false;
+                    })
+                    .method("setFloat", [](AT &t, const std::string &name, float value) {
+                        t.tree.setParameter(name, value);
+                        if (auto *sm = Animation::findStateMachine(t.tree.root)) sm->setFloat(name, value);
+                    })
+                    .method("getFloat", [](AT &t, const std::string &name) {
+                        return t.tree.getParameter(name, 0.0f);
+                    })
+                    .method("setBool", [](AT &t, const std::string &name, bool value) {
+                        t.tree.setBool(name, value);
+                        if (auto *sm = Animation::findStateMachine(t.tree.root)) sm->setCondition(name, value);
+                    })
+                    .method("getBool", [](AT &t, const std::string &name) {
+                        return t.tree.getBool(name, false);
+                    })
+                    .method("trigger", [](AT &t, const std::string &name) {
+                        t.tree.trigger(name);
+                        if (auto *sm = Animation::findStateMachine(t.tree.root)) sm->trigger(name);
+                    });
                 bindComponent<AT>();
 
                 using SK = ECS::SkeletonComponent;

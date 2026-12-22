@@ -26,6 +26,7 @@
 #include "editor/ui/editor_app.hpp"
 #include "debug/profiler.hpp"
 #include "animation/animation_system.hpp"
+#include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "game/terrain.hpp"
 #include "audio/audio.hpp"
@@ -345,7 +346,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 30);
+        ED_CHECK(descs.size() == 31);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
         ED_CHECK(findComponentDescriptor("FaceTrackerComponent") == findComponentDescriptor("face_tracker"));
@@ -1561,6 +1562,93 @@ int main()
             fs::remove_all(extract_dir, ec);
         }
         fs::remove(vfx_gpkg, ec);
+    }
+
+    // 15. P4-2: AnimationTree component, MCP edits, Animation Showcase, .animgraph.json & .gpkg closure
+    {
+        const auto ast = SceneTemplates::buildAnimationShowcase(engine, uids, asset_root);
+        ED_CHECK(ast.orbit_distance > 1.0f);
+        ECS::World &w = engine.world();
+        ECS::Entity hero_sm = w.findEntity("Hero_StateMachine");
+        ECS::Entity hero_bs2 = w.findEntity("Hero_BlendSpace2D");
+        ED_CHECK(hero_sm.valid() && hero_bs2.valid());
+        ED_CHECK(w.hasComponent<ECS::AnimationTreeComponent>(hero_sm));
+        ED_CHECK(w.hasComponent<ECS::AnimationTreeComponent>(hero_bs2));
+
+        const auto *adesc = findComponentDescriptor("animation_tree");
+        ED_CHECK(adesc != nullptr && adesc->has(engine, hero_sm));
+        const auto snap = adesc->capture_json(engine, hero_sm);
+        ED_CHECK(snap.is_object() && snap.value("kind", "") == "Genesis.AnimationTree");
+        adesc->remove(engine, hero_sm);
+        ED_CHECK(!adesc->has(engine, hero_sm));
+        adesc->restore_json(engine, hero_sm, snap);
+        ED_CHECK(adesc->has(engine, hero_sm));
+
+        // MCP property edit + Undo/Redo on animation_tree.active and animation_tree.initial_state
+        UndoRedoManager anim_undo;
+        SelectionManager anim_sel;
+        EditorCommands acmds(engine, anim_sel, anim_undo);
+        const std::string hero_uid = std::to_string(uidOf(w, hero_sm));
+        const auto ainsp = acmds.execute({{"op", "inspect"}, {"uids", {hero_uid}}}, "", false, {});
+        ED_CHECK(ainsp.value("ok", false));
+        const std::string aver = ainsp.at("version").get<std::string>();
+        const auto edit_res = acmds.execute({
+            {"op", "apply"},
+            {"version", aver},
+            {"edits", {
+                {{"uid", hero_uid}, {"path", "animation_tree.active"}, {"value", false}},
+                {{"uid", hero_uid}, {"path", "animation_tree.initial_state"}, {"value", "Wave"}}
+            }}
+        }, "", false, {});
+        ED_CHECK(edit_res.value("ok", false));
+        ED_CHECK(!w.getComponent<ECS::AnimationTreeComponent>(hero_sm)->tree.active);
+        ED_CHECK(w.getComponent<ECS::AnimationTreeComponent>(hero_sm)->tree.initial_state == "Wave");
+        ED_CHECK(anim_undo.undo());
+        ED_CHECK(w.getComponent<ECS::AnimationTreeComponent>(hero_sm)->tree.active);
+        ED_CHECK(w.getComponent<ECS::AnimationTreeComponent>(hero_sm)->tree.initial_state == "Locomotion");
+
+        // Save & reload .animgraph.json
+        const fs::path tmp_ag = fs::temp_directory_path() / "genesis_editor_p42_test.animgraph.json";
+        std::string ag_err;
+        ED_CHECK(Animation::saveTree(tmp_ag.string(), w.getComponent<ECS::AnimationTreeComponent>(hero_sm)->tree, &ag_err));
+        Animation::AnimationTree reloaded;
+        ED_CHECK(Animation::loadTreeFromResource(tmp_ag.string(), asset_root, reloaded, &ag_err));
+        ED_CHECK(Animation::findStateMachine(reloaded.root) != nullptr);
+        std::error_code ec;
+        fs::remove(tmp_ag, ec);
+
+        // Load assets/scenes/animation_studio.scene.json, export to .gpkg, verify .animgraph.json closure & re-load!
+        const std::string anim_scene = ResourceIO::joinPath(asset_root, "scenes/animation_studio.scene.json");
+        std::string lname, lerr;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, anim_scene, asset_root, uids, &lname, nullptr, &lerr));
+        const fs::path anim_gpkg = fs::temp_directory_path() / "genesis_editor_p42_anim_studio.gpkg";
+        PackageExportOptions aopts;
+        aopts.package_name = "AnimStudioP42";
+        aopts.package_path = anim_gpkg.string();
+        aopts.asset_root = asset_root;
+        aopts.source_scene = anim_scene;
+        const auto aexp = PackageExporter::exportSceneToGpkg(engine, aopts);
+        ED_CHECK(aexp.ok);
+        if (aexp.ok)
+        {
+            AssetPackage pkg;
+            ED_CHECK(pkg.loadFromFile(anim_gpkg.string()));
+            ED_CHECK(pkg.exists("animations/humanoid_locomotion.animgraph.json"));
+            ED_CHECK(pkg.exists("animations/humanoid_directional_2d.animgraph.json"));
+            ED_CHECK(pkg.exists("models/genesis_humanoid.glb"));
+            ED_CHECK(pkg.exists("scripts/animation_studio.lua"));
+            SceneTemplates::resetSceneClean(engine, uids);
+            const fs::path extract_dir = fs::temp_directory_path() / "genesis_editor_p42_anim_extract";
+            fs::remove_all(extract_dir, ec);
+            ED_CHECK(pkg.extractAll(extract_dir.string()));
+            const auto rl = Scene::loadFromFile(engine, (extract_dir / "scenes/AnimStudioP42.scene.json").string(),
+                                                extract_dir.string());
+            ED_CHECK(rl.ok && engine.world().findEntity("Hero_StateMachine").valid());
+            ED_CHECK(engine.world().hasComponent<ECS::AnimationTreeComponent>(
+                engine.world().findEntity("Hero_StateMachine")));
+            fs::remove_all(extract_dir, ec);
+        }
+        fs::remove(anim_gpkg, ec);
     }
 
     vfs.unbind();
