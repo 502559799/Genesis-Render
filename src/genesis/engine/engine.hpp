@@ -56,6 +56,11 @@ namespace Genesis
         class RagdollPoseSystem;
     }
     namespace Particles { class ParticleSystem; }
+    namespace Navigation
+    {
+        class NavigationSystem;
+        class BehaviorTreeSystem;
+    }
     namespace Vision { class VisionSystem; }
     namespace Audio
     {
@@ -153,6 +158,10 @@ namespace Genesis
         bool hasPhysics() const { return physics_ != nullptr; }
         Particles::ParticleSystem &particles() { return *particles_; }
         bool hasParticles() const { return particles_ != nullptr; }
+        Navigation::NavigationSystem &navigation() { return *navigation_; }
+        bool hasNavigation() const { return navigation_ != nullptr; }
+        Navigation::BehaviorTreeSystem &behaviorTrees() { return *behavior_trees_; }
+        bool hasBehaviorTrees() const { return behavior_trees_ != nullptr; }
         Audio::AudioServer &audio() { return *audio_server_; }
         const Audio::AudioServer &audio() const { return *audio_server_; }
         bool hasAudio() const;
@@ -245,6 +254,8 @@ namespace Genesis
         Animation::RagdollActivationSystem *ragdoll_activation_system_ = nullptr;
         Animation::RagdollPoseSystem *ragdoll_pose_system_ = nullptr;
         Particles::ParticleSystem *particles_ = nullptr;
+        Navigation::NavigationSystem *navigation_ = nullptr;
+        Navigation::BehaviorTreeSystem *behavior_trees_ = nullptr;
         Audio::AudioSystem *audio_system_ = nullptr;
         Vision::VisionSystem *vision_ = nullptr;
         std::unique_ptr<Audio::AudioServer> audio_server_;

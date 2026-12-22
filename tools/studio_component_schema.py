@@ -67,23 +67,38 @@ _COMPONENTS = {
     "tilemap": ("TileMap", dict(columns="int", rows="int", tile_size="int", cells="int[]"),
                 dict(_VISUAL_2D, position="vec2", atlas_columns="int", atlas_rows="int", solid="bool", one_way_id="int")),
     "sprite": ("SpriteAnimation",
-               dict(texture="string", sequence="string", columns="int", rows="int", frame_count="int",
-                    fps="number", play_mode="loop|pingpong|once|reverse", size="number",
-                    screen_space="bool", screen_position="vec3"),
-               dict(_MEDIA, start_frame="int", end_frame="int")),
+               dict(texture="string", sequence="string", size="number", screen_space="bool", screen_position="vec3"),
+               dict(_MEDIA, columns="int", rows="int", frame_count="int", fps="number",
+                    play_mode="loop|pingpong|once|reverse", start_frame="int", end_frame="int")),
     "video": ("Video", dict(path="string", size="number", screen_space="bool", screen_position="vec3"),
               dict(_MEDIA, poster="string", autoplay="bool", audio_enabled="bool", volume="number",
                    bus="string", max_dimension="int", keep_aspect="bool")),
     "skeleton": ("Skeleton", dict(gpu_skinning="bool", animation_lod="bool"),
                  dict(lod_near="number", lod_far="number",
                       ik=dict(enabled="bool", tip="int", weight="number", target="vec3", pole="vec3"))),
+    "animation_player": ("AnimationPlayer", dict(initial_clip="string", auto_play="bool"),
+                         dict(enabled="bool", speed="number", apply_root_motion="bool", clips="string[]")),
     "animation_tree": ("AnimationTree", dict(graph="string", active="bool"),
                        dict(version=1, kind="string", enabled="bool", initial_state="string",
                             parameters="object", bool_parameters="object",
                             clip_events="object", root="object")),
+    "nav_mesh": ("NavMesh", dict(cell_size="number", debug_draw="bool"),
+                 dict(enabled="bool", auto_bake="bool", agent_radius="number", agent_height="number",
+                      max_slope_degrees="number", max_step_height="number", bounds_min="vec3",
+                      bounds_max="vec3", auto_bounds="bool", navmesh_asset="string")),
+    "nav_obstacle": ("NavObstacle", dict(shape="box|cylinder", carve="bool"),
+                     dict(enabled="bool", half_extents="vec3", radius="number", height="number", area_cost="number")),
+    "nav_agent": ("NavAgent", dict(max_speed="number", avoidance_enabled="bool"),
+                  dict(enabled="bool", radius="number", height="number", acceleration="number",
+                       angular_speed="number", stopping_distance="number", avoidance_radius="number",
+                       avoidance_weight="number", auto_repath_interval="number",
+                       sync_animation_speed="bool", debug_draw="bool")),
+    "behavior_tree": ("BehaviorTree", dict(tree="string", active="bool"),
+                      dict(version=1, kind="string", enabled="bool", tick_interval="number",
+                           name="string", blackboard="object", root="object")),
     "audio_listener_2d": ("AudioListener2D", dict(current="bool"), dict(pan_range="number")),
     "audio_listener_3d": ("AudioListener3D", dict(current="bool"), {}),
-    "audio_player": ("AudioStreamPlayer", dict(_AUDIO, **_MIX), dict(pan="number")),
+    "audio_player": ("AudioStreamPlayer", _AUDIO, dict(_MIX, pan="number")),
     "audio_player_2d": ("AudioStreamPlayer2D", _AUDIO,
                         dict(_MIX, max_distance="number", attenuation="number", panning_strength="number")),
     "audio_player_3d": ("AudioStreamPlayer3D", _AUDIO, dict(_MIX, unit_size="number", max_distance="number")),
@@ -94,8 +109,8 @@ _COMPONENTS = {
                        dict(width="int", height="int", fps="int", inference_fps="int")),
     "face_tracker": ("FaceTracker", dict(_TRACKER, pucker_threshold="number"), {}),
     "hand_tracker": ("HandTracker", dict(_TRACKER, hand_index="int"), {}),
-    "particle_emitter": ("Particles", dict(version=1, emission_rate="number", texture="string"),
-                         dict(enabled="bool", emitting="bool", capacity="int", lifetime_min="number",
+    "particle_emitter": ("Particles", dict(emission_rate="number", texture="string"),
+                         dict(version=1, enabled="bool", emitting="bool", capacity="int", lifetime_min="number",
                               lifetime_max="number", speed_min="number", speed_max="number", direction="vec3",
                               spread="number", gravity="vec3", damping="number", turbulence="number",
                               turbulence_frequency="number", radial_acceleration="number",
@@ -117,8 +132,8 @@ _COMPONENTS = {
                               bursts=[dict(time="number", count="int", cycles="int", interval="number")],
                               sub_emitters=[dict(trigger="on_birth|on_collision|on_death", target="string",
                                                  count="int", probability="number", inherit_velocity="number")])),
-    "trail_renderer": ("TrailRenderer", dict(lifetime="number", width_start="number", texture="string"),
-                       dict(version=1, enabled="bool", emitting="bool", min_vertex_distance="number",
+    "trail_renderer": ("TrailRenderer", dict(lifetime="number", texture="string"),
+                       dict(version=1, width_start="number", enabled="bool", emitting="bool", min_vertex_distance="number",
                             max_points="int", width_end="number", blend_mode="alpha|additive",
                             alignment="view|world_up|local_y", uv_mode="stretch|tile", tile_length="number",
                             local_coords="bool", fixed_fps="number",
@@ -167,10 +182,8 @@ end""",
 }
 
 _UI = {
-    "layout": "Top-left px, +Y down. Pair ui_widget with ui_layout. Equal anchors: size+pivot; "
-              "split: stretch with offset/max_offset insets. Parent padding defaults to [12,12].",
-    "events": "Poll in tick. target=numeric entity ID or string (widget id then name). "
-              "clicked on press; changed on toggle/slider/text_input edits; submitted on Enter.",
+    "layout": "Top-left px,+Y down. Pair ui_widget+ui_layout. Equal anchors=size+pivot; split=insets.",
+    "events": "Poll in tick. target=entity ID or widget id/name. clicked/changed/submitted reset each frame.",
 }
 _UI_DETAILS = {
     "containers": "Roots use the viewport; free uses parent inner rect. Vertical/horizontal override child anchors: "
@@ -207,8 +220,9 @@ _NOTES = {
     "audio": "Use stream (e.g. audio/hit.wav), not the reflected stream_path. Use Lua :play(0) to restart.",
     "animation": "sprite/video size is a single width. Use sprite.texture + atlas counts or sprite.sequence. "
                  "skeleton only configures a skeleton initialized by a skinned/animated mesh.model. "
-                 "Use components.animation_tree (with animations/*.animgraph.json or inline root) for StateMachine, "
-                 "BlendSpace1D/2D, layered bone masks and clip_events; AnimationPlayer is a runtime Lua type.",
+                 "Use components.animation_player for single-clip playback or standalone animations/*.anim.json clips, "
+                 "and components.animation_tree (with animations/*.animgraph.json) for StateMachine, BlendSpace1D/2D, "
+                 "layered bone masks and clip_events.",
     "vision": "Physical camera only on request. device 0..63, width 160..3840, height 120..2160, fps and "
               "inference_fps 1..60. Tracker source = capture entity name or '' for active capture; hand_index "
               "0 or 1, pucker_threshold 0..1. Never serialize live status, tracking or landmarks.",
@@ -222,6 +236,9 @@ _NOTES = {
                       "Shorthand accepts preset=energy|fire|blade|smoke. Clear after teleport with genesis.vfx_clear_trail.",
     "vfx_asset": "Reusable multi-layer effects live in vfx/*.vfx.json (vfx_version=1, layers=[{name,parent,position,"
                  "rotation|euler,scale,particle_emitter?,trail_renderer?}]). Instantiate with genesis.spawn_vfx.",
+    "navigation_bt": "Bake scene NavMesh with components.nav_mesh, carve dynamic obstacles with components.nav_obstacle, "
+                     "move agents with components.nav_agent (A* + local avoidance + AnimationTree speed sync), and author "
+                     "reusable AI trees in ai/*.bt.json referenced by components.behavior_tree.tree.",
 }
 
 
@@ -267,6 +284,21 @@ def reference(compact=False):
             "genesis.anim_trigger": "(target, name) -> bool",
             "genesis.anim_event": "(target[, name]) -> bool or string|nil",
             "genesis.anim_load_graph": "(target, path) -> bool, error",
+        }
+        result["bt_asset"] = dict(version=1, kind="Genesis.BehaviorTree", name="string",
+                                  blackboard="object", root="sequence|selector|parallel|inverter|repeater|cooldown|timeout|succeeder|bb_check|check_target_in_range|check_arrived|wait|move_to|patrol|set_bb|anim_trigger|anim_set_float|anim_set_bool|lua_callback")
+        result["nav_bt_lua"] = {
+            "genesis.nav_bake": "() -> bool",
+            "genesis.nav_set_target": "(target, x, y, z | goal_entity) -> bool",
+            "genesis.nav_stop": "(target) -> bool",
+            "genesis.nav_find_path": "(sx, sy, sz, gx, gy, gz) -> waypoints[], partial",
+            "genesis.nav_status": "(target) -> idle|moving|arrived|partial|blocked",
+            "genesis.nav_remaining": "(target) -> number",
+            "genesis.bt_load": "(target, path) -> bool, error",
+            "genesis.bt_set": "(target, key, bool|number|string|x,y,z|nil) -> bool",
+            "genesis.bt_get": "(target, key) -> value",
+            "genesis.bt_status": "(target) -> status, active_leaf",
+            "genesis.bt_reset": "(target) -> bool",
         }
         result["ui"].update(_UI_DETAILS)
         result["notes"] = _NOTES

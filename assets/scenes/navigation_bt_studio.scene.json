@@ -1,0 +1,297 @@
+{
+  "version": 2,
+  "name": "P4-3 Navigation & Behavior Tree Studio",
+  "editor": {
+    "generator": "Genesis Editor 2.0",
+    "viewport": {
+      "orbit_target": [0.0, 0.6, 0.0],
+      "orbit_distance": 16.5,
+      "orbit_yaw": 14.0,
+      "orbit_pitch": 38.0,
+      "fov": 46.0
+    }
+  },
+  "render": {
+    "ambient_intensity": 0.72,
+    "exposure": 1.12,
+    "shadows": true,
+    "skybox": false,
+    "ibl": false
+  },
+  "materials": [
+    { "name": "NavFloorMat", "base_color": [0.10, 0.13, 0.18, 1.0], "roughness": 0.84, "metallic": 0.08 },
+    { "name": "NavWallMat", "base_color": [0.24, 0.30, 0.42, 1.0], "roughness": 0.52, "metallic": 0.18 },
+    { "name": "NavGateMat", "base_color": [0.94, 0.46, 0.16, 1.0], "roughness": 0.38, "metallic": 0.30 },
+    { "name": "NavBeaconMat", "base_color": [0.22, 0.94, 1.0, 1.0], "emissive": [0.18, 0.82, 0.98, 1.0], "emissive_strength": 1.6, "roughness": 0.25 }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": { "position": [3.1, 10.6, 12.6] },
+      "components": {
+        "camera": { "fov": 46.0, "active": true, "clear_color": [0.04, 0.06, 0.09, 1.0] },
+        "controller": {
+          "mode": "orbit",
+          "target": [0.0, 0.6, 0.0],
+          "distance": 16.5,
+          "yaw": 14.0,
+          "pitch": 38.0
+        },
+        "script": { "language": "lua", "path": "scripts/navigation_bt_studio.lua" }
+      }
+    },
+    {
+      "name": "KeyLight",
+      "transform": { "position": [6.0, 11.0, 7.0], "euler": [-50.0, 30.0, 0.0] },
+      "components": {
+        "light": { "type": "directional", "color": [1.0, 0.96, 0.90, 1.0], "intensity": 2.6, "cast_shadow": true }
+      }
+    },
+    {
+      "name": "ArenaFloor",
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "mesh": { "kind": "plane", "size": 18.0, "detail": 18 },
+      "material": "NavFloorMat"
+    },
+    {
+      "name": "NavMeshVolume",
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "components": {
+        "nav_mesh": {
+          "enabled": true,
+          "auto_bake": true,
+          "debug_draw": true,
+          "cell_size": 0.45,
+          "agent_radius": 0.38,
+          "agent_height": 1.8,
+          "max_slope_degrees": 45.0,
+          "max_step_height": 0.45,
+          "bounds_min": [-8.5, -1.0, -8.5],
+          "bounds_max": [ 8.5,  4.0,  8.5],
+          "auto_bounds": false,
+          "navmesh_asset": ""
+        }
+      }
+    },
+    {
+      "name": "Wall_CenterLeft",
+      "transform": { "position": [-3.8, 0.75, 0.0], "scale": [4.2, 1.5, 0.8] },
+      "mesh": { "kind": "box", "size": 1.0, "detail": 1 },
+      "material": "NavWallMat"
+    },
+    {
+      "name": "Wall_CenterRight",
+      "transform": { "position": [3.8, 0.75, 0.0], "scale": [4.2, 1.5, 0.8] },
+      "mesh": { "kind": "box", "size": 1.0, "detail": 1 },
+      "material": "NavWallMat"
+    },
+    {
+      "name": "Wall_PillarSW",
+      "transform": { "position": [-4.2, 0.75, 3.8], "scale": [1.6, 1.5, 1.6] },
+      "mesh": { "kind": "box", "size": 1.0, "detail": 1 },
+      "material": "NavWallMat"
+    },
+    {
+      "name": "Wall_PillarNE",
+      "transform": { "position": [4.2, 0.75, -3.8], "scale": [1.6, 1.5, 1.6] },
+      "mesh": { "kind": "box", "size": 1.0, "detail": 1 },
+      "material": "NavWallMat"
+    },
+    {
+      "name": "DynamicGate",
+      "transform": { "position": [0.0, 0.85, 0.0], "scale": [3.2, 1.7, 0.65] },
+      "mesh": { "kind": "box", "size": 1.0, "detail": 1 },
+      "material": "NavGateMat",
+      "components": {
+        "nav_obstacle": {
+          "enabled": true,
+          "shape": "box",
+          "half_extents": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 1.7,
+          "carve": true,
+          "area_cost": 0.0
+        }
+      }
+    },
+    {
+      "name": "TargetBeacon",
+      "transform": { "position": [5.8, 0.55, 4.8] },
+      "mesh": { "kind": "sphere", "size": 0.45, "detail": 20 },
+      "material": "NavBeaconMat"
+    },
+    {
+      "name": "Guard_Alpha",
+      "transform": { "position": [-6.0, 0.0, -4.5] },
+      "mesh": { "model": "models/genesis_humanoid.glb" },
+      "components": {
+        "skeleton": { "gpu_skinning": false, "animation_lod": false },
+        "animation_tree": {
+          "enabled": true,
+          "active": true,
+          "graph": "animations/humanoid_locomotion.animgraph.json"
+        },
+        "nav_agent": {
+          "enabled": true,
+          "radius": 0.38,
+          "height": 1.8,
+          "max_speed": 3.2,
+          "acceleration": 10.0,
+          "angular_speed": 420.0,
+          "stopping_distance": 0.45,
+          "avoidance_enabled": true,
+          "avoidance_radius": 0.72,
+          "avoidance_weight": 1.6,
+          "auto_repath_interval": 0.35,
+          "sync_animation_speed": true,
+          "debug_draw": true
+        },
+        "behavior_tree": {
+          "enabled": true,
+          "active": true,
+          "tick_interval": 0.0,
+          "tree": "ai/patrol_guard.bt.json"
+        }
+      }
+    },
+    {
+      "name": "Guard_Beta",
+      "transform": { "position": [6.2, 0.0, -5.0] },
+      "mesh": { "model": "models/genesis_humanoid.glb" },
+      "components": {
+        "skeleton": { "gpu_skinning": false, "animation_lod": false },
+        "animation_tree": {
+          "enabled": true,
+          "active": true,
+          "graph": "animations/humanoid_locomotion.animgraph.json"
+        },
+        "nav_agent": {
+          "enabled": true,
+          "radius": 0.38,
+          "height": 1.8,
+          "max_speed": 3.0,
+          "acceleration": 10.0,
+          "angular_speed": 420.0,
+          "stopping_distance": 0.45,
+          "avoidance_enabled": true,
+          "avoidance_radius": 0.72,
+          "avoidance_weight": 1.6,
+          "auto_repath_interval": 0.35,
+          "sync_animation_speed": true,
+          "debug_draw": true
+        },
+        "behavior_tree": {
+          "enabled": true,
+          "active": true,
+          "tick_interval": 0.0,
+          "tree": "ai/patrol_guard.bt.json"
+        }
+      }
+    },
+    {
+      "name": "Chaser_Gamma",
+      "transform": { "position": [-5.2, 0.0, -5.8] },
+      "mesh": { "model": "models/genesis_humanoid.glb" },
+      "components": {
+        "skeleton": { "gpu_skinning": false, "animation_lod": false },
+        "animation_tree": {
+          "enabled": true,
+          "active": true,
+          "graph": "animations/humanoid_locomotion.animgraph.json"
+        },
+        "nav_agent": {
+          "enabled": true,
+          "radius": 0.38,
+          "height": 1.8,
+          "max_speed": 3.6,
+          "acceleration": 12.0,
+          "angular_speed": 480.0,
+          "stopping_distance": 0.5,
+          "avoidance_enabled": true,
+          "avoidance_radius": 0.72,
+          "avoidance_weight": 1.8,
+          "auto_repath_interval": 0.3,
+          "sync_animation_speed": true,
+          "debug_draw": true
+        },
+        "behavior_tree": {
+          "enabled": true,
+          "active": true,
+          "tick_interval": 0.0,
+          "tree": "ai/target_chaser.bt.json"
+        }
+      }
+    },
+    {
+      "name": "NavHUD",
+      "components": {
+        "ui_layout": { "anchor_min": [0.0, 0.0], "anchor_max": [0.0, 0.0], "offset": [14, 14], "size": [345, 168], "layout": "vertical", "padding": [10, 8], "spacing": 6 },
+        "ui_widget": { "kind": "panel", "id": "nav_hud_panel", "bg_color": [0.07, 0.10, 0.14, 0.84], "border_color": [0.22, 0.76, 0.90, 0.92], "border_width": 1.5 }
+      }
+    },
+    {
+      "name": "NavHUD_Title",
+      "parent": "NavHUD",
+      "components": {
+        "ui_layout": { "size": [0, 20] },
+        "ui_widget": { "kind": "label", "id": "nav_title", "text": "Navigation & Behavior Tree Studio (P4-3)", "font_size": 15, "text_color": [0.92, 0.96, 1.0, 1.0] }
+      }
+    },
+    {
+      "name": "NavHUD_Stats",
+      "parent": "NavHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "label", "id": "nav_stats", "text": "Gate: CLOSED | Chaser: Pursue Beacon", "font_size": 13, "text_color": [0.42, 0.94, 0.72, 1.0] }
+      }
+    },
+    {
+      "name": "NavHUD_GuardLine",
+      "parent": "NavHUD",
+      "components": {
+        "ui_layout": { "size": [0, 18] },
+        "ui_widget": { "kind": "label", "id": "nav_guards", "text": "Alpha: Patrol | Beta: Patrol", "font_size": 12, "text_color": [0.76, 0.86, 0.96, 1.0] }
+      }
+    },
+    {
+      "name": "NavHUD_Buttons",
+      "parent": "NavHUD",
+      "components": {
+        "ui_layout": { "size": [0, 32], "layout": "horizontal", "padding": [0, 0], "spacing": 6 },
+        "ui_widget": { "kind": "panel", "bg_color": [0.0, 0.0, 0.0, 0.0], "border_width": 0.0 }
+      }
+    },
+    {
+      "name": "Btn_Gate",
+      "parent": "NavHUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [100, 30], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "nav_gate", "text": "Gate (G)", "font_size": 13, "bg_color": [0.64, 0.34, 0.14, 1.0] }
+      }
+    },
+    {
+      "name": "Btn_Beacon",
+      "parent": "NavHUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [100, 30], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "nav_beacon", "text": "Beacon (B)", "font_size": 13, "bg_color": [0.16, 0.48, 0.66, 1.0] }
+      }
+    },
+    {
+      "name": "Btn_Debug",
+      "parent": "NavHUD_Buttons",
+      "components": {
+        "ui_layout": { "size": [100, 30], "flex_grow": 1.0 },
+        "ui_widget": { "kind": "button", "id": "nav_debug", "text": "Mesh (N)", "font_size": 13, "bg_color": [0.22, 0.50, 0.36, 1.0] }
+      }
+    },
+    {
+      "name": "NavHUD_Hint",
+      "parent": "NavHUD",
+      "components": {
+        "ui_layout": { "size": [0, 16] },
+        "ui_widget": { "kind": "label", "id": "nav_hint", "text": "Cyan=NavMesh | Orange=Dynamic Obstacle | Green=A* Path", "font_size": 11, "text_color": [0.96, 0.84, 0.44, 1.0] }
+      }
+    }
+  ]
+}

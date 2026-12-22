@@ -73,7 +73,7 @@ class SceneSchemaTest(unittest.TestCase):
         self.assertEqual(self.components["sprite"]["size"], "number")
         self.assertEqual(self.components["video"]["size"], "number")
         self.assertEqual(self.components["audio_player"]["stream"], "string")
-        self.assertNotIn("animation_player", self.components)
+        self.assertIn("animation_player", self.components)
 
     def test_delegated_fields(self):
         # nlohmann ADL serializers use the corresponding ECS type, not the Lua type.
@@ -83,6 +83,8 @@ class SceneSchemaTest(unittest.TestCase):
             "scene/vision_json.hpp": {"CameraCapture": "camera_capture", "FaceTracker": "face_tracker",
                                       "HandTracker": "hand_tracker"},
             "scene/terrain_json.hpp": {"Terrain3D": "terrain3d"},
+            "scene/nav_json.hpp": {"NavMeshVolume": "nav_mesh", "NavObstacle": "nav_obstacle",
+                                   "NavAgent": "nav_agent"},
         }
         for filename, mapping in delegated.items():
             bodies = re.findall(r'void to_json\([^,]+,\s*const (\w+)Component &\w+\)\s*\{([^;]+);',
@@ -103,6 +105,9 @@ class SceneSchemaTest(unittest.TestCase):
         anim_io = source("animation/animation_io.cpp").split("std::string treeToJson(")[1].split(";")[0]
         anim_keys = json_keys(anim_io) | {"enabled", "graph"}
         self.assertEqual(anim_keys, self.components["animation_tree"].keys())
+        bt_io = source("navigation/behavior_tree.cpp").split("std::string btToJson(")[1].split(";")[0]
+        bt_keys = json_keys(bt_io) | {"enabled", "active", "tick_interval", "tree"}
+        self.assertEqual(bt_keys, self.components["behavior_tree"].keys())
 
     def test_reflection_and_ui_calls(self):
         bindings = source("reflection/engine_bindings.cpp")
@@ -126,6 +131,8 @@ class SceneSchemaTest(unittest.TestCase):
         self.assertEqual({f"genesis.{name}" for name in vfx_calls}, self.full["vfx_lua"].keys())
         anim_calls = re.findall(r'\{"(anim_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
         self.assertEqual({f"genesis.{name}" for name in anim_calls}, self.full["anim_lua"].keys())
+        nav_bt_calls = re.findall(r'\{"((?:nav|bt)_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
+        self.assertEqual({f"genesis.{name}" for name in nav_bt_calls}, self.full["nav_bt_lua"].keys())
 
     def test_ui_field_types(self):
         header = source("game/ui_layout.hpp")

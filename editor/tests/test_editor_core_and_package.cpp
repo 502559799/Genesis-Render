@@ -28,6 +28,8 @@
 #include "animation/animation_system.hpp"
 #include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/behavior_tree_system.hpp"
 #include "game/terrain.hpp"
 #include "audio/audio.hpp"
 #include "game/game_ui.hpp"
@@ -346,7 +348,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 31);
+        ED_CHECK(descs.size() == 36);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
         ED_CHECK(findComponentDescriptor("FaceTrackerComponent") == findComponentDescriptor("face_tracker"));
@@ -1577,6 +1579,41 @@ int main()
 
         const auto *adesc = findComponentDescriptor("animation_tree");
         ED_CHECK(adesc != nullptr && adesc->has(engine, hero_sm));
+        // Standalone AnimationPlayer component: add to a non-skeletal Box node, edit via MCP + Undo/Redo, serialize/reload!
+        const auto *apdesc = findComponentDescriptor("animation_player");
+        ED_CHECK(apdesc != nullptr && apdesc->has(engine, hero_sm));
+        ECS::Entity solo_box = w.createEntity("SoloAnimBox");
+        w.addComponent<ECS::TransformComponent>(solo_box).position = Math::Vec3(0.0f, 1.0f, 0.0f);
+        w.addComponent<EditorMetaComponent>(solo_box).uid = uids.next();
+        setEntityPrimitiveMesh(engine, solo_box, "box", 1.0f, 4);
+        ED_CHECK(!apdesc->has(engine, solo_box));
+        apdesc->add_default(engine, solo_box);
+        ED_CHECK(apdesc->has(engine, solo_box));
+        const auto ap_snap = apdesc->capture_json(engine, solo_box);
+        ED_CHECK(ap_snap.value("initial_clip", "") == "Hover");
+        {
+            UndoRedoManager ap_undo;
+            SelectionManager ap_sel;
+            EditorCommands apcmds(engine, ap_sel, ap_undo);
+            const std::string box_uid = std::to_string(uidOf(w, solo_box));
+            const auto insp = apcmds.execute({{"op", "inspect"}, {"uids", {box_uid}}}, "", false, {});
+            ED_CHECK(insp.value("ok", false));
+            const auto applied = apcmds.execute({
+                {"op", "apply"}, {"version", insp.at("version")},
+                {"edits", {
+                    {{"uid", box_uid}, {"path", "animation_player.speed"}, {"value", 2.25}},
+                    {{"uid", box_uid}, {"path", "animation_player.auto_play"}, {"value", false}}
+                }}
+            }, "", false, {});
+            ED_CHECK(applied.value("ok", false));
+            ED_CHECK(std::fabs(w.getComponent<ECS::AnimationPlayerComponent>(solo_box)->player.speed() - 2.25f) < 1e-4f);
+            ED_CHECK(!w.getComponent<ECS::AnimationPlayerComponent>(solo_box)->auto_play);
+            ED_CHECK(ap_undo.undo());
+            ED_CHECK(w.getComponent<ECS::AnimationPlayerComponent>(solo_box)->auto_play);
+        }
+        apdesc->remove(engine, solo_box);
+        ED_CHECK(!apdesc->has(engine, solo_box));
+        w.destroyEntity(solo_box);
         const auto snap = adesc->capture_json(engine, hero_sm);
         ED_CHECK(snap.is_object() && snap.value("kind", "") == "Genesis.AnimationTree");
         adesc->remove(engine, hero_sm);
@@ -1649,6 +1686,102 @@ int main()
             fs::remove_all(extract_dir, ec);
         }
         fs::remove(anim_gpkg, ec);
+    }
+
+    // 16. P4-3: Navigation & Behavior Tree components, MCP edits, Showcase, .bt.json & .gpkg closure
+    {
+        const auto nst = SceneTemplates::buildNavBtShowcase(engine, uids, asset_root);
+        ED_CHECK(nst.orbit_distance > 5.0f);
+        ECS::World &w = engine.world();
+        ECS::Entity g1 = w.findEntity("Guard_Alpha");
+        ECS::Entity gate = w.findEntity("DynamicGate");
+        ECS::Entity vol = w.findEntity("NavMeshVolume");
+        ED_CHECK(g1.valid() && gate.valid() && vol.valid());
+        ED_CHECK(w.hasComponent<ECS::NavAgentComponent>(g1));
+        ED_CHECK(w.hasComponent<ECS::BehaviorTreeComponent>(g1));
+        ED_CHECK(w.hasComponent<ECS::NavObstacleComponent>(gate));
+        ED_CHECK(w.hasComponent<ECS::NavMeshVolumeComponent>(vol));
+
+        const auto *btdesc = findComponentDescriptor("behavior_tree");
+        ED_CHECK(btdesc != nullptr && btdesc->has(engine, g1));
+        const auto btsnap = btdesc->capture_json(engine, g1);
+        ED_CHECK(btsnap.is_object() && btsnap.value("kind", "") == "Genesis.BehaviorTree");
+        btdesc->remove(engine, g1);
+        ED_CHECK(!btdesc->has(engine, g1));
+        btdesc->restore_json(engine, g1, btsnap);
+        ED_CHECK(btdesc->has(engine, g1));
+
+        // MCP edits + Undo/Redo on nav_agent.max_speed, nav_obstacle.carve, behavior_tree.active
+        UndoRedoManager nav_undo;
+        SelectionManager nav_sel;
+        EditorCommands ncmds(engine, nav_sel, nav_undo);
+        const std::string g1_uid = std::to_string(uidOf(w, g1));
+        const std::string gate_uid = std::to_string(uidOf(w, gate));
+        const auto ninsp = ncmds.execute({{"op", "inspect"}, {"uids", {g1_uid, gate_uid}}}, "", false, {});
+        ED_CHECK(ninsp.value("ok", false));
+        const std::string nver = ninsp.at("version").get<std::string>();
+        const auto napplied = ncmds.execute({
+            {"op", "apply"},
+            {"version", nver},
+            {"edits", {
+                {{"uid", g1_uid}, {"path", "nav_agent.max_speed"}, {"value", 5.5}},
+                {{"uid", g1_uid}, {"path", "behavior_tree.active"}, {"value", false}},
+                {{"uid", gate_uid}, {"path", "nav_obstacle.carve"}, {"value", false}}
+            }}
+        }, "", false, {});
+        ED_CHECK(napplied.value("ok", false));
+        ED_CHECK(std::fabs(w.getComponent<ECS::NavAgentComponent>(g1)->max_speed - 5.5f) < 1e-4f);
+        ED_CHECK(!w.getComponent<ECS::BehaviorTreeComponent>(g1)->active);
+        ED_CHECK(!w.getComponent<ECS::NavObstacleComponent>(gate)->carve);
+        ED_CHECK(nav_undo.undo());
+        ED_CHECK(w.getComponent<ECS::BehaviorTreeComponent>(g1)->active);
+        ED_CHECK(w.getComponent<ECS::NavObstacleComponent>(gate)->carve);
+
+        // Save & reload .bt.json
+        const fs::path tmp_bt = fs::temp_directory_path() / "genesis_editor_p43_test.bt.json";
+        std::string bterr;
+        ED_CHECK(Navigation::saveBehaviorTree(tmp_bt.string(), w.getComponent<ECS::BehaviorTreeComponent>(g1)->tree, &bterr));
+        Navigation::BehaviorTree reloaded_bt;
+        ED_CHECK(Navigation::loadBehaviorTreeFromResource(tmp_bt.string(), asset_root, reloaded_bt, &bterr));
+        ED_CHECK(reloaded_bt.root != nullptr);
+        std::error_code ec;
+        fs::remove(tmp_bt, ec);
+
+        // Load assets/scenes/navigation_bt_studio.scene.json -> export .gpkg -> verify .bt.json closure & reload!
+        const std::string nav_scene = ResourceIO::joinPath(asset_root, "scenes/navigation_bt_studio.scene.json");
+        std::string lname, lerr;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, nav_scene, asset_root, uids, &lname, nullptr, &lerr));
+        const fs::path nav_gpkg = fs::temp_directory_path() / "genesis_editor_p43_nav_studio.gpkg";
+        PackageExportOptions nopts;
+        nopts.package_name = "NavBtStudioP43";
+        nopts.package_path = nav_gpkg.string();
+        nopts.asset_root = asset_root;
+        nopts.source_scene = nav_scene;
+        const auto nexp = PackageExporter::exportSceneToGpkg(engine, nopts);
+        ED_CHECK(nexp.ok);
+        if (nexp.ok)
+        {
+            AssetPackage pkg;
+            ED_CHECK(pkg.loadFromFile(nav_gpkg.string()));
+            ED_CHECK(pkg.exists("ai/patrol_guard.bt.json"));
+            ED_CHECK(pkg.exists("ai/target_chaser.bt.json"));
+            ED_CHECK(pkg.exists("animations/humanoid_locomotion.animgraph.json"));
+            ED_CHECK(pkg.exists("models/genesis_humanoid.glb"));
+            ED_CHECK(pkg.exists("scripts/navigation_bt_studio.lua"));
+            SceneTemplates::resetSceneClean(engine, uids);
+            const fs::path extract_dir = fs::temp_directory_path() / "genesis_editor_p43_nav_extract";
+            fs::remove_all(extract_dir, ec);
+            ED_CHECK(pkg.extractAll(extract_dir.string()));
+            const auto rl = Scene::loadFromFile(engine, (extract_dir / "scenes/NavBtStudioP43.scene.json").string(),
+                                                extract_dir.string());
+            ED_CHECK(rl.ok && engine.world().findEntity("Chaser_Gamma").valid());
+            ED_CHECK(engine.world().hasComponent<ECS::BehaviorTreeComponent>(
+                engine.world().findEntity("Chaser_Gamma")));
+            ED_CHECK(engine.world().hasComponent<ECS::NavAgentComponent>(
+                engine.world().findEntity("Chaser_Gamma")));
+            fs::remove_all(extract_dir, ec);
+        }
+        fs::remove(nav_gpkg, ec);
     }
 
     vfs.unbind();

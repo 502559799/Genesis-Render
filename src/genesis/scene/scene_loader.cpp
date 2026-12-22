@@ -6,7 +6,10 @@
 #include "scene/terrain_json.hpp"
 #include "scene/ui_layout_json.hpp"
 #include "scene/vision_json.hpp"
+#include "scene/nav_json.hpp"
 #include "scene/prefab.hpp"
+#include "navigation/bt_components.hpp"
+#include "navigation/navigation_system.hpp"
 
 #include "animation/animation_system.hpp"
 #include "animation/animation_io.hpp"
@@ -183,6 +186,25 @@ namespace Genesis
                                 std::string at_err;
                                 if (!Animation::treeFromJson(normalized.dump(), check_tree, &at_err))
                                     throw std::runtime_error("animation_tree: " + at_err);
+                            }
+                        }
+                        if (c->contains("nav_mesh")) (void)c->at("nav_mesh").get<ECS::NavMeshVolumeComponent>();
+                        if (c->contains("nav_obstacle")) (void)c->at("nav_obstacle").get<ECS::NavObstacleComponent>();
+                        if (c->contains("nav_agent")) (void)c->at("nav_agent").get<ECS::NavAgentComponent>();
+                        if (c->contains("behavior_tree") && c->at("behavior_tree").is_object())
+                        {
+                            const Json &btj = c->at("behavior_tree");
+                            if (btj.contains("tree") && !btj["tree"].is_string())
+                                throw std::runtime_error("behavior_tree.tree must be a string");
+                            if (btj.contains("root") && btj["root"].is_object())
+                            {
+                                Json norm = btj;
+                                if (!norm.contains("version")) norm["version"] = 1;
+                                if (!norm.contains("kind")) norm["kind"] = "Genesis.BehaviorTree";
+                                Navigation::BehaviorTree chk;
+                                std::string bt_err;
+                                if (!Navigation::btFromJson(norm.dump(), chk, &bt_err))
+                                    throw std::runtime_error("behavior_tree: " + bt_err);
                             }
                         }
                         VisionJson::validate(*c);
@@ -492,6 +514,51 @@ namespace Genesis
                     if (c.contains("skeleton"))
                         if (auto *skeleton = world.getComponent<ECS::SkeletonComponent>(entity))
                             applySkeletonSettings(*skeleton, c["skeleton"]);
+                    if (c.contains("animation_player") && c["animation_player"].is_object())
+                    {
+                        const Json &apj = c["animation_player"];
+                        auto *existing = world.getComponent<ECS::AnimationPlayerComponent>(entity);
+                        ECS::AnimationPlayerComponent &ap = existing ? *existing
+                            : world.addComponent<ECS::AnimationPlayerComponent>(entity);
+                        if (!ap.library) ap.library = std::make_shared<Animation::AnimationLibrary>();
+                        ap.enabled = b(apj, "enabled", ap.enabled);
+                        ap.auto_play = b(apj, "auto_play", ap.auto_play);
+                        ap.apply_root_motion = b(apj, "apply_root_motion", ap.apply_root_motion);
+                        ap.player.setSpeed(f(apj, "speed", ap.player.speed()));
+                        if (apj.contains("clips") && apj["clips"].is_array())
+                        {
+                            ap.clip_assets.clear();
+                            for (const auto &cj : apj["clips"])
+                            {
+                                if (!cj.is_string()) continue;
+                                const std::string cref = cj.get<std::string>();
+                                if (cref.empty()) continue;
+                                ap.clip_assets.push_back(cref);
+                                std::shared_ptr<Animation::AnimationClip> loaded_clip;
+                                std::string cerr;
+                                if (Animation::loadClipFromResource(cref, root, loaded_clip, &cerr) && loaded_clip)
+                                {
+                                    ap.library->remove(loaded_clip->name);
+                                    ap.library->add(loaded_clip);
+                                }
+                                else
+                                {
+                                    GEN_LOG_WARN("[Scene] entity '%s' animation_player clip '%s': %s",
+                                                 name.c_str(), cref.c_str(), cerr.c_str());
+                                }
+                            }
+                        }
+                        ap.player.setLibrary(ap.library.get());
+                        const std::string init_clip = s(apj, "initial_clip", ap.initial_clip);
+                        if (!init_clip.empty()) ap.initial_clip = init_clip;
+                        else if (ap.initial_clip.empty() && ap.library->size() > 0)
+                            ap.initial_clip = ap.library->names().front();
+                        if (ap.auto_play && !ap.initial_clip.empty() && ap.library->contains(ap.initial_clip))
+                            ap.player.play(ap.initial_clip);
+                        else if (!ap.auto_play)
+                            ap.player.stop();
+                        ap.initialized = true;
+                    }
                     if (c.contains("animation_tree") && c["animation_tree"].is_object())
                     {
                         const Json &atj = c["animation_tree"];
@@ -570,6 +637,64 @@ namespace Genesis
                     }
                     if (c.contains("terrain3d"))
                         world.addComponent<ECS::Terrain3DComponent>(entity, c.at("terrain3d").get<ECS::Terrain3DComponent>());
+                    if (c.contains("nav_mesh"))
+                    {
+                        auto nm = c.at("nav_mesh").get<ECS::NavMeshVolumeComponent>();
+                        if (!nm.navmesh_asset.empty())
+                        {
+                            std::string text;
+                            const std::string resolved = resolve(root, nm.navmesh_asset);
+                            if (ResourceIO::readFileText(resolved, text) || ResourceIO::readFileText(nm.navmesh_asset, text))
+                            {
+                                nm.nav_mesh = std::make_shared<Navigation::NavMesh>();
+                                if (nm.nav_mesh->fromJson(text)) nm.dirty = false;
+                            }
+                        }
+                        world.addComponent<ECS::NavMeshVolumeComponent>(entity, std::move(nm));
+                    }
+                    if (c.contains("nav_obstacle"))
+                        world.addComponent<ECS::NavObstacleComponent>(entity, c.at("nav_obstacle").get<ECS::NavObstacleComponent>());
+                    if (c.contains("nav_agent"))
+                        world.addComponent<ECS::NavAgentComponent>(entity, c.at("nav_agent").get<ECS::NavAgentComponent>());
+                    if (c.contains("behavior_tree") && c["behavior_tree"].is_object())
+                    {
+                        const Json &btj = c["behavior_tree"];
+                        ECS::BehaviorTreeComponent bt;
+                        bt.enabled = b(btj, "enabled", true);
+                        bt.active = b(btj, "active", true);
+                        bt.tick_interval = std::max(0.0f, f(btj, "tick_interval", 0.0f));
+                        const std::string tref = s(btj, "tree");
+                        if (!tref.empty())
+                        {
+                            std::string bt_err;
+                            if (Navigation::loadBehaviorTreeFromResource(tref, root, bt.tree, &bt_err))
+                                bt.tree_asset = tref;
+                            else
+                                GEN_LOG_WARN("[Scene] entity '%s' behavior_tree '%s': %s", name.c_str(), tref.c_str(), bt_err.c_str());
+                        }
+                        if (btj.contains("root") && btj["root"].is_object())
+                        {
+                            Json norm = btj;
+                            if (!norm.contains("version")) norm["version"] = 1;
+                            if (!norm.contains("kind")) norm["kind"] = "Genesis.BehaviorTree";
+                            std::string bt_err;
+                            if (!Navigation::btFromJson(norm.dump(), bt.tree, &bt_err))
+                                GEN_LOG_WARN("[Scene] entity '%s' behavior_tree inline root: %s", name.c_str(), bt_err.c_str());
+                        }
+                        if (btj.contains("blackboard") && btj["blackboard"].is_object())
+                        {
+                            Json wrapper = {{"version", 1}, {"kind", "Genesis.BehaviorTree"},
+                                            {"blackboard", btj["blackboard"]},
+                                            {"root", {{"type", "sequence"}, {"name", "tmp"}}}};
+                            Navigation::BehaviorTree btmp;
+                            if (Navigation::btFromJson(wrapper.dump(), btmp))
+                            {
+                                for (const auto &kv : btmp.blackboard.values())
+                                    bt.tree.blackboard.set(kv.first, kv.second);
+                            }
+                        }
+                        world.addComponent<ECS::BehaviorTreeComponent>(entity, std::move(bt));
+                    }
                     if (c.contains("tilemap"))
                     {
                         auto &map = world.addComponent<ECS::TileMapComponent>(entity);
@@ -2011,8 +2136,46 @@ namespace Genesis
                     {
                     }
                 }
+                if (const auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(e))
+                {
+                    Json clips_arr = Json::array();
+                    for (const std::string &cp : ap->clip_assets)
+                        if (!cp.empty()) clips_arr.push_back(makeRelative(cp, asset_root));
+                    comps["animation_player"] = Json{
+                        {"enabled", ap->enabled},
+                        {"auto_play", ap->auto_play},
+                        {"initial_clip", ap->initial_clip},
+                        {"speed", ap->player.speed()},
+                        {"apply_root_motion", ap->apply_root_motion},
+                        {"clips", std::move(clips_arr)}
+                    };
+                }
                 if (const auto *terrain = world.getComponent<ECS::Terrain3DComponent>(e))
                     comps["terrain3d"] = *terrain;
+                if (const auto *nm = world.getComponent<ECS::NavMeshVolumeComponent>(e))
+                {
+                    comps["nav_mesh"] = *nm;
+                    if (!nm->navmesh_asset.empty()) comps["nav_mesh"]["navmesh_asset"] = makeRelative(nm->navmesh_asset, asset_root);
+                }
+                if (const auto *no = world.getComponent<ECS::NavObstacleComponent>(e))
+                    comps["nav_obstacle"] = *no;
+                if (const auto *na = world.getComponent<ECS::NavAgentComponent>(e))
+                    comps["nav_agent"] = *na;
+                if (const auto *bt = world.getComponent<ECS::BehaviorTreeComponent>(e))
+                {
+                    try
+                    {
+                        Json btj = Json::parse(Navigation::btToJson(bt->tree, 0));
+                        btj["enabled"] = bt->enabled;
+                        btj["active"] = bt->active;
+                        btj["tick_interval"] = bt->tick_interval;
+                        btj["tree"] = bt->tree_asset.empty() ? std::string() : makeRelative(bt->tree_asset, asset_root);
+                        comps["behavior_tree"] = std::move(btj);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
                 if (const auto *map = world.getComponent<ECS::TileMapComponent>(e))
                 {
                     comps["tilemap"] = *map;

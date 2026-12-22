@@ -18,6 +18,8 @@
 #include "animation/animation_io.hpp"
 #include "animation/animation_system.hpp"
 #include "animation/skeleton.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/behavior_tree_system.hpp"
 #include "particles/vfx_asset.hpp"
 #include "game/game_ui.hpp"
 #include "game/project_manifest.hpp"
@@ -238,9 +240,12 @@ namespace Genesis
             inspector_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             inspector_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
             inspector_.onFocusAnimationEditor = []() { ImGui::SetWindowFocus("Animation Editor"); };
+            inspector_.onSaveBehaviorTree = [this](ECS::Entity e) { saveEntityBehaviorTree(e); };
+            inspector_.onFocusNavBtEditor = []() { ImGui::SetWindowFocus("AI & Nav Editor"); };
             bottom_panels_.onSpawnVfxTemplate = [this](int tid) { spawnVfxTemplateInteractive(tid); };
             bottom_panels_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             bottom_panels_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
+            bottom_panels_.onSaveBehaviorTree = [this](ECS::Entity e) { saveEntityBehaviorTree(e); };
             scene_tree_.onFocusRequested = [this]() {
                 if (workspace_ == WorkspaceTab::Space2D) viewport_2d_.focusSelection();
                 else viewport_3d_.focusSelection();
@@ -256,6 +261,9 @@ namespace Genesis
             };
             fs_dock_.onApplyAnimGraphRequested = [this](const std::string &p) {
                 applyAnimGraphFromPath(p, selection_.primaryEntity(engine_.world()));
+            };
+            fs_dock_.onApplyBehaviorTreeRequested = [this](const std::string &p) {
+                applyBehaviorTreeFromPath(p, selection_.primaryEntity(engine_.world()));
             };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
@@ -281,6 +289,11 @@ namespace Genesis
                 if (vpath.size() >= 15 && vpath.substr(vpath.size() - 15) == ".animgraph.json")
                 {
                     applyAnimGraphFromPath(asset_bridge_.toPhysical(vpath), selection_.primaryEntity(engine_.world()));
+                    return;
+                }
+                if (vpath.size() >= 8 && vpath.substr(vpath.size() - 8) == ".bt.json")
+                {
+                    applyBehaviorTreeFromPath(asset_bridge_.toPhysical(vpath), selection_.primaryEntity(engine_.world()));
                     return;
                 }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");
@@ -777,6 +790,10 @@ namespace Genesis
                 bottom_panels_.tick(vfx_dt, preview_playback_.vfx_playing && vfx_dt > 0.0f);
                 if (live_3d_vfx && engine_.simulationSuspended() && vfx_dt > 0.0f && engine_.hasParticles())
                 {
+                    if (engine_.hasBehaviorTrees())
+                        engine_.behaviorTrees().stepForPreview(engine_.world(), vfx_dt);
+                    if (engine_.hasNavigation())
+                        engine_.navigation().stepForPreview(engine_.world(), vfx_dt);
                     if (auto *transforms = engine_.world().scheduler().find("TransformSystem"))
                         transforms->update(engine_.world(), vfx_dt);
                     if (engine_.hasAnimation())
@@ -987,11 +1004,15 @@ namespace Genesis
             if (just_built_layout)
             {
                 bool has_anim_tree = false;
+                bool has_bt = false;
                 engine_.world().each<ECS::AnimationTreeComponent>([&](ECS::Entity, ECS::AnimationTreeComponent &) {
                     has_anim_tree = true;
                 });
+                engine_.world().each<ECS::BehaviorTreeComponent>([&](ECS::Entity, ECS::BehaviorTreeComponent &) {
+                    has_bt = true;
+                });
                 ImGui::SetWindowFocus("Scene");
-                ImGui::SetWindowFocus(has_anim_tree ? "Animation Editor" : "VFX Timeline");
+                ImGui::SetWindowFocus(has_bt ? "AI & Nav Editor" : (has_anim_tree ? "Animation Editor" : "VFX Timeline"));
                 ImGui::SetWindowFocus("Viewport");
             }
 
@@ -1025,6 +1046,7 @@ namespace Genesis
             ImGui::DockBuilderDockWindow("Viewport", dock_main);
             ImGui::DockBuilderDockWindow("VFX Timeline", dock_bottom);
             ImGui::DockBuilderDockWindow("Animation Editor", dock_bottom);
+            ImGui::DockBuilderDockWindow("AI & Nav Editor", dock_bottom);
             ImGui::DockBuilderDockWindow("Output", dock_bottom);
             ImGui::DockBuilderDockWindow("History", dock_bottom);
             ImGui::DockBuilderDockWindow("AI Copilot", dock_bottom);
@@ -1100,6 +1122,21 @@ namespace Genesis
                     applyCameraPersistState(st);
                     ImGui::SetWindowFocus("Animation Editor");
                     bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-2 Animation State Machine Showcase scene");
+                }
+                if (ImGui::MenuItem("Load Template: Navigation & Behavior Tree Showcase (P4-3)"))
+                {
+                    const auto st = SceneTemplates::buildNavBtShowcase(engine_, uids_, asset_root_);
+                    current_scene_name_ = "Navigation & Behavior Tree Showcase";
+                    current_scene_path_.clear();
+                    bindStudioProject();
+                    selection_.clear();
+                    if (ECS::Entity g1 = engine_.world().findEntity("Guard_Alpha"); g1.valid())
+                        selection_.selectEntity(engine_.world(), g1, false);
+                    undo_redo_.clear();
+                    bottom_panels_.resetTimeline();
+                    applyCameraPersistState(st);
+                    ImGui::SetWindowFocus("AI & Nav Editor");
+                    bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-3 Navigation & Behavior Tree Showcase scene");
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Scene (.scene.json)...", "Cmd+O"))
@@ -1851,6 +1888,75 @@ namespace Genesis
             }
             ImGui::SetWindowFocus("Animation Editor");
             bottom_panels_.addLog(LogSeverity::Success, "Applied Animation Graph -> " + world.entityName(target));
+        }
+
+        void EditorApp::saveEntityBehaviorTree(ECS::Entity entity)
+        {
+            ECS::World &world = engine_.world();
+            if (!entity.valid() || !world.isAlive(entity)) return;
+            auto *bt = world.getComponent<ECS::BehaviorTreeComponent>(entity);
+            if (!bt || !bt->tree.root)
+            {
+                bottom_panels_.addLog(LogSeverity::Warning, "Selected entity has no BehaviorTree root to save");
+                return;
+            }
+            std::string slug = world.entityName(entity);
+            for (char &c : slug)
+                c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+            if (slug.empty()) slug = "agent";
+            const fs::path dst = fs::path(asset_root_) / "ai" / (slug + ".bt.json");
+            std::string err;
+            if (!Navigation::saveBehaviorTree(dst.string(), bt->tree, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Save BehaviorTree failed: " + err);
+                return;
+            }
+            const std::string rel = "ai/" + slug + ".bt.json";
+            bt->tree_asset = rel;
+            if (engine_.hasAssets()) engine_.assets().scan();
+            bottom_panels_.addLog(LogSeverity::Success, "Saved BehaviorTree -> " + rel);
+        }
+
+        void EditorApp::applyBehaviorTreeFromPath(const std::string &path, ECS::Entity target)
+        {
+            ECS::World &world = engine_.world();
+            if (!target.valid() || !world.isAlive(target))
+            {
+                world.each<ECS::NavAgentComponent>([&](ECS::Entity e, ECS::NavAgentComponent &) {
+                    if (!target.valid()) target = e;
+                });
+            }
+            if (!target.valid())
+            {
+                bottom_panels_.addLog(LogSeverity::Warning, "Select an agent entity before applying .bt.json");
+                return;
+            }
+            auto *bt = world.getComponent<ECS::BehaviorTreeComponent>(target);
+            if (!bt) bt = &world.addComponent<ECS::BehaviorTreeComponent>(target);
+            const auto *bdesc = findComponentDescriptor("behavior_tree");
+            const std::string before = bdesc ? bdesc->capture_json(engine_, target).dump() : std::string();
+            std::string err;
+            if (!Navigation::loadBehaviorTreeFromResource(path, asset_root_, bt->tree, &err))
+            {
+                bottom_panels_.addLog(LogSeverity::Error, "Load BehaviorTree failed: " + err);
+                return;
+            }
+            std::error_code ec;
+            const fs::path rel = fs::relative(fs::path(path), fs::path(asset_root_), ec);
+            bt->tree_asset = (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) ? rel.generic_string() : path;
+            bt->enabled = true;
+            bt->active = true;
+            if (bdesc && !before.empty())
+            {
+                const std::string after = bdesc->capture_json(engine_, target).dump();
+                const uint64_t uid = uidOf(world, target);
+                Engine *eng = &engine_;
+                undo_redo_.push("Apply BehaviorTree",
+                    [eng, uid, before]() { findComponentDescriptor("behavior_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(before, nullptr, false)); },
+                    [eng, uid, after]()  { findComponentDescriptor("behavior_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
+            }
+            ImGui::SetWindowFocus("AI & Nav Editor");
+            bottom_panels_.addLog(LogSeverity::Success, "Applied BehaviorTree -> " + world.entityName(target));
         }
 
         void EditorApp::applyPrefabInstance(ECS::Entity root)

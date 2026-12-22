@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "kind": "Genesis.BehaviorTree",
+  "name": "TargetChaser",
+  "blackboard": {
+    "role": { "type": "string", "value": "chaser" }
+  },
+  "root": {
+    "id": 1,
+    "type": "sequence",
+    "name": "Chaser Root",
+    "children": [
+      {
+        "id": 2,
+        "type": "move_to",
+        "name": "Pursue Beacon",
+        "target_entity": "TargetBeacon",
+        "target_pos": [0.0, 0.0, 0.0],
+        "range": 0.95
+      },
+      {
+        "id": 3,
+        "type": "anim_trigger",
+        "name": "Celebrate Wave",
+        "param_name": "wave"
+      },
+      {
+        "id": 4,
+        "type": "wait",
+        "name": "Hold 0.9s",
+        "duration": 0.9
+      }
+    ]
+  }
+}

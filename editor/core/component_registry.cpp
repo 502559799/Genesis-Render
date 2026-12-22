@@ -8,6 +8,9 @@
 #include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "scene/skeleton_json.hpp"
+#include "scene/nav_json.hpp"
+#include "navigation/bt_components.hpp"
+#include "navigation/navigation_system.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "scene/world_2d_json.hpp"
@@ -238,7 +241,7 @@ namespace Genesis
                     if (clip && remaining->find(clip->name) == clip) remaining->remove(clip->name);
                 if (auto *tree = world.getComponent<ECS::AnimationTreeComponent>(e))
                     tree->tree.setLibrary(remaining->size() ? remaining.get() : nullptr);
-                if (!remaining->size()) world.removeComponent<ECS::AnimationPlayerComponent>(e);
+                if (!remaining->size() && ap->clip_assets.empty()) world.removeComponent<ECS::AnimationPlayerComponent>(e);
                 else
                 {
                     ap->library = std::move(remaining);
@@ -687,6 +690,96 @@ namespace Genesis
                     }
                 });
 
+                // 5c-0. AnimationPlayerComponent (standalone keyframe & clip player; also auto-attached for animated .glb models)
+                list.push_back({
+                    "animation_player", "AnimationPlayer", "Animation",
+                    "Keyframe clip player supporting imported skeletal clips and standalone .anim.json node animations.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::AnimationPlayerComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        if (eng.hasAnimation() && eng.animation().setupModel(eng.world(), e)) return;
+                        auto &ap = eng.world().addComponent<ECS::AnimationPlayerComponent>(e);
+                        ap.library = std::make_shared<Animation::AnimationLibrary>();
+                        // Seed a non-destructive 2s transform hover clip for standalone non-skeletal 3D nodes.
+                        Math::Vec3 base_pos(0.0f);
+                        if (const auto *tc = eng.world().getComponent<ECS::TransformComponent>(e))
+                            base_pos = tc->position;
+                        auto clip = std::make_shared<Animation::AnimationClip>();
+                        clip->name = "Hover";
+                        clip->duration = 2.0f;
+                        clip->loop_mode = Animation::LoopMode::Repeat;
+                        Animation::AnimationTrack tr;
+                        tr.node_index = -1;
+                        tr.channel = Animation::Channel::Position;
+                        tr.interpolation = Animation::Interpolation::Linear;
+                        tr.addKey({0.0f, base_pos});
+                        tr.addKey({1.0f, base_pos + Math::Vec3(0.0f, 0.35f, 0.0f)});
+                        tr.addKey({2.0f, base_pos});
+                        clip->tracks.push_back(std::move(tr));
+                        ap.library->add(clip);
+                        ap.player.setLibrary(ap.library.get());
+                        ap.initial_clip = "Hover";
+                        ap.auto_play = true;
+                        ap.player.play("Hover");
+                        ap.initialized = true;
+                        if (auto *at = eng.world().getComponent<ECS::AnimationTreeComponent>(e))
+                            at->tree.setLibrary(ap.library.get());
+                    },
+                    [](Engine &eng, ECS::Entity e) {
+                        if (auto *at = eng.world().getComponent<ECS::AnimationTreeComponent>(e))
+                            at->tree.setLibrary(nullptr);
+                        eng.world().removeComponent<ECS::AnimationPlayerComponent>(e);
+                    },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *ap = eng.world().getComponent<ECS::AnimationPlayerComponent>(e);
+                        if (!ap) return Json();
+                        return Json{
+                            {"enabled", ap->enabled},
+                            {"auto_play", ap->auto_play},
+                            {"initial_clip", ap->initial_clip},
+                            {"speed", ap->player.speed()},
+                            {"apply_root_motion", ap->apply_root_motion},
+                            {"clips", ap->clip_assets}
+                        };
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        if (eng.hasAnimation() && !eng.world().hasComponent<ECS::AnimationPlayerComponent>(e))
+                            eng.animation().setupModel(eng.world(), e);
+                        auto *existing = eng.world().getComponent<ECS::AnimationPlayerComponent>(e);
+                        auto &ap = existing ? *existing : eng.world().addComponent<ECS::AnimationPlayerComponent>(e);
+                        if (!ap.library) ap.library = std::make_shared<Animation::AnimationLibrary>();
+                        ap.enabled = j.value("enabled", ap.enabled);
+                        ap.auto_play = j.value("auto_play", ap.auto_play);
+                        ap.apply_root_motion = j.value("apply_root_motion", ap.apply_root_motion);
+                        ap.player.setSpeed(j.value("speed", ap.player.speed()));
+                        const std::string root = !eng.packageRoot().empty() ? eng.packageRoot() : eng.config().asset_dir;
+                        if (j.contains("clips") && j["clips"].is_array())
+                        {
+                            ap.clip_assets.clear();
+                            for (const auto &cj : j["clips"])
+                            {
+                                if (!cj.is_string() || cj.get<std::string>().empty()) continue;
+                                const std::string p = cj.get<std::string>();
+                                ap.clip_assets.push_back(p);
+                                std::shared_ptr<Animation::AnimationClip> clip;
+                                if (Animation::loadClipFromResource(p, root, clip) && clip)
+                                {
+                                    ap.library->remove(clip->name);
+                                    ap.library->add(clip);
+                                }
+                            }
+                        }
+                        ap.player.setLibrary(ap.library.get());
+                        const std::string ic = j.value("initial_clip", ap.initial_clip);
+                        if (!ic.empty()) ap.initial_clip = ic;
+                        if (ap.auto_play && !ap.initial_clip.empty() && ap.library->contains(ap.initial_clip))
+                            ap.player.play(ap.initial_clip);
+                        ap.initialized = true;
+                        if (auto *at = eng.world().getComponent<ECS::AnimationTreeComponent>(e))
+                            at->tree.setLibrary(ap.library.get());
+                    }
+                });
+
                 // 5c. AnimationTreeComponent
                 list.push_back({
                     "animation_tree", "AnimationTree", "Animation",
@@ -778,6 +871,122 @@ namespace Genesis
                                 else if (!m->states.empty()) m->start(m->states.front().name, *ap->library);
                             }
                         }
+                    }
+                });
+
+                // 5d. NavMeshVolumeComponent
+                list.push_back({
+                    "nav_mesh", "NavMeshVolume", "AI & Navigation",
+                    "2.5D navigation mesh bake volume with automatic obstacle erosion and debug visualization.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::NavMeshVolumeComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        ECS::NavMeshVolumeComponent nm;
+                        eng.world().addComponent<ECS::NavMeshVolumeComponent>(e, std::move(nm));
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::NavMeshVolumeComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *nm = eng.world().getComponent<ECS::NavMeshVolumeComponent>(e);
+                        return nm ? Json(*nm) : Json();
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        eng.world().addComponent<ECS::NavMeshVolumeComponent>(e, j.get<ECS::NavMeshVolumeComponent>());
+                    }
+                });
+
+                // 5e. NavObstacleComponent
+                list.push_back({
+                    "nav_obstacle", "NavObstacle", "AI & Navigation",
+                    "Dynamic NavMesh obstacle carver or traversal area-cost penalty zone.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::NavObstacleComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        eng.world().addComponent<ECS::NavObstacleComponent>(e, ECS::NavObstacleComponent{});
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::NavObstacleComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *no = eng.world().getComponent<ECS::NavObstacleComponent>(e);
+                        return no ? Json(*no) : Json();
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        eng.world().addComponent<ECS::NavObstacleComponent>(e, j.get<ECS::NavObstacleComponent>());
+                    }
+                });
+
+                // 5f. NavAgentComponent
+                list.push_back({
+                    "nav_agent", "NavAgent", "AI & Navigation",
+                    "A* pathfinding agent with local crowd avoidance and AnimationTree speed sync.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::NavAgentComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        eng.world().addComponent<ECS::NavAgentComponent>(e, ECS::NavAgentComponent{});
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::NavAgentComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *na = eng.world().getComponent<ECS::NavAgentComponent>(e);
+                        return na ? Json(*na) : Json();
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        eng.world().addComponent<ECS::NavAgentComponent>(e, j.get<ECS::NavAgentComponent>());
+                    }
+                });
+
+                // 5g. BehaviorTreeComponent
+                list.push_back({
+                    "behavior_tree", "BehaviorTree", "AI & Navigation",
+                    "Hierarchical AI behavior tree with typed blackboard, patrol/chase/animation actions and .bt.json persistence.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::BehaviorTreeComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        ECS::BehaviorTreeComponent bt;
+                        auto root = std::make_shared<Navigation::BTNode>();
+                        root->type = Navigation::BTNodeType::Sequence;
+                        root->name = "Root Sequence";
+                        auto wait = std::make_shared<Navigation::BTNode>();
+                        wait->type = Navigation::BTNodeType::Wait;
+                        wait->name = "Wait 1s";
+                        wait->duration = 1.0f;
+                        root->children.push_back(wait);
+                        bt.tree.root = root;
+                        bt.tree.assignMissingIds();
+                        eng.world().addComponent<ECS::BehaviorTreeComponent>(e, std::move(bt));
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::BehaviorTreeComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *bt = eng.world().getComponent<ECS::BehaviorTreeComponent>(e);
+                        if (!bt) return Json();
+                        try
+                        {
+                            Json j = Json::parse(Navigation::btToJson(bt->tree, 0));
+                            j["enabled"] = bt->enabled;
+                            j["active"] = bt->active;
+                            j["tick_interval"] = bt->tick_interval;
+                            j["tree"] = bt->tree_asset;
+                            return j;
+                        }
+                        catch (...) { return Json(); }
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null() || !j.is_object()) return;
+                        ECS::BehaviorTreeComponent bt;
+                        bt.enabled = j.value("enabled", true);
+                        bt.active = j.value("active", true);
+                        bt.tick_interval = std::max(0.0f, j.value("tick_interval", 0.0f));
+                        const std::string t = j.value("tree", std::string());
+                        if (!t.empty())
+                        {
+                            const std::string root = !eng.packageRoot().empty() ? eng.packageRoot() : eng.config().asset_dir;
+                            Navigation::loadBehaviorTreeFromResource(t, root, bt.tree);
+                            bt.tree_asset = t;
+                        }
+                        if (j.contains("root") && j["root"].is_object())
+                        {
+                            Json norm = j;
+                            if (!norm.contains("version")) norm["version"] = 1;
+                            if (!norm.contains("kind")) norm["kind"] = "Genesis.BehaviorTree";
+                            Navigation::btFromJson(norm.dump(), bt.tree);
+                        }
+                        eng.world().addComponent<ECS::BehaviorTreeComponent>(e, std::move(bt));
                     }
                 });
 

@@ -82,6 +82,9 @@ namespace Genesis
 
             // Executes an arbitrary snippet (used by tests and the UI console).
             bool executeString(const std::string &code, const std::string &name = "=input");
+            // Invokes a behavior tree LuaCallback function on entity/scene scripts.
+            // Returns 1=Running, 2=Success, 3=Failure.
+            int callBehaviorCallback(ECS::Entity entity, const std::string &func_name);
 
         private:
             void registerApi();

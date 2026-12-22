@@ -6,8 +6,11 @@
 #include "editor/ui/editor_theme.hpp"
 #include "editor/ui/vfx_editor_widgets.hpp"
 #include "editor/ui/animation_editor.hpp"
+#include "editor/ui/nav_bt_editor.hpp"
 #include "animation/animation_io.hpp"
 #include "animation/animation_system.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/behavior_tree_system.hpp"
 #include "assets/asset_pipeline.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -1076,10 +1079,35 @@ namespace Genesis
                 if (auto *tr = world.getComponent<ECS::TrailRendererComponent>(entity))
                     drawTrailRendererEditor(entity, *tr);
             }
+            else if (desc.id == "animation_player")
+            {
+                if (auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(entity))
+                    drawAnimationPlayerEditor(entity, *ap);
+            }
             else if (desc.id == "animation_tree")
             {
                 if (auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity))
                     drawAnimationTreeEditor(entity, *at);
+            }
+            else if (desc.id == "nav_mesh")
+            {
+                if (auto *nm = world.getComponent<ECS::NavMeshVolumeComponent>(entity))
+                    drawNavMeshEditor(entity, *nm);
+            }
+            else if (desc.id == "nav_obstacle")
+            {
+                if (auto *no = world.getComponent<ECS::NavObstacleComponent>(entity))
+                    drawNavObstacleEditor(entity, *no);
+            }
+            else if (desc.id == "nav_agent")
+            {
+                if (auto *na = world.getComponent<ECS::NavAgentComponent>(entity))
+                    drawNavAgentEditor(entity, *na);
+            }
+            else if (desc.id == "behavior_tree")
+            {
+                if (auto *bt = world.getComponent<ECS::BehaviorTreeComponent>(entity))
+                    drawBehaviorTreeEditor(entity, *bt);
             }
             else if (desc.id == "environment")
             {
@@ -1394,40 +1422,6 @@ namespace Genesis
                     control(sk->ik.pole, [](auto &v) { return ImGui::DragFloat3("Pole", &v.x, .01f); });
                     control(sk->ik.weight, [](float &v) { return ImGui::SliderFloat("IK weight", &v, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp); });
                 }
-                ImGui::TreePop();
-            }
-            if (auto *ap = world.getComponent<ECS::AnimationPlayerComponent>(entity);
-                ap && ap->library && ap->library->size() > 0 &&
-                ImGui::TreeNodeEx("Animation Player", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity);
-                const bool tree_driving = at && at->enabled && at->tree.active && at->tree.root;
-                if (tree_driving)
-                {
-                    ImGui::TextColored(Theme::vec4(Theme::kWarning),
-                                       "Overridden by AnimationTree");
-                }
-                ImGui::BeginDisabled(tree_driving);
-                const std::string cur = tree_driving ? std::string("(Driven by AnimationTree)")
-                                                     : ap->player.currentClip();
-                if (ImGui::BeginCombo("Clip##ap", cur.empty() ? "(none)" : cur.c_str()))
-                {
-                    for (const auto &cname : ap->library->names())
-                    {
-                        if (ImGui::Selectable(cname.c_str(), cur == cname))
-                            ap->player.crossFade(cname, 0.2f);
-                    }
-                    ImGui::EndCombo();
-                }
-                float spd = ap->player.speed();
-                if (ImGui::DragFloat("Speed##ap", &spd, 0.05f, -3.0f, 3.0f, "%.2fx")) ap->player.setSpeed(spd);
-                ImGui::Checkbox("Apply Root Motion##ap", &ap->apply_root_motion);
-                if (ImGui::SmallButton(ap->player.isPaused() ? "Resume##ap" : "Pause##ap"))
-                    ap->player.pause(!ap->player.isPaused());
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Open Animation Editor##ap") && onFocusAnimationEditor)
-                    onFocusAnimationEditor();
                 ImGui::TreePop();
             }
 
@@ -2209,6 +2203,52 @@ namespace Genesis
             ImGui::EndPopup();
         }
 
+        void InspectorDock::drawAnimationPlayerEditor(ECS::Entity entity, ECS::AnimationPlayerComponent &ap)
+        {
+            ECS::World &world = engine_->world();
+            auto *at = world.getComponent<ECS::AnimationTreeComponent>(entity);
+            const bool tree_driving = at && at->enabled && at->tree.active && at->tree.root;
+            ImGui::Checkbox("Enabled##ap", &ap.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Auto Play##ap", &ap.auto_play);
+            if (tree_driving)
+            {
+                ImGui::TextColored(Theme::vec4(Theme::kWarning),
+                                   "Overridden by AnimationTree");
+            }
+            ImGui::BeginDisabled(tree_driving);
+            const std::vector<std::string> clip_names = ap.library ? ap.library->names() : std::vector<std::string>{};
+            const std::string cur = tree_driving ? std::string("(Driven by AnimationTree)")
+                                                 : ap.player.currentClip();
+            if (ImGui::BeginCombo("Clip##ap", cur.empty() ? "(none)" : cur.c_str()))
+            {
+                for (const auto &cname : clip_names)
+                {
+                    if (ImGui::Selectable(cname.c_str(), cur == cname))
+                    {
+                        ap.initial_clip = cname;
+                        ap.player.crossFade(cname, 0.2f);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            float spd = ap.player.speed();
+            if (ImGui::DragFloat("Speed##ap", &spd, 0.05f, -3.0f, 3.0f, "%.2fx")) ap.player.setSpeed(spd);
+            ImGui::Checkbox("Apply Root Motion##ap", &ap.apply_root_motion);
+            if (ImGui::SmallButton(ap.player.isPaused() ? "Resume##ap" : "Pause##ap"))
+                ap.player.pause(!ap.player.isPaused());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Stop##ap")) ap.player.stop();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Open Animation Editor##ap") && onFocusAnimationEditor)
+                onFocusAnimationEditor();
+            if (!ap.clip_assets.empty())
+            {
+                ImGui::TextDisabled("Clip Assets: %zu", ap.clip_assets.size());
+            }
+        }
+
         void InspectorDock::drawAnimationTreeEditor(ECS::Entity entity, ECS::AnimationTreeComponent &at)
         {
             const auto *adesc = findComponentDescriptor("animation_tree");
@@ -2269,6 +2309,86 @@ namespace Genesis
                         [eng, uid, after]()  { findComponentDescriptor("animation_tree")->restore_json(*eng, findEntityByUid(eng->world(), uid), nlohmann::json::parse(after, nullptr, false)); });
                 }
             }
+        }
+
+        void InspectorDock::drawNavMeshEditor(ECS::Entity /*entity*/, ECS::NavMeshVolumeComponent &nm)
+        {
+            ImGui::Checkbox("Enabled##nm", &nm.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Debug Draw##nm", &nm.debug_draw);
+            ImGui::Checkbox("Auto Bake##nm", &nm.auto_bake);
+            bool changed = false;
+            changed |= ImGui::DragFloat("Cell Size##nm", &nm.settings.cell_size, 0.02f, 0.15f, 2.0f, "%.2fm");
+            changed |= ImGui::DragFloat("Agent Radius##nm", &nm.settings.agent_radius, 0.02f, 0.1f, 2.0f, "%.2fm");
+            changed |= ImGui::DragFloat("Max Slope##nm", &nm.settings.max_slope_degrees, 1.0f, 10.0f, 75.0f, "%.0f deg");
+            changed |= ImGui::DragFloat("Max Step##nm", &nm.settings.max_step_height, 0.02f, 0.05f, 2.0f, "%.2fm");
+            if (changed) nm.dirty = true;
+            if (ImGui::SmallButton("Bake NavMesh##nm") && engine_ && engine_->hasNavigation())
+                engine_->navigation().bakeNavMesh(engine_->world());
+            if (nm.nav_mesh && nm.nav_mesh->valid())
+            {
+                const auto &s = nm.nav_mesh->stats();
+                ImGui::TextDisabled("Grid %dx%d | Walkable %u | Carved %u", s.width, s.depth, s.walkable_cells, s.carved_cells);
+            }
+        }
+
+        void InspectorDock::drawNavObstacleEditor(ECS::Entity /*entity*/, ECS::NavObstacleComponent &no)
+        {
+            ImGui::Checkbox("Enabled##no", &no.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Carve NavMesh##no", &no.carve);
+            const char *shapes[] = {"Box", "Cylinder"};
+            int si = (int)no.shape;
+            if (ImGui::Combo("Shape##no", &si, shapes, 2)) no.shape = (ECS::NavObstacleShape)si;
+            if (no.shape == ECS::NavObstacleShape::Box)
+                ImGui::DragFloat3("Half Extents##no", &no.half_extents.x, 0.05f, 0.05f, 20.0f);
+            else
+            {
+                ImGui::DragFloat("Radius##no", &no.radius, 0.05f, 0.05f, 20.0f);
+                ImGui::DragFloat("Height##no", &no.height, 0.05f, 0.1f, 20.0f);
+            }
+            ImGui::DragFloat("Area Cost (0=Block)##no", &no.area_cost, 0.1f, 0.0f, 50.0f, "%.1f");
+        }
+
+        void InspectorDock::drawNavAgentEditor(ECS::Entity entity, ECS::NavAgentComponent &na)
+        {
+            ImGui::Checkbox("Enabled##na", &na.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Debug Path##na", &na.debug_draw);
+            ImGui::DragFloat("Max Speed##na", &na.max_speed, 0.1f, 0.0f, 25.0f, "%.2f m/s");
+            ImGui::DragFloat("Acceleration##na", &na.acceleration, 0.2f, 0.1f, 50.0f);
+            ImGui::DragFloat("Stopping Dist##na", &na.stopping_distance, 0.05f, 0.05f, 5.0f);
+            ImGui::Checkbox("Crowd Avoidance##na", &na.avoidance_enabled);
+            if (na.avoidance_enabled)
+                ImGui::DragFloat("Avoid Radius##na", &na.avoidance_radius, 0.05f, 0.1f, 5.0f);
+            ImGui::Checkbox("Sync Anim Speed##na", &na.sync_animation_speed);
+            ImGui::TextDisabled("Waypoints: %zu | Rem: %.2fm", na.path.size(), na.remaining_distance);
+            if (ImGui::SmallButton("Stop##na") && engine_ && engine_->hasNavigation())
+                engine_->navigation().stopAgent(engine_->world(), entity);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Open AI & Nav Editor##na") && onFocusNavBtEditor)
+                onFocusNavBtEditor();
+        }
+
+        void InspectorDock::drawBehaviorTreeEditor(ECS::Entity entity, ECS::BehaviorTreeComponent &bt)
+        {
+            ImGui::Checkbox("Enabled##bt", &bt.enabled);
+            ImGui::SameLine();
+            ImGui::Checkbox("Active##bt", &bt.active);
+            ImGui::DragFloat("Tick Interval##bt", &bt.tick_interval, 0.01f, 0.0f, 2.0f, "%.2fs");
+            if (!bt.tree_asset.empty()) ImGui::TextDisabled("Asset: %s", bt.tree_asset.c_str());
+            ImGui::TextColored(Theme::vec4(Theme::kSuccess), "Status: %s (%s)",
+                               Navigation::btStatusName(bt.last_status),
+                               bt.active_node_name.empty() ? "-" : bt.active_node_name.c_str());
+            if (ImGui::SmallButton("Open AI & Nav Editor##bt") && onFocusNavBtEditor)
+                onFocusNavBtEditor();
+            if (onSaveBehaviorTree)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save .bt.json##bt")) onSaveBehaviorTree(entity);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##bt")) bt.tree.reset();
         }
 
     } // namespace Editor

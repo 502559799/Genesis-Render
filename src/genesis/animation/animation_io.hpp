@@ -15,6 +15,8 @@ namespace Genesis
 
         bool saveClip(const std::string &path, const AnimationClip &clip, std::string *error = nullptr);
         bool loadClip(const std::string &path, std::shared_ptr<AnimationClip> &out, std::string *error = nullptr);
+        bool loadClipFromResource(const std::string &path, const std::string &asset_root,
+                                  std::shared_ptr<AnimationClip> &out, std::string *error = nullptr);
         bool saveTree(const std::string &path, const AnimationTree &tree, std::string *error = nullptr);
         bool loadTree(const std::string &path, AnimationTree &out, std::string *error = nullptr);
         // Loads .animgraph.json through ResourceIO (supports filesystem paths and .gpkg virtual mounts).

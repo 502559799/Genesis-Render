@@ -13,6 +13,8 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "navigation/nav_components.hpp"
+#include "navigation/bt_components.hpp"
 #include "scene/prefab.hpp"
 #include "physics/physics.hpp"
 #include "platform_layer/input_system.hpp"
@@ -1043,6 +1045,57 @@ namespace Genesis
                         if (auto *sm = Animation::findStateMachine(t.tree.root)) sm->trigger(name);
                     });
                 bindComponent<AT>();
+
+                using NM = ECS::NavMeshVolumeComponent;
+                registerClass<NM>("NavMesh", "2.5D navigation mesh volume and bake settings")
+                    .property("enabled", &NM::enabled)
+                    .property("auto_bake", &NM::auto_bake)
+                    .property("debug_draw", &NM::debug_draw)
+                    .property("cell_size", [](NM &m) { return m.settings.cell_size; }, [](NM &m, float v) { m.settings.cell_size = std::clamp(v, 0.1f, 4.0f); m.dirty = true; })
+                    .property("agent_radius", [](NM &m) { return m.settings.agent_radius; }, [](NM &m, float v) { m.settings.agent_radius = std::clamp(v, 0.05f, 4.0f); m.dirty = true; })
+                    .property("max_slope_degrees", [](NM &m) { return m.settings.max_slope_degrees; }, [](NM &m, float v) { m.settings.max_slope_degrees = std::clamp(v, 5.0f, 85.0f); m.dirty = true; })
+                    .readonly("walkable_cells", [](NM &m) { return m.nav_mesh ? (int64_t)m.nav_mesh->stats().walkable_cells : (int64_t)0; })
+                    .method("markDirty", [](NM &m) { m.dirty = true; });
+                bindComponent<NM>();
+
+                using NO = ECS::NavObstacleComponent;
+                registerClass<NO>("NavObstacle", "Dynamic NavMesh obstacle carver or traversal penalty zone")
+                    .property("enabled", &NO::enabled)
+                    .property("carve", &NO::carve)
+                    .property("half_extents", &NO::half_extents)
+                    .property("radius", &NO::radius)
+                    .property("height", &NO::height)
+                    .property("area_cost", &NO::area_cost);
+                bindComponent<NO>();
+
+                using NA = ECS::NavAgentComponent;
+                registerClass<NA>("NavAgent", "A* pathfinding agent with local crowd avoidance and animation speed sync")
+                    .property("enabled", &NA::enabled)
+                    .property("max_speed", &NA::max_speed)
+                    .property("acceleration", &NA::acceleration)
+                    .property("angular_speed", &NA::angular_speed)
+                    .property("stopping_distance", &NA::stopping_distance)
+                    .property("avoidance_enabled", &NA::avoidance_enabled)
+                    .property("avoidance_radius", &NA::avoidance_radius)
+                    .property("sync_animation_speed", &NA::sync_animation_speed)
+                    .property("debug_draw", &NA::debug_draw)
+                    .readonly("arrived", [](NA &a) { return a.arrived; })
+                    .readonly("remaining_distance", [](NA &a) { return a.remaining_distance; })
+                    .readonly("velocity", [](NA &a) { return a.velocity; })
+                    .method("setTarget", [](NA &a, Math::Vec3 p) { a.target = p; a.has_target = true; a.arrived = false; a.repath_requested = true; a.path_status = ECS::NavPathStatus::Moving; })
+                    .method("stop", [](NA &a) { a.has_target = false; a.path.clear(); a.velocity = Math::Vec3(0.0f); a.path_status = ECS::NavPathStatus::Idle; });
+                bindComponent<NA>();
+
+                using BT = ECS::BehaviorTreeComponent;
+                registerClass<BT>("BehaviorTree", "Hierarchical AI behavior tree with typed blackboard")
+                    .property("enabled", &BT::enabled)
+                    .property("active", &BT::active)
+                    .property("tick_interval", &BT::tick_interval)
+                    .property("tree", &BT::tree_asset)
+                    .readonly("active_node", [](BT &b) { return b.active_node_name; })
+                    .readonly("status", [](BT &b) { return std::string(Navigation::btStatusName(b.last_status)); })
+                    .method("reset", [](BT &b) { b.tree.reset(); b.last_status = Navigation::BTStatus::Idle; b.active_node_name.clear(); });
+                bindComponent<BT>();
 
                 using SK = ECS::SkeletonComponent;
                 registerClass<SK>("Skeleton", "Runtime poses, GPU skinning, two-bone IK and distance LOD")

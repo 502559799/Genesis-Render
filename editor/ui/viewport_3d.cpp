@@ -6,6 +6,9 @@
 #include "game/game_ui.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
+#include "animation/skeleton.hpp"
+#include "navigation/nav_components.hpp"
+#include "navigation/navigation_system.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -349,6 +352,76 @@ namespace Genesis
             offscreen_cb_->setDepthTest3D(true);
             if (showGrid) drawWorldGrid(*offscreen_cb_, float(pixel_h));
             if (showHelpers) drawSpatialHelpers(*offscreen_cb_, float(pixel_h));
+            // Render NavMesh walkable perimeter, dynamic obstacle carve boxes, and live A* agent paths
+            if (engine_->hasNavigation())
+            {
+                const float nav_lw = std::max(0.025f, camera_.worldUnitsPerPixel(Math::Vec3(0.0f), float(pixel_h)) * 1.8f);
+                const float path_lw = nav_lw * 1.6f;
+                world.each<ECS::NavMeshVolumeComponent>([&](ECS::Entity, ECS::NavMeshVolumeComponent &vol) {
+                    if (!vol.enabled || !vol.debug_draw || !vol.nav_mesh || !vol.nav_mesh->valid()) return;
+                    const auto &nm = *vol.nav_mesh;
+                    const float cs = nm.settings().cell_size;
+                    const float lift = 0.06f;
+                    const Math::Color border_col(0.18f, 0.88f, 0.98f, 0.92f);
+                    const Math::Color cell_col(0.14f, 0.56f, 0.72f, 0.35f);
+                    for (int32_t gz = 0; gz < nm.depth(); ++gz)
+                    {
+                        for (int32_t gx = 0; gx < nm.width(); ++gx)
+                        {
+                            if (!nm.isWalkable(gx, gz)) continue;
+                            const Math::Vec3 c = nm.gridToWorld(gx, gz);
+                            const float hs = cs * 0.5f;
+                            const float y = c.y + lift;
+                            const Math::Vec3 p00(c.x - hs, y, c.z - hs), p10(c.x + hs, y, c.z - hs);
+                            const Math::Vec3 p11(c.x + hs, y, c.z + hs), p01(c.x - hs, y, c.z + hs);
+                            if (!nm.isWalkable(gx, gz - 1)) offscreen_cb_->drawLine3D(p00, p10, border_col, nav_lw);
+                            if (!nm.isWalkable(gx + 1, gz)) offscreen_cb_->drawLine3D(p10, p11, border_col, nav_lw);
+                            if (!nm.isWalkable(gx, gz + 1)) offscreen_cb_->drawLine3D(p11, p01, border_col, nav_lw);
+                            if (!nm.isWalkable(gx - 1, gz)) offscreen_cb_->drawLine3D(p01, p00, border_col, nav_lw);
+                            if ((gx % 3 == 0) && (gz % 3 == 0) && nm.isWalkable(gx + 1, gz))
+                                offscreen_cb_->drawLine3D(p10, p11, cell_col, nav_lw * 0.6f);
+                        }
+                    }
+                });
+                const Math::Color obs_col(1.0f, 0.38f, 0.22f, 0.96f);
+                world.each<ECS::NavObstacleComponent>([&](ECS::Entity oe, ECS::NavObstacleComponent &obs) {
+                    if (!obs.enabled || !obs.carve) return;
+                    const auto *tc = world.getComponent<ECS::TransformComponent>(oe);
+                    if (!tc) return;
+                    const Math::Vec3 he(obs.half_extents.x * std::fabs(tc->scale.x) + 0.38f,
+                                        obs.half_extents.y * std::fabs(tc->scale.y),
+                                        obs.half_extents.z * std::fabs(tc->scale.z) + 0.38f);
+                    Math::Vec3 c[8];
+                    for (int i = 0; i < 8; ++i)
+                        c[i] = tc->position + tc->rotation.rotate(Math::Vec3((i & 1) ? he.x : -he.x,
+                                                                             (i & 2) ? he.y : -he.y,
+                                                                             (i & 4) ? he.z : -he.z));
+                    static constexpr int kE[12][2] = {{0,1},{1,5},{5,4},{4,0},{2,3},{3,7},{7,6},{6,2},{0,2},{1,3},{4,6},{5,7}};
+                    for (const auto &ed : kE) offscreen_cb_->drawLine3D(c[ed[0]], c[ed[1]], obs_col, nav_lw * 1.25f);
+                });
+                const Math::Color path_col(0.32f, 0.98f, 0.54f, 0.98f);
+                const Math::Color tgt_col(1.0f, 0.88f, 0.26f, 0.98f);
+                world.each<ECS::NavAgentComponent>([&](ECS::Entity ae, ECS::NavAgentComponent &ag) {
+                    if (!ag.enabled || !ag.debug_draw) return;
+                    const auto *tc = world.getComponent<ECS::TransformComponent>(ae);
+                    if (!tc) return;
+                    const float lift = 0.16f;
+                    Math::Vec3 prev = tc->position + Math::Vec3(0.0f, lift, 0.0f);
+                    for (size_t i = ag.path_index; i < ag.path.size(); ++i)
+                    {
+                        const Math::Vec3 next = ag.path[i] + Math::Vec3(0.0f, lift, 0.0f);
+                        offscreen_cb_->drawLine3D(prev, next, path_col, path_lw);
+                        prev = next;
+                    }
+                    if (ag.has_target)
+                    {
+                        const Math::Vec3 t = ag.target + Math::Vec3(0.0f, lift + 0.05f, 0.0f);
+                        offscreen_cb_->drawLine3D(t + Math::Vec3(-0.28f, 0, 0), t + Math::Vec3(0.28f, 0, 0), tgt_col, path_lw);
+                        offscreen_cb_->drawLine3D(t + Math::Vec3(0, 0, -0.28f), t + Math::Vec3(0, 0, 0.28f), tgt_col, path_lw);
+                        offscreen_cb_->drawLine3D(t, t + Math::Vec3(0, 0.55f, 0), tgt_col, path_lw);
+                    }
+                });
+            }
             offscreen_cb_->setDepthTest3D(false);
 
             // ACES HDR -> LDR resolve (matches engine main pass visual fidelity!)
@@ -405,9 +478,23 @@ namespace Genesis
                 if (is_sel)
                 {
                     Math::AABB box{pos - Math::Vec3(0.35f), pos + Math::Vec3(0.35f), true};
-                    if (const auto *mc = world.getComponent<ECS::MeshComponent>(e))
+                    bool used_skinned = false;
+                    if (const auto *sk = world.getComponent<ECS::SkeletonComponent>(e);
+                        sk && sk->initialized && !sk->skinned_meshes.empty())
                     {
-                        if (mc->model && mc->model->bounds.valid)
+                        Math::AABB sb;
+                        for (const auto &sm : sk->skinned_meshes)
+                            if (sm.bounds.valid) sb.expand(sm.bounds);
+                        if (sb.valid)
+                        {
+                            box = sb.transformed(wm);
+                            used_skinned = true;
+                        }
+                    }
+                    if (!used_skinned)
+                    {
+                        if (const auto *mc = world.getComponent<ECS::MeshComponent>(e);
+                            mc && mc->model && mc->model->bounds.valid)
                             box = mc->model->bounds.transformed(wm);
                     }
                     cb.drawBox3D(box, Math::Color(1.0f, 0.76f, 0.22f, 0.92f), lw);

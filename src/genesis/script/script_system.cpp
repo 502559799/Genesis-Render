@@ -6,6 +6,8 @@
 #include "game/ui_layout.hpp"
 #include "animation/animation_io.hpp"
 #include "animation/animation_system.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/behavior_tree_system.hpp"
 #include "particles/vfx_asset.hpp"
 #include "scene/prefab.hpp"
 #include "assets/asset_pipeline.hpp"
@@ -902,6 +904,191 @@ namespace Genesis
                 return 1;
             }
 
+            int lua_nav_bake(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                if (!ctx || !ctx->world || !eng || !eng->hasNavigation()) { lua_pushboolean(L, 0); return 1; }
+                lua_pushboolean(L, eng->navigation().bakeNavMesh(*ctx->world) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_nav_set_target(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !eng || !eng->hasNavigation() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                Math::Vec3 pos(0.0f);
+                if (lua_isnumber(L, 2) && lua_isnumber(L, 3) && lua_isnumber(L, 4))
+                    pos = Math::Vec3((float)lua_tonumber(L, 2), (float)lua_tonumber(L, 3), (float)lua_tonumber(L, 4));
+                else
+                {
+                    const ECS::Entity dst = resolveEntityArg(L, ctx, 2);
+                    if (dst.valid())
+                        if (const auto *tc = ctx->world->getComponent<ECS::TransformComponent>(dst))
+                            pos = tc->position;
+                }
+                lua_pushboolean(L, eng->navigation().setAgentTarget(*ctx->world, e, pos) ? 1 : 0);
+                return 1;
+            }
+
+            int lua_nav_stop(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !eng || !eng->hasNavigation() || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                eng->navigation().stopAgent(*ctx->world, e);
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_nav_find_path(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                if (!ctx || !ctx->world || !eng || !eng->hasNavigation()) { lua_newtable(L); return 1; }
+                const Math::Vec3 s((float)luaL_checknumber(L, 1), (float)luaL_checknumber(L, 2), (float)luaL_checknumber(L, 3));
+                const Math::Vec3 g((float)luaL_checknumber(L, 4), (float)luaL_checknumber(L, 5), (float)luaL_checknumber(L, 6));
+                std::vector<Math::Vec3> pts;
+                bool partial = false;
+                eng->navigation().findPath(*ctx->world, s, g, pts, &partial);
+                lua_newtable(L);
+                for (size_t i = 0; i < pts.size(); ++i)
+                {
+                    lua_newtable(L);
+                    lua_pushnumber(L, pts[i].x); lua_setfield(L, -2, "x");
+                    lua_pushnumber(L, pts[i].y); lua_setfield(L, -2, "y");
+                    lua_pushnumber(L, pts[i].z); lua_setfield(L, -2, "z");
+                    lua_rawseti(L, -2, (lua_Integer)(i + 1));
+                }
+                lua_pushboolean(L, partial ? 1 : 0);
+                return 2;
+            }
+
+            int lua_nav_status(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushstring(L, "idle"); return 1; }
+                const auto *a = ctx->world->getComponent<ECS::NavAgentComponent>(e);
+                if (!a) { lua_pushstring(L, "idle"); return 1; }
+                const char *st = "idle";
+                switch (a->path_status)
+                {
+                    case ECS::NavPathStatus::Idle: st = "idle"; break;
+                    case ECS::NavPathStatus::Moving: st = "moving"; break;
+                    case ECS::NavPathStatus::Arrived: st = "arrived"; break;
+                    case ECS::NavPathStatus::Partial: st = "partial"; break;
+                    case ECS::NavPathStatus::Blocked: st = "blocked"; break;
+                }
+                lua_pushstring(L, st);
+                return 1;
+            }
+
+            int lua_nav_remaining(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushnumber(L, 0.0); return 1; }
+                const auto *a = ctx->world->getComponent<ECS::NavAgentComponent>(e);
+                lua_pushnumber(L, a ? a->remaining_distance : 0.0f);
+                return 1;
+            }
+
+            int lua_bt_load(lua_State *L)
+            {
+                auto *ctx = context(L);
+                Engine *eng = Reflect::context().engine;
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string path = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid())
+                {
+                    lua_pushboolean(L, 0); lua_pushstring(L, "invalid entity"); return 2;
+                }
+                auto *bt = ctx->world->getComponent<ECS::BehaviorTreeComponent>(e);
+                if (!bt) bt = &ctx->world->addComponent<ECS::BehaviorTreeComponent>(e);
+                const std::string root = eng ? (!eng->packageRoot().empty() ? eng->packageRoot() : eng->config().asset_dir) : std::string();
+                std::string err;
+                if (!Navigation::loadBehaviorTreeFromResource(path, root, bt->tree, &err))
+                {
+                    lua_pushboolean(L, 0); lua_pushstring(L, err.c_str()); return 2;
+                }
+                bt->tree_asset = path;
+                bt->enabled = true;
+                bt->active = true;
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_bt_set(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string key = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *bt = ctx->world->getComponent<ECS::BehaviorTreeComponent>(e);
+                if (!bt) { lua_pushboolean(L, 0); return 1; }
+                if (lua_isboolean(L, 3)) bt->tree.blackboard.setBool(key, lua_toboolean(L, 3) != 0);
+                else if (lua_isnumber(L, 3) && lua_isnumber(L, 4) && lua_isnumber(L, 5))
+                    bt->tree.blackboard.setVec3(key, Math::Vec3((float)lua_tonumber(L, 3), (float)lua_tonumber(L, 4), (float)lua_tonumber(L, 5)));
+                else if (lua_isnumber(L, 3)) bt->tree.blackboard.setFloat(key, (float)lua_tonumber(L, 3));
+                else if (lua_isstring(L, 3)) bt->tree.blackboard.setString(key, lua_tostring(L, 3));
+                else if (lua_isnil(L, 3)) bt->tree.blackboard.remove(key);
+                else { lua_pushboolean(L, 0); return 1; }
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
+            int lua_bt_get(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                const std::string key = luaL_checkstring(L, 2);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushnil(L); return 1; }
+                const auto *bt = ctx->world->getComponent<ECS::BehaviorTreeComponent>(e);
+                const auto *v = bt ? bt->tree.blackboard.find(key) : nullptr;
+                if (!v) { lua_pushnil(L); return 1; }
+                if (const auto *b = std::get_if<bool>(v)) { lua_pushboolean(L, *b ? 1 : 0); return 1; }
+                if (const auto *i = std::get_if<int32_t>(v)) { lua_pushinteger(L, *i); return 1; }
+                if (const auto *f = std::get_if<float>(v)) { lua_pushnumber(L, *f); return 1; }
+                if (const auto *s = std::get_if<std::string>(v)) { lua_pushstring(L, s->c_str()); return 1; }
+                if (const auto *p = std::get_if<Math::Vec3>(v))
+                {
+                    lua_pushnumber(L, p->x); lua_pushnumber(L, p->y); lua_pushnumber(L, p->z);
+                    return 3;
+                }
+                lua_pushnil(L);
+                return 1;
+            }
+
+            int lua_bt_status(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushstring(L, "Idle"); lua_pushstring(L, ""); return 2; }
+                const auto *bt = ctx->world->getComponent<ECS::BehaviorTreeComponent>(e);
+                if (!bt) { lua_pushstring(L, "Idle"); lua_pushstring(L, ""); return 2; }
+                lua_pushstring(L, Navigation::btStatusName(bt->last_status));
+                lua_pushstring(L, bt->active_node_name.c_str());
+                return 2;
+            }
+
+            int lua_bt_reset(lua_State *L)
+            {
+                auto *ctx = context(L);
+                const ECS::Entity e = resolveEntityArg(L, ctx, 1);
+                if (!ctx || !ctx->world || !e.valid()) { lua_pushboolean(L, 0); return 1; }
+                auto *bt = ctx->world->getComponent<ECS::BehaviorTreeComponent>(e);
+                if (!bt) { lua_pushboolean(L, 0); return 1; }
+                bt->tree.reset();
+                bt->last_status = Navigation::BTStatus::Idle;
+                bt->active_node_name.clear();
+                lua_pushboolean(L, 1);
+                return 1;
+            }
+
             int lua_spawn_vfx(lua_State *L)
             {
                 auto *ctx = context(L);
@@ -1689,6 +1876,17 @@ namespace Genesis
                 {"anim_trigger", lua_anim_trigger},
                 {"anim_event", lua_anim_event},
                 {"anim_load_graph", lua_anim_load_graph},
+                {"nav_bake", lua_nav_bake},
+                {"nav_set_target", lua_nav_set_target},
+                {"nav_stop", lua_nav_stop},
+                {"nav_find_path", lua_nav_find_path},
+                {"nav_status", lua_nav_status},
+                {"nav_remaining", lua_nav_remaining},
+                {"bt_load", lua_bt_load},
+                {"bt_set", lua_bt_set},
+                {"bt_get", lua_bt_get},
+                {"bt_status", lua_bt_status},
+                {"bt_reset", lua_bt_reset},
                 {"memory_budget_snapshot", lua_memory_budget_snapshot},
                 {"set_memory_budget", lua_set_memory_budget},
                 {"enforce_memory_budget", lua_enforce_memory_budget},
@@ -2013,6 +2211,54 @@ namespace Genesis
 
             auto end = std::chrono::steady_clock::now();
             last_tick_ms_ = std::chrono::duration<double, std::milli>(end - start).count();
+        }
+
+        int ScriptSystem::callBehaviorCallback(ECS::Entity entity, const std::string &func_name)
+        {
+            if (!lua_state_ || func_name.empty()) return 3; // Failure
+            auto tryEnv = [&](int env_ref) -> int {
+                lua_rawgeti(lua_state_, LUA_REGISTRYINDEX, env_ref);
+                lua_getfield(lua_state_, -1, func_name.c_str());
+                if (!lua_isfunction(lua_state_, -1))
+                {
+                    lua_pop(lua_state_, 2);
+                    return 0; // not found
+                }
+                lua_pushinteger(lua_state_, (lua_Integer)entity.id);
+                if (lua_pcall(lua_state_, 1, 1, 0) != LUA_OK)
+                {
+                    const char *err = lua_tostring(lua_state_, -1);
+                    reportError(std::string("BT LuaCallback '") + func_name + "': " + (err ? err : "error"));
+                    lua_pop(lua_state_, 2);
+                    return 3;
+                }
+                int out = 2; // default Success if nil? treat boolean/string explicitly
+                if (lua_isboolean(lua_state_, -1)) out = lua_toboolean(lua_state_, -1) ? 2 : 3;
+                else if (lua_isstring(lua_state_, -1))
+                {
+                    const std::string s = lua_tostring(lua_state_, -1);
+                    if (s == "running" || s == "Running") out = 1;
+                    else if (s == "success" || s == "Success") out = 2;
+                    else out = 3;
+                }
+                else if (lua_isinteger(lua_state_, -1))
+                {
+                    const int iv = (int)lua_tointeger(lua_state_, -1);
+                    out = (iv >= 1 && iv <= 3) ? iv : 3;
+                }
+                else out = 3;
+                lua_pop(lua_state_, 2);
+                return out;
+            };
+            // Check entity's own script environment first, then any loaded scene script environment.
+            if (world_ && entity.valid())
+            {
+                if (const auto *sc = world_->getComponent<ECS::ScriptComponent>(entity); sc && sc->loaded && sc->lua_ref >= 0)
+                    if (int r = tryEnv(sc->lua_ref); r != 0) return r;
+            }
+            for (const auto &kv : environments_)
+                if (int r = tryEnv(kv.first); r != 0) return r;
+            return 3;
         }
 
     } // namespace Script

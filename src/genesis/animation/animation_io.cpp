@@ -408,6 +408,23 @@ namespace Genesis
         bool saveClip(const std::string &path, const AnimationClip &clip, std::string *error) { return writeText(path, clipToJson(clip), error); }
         bool loadClip(const std::string &path, std::shared_ptr<AnimationClip> &out, std::string *error)
         { std::string text; return readText(path, text, error) && clipFromJson(text, out, error); }
+
+        bool loadClipFromResource(const std::string &path, const std::string &asset_root,
+                                  std::shared_ptr<AnimationClip> &out, std::string *error)
+        {
+            if (path.empty()) { if (error) *error = "empty animation clip path"; return false; }
+            std::string text;
+            const std::filesystem::path p(path);
+            const std::string resolved = (p.is_absolute() || asset_root.empty())
+                ? path : ResourceIO::joinPath(asset_root, path);
+            if (!ResourceIO::readFileText(resolved, text) && !ResourceIO::readFileText(path, text))
+            {
+                if (error) *error = "cannot read animation clip: " + path;
+                return false;
+            }
+            return clipFromJson(text, out, error);
+        }
+
         bool saveTree(const std::string &path, const AnimationTree &tree, std::string *error) { return writeText(path, treeToJson(tree), error); }
         bool loadTree(const std::string &path, AnimationTree &out, std::string *error)
         { std::string text; return readText(path, text, error) && treeFromJson(text, out, error); }

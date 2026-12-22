@@ -135,6 +135,8 @@ namespace Genesis
             void spawnVfxTemplateInteractive(int template_id);
             void saveEntityAnimGraph(ECS::Entity entity);
             void applyAnimGraphFromPath(const std::string &path, ECS::Entity target = ECS::nullEntity());
+            void saveEntityBehaviorTree(ECS::Entity entity);
+            void applyBehaviorTreeFromPath(const std::string &path, ECS::Entity target = ECS::nullEntity());
 
             int executeAutomatedSelfTest(const EditorLaunchOptions &options);
 

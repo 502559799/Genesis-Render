@@ -6,6 +6,7 @@
 #include "animation/ragdoll.hpp"
 #include "animation/skeleton.hpp"
 #include "foundation_layer/genesis_log.hpp"
+#include "navigation/nav_components.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "resource/resource_types.hpp"
 
@@ -205,7 +206,23 @@ namespace Genesis
             {
                 component.fired_events.clear();
                 if (!component.enabled) return;
-                if (!component.initialized) setupModel(world, entity);
+                if (!component.initialized)
+                {
+                    if (!setupModel(world, entity))
+                    {
+                        // Standalone AnimationPlayer (non-skeletal node with custom / .anim.json clips)
+                        if (!component.library) component.library = std::make_shared<AnimationLibrary>();
+                        component.player.setLibrary(component.library.get());
+                        if (component.initial_clip.empty() && component.library->size() > 0)
+                            component.initial_clip = component.library->names().front();
+                        if (component.auto_play && !component.initial_clip.empty() &&
+                            component.player.currentClip().empty())
+                            component.player.play(component.initial_clip);
+                        if (ECS::AnimationTreeComponent *tr = world.getComponent<ECS::AnimationTreeComponent>(entity))
+                            tr->tree.setLibrary(component.library.get());
+                        component.initialized = true;
+                    }
+                }
                 if (!component.library) return;
                 component.player.setLibrary(component.library.get());
                 ECS::AnimationTreeComponent *tree_component = world.getComponent<ECS::AnimationTreeComponent>(entity);
@@ -323,6 +340,15 @@ namespace Genesis
                     else ++skeleton->held_frames;
                 }
                 const RootMotionSettings &root_settings = component.player.rootMotionSettings();
+                const auto *nav_agent = world.getComponent<ECS::NavAgentComponent>(entity);
+                const bool lock_root_xz = (nav_agent && nav_agent->enabled) ||
+                                          (!component.apply_root_motion && root_settings.enabled);
+                int32_t root_bone = -1;
+                if (skeleton && skeleton->model && !skeleton->model->nodes.empty())
+                {
+                    for (size_t ni = 0; ni < skeleton->model->nodes.size(); ++ni)
+                        if (skeleton->model->nodes[ni].parent < 0) { root_bone = (int32_t)ni; break; }
+                }
                 for (const auto &entry : pose.nodes)
                 {
                     const int32_t index = entry.first;
@@ -330,7 +356,15 @@ namespace Genesis
                     if (index >= 0 && skeleton && (size_t)index < skeleton->local_poses.size())
                     {
                         Math::Transform &target = skeleton->local_poses[(size_t)index];
-                        if ((node.mask & NodePose::PositionMask) && !(root_settings.enabled && root_settings.extract_position && root_settings.node_index == index)) target.position = node.position;
+                        if ((node.mask & NodePose::PositionMask) && !(root_settings.enabled && root_settings.extract_position && root_settings.node_index == index))
+                        {
+                            if (lock_root_xz && index == root_bone)
+                                target.position = Math::Vec3(skeleton->rest_poses[(size_t)index].position.x,
+                                                             node.position.y,
+                                                             skeleton->rest_poses[(size_t)index].position.z);
+                            else
+                                target.position = node.position;
+                        }
                         if ((node.mask & NodePose::RotationMask) && !(root_settings.enabled && root_settings.extract_rotation && root_settings.node_index == index)) target.rotation = node.rotation;
                         if (node.mask & NodePose::ScaleMask) target.scale = node.scale;
                     }

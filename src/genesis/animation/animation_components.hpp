@@ -21,6 +21,8 @@ namespace Genesis
             bool enabled = true;
             bool initialized = false;
             bool apply_root_motion = true;
+            // Optional standalone .anim.json clip assets for generic non-skeletal node animation.
+            std::vector<std::string> clip_assets;
             // Events fired during the most recent AnimationSystem tick (for Lua & Editor).
             std::vector<Animation::AnimationEvent> fired_events;
             std::vector<std::string> recent_event_log;

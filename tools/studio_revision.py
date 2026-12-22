@@ -23,10 +23,11 @@ UNDO = ".studio/undo.json"
 HISTORY_LIMIT = 8
 OUTPUTS = (COVER, PACKAGE, CHAT)
 FOLDERS = {"scripts", "scenes", "textures", "audio", "maps", "models", "materials", "config",
-           "fonts", "media", "animations", "shaders", "data", "sprites", "prefabs", "vfx"}
+           "fonts", "media", "animations", "shaders", "data", "sprites", "prefabs", "vfx", "ai", "nav"}
 PREFAB = re.compile(r"prefabs/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.prefab\.json")
 VFX = re.compile(r"vfx/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.vfx\.json")
 ANIM_GRAPH = re.compile(r"animations/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.animgraph\.json")
+BT_TREE = re.compile(r"ai/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.bt\.json")
 EDITABLE = re.compile(r"(?:scripts/(?:main|lib/[\w-]+(?:/[\w-]+)*)\.lua|scenes/[\w-]+\.scene\.json)")
 MODEL = re.compile(r"models/[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.glb")
 ASSET = re.compile(rf"(?:textures/(?:[\w-]+/)*[\w-]+\.png|audio/(?:[\w-]+/)*[\w-]+\.wav|{MODEL.pattern})")
@@ -92,7 +93,8 @@ def snapshot(root):
 
 def editable(name):
     return name != "scripts/lib/studio.lua" and bool(
-        EDITABLE.fullmatch(name) or PREFAB.fullmatch(name) or VFX.fullmatch(name) or ANIM_GRAPH.fullmatch(name)
+        EDITABLE.fullmatch(name) or PREFAB.fullmatch(name) or VFX.fullmatch(name) or
+        ANIM_GRAPH.fullmatch(name) or BT_TREE.fullmatch(name)
     )
 
 

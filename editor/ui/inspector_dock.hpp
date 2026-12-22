@@ -9,6 +9,8 @@
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "engine/engine.hpp"
+#include "navigation/bt_components.hpp"
+#include "navigation/nav_components.hpp"
 
 #include <functional>
 #include <string>
@@ -34,6 +36,8 @@ namespace Genesis
             std::function<void(ECS::Entity root)> onSaveAsVfx;
             std::function<void(ECS::Entity entity)> onSaveAnimGraph;
             std::function<void()> onFocusAnimationEditor;
+            std::function<void(ECS::Entity entity)> onSaveBehaviorTree;
+            std::function<void()> onFocusNavBtEditor;
             void setAssetRoot(const std::string &root) { asset_root_ = root; }
 
         private:
@@ -50,7 +54,12 @@ namespace Genesis
                                          Render::TextureSlot slot_kind);
             void drawParticleEmitterEditor(ECS::Entity entity, ECS::ParticleEmitterComponent &pe);
             void drawTrailRendererEditor(ECS::Entity entity, ECS::TrailRendererComponent &tr);
+            void drawAnimationPlayerEditor(ECS::Entity entity, ECS::AnimationPlayerComponent &ap);
             void drawAnimationTreeEditor(ECS::Entity entity, ECS::AnimationTreeComponent &at);
+            void drawNavMeshEditor(ECS::Entity entity, ECS::NavMeshVolumeComponent &nm);
+            void drawNavObstacleEditor(ECS::Entity entity, ECS::NavObstacleComponent &no);
+            void drawNavAgentEditor(ECS::Entity entity, ECS::NavAgentComponent &na);
+            void drawBehaviorTreeEditor(ECS::Entity entity, ECS::BehaviorTreeComponent &bt);
             void drawAddComponentPopup(ECS::Entity entity);
 
             void beginCompEditIfActivated(const ComponentDescriptor &desc, ECS::Entity entity);

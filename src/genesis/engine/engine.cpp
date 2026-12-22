@@ -16,6 +16,8 @@
 #include "game/world_2d.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/behavior_tree_system.hpp"
 #include "particles/particle_system.hpp"
 #include "api/compute_api.hpp"
 #include "api/encoder_decoder_api.hpp"
@@ -206,6 +208,8 @@ namespace Genesis
         skeleton_system_ = world_->scheduler().addSystem<Animation::SkeletonSystem>();
         particles_ = world_->scheduler().addSystem<Particles::ParticleSystem>();
         particles_->initialize(physics_);
+        navigation_ = world_->scheduler().addSystem<Navigation::NavigationSystem>(render_);
+        behavior_trees_ = world_->scheduler().addSystem<Navigation::BehaviorTreeSystem>(navigation_);
 
         audio_server_ = std::make_unique<Audio::AudioServer>();
         storage_ = std::make_unique<Game::GameStorage>();
@@ -243,6 +247,17 @@ namespace Genesis
                 script_ = nullptr;
                 config_.enable_script = false;
             }
+            else if (behavior_trees_)
+            {
+                behavior_trees_->setLuaCallbackHandler(
+                    [this](ECS::Entity ent, const std::string &fn, Navigation::Blackboard &) -> Navigation::BTStatus {
+                        if (!script_) return Navigation::BTStatus::Failure;
+                        const int r = script_->callBehaviorCallback(ent, fn);
+                        if (r == 1) return Navigation::BTStatus::Running;
+                        if (r == 2) return Navigation::BTStatus::Success;
+                        return Navigation::BTStatus::Failure;
+                    });
+            }
         }
 
 #if GENESIS_ENABLE_V8
@@ -264,6 +279,7 @@ namespace Genesis
         transform_system_->update_mode = ECS::System::UpdateMode::Presentation;
         skeleton_system_->update_mode = ECS::System::UpdateMode::Presentation;
         animation_->update_mode = ECS::System::UpdateMode::Presentation;
+        navigation_->update_mode = ECS::System::UpdateMode::Presentation;
         render_->update_mode = ECS::System::UpdateMode::Presentation;
 
         // ---- UI ---------------------------------------------------------
@@ -322,6 +338,8 @@ namespace Genesis
         ragdoll_activation_system_ = nullptr;
         ragdoll_pose_system_ = nullptr;
         particles_ = nullptr;
+        navigation_ = nullptr;
+        behavior_trees_ = nullptr;
         audio_system_ = nullptr;
         transform_system_ = nullptr;
         camera_controller_system_ = nullptr;

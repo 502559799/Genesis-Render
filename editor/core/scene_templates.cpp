@@ -8,6 +8,9 @@
 #include "audio/audio_server.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/ui/animation_editor.hpp"
+#include "editor/ui/nav_bt_editor.hpp"
+#include "navigation/navigation_system.hpp"
+#include "navigation/bt_components.hpp"
 #include "game/game_ui.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -771,6 +774,154 @@ namespace Genesis
             st.orbit_yaw_deg = 8.0f;
             st.orbit_pitch_deg = 15.0f;
             st.fov_deg = 45.0f;
+            return st;
+        }
+
+        EditorCameraPersistState SceneTemplates::buildNavBtShowcase(Engine &engine,
+                                                                    UidGenerator &uids,
+                                                                    const std::string &asset_root)
+        {
+            resetSceneClean(engine, uids);
+            ECS::World &world = engine.world();
+            auto &rs = engine.render().settings();
+            rs.ambient_intensity = 0.72f;
+            rs.exposure = 1.12f;
+            rs.shadows_enabled = true;
+            rs.show_skybox = false;
+            rs.use_ibl = false;
+
+            {
+                ECS::Entity cam = createTaggedNode(world, uids, "MainCamera", EditorNodeKind::Camera3D,
+                                                   Math::Vec3(0.0f, 10.5f, 12.5f));
+                auto &cc = world.addComponent<ECS::CameraComponent>(cam);
+                cc.fov_degrees = 46.0f;
+                cc.active = true;
+                cc.clear_color = Math::Color(0.04f, 0.06f, 0.09f, 1.0f);
+                auto &ctrl = world.addComponent<ECS::CameraControllerComponent>(cam);
+                ctrl.mode = ECS::CameraControllerComponent::Mode::Orbit;
+                ctrl.orbit_target = Math::Vec3(0.0f, 0.6f, 0.0f);
+                ctrl.orbit_distance = 16.5f;
+                ctrl.orbit_yaw_degrees = 14.0f;
+                ctrl.orbit_pitch_degrees = 38.0f;
+            }
+            {
+                ECS::Entity sun = createTaggedNode(world, uids, "KeyLight", EditorNodeKind::DirectionalLight3D,
+                                                   Math::Vec3(6.0f, 11.0f, 7.0f));
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(sun))
+                {
+                    tc->rotation = Math::Quat::fromEulerYXZ(Math::toRadians(30.0f), Math::toRadians(-50.0f), 0.0f);
+                    tc->local_dirty = true;
+                }
+                auto &lt = world.addComponent<ECS::LightComponent>(sun);
+                lt.type = ECS::LightType::Directional;
+                lt.color = Math::Color(1.0f, 0.96f, 0.90f, 1.0f);
+                lt.intensity = 2.6f;
+                lt.cast_shadow = true;
+            }
+            {
+                ECS::Entity floor = createTaggedNode(world, uids, "ArenaFloor", EditorNodeKind::MeshInstance3D, Math::Vec3(0.0f));
+                setEntityPrimitiveMesh(engine, floor, "plane", 18.0f, 18);
+                if (auto m = makeEntityMaterialUnique(engine, floor, "NavArenaFloorMat"))
+                {
+                    m->base_color = Math::Color(0.11f, 0.14f, 0.19f, 1.0f);
+                    m->roughness = 0.82f;
+                    m->metallic = 0.08f;
+                    m->touch();
+                }
+            }
+            auto addWall = [&](const std::string &name, const Math::Vec3 &pos, const Math::Vec3 &scale, const Math::Color &col) {
+                ECS::Entity w = createTaggedNode(world, uids, name, EditorNodeKind::MeshInstance3D, pos);
+                setEntityPrimitiveMesh(engine, w, "box", 1.0f, 1);
+                if (auto *tc = world.getComponent<ECS::TransformComponent>(w)) { tc->scale = scale; tc->local_dirty = true; }
+                if (auto m = makeEntityMaterialUnique(engine, w, name + "Mat"))
+                {
+                    m->base_color = col;
+                    m->roughness = 0.55f;
+                    m->metallic = 0.15f;
+                    m->touch();
+                }
+                return w;
+            };
+            addWall("Wall_NorthLeft",  Math::Vec3(-3.8f, 0.75f,  0.0f), Math::Vec3(4.2f, 1.5f, 0.8f), Math::Color(0.24f, 0.30f, 0.40f, 1.0f));
+            addWall("Wall_NorthRight", Math::Vec3( 3.8f, 0.75f,  0.0f), Math::Vec3(4.2f, 1.5f, 0.8f), Math::Color(0.24f, 0.30f, 0.40f, 1.0f));
+            addWall("Wall_PillarSW",   Math::Vec3(-4.2f, 0.75f,  3.8f), Math::Vec3(1.6f, 1.5f, 1.6f), Math::Color(0.28f, 0.34f, 0.44f, 1.0f));
+            addWall("Wall_PillarNE",   Math::Vec3( 4.2f, 0.75f, -3.8f), Math::Vec3(1.6f, 1.5f, 1.6f), Math::Color(0.28f, 0.34f, 0.44f, 1.0f));
+
+            // Dynamic Gate in center choke point
+            ECS::Entity gate = addWall("DynamicGate", Math::Vec3(0.0f, 0.85f, 0.0f), Math::Vec3(3.2f, 1.7f, 0.65f),
+                                       Math::Color(0.92f, 0.46f, 0.16f, 1.0f));
+            {
+                ECS::NavObstacleComponent obs;
+                obs.shape = ECS::NavObstacleShape::Box;
+                obs.half_extents = Math::Vec3(0.5f, 0.5f, 0.5f); // scaled by tc->scale
+                obs.carve = true;
+                world.addComponent<ECS::NavObstacleComponent>(gate, obs);
+            }
+
+            // NavMesh Volume
+            {
+                ECS::Entity nv = createTaggedNode(world, uids, "NavMeshVolume", EditorNodeKind::Node3D, Math::Vec3(0.0f));
+                ECS::NavMeshVolumeComponent nm;
+                nm.settings.cell_size = 0.45f;
+                nm.settings.agent_radius = 0.38f;
+                nm.settings.bounds_min = Math::Vec3(-8.5f, -1.0f, -8.5f);
+                nm.settings.bounds_max = Math::Vec3(8.5f, 4.0f, 8.5f);
+                nm.settings.auto_bounds = false;
+                nm.debug_draw = true;
+                world.addComponent<ECS::NavMeshVolumeComponent>(nv, nm);
+            }
+
+            // Target Beacon
+            {
+                ECS::Entity beacon = createTaggedNode(world, uids, "TargetBeacon", EditorNodeKind::MeshInstance3D,
+                                                      Math::Vec3(5.6f, 0.55f, 4.6f));
+                setEntityPrimitiveMesh(engine, beacon, "sphere", 0.45f, 20);
+                if (auto m = makeEntityMaterialUnique(engine, beacon, "TargetBeaconMat"))
+                {
+                    m->base_color = Math::Color(0.22f, 0.92f, 1.0f, 1.0f);
+                    m->emissive = Math::Color(0.18f, 0.78f, 0.95f, 1.0f);
+                    m->emissive_strength = 1.6f;
+                    m->touch();
+                }
+            }
+
+            const std::string humanoid_path = engine.hasAssets()
+                ? std::string("models/genesis_humanoid.glb")
+                : ResourceIO::joinPath(asset_root, "models/genesis_humanoid.glb");
+            auto spawnAgent = [&](const std::string &name, const Math::Vec3 &pos, float speed) {
+                ECS::Entity e = createTaggedNode(world, uids, name, EditorNodeKind::MeshInstance3D, pos);
+                if (setEntityModelMesh(engine, e, humanoid_path, false))
+                {
+                    Animation::SkeletonSystem::initializeSkeleton(world, e);
+                    if (engine.hasAnimation()) engine.animation().setupModel(world, e);
+                    AnimationEditor::applyLocomotionPreset(engine, e, false);
+                }
+                ECS::NavAgentComponent ag;
+                ag.max_speed = speed;
+                ag.avoidance_enabled = true;
+                ag.sync_animation_speed = true;
+                ag.debug_draw = true;
+                world.addComponent<ECS::NavAgentComponent>(e, ag);
+                return e;
+            };
+
+            ECS::Entity g1 = spawnAgent("Guard_Alpha", Math::Vec3(-6.2f, 0.0f, -4.5f), 3.1f);
+            NavBtEditor::applyPatrolGuardPreset(engine, g1, {{-6.2f, 0.0f, -4.5f}, {0.5f, 0.0f, -5.2f}, {-6.5f, 0.0f, 4.8f}}, "TargetBeacon");
+
+            ECS::Entity g2 = spawnAgent("Guard_Beta", Math::Vec3(6.2f, 0.0f, -5.0f), 2.9f);
+            NavBtEditor::applyPatrolGuardPreset(engine, g2, {{6.2f, 0.0f, -5.0f}, {6.4f, 0.0f, 4.8f}, {-0.5f, 0.0f, 5.2f}}, "TargetBeacon");
+
+            ECS::Entity ch = spawnAgent("Chaser_Gamma", Math::Vec3(-5.5f, 0.0f, -5.5f), 3.5f);
+            NavBtEditor::applyChaserPreset(engine, ch, "TargetBeacon");
+
+            if (engine.hasNavigation()) engine.navigation().bakeNavMesh(world);
+
+            EditorCameraPersistState st;
+            st.orbit_target = Math::Vec3(0.0f, 0.6f, 0.0f);
+            st.orbit_distance = 16.5f;
+            st.orbit_yaw_deg = 14.0f;
+            st.orbit_pitch_deg = 38.0f;
+            st.fov_deg = 46.0f;
             return st;
         }
     } // namespace Editor

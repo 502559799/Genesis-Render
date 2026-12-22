@@ -4,6 +4,8 @@
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 #include "animation/animation_components.hpp"
+#include "navigation/nav_components.hpp"
+#include "navigation/bt_components.hpp"
 #include "particles/particle_types.hpp"
 #include "scene/vision_json.hpp"
 
@@ -163,6 +165,21 @@ namespace Genesis::Editor
             field("trail_renderer.width_end", &ECS::TrailRendererComponent::width_end, number(0, 20)),
             field("trail_renderer.local_coords", &ECS::TrailRendererComponent::local_coords),
             field("trail_renderer.texture", &ECS::TrailRendererComponent::texture, {{"type", "string"}, {"maxBytes", 255}}),
+            field("animation_player.enabled", &ECS::AnimationPlayerComponent::enabled),
+            field("animation_player.auto_play", &ECS::AnimationPlayerComponent::auto_play),
+            field("animation_player.initial_clip", &ECS::AnimationPlayerComponent::initial_clip, {{"type", "string"}, {"maxBytes", 128}}),
+            field("animation_player.apply_root_motion", &ECS::AnimationPlayerComponent::apply_root_motion),
+            EditorProperty{
+                "animation_player.speed", number(-10, 10),
+                [](const ECS::World &w, ECS::Entity e) -> Json {
+                    const auto *ap = w.getComponent<ECS::AnimationPlayerComponent>(e);
+                    return ap ? Json(ap->player.speed()) : Json();
+                },
+                [](ECS::World &w, ECS::Entity e, const Json &v) {
+                    if (auto *ap = w.getComponent<ECS::AnimationPlayerComponent>(e))
+                        ap->player.setSpeed(v.get<float>());
+                }
+            },
             field("animation_tree.enabled", &ECS::AnimationTreeComponent::enabled),
             EditorProperty{
                 "animation_tree.active", {{"type", "boolean"}},
@@ -197,6 +214,26 @@ namespace Genesis::Editor
                         at->tree.initial_state = v.get<std::string>();
                 }
             },
+            field("nav_mesh.enabled", &ECS::NavMeshVolumeComponent::enabled),
+            field("nav_mesh.auto_bake", &ECS::NavMeshVolumeComponent::auto_bake),
+            field("nav_mesh.debug_draw", &ECS::NavMeshVolumeComponent::debug_draw),
+            field("nav_obstacle.enabled", &ECS::NavObstacleComponent::enabled),
+            field("nav_obstacle.carve", &ECS::NavObstacleComponent::carve),
+            field("nav_obstacle.half_extents", &ECS::NavObstacleComponent::half_extents, vectorRule(3, 0.05, 50)),
+            field("nav_obstacle.radius", &ECS::NavObstacleComponent::radius, number(0.05, 50)),
+            field("nav_obstacle.area_cost", &ECS::NavObstacleComponent::area_cost, number(0, 100)),
+            field("nav_agent.enabled", &ECS::NavAgentComponent::enabled),
+            field("nav_agent.max_speed", &ECS::NavAgentComponent::max_speed, number(0, 50)),
+            field("nav_agent.acceleration", &ECS::NavAgentComponent::acceleration, number(0.1, 100)),
+            field("nav_agent.stopping_distance", &ECS::NavAgentComponent::stopping_distance, number(0.05, 20)),
+            field("nav_agent.avoidance_enabled", &ECS::NavAgentComponent::avoidance_enabled),
+            field("nav_agent.avoidance_radius", &ECS::NavAgentComponent::avoidance_radius, number(0.05, 10)),
+            field("nav_agent.sync_animation_speed", &ECS::NavAgentComponent::sync_animation_speed),
+            field("nav_agent.debug_draw", &ECS::NavAgentComponent::debug_draw),
+            field("behavior_tree.enabled", &ECS::BehaviorTreeComponent::enabled),
+            field("behavior_tree.active", &ECS::BehaviorTreeComponent::active),
+            field("behavior_tree.tick_interval", &ECS::BehaviorTreeComponent::tick_interval, number(0, 10)),
+            field("behavior_tree.tree", &ECS::BehaviorTreeComponent::tree_asset, {{"type", "string"}, {"maxBytes", 255}}),
             field("canvas.rotation", &Meta::canvas_rot_deg, number(-360, 360)),
             field("canvas.size", &Meta::canvas_size, vectorRule(2, 4, 4096)),
             field("canvas.scale", &Meta::canvas_scale, vectorRule(2, 0.05, 20)),

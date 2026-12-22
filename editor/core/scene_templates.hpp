@@ -53,6 +53,12 @@ namespace Genesis
             static EditorCameraPersistState buildAnimationShowcase(Engine &engine,
                                                                    UidGenerator &uids,
                                                                    const std::string &asset_root = "assets");
+
+            // P4-3 Navigation & Behavior Tree Showcase: maze with NavMesh, dynamic obstacle gate,
+            // patrolling/chasing rigged agents with crowd avoidance and AnimationTree speed sync.
+            static EditorCameraPersistState buildNavBtShowcase(Engine &engine,
+                                                               UidGenerator &uids,
+                                                               const std::string &asset_root = "assets");
         };
 
     } // namespace Editor

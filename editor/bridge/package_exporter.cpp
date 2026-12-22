@@ -354,7 +354,13 @@ namespace Genesis
                                                      token.text.substr(0, 11) == "animations/" &&
                                                      (token.text.substr(token.text.size() - 15) == ".animgraph.json" ||
                                                       (token.text.size() > 10 && token.text.substr(token.text.size() - 10) == ".anim.json"));
-                                if (!texture && !audio && !is_prefab && !is_vfx && !is_anim) continue;
+                                const bool is_bt = token.text.size() > 11 &&
+                                                   token.text.substr(0, 3) == "ai/" &&
+                                                   token.text.substr(token.text.size() - 8) == ".bt.json";
+                                const bool is_nav = token.text.size() > 17 &&
+                                                    token.text.substr(0, 4) == "nav/" &&
+                                                    token.text.substr(token.text.size() - 13) == ".navmesh.json";
+                                if (!texture && !audio && !is_prefab && !is_vfx && !is_anim && !is_bt && !is_nav) continue;
                                 const std::string asset(token.text);
                                 if (is_prefab)
                                 {
@@ -372,6 +378,18 @@ namespace Genesis
                                 {
                                     Json anim_ref = asset;
                                     if (!animGraphAsset(anim_ref)) return false;
+                                    continue;
+                                }
+                                if (is_bt)
+                                {
+                                    Json bt_ref = asset;
+                                    if (!jsonAsset(bt_ref, "ai/")) return false;
+                                    continue;
+                                }
+                                if (is_nav)
+                                {
+                                    Json nav_ref = asset;
+                                    if (!jsonAsset(nav_ref, "nav/")) return false;
                                     continue;
                                 }
                                 const auto ext = ResourceIO::pathExtension(asset);
@@ -616,6 +634,21 @@ namespace Genesis
                         comps["animation_tree"].contains("graph") && comps["animation_tree"]["graph"].is_string() &&
                         !comps["animation_tree"]["graph"].get<std::string>().empty() &&
                         !animGraphAsset(comps["animation_tree"]["graph"])) return false;
+                    if (comps.contains("animation_player") && comps["animation_player"].is_object() &&
+                        comps["animation_player"].contains("clips") && comps["animation_player"]["clips"].is_array())
+                    {
+                        for (Json &cj : comps["animation_player"]["clips"])
+                            if (cj.is_string() && !cj.get<std::string>().empty() && !jsonAsset(cj, "animations/"))
+                                return false;
+                    }
+                    if (comps.contains("behavior_tree") && comps["behavior_tree"].is_object() &&
+                        comps["behavior_tree"].contains("tree") && comps["behavior_tree"]["tree"].is_string() &&
+                        !comps["behavior_tree"]["tree"].get<std::string>().empty() &&
+                        !jsonAsset(comps["behavior_tree"]["tree"], "ai/")) return false;
+                    if (comps.contains("nav_mesh") && comps["nav_mesh"].is_object() &&
+                        comps["nav_mesh"].contains("navmesh_asset") && comps["nav_mesh"]["navmesh_asset"].is_string() &&
+                        !comps["nav_mesh"]["navmesh_asset"].get<std::string>().empty() &&
+                        !jsonAsset(comps["nav_mesh"]["navmesh_asset"], "nav/")) return false;
                     for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
                         if (comps.contains(key) && comps[key].contains("texture") && !resource(comps[key]["texture"])) return false;
                     if (comps.contains("sprite") && !sprite(comps["sprite"])) return false;
@@ -768,6 +801,44 @@ namespace Genesis
                     if (!ResourceIO::writeFile(dst.string(), out_text.data(), out_text.size()))
                     {
                         error = "Cannot stage animation graph asset: " + rel;
+                        return false;
+                    }
+                    copies.insert(rel);
+                    source_val = rel;
+                    return true;
+                }
+
+                bool jsonAsset(Json &source_val, const std::string &default_dir)
+                {
+                    if (!source_val.is_string()) return true;
+                    const std::string ref = source_val.get<std::string>();
+                    if (ref.empty()) return true;
+                    const std::string file = resolve(ref, root);
+                    std::error_code ec;
+                    if (!fs::is_regular_file(file, ec))
+                    {
+                        error = "Missing JSON asset: " + ref;
+                        return false;
+                    }
+                    const auto key = ResourceIO::canonicalPathIdentity(file);
+                    if (auto it = paths.find(key); it != paths.end())
+                    {
+                        source_val = it->second;
+                        return true;
+                    }
+                    std::string rel = ref;
+                    if (rel.rfind("res://", 0) == 0) rel = rel.substr(6);
+                    if (fs::path(rel).is_absolute() || rel.find("..") != std::string::npos)
+                        rel = default_dir + fs::path(file).filename().string();
+                    paths[key] = rel;
+                    Json doc = descriptor(file);
+                    if (!doc.is_object()) return false;
+                    const fs::path dst = stage / rel;
+                    fs::create_directories(dst.parent_path(), ec);
+                    const std::string out_text = doc.dump(2) + "\n";
+                    if (!ResourceIO::writeFile(dst.string(), out_text.data(), out_text.size()))
+                    {
+                        error = "Cannot stage JSON asset: " + rel;
                         return false;
                     }
                     copies.insert(rel);
@@ -1075,6 +1146,21 @@ namespace Genesis
                         comps["animation_tree"].contains("graph") && comps["animation_tree"]["graph"].is_string() &&
                         !comps["animation_tree"]["graph"].get<std::string>().empty() &&
                         !media.animGraphAsset(comps["animation_tree"]["graph"])) return res;
+                    if (comps.contains("animation_player") && comps["animation_player"].is_object() &&
+                        comps["animation_player"].contains("clips") && comps["animation_player"]["clips"].is_array())
+                    {
+                        for (Json &cj : comps["animation_player"]["clips"])
+                            if (cj.is_string() && !cj.get<std::string>().empty() && !media.jsonAsset(cj, "animations/"))
+                                return res;
+                    }
+                    if (comps.contains("behavior_tree") && comps["behavior_tree"].is_object() &&
+                        comps["behavior_tree"].contains("tree") && comps["behavior_tree"]["tree"].is_string() &&
+                        !comps["behavior_tree"]["tree"].get<std::string>().empty() &&
+                        !media.jsonAsset(comps["behavior_tree"]["tree"], "ai/")) return res;
+                    if (comps.contains("nav_mesh") && comps["nav_mesh"].is_object() &&
+                        comps["nav_mesh"].contains("navmesh_asset") && comps["nav_mesh"]["navmesh_asset"].is_string() &&
+                        !comps["nav_mesh"]["navmesh_asset"].get<std::string>().empty() &&
+                        !media.jsonAsset(comps["nav_mesh"]["navmesh_asset"], "nav/")) return res;
                     for (const auto *key : {"tilemap", "physics2d", "ui_widget"})
                         if (comps.contains(key) && comps[key].contains("texture") && !media.resource(comps[key]["texture"])) return res;
                     if (comps.contains("prefab") && comps["prefab"].is_object() && comps["prefab"].contains("source") &&

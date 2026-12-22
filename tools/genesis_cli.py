@@ -366,6 +366,21 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
             gref = at.get("graph")
             if isinstance(gref, str) and gref and not gref.startswith(("builtin:", "rt:", "ext://")):
                 refs.append(("components.animation_tree.graph", gref))
+        ap = comps.get("animation_player")
+        if isinstance(ap, dict) and isinstance(ap.get("clips"), list):
+            for cref in ap["clips"]:
+                if isinstance(cref, str) and cref and not cref.startswith(("builtin:", "rt:", "ext://")):
+                    refs.append(("components.animation_player.clips", cref))
+        bt = comps.get("behavior_tree")
+        if isinstance(bt, dict):
+            tref = bt.get("tree")
+            if isinstance(tref, str) and tref and not tref.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.behavior_tree.tree", tref))
+        nm = comps.get("nav_mesh")
+        if isinstance(nm, dict):
+            nref = nm.get("navmesh_asset")
+            if isinstance(nref, str) and nref and not nref.startswith(("builtin:", "rt:", "ext://")):
+                refs.append(("components.nav_mesh.navmesh_asset", nref))
     return refs
 
 
@@ -571,6 +586,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     checked_scripts: Set[Path] = set()
     vfx_files: Set[Path] = set()
     anim_files: Set[Path] = set()
+    bt_files: Set[Path] = set()
     pending = list(scene_files)
     visited = set()
     prefabs = graphlib.TopologicalSorter()
@@ -614,6 +630,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
                     errors.append(f"[ANIM_PATH] {sf.name}: use a .animgraph.json under the asset root")
                 else:
                     anim_files.add(resolved)
+            elif cat == "components.behavior_tree.tree":
+                resolved = resolved.resolve()
+                if not resolved.is_relative_to(asset_root) or not resolved.name.endswith(".bt.json"):
+                    errors.append(f"[BT_PATH] {sf.name}: use a .bt.json under the asset root")
+                else:
+                    bt_files.add(resolved)
             elif cat.endswith("script") or cat.endswith("script.path"):
                 if resolved.suffix.lower() in (".lua", ".js"):
                     checked_scripts.add(resolved)
@@ -690,6 +712,32 @@ def cmd_validate(args: argparse.Namespace) -> int:
         rtype = adoc["root"].get("type")
         if rtype not in valid_anim_nodes:
             errors.append(f"[ANIM_SCHEMA] {ap.name}: unknown root node type '{rtype}'")
+
+    ai_dir = asset_root / "ai"
+    if ai_dir.is_dir():
+        for bp in sorted(ai_dir.rglob("*.bt.json")):
+            bt_files.add(bp.resolve())
+
+    valid_bt_nodes = {
+        "sequence", "selector", "parallel",
+        "inverter", "repeater", "cooldown", "timeout", "succeeder",
+        "bb_check", "check_target_in_range", "check_arrived",
+        "wait", "move_to", "patrol", "set_bb",
+        "anim_trigger", "anim_set_float", "anim_set_bool", "lua_callback",
+    }
+    for bp in sorted(bt_files):
+        try:
+            bdoc = json.loads(bp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"[BT_JSON] {bp.name}: {exc}")
+            continue
+        if (not isinstance(bdoc, dict) or bdoc.get("version") != 1 or
+                bdoc.get("kind") != "Genesis.BehaviorTree" or not isinstance(bdoc.get("root"), dict)):
+            errors.append(f"[BT_SCHEMA] {bp.name}: expected version 1, kind 'Genesis.BehaviorTree' and root object")
+            continue
+        rtype = bdoc["root"].get("type")
+        if rtype not in valid_bt_nodes:
+            errors.append(f"[BT_SCHEMA] {bp.name}: unknown root node type '{rtype}'")
 
     # Also validate all .lua and .js scripts under asset_root/scripts/
     scripts_dir = asset_root / "scripts"
