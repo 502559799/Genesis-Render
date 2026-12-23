@@ -1118,6 +1118,39 @@ namespace Genesis
                 return path;
             }
 
+            // Session setup belongs to the application. Packages can only read
+            // status and submit bounded controls to an explicitly joined host.
+            int lua_net_status(lua_State *L)
+            {
+                const auto *eng = Reflect::context().engine;
+                const Net::Status offline;
+                const auto &s = eng ? eng->multiplayer().status() : offline;
+                lua_createtable(L, 0, 6);
+                lua_pushstring(L, Net::roleName(s.role)); lua_setfield(L, -2, "role");
+                lua_pushboolean(L, s.connected); lua_setfield(L, -2, "connected");
+                lua_pushnumber(L, s.age_ms); lua_setfield(L, -2, "age_ms");
+                lua_pushinteger(L, s.sent); lua_setfield(L, -2, "sent");
+                lua_pushinteger(L, s.received); lua_setfield(L, -2, "received");
+                lua_pushinteger(L, s.rejected); lua_setfield(L, -2, "rejected");
+                return 1;
+            }
+
+            int lua_net_input(lua_State *L)
+            {
+                Net::Input remote;
+                if (auto *eng = Reflect::context().engine)
+                {
+                    const auto buttons = luaL_optinteger(L, 3, 0);
+                    eng->multiplayer().setInput({float(luaL_optnumber(L, 1, 0)), float(luaL_optnumber(L, 2, 0)),
+                                                  uint16_t(std::clamp<lua_Integer>(buttons, 0, 65535))});
+                    remote = eng->multiplayer().remoteInput();
+                }
+                lua_pushnumber(L, remote.x);
+                lua_pushnumber(L, remote.y);
+                lua_pushinteger(L, remote.buttons);
+                return 3;
+            }
+
             int lua_audio_load_bus_layout(lua_State *L)
             {
                 Engine *eng = Reflect::context().engine;
@@ -2105,6 +2138,8 @@ namespace Genesis
                 {"bt_get", lua_bt_get},
                 {"bt_status", lua_bt_status},
                 {"bt_reset", lua_bt_reset},
+                {"net_status", lua_net_status},
+                {"net_input", lua_net_input},
                 {"audio_load_bus_layout", lua_audio_load_bus_layout},
                 {"audio_set_bus_db", lua_audio_set_bus_db},
                 {"audio_get_bus_db", lua_audio_get_bus_db},

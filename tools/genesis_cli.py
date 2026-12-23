@@ -260,6 +260,29 @@ def scene_media(components):
                 break
 
 
+def validate_multiplayer_fields(scene_doc, scene_name, errors):
+    ids = set()
+    for index, entity in enumerate(scene_doc["entities"]):
+        components = entity.get("components") if isinstance(entity, dict) else None
+        if not isinstance(components, dict) or "multiplayer_sync" not in components:
+            continue
+        prefix = f"[SCENE_SCHEMA] {scene_name} entities[{index}] components.multiplayer_sync"
+        sync = components["multiplayer_sync"]
+        if not isinstance(sync, dict):
+            errors.append(prefix + " must be an object")
+            continue
+        uid = sync.get("network_id")
+        if type(uid) is not int or not 1 <= uid <= 65535 or uid in ids:
+            errors.append(prefix + ".network_id must be a unique integer in 1..65535")
+        else:
+            ids.add(uid)
+        smooth = sync.get("smooth_ms", 40)
+        if type(smooth) not in (int, float) or not 0 <= smooth <= 500:
+            errors.append(prefix + ".smooth_ms must be a number in 0..500")
+    if len(ids) > 32:
+        errors.append(f"[SCENE_SCHEMA] {scene_name} supports at most 32 MultiplayerSync objects")
+
+
 def validate_media_fields(scene_doc, scene_name, errors):
     def number(x):
         return type(x) in (float, int) and abs(x) <= 3.4028234663852886e38
@@ -613,6 +636,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             errors.append(f"[PREFAB_SCHEMA] {sf.name}: expected prefab_version 1 and a root entity")
             continue
         validate_media_fields(sdoc, sf.name, errors)
+        validate_multiplayer_fields(sdoc, sf.name, errors)
         for cat, rel in collect_scene_asset_refs(sdoc):
             resolved = resolve_asset(asset_root, rel)
             if not resolved.is_file():

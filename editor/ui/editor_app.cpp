@@ -122,6 +122,8 @@ namespace Genesis
 
         void GamePreviewPlayback::sync(Engine &engine, bool game_scene, WorkspaceTab workspace) const
         {
+            if (workspace != WorkspaceTab::GamePreview && engine.multiplayer().active())
+                engine.multiplayer().close();
             if (workspace != WorkspaceTab::GamePreview && engine.vision().cameraAllowed())
                 engine.vision().stop(engine.world());
             engine.setSimulationSuspended(workspace != WorkspaceTab::GamePreview &&
@@ -140,6 +142,7 @@ namespace Genesis
         void GamePreviewPlayback::onGameReplaced(Engine &engine) const
         {
             engine.vision().stop(engine.world());
+            engine.multiplayer().close();
             // A deferred load or a script's physics pause belongs to the old
             // game. Leave the new scene's authored physics settings intact.
             engine.cancelPendingSceneLoad();
@@ -1188,6 +1191,18 @@ namespace Genesis
                     ImGui::SetWindowFocus("Audio Mixer");
                     bottom_panels_.addLog(LogSeverity::Success, "Loaded P4-4 Spatial Audio & Mixer Showcase scene");
                 }
+                if (ImGui::MenuItem("Load Template: Relay Arena Multiplayer (P4-5)"))
+                {
+                    const auto path = ResourceIO::joinPath(asset_root_, "scenes/relay_arena.scene.json");
+                    if (openSceneFrom(path))
+                    {
+                        current_scene_path_.clear();
+                        bindStudioProject();
+                        workspace_ = WorkspaceTab::GamePreview;
+                        if (const auto cyan = engine_.world().findEntity("Cyan"); cyan.valid())
+                            selection_.selectEntity(engine_.world(), cyan, false);
+                    }
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Scene (.scene.json)...", "Cmd+O"))
                 {
@@ -1398,6 +1413,7 @@ namespace Genesis
             if (!open || workspace_ != WorkspaceTab::Space3D) viewport_3d_.clearPreviewCommands();
             if (!open)
             {
+                if (engine_.multiplayer().active()) engine_.multiplayer().close();
                 if (engine_.vision().cameraAllowed()) engine_.vision().stop(engine_.world());
                 ImGui::End();
                 return;
@@ -1418,6 +1434,7 @@ namespace Genesis
             }
             else if (workspace_ == WorkspaceTab::GamePreview)
             {
+                drawMultiplayerControls();
                 auto &vision = engine_.vision();
                 auto &world = engine_.world();
                 if (auto *camera = Vision::VisionSystem::requested(world))
@@ -1451,6 +1468,63 @@ namespace Genesis
                 drawPipelineGraphCanvas(avail);
 
             ImGui::End();
+        }
+
+        void EditorApp::drawMultiplayerControls()
+        {
+            const ECS::World &world = engine_.world();
+            const auto *pool = world.pool<ECS::MultiplayerSyncComponent>();
+            if (!pool || pool->entities().empty()) return;
+
+            auto &net = engine_.multiplayer();
+            const auto &s = net.status();
+            if (ImGui::Button("Multiplayer")) ImGui::OpenPopup("Network setup");
+            ImGui::SameLine();
+            if (net.active())
+            {
+                if (ImGui::Button("Disconnect")) net.close();
+                ImGui::SameLine();
+            }
+            if (!s.message.empty())
+                ImGui::TextColored({1.f, .7f, .35f, 1.f}, "%s", s.message.c_str());
+            else if (net.active())
+                ImGui::Text("%s / %s   TX %u   RX %u   %.0f ms since RX", Net::roleName(s.role),
+                            !s.connected ? "waiting" : s.age_ms > 250 ? "stalled" : "connected",
+                            s.sent, s.received, s.age_ms);
+            else
+                ImGui::TextDisabled("Offline   /   %zu sync nodes", pool->entities().size());
+
+            if (!ImGui::BeginPopup("Network setup")) return;
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 360.f);
+            const bool zh = ImGui::GetFont()->FindGlyphNoFallback(0x8054) != nullptr;
+            ImGui::TextUnformatted(zh ? "双人联机  /  仅限可信网络" : "Two players  /  Trusted networks only");
+            ImGui::Separator();
+            ImGui::TextUnformatted(zh ? "两端打开同一场景。第一端点 Host。\n第二端填主机地址和相同端口，点 Join。"
+                                      : "Open the same scene on both ends. Host on one, then Join using its address and port.");
+            ImGui::TextUnformatted(zh ? "同机测试保留 127.0.0.1。\n局域网测试请在两端填主机的局域网 IPv4。"
+                                      : "Use 127.0.0.1 on one machine, or the host's LAN IPv4 address on both.");
+            ImGui::BeginDisabled(net.active());
+            ImGui::SetNextItemWidth(180.f);
+            ImGui::InputText("Host IPv4", multiplayer_address_, sizeof(multiplayer_address_));
+            ImGui::SetNextItemWidth(180.f);
+            ImGui::InputInt("UDP port", &multiplayer_port_, 0, 0);
+            const bool host = ImGui::Button("Host", {88, 0});
+            ImGui::SameLine();
+            const bool join = ImGui::Button("Join", {88, 0});
+            ImGui::EndDisabled();
+            if ((host || join) && net.open(engine_.world(), host ? Net::Role::Host : Net::Role::Client,
+                                           multiplayer_address_, multiplayer_port_))
+                ImGui::CloseCurrentPopup();
+            if (!s.message.empty()) ImGui::TextColored({1.f, .7f, .35f, 1.f}, "%s", s.message.c_str());
+            if (net.active())
+            {
+                ImGui::Text("Local port %u   /   %u nodes   /   %u rejected", unsigned(s.local_port), s.objects, s.rejected);
+                ImGui::TextUnformatted(zh ? "TX / RX 为收发包数，ms 为距上次收包的时间。\n掉线后会自动重连。"
+                                          : "TX / RX count sent and received packets. Age is time since last receive. Reconnects automatically.");
+            }
+            ImGui::TextDisabled("%s", zh ? "Disconnect 或离开 Game 可结束联机。" : "Disconnect or leave Game to go offline.");
+            ImGui::PopTextWrapPos();
+            ImGui::EndPopup();
         }
 
         void EditorApp::drawDialogs()

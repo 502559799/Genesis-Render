@@ -1,6 +1,7 @@
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "game/world_2d.hpp"
+#include "game/multiplayer.hpp"
 #include "game/terrain.hpp"
 #include "game/ui_layout.hpp"
 #include "animation/animation_components.hpp"
@@ -245,6 +246,8 @@ namespace Genesis::Editor
             field("audio_player_3d.occlusion_cutoff_hz", &ECS::AudioStreamPlayer3DComponent::occlusion_cutoff_hz, number(150, 18000)),
             field("audio_player_3d.reverb_send_scale", &ECS::AudioStreamPlayer3DComponent::reverb_send_scale, number(0, 2)),
             field("audio_player_3d.debug_draw", &ECS::AudioStreamPlayer3DComponent::debug_draw),
+            field("multiplayer_sync.network_id", &ECS::MultiplayerSyncComponent::network_id, number(1, 65535, "integer")),
+            field("multiplayer_sync.smooth_ms", &ECS::MultiplayerSyncComponent::smooth_ms, number(0, 500)),
             field("audio_reverb_zone.enabled", &ECS::AudioReverbZoneComponent::enabled),
             field("audio_reverb_zone.radius", &ECS::AudioReverbZoneComponent::radius, number(0.1, 200)),
             field("audio_reverb_zone.half_extents", &ECS::AudioReverbZoneComponent::half_extents, vectorRule(3, 0.1, 200)),

@@ -1339,6 +1339,35 @@ namespace Genesis
                     }
                 });
 
+                list.push_back({
+                    "multiplayer_sync", "MultiplayerSync", "Multiplayer",
+                    "Host sends local position, rotation and integer state to one client. Connect in Game > Multiplayer.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::MultiplayerSyncComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        std::vector<int> ids;
+                        eng.world().each<ECS::MultiplayerSyncComponent>([&](ECS::Entity, const auto &s) {
+                            ids.push_back(s.network_id);
+                        });
+                        std::sort(ids.begin(), ids.end());
+                        int id = 1;
+                        for (int used : ids) if (id == used) ++id;
+                        eng.world().addComponent<ECS::MultiplayerSyncComponent>(e).network_id = id;
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::MultiplayerSyncComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *s = eng.world().getComponent<ECS::MultiplayerSyncComponent>(e);
+                        if (!s) return Json();
+                        return Json{{"network_id", s->network_id}, {"smooth_ms", s->smooth_ms}};
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (!j.is_object()) return;
+                        auto &w = eng.world();
+                        auto *s = w.getComponent<ECS::MultiplayerSyncComponent>(e);
+                        if (!s) s = &w.addComponent<ECS::MultiplayerSyncComponent>(e);
+                        s->network_id = j.value("network_id", 1);
+                        s->smooth_ms = j.value("smooth_ms", 40.f);
+                    }
+                });
                 // 13b. AudioReverbZoneComponent (P4-4)
                 list.push_back({
                     "audio_reverb_zone", "AudioReverbZone", "Audio",

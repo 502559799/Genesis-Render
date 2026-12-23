@@ -1273,6 +1273,13 @@ namespace Genesis
                     .readonly("active_reverb_bus", [](ASP3 &p) { return p.active_reverb_bus; });
                 bindComponent<ASP3>();
 
+                using MS = ECS::MultiplayerSyncComponent;
+                registerClass<MS>("MultiplayerSync", "Replicate local position, rotation and a gameplay integer from host")
+                    .property("network_id", &MS::network_id).range(1, 65535)
+                    .property("smooth_ms", &MS::smooth_ms).range(0.f, 500.f)
+                    .property("state", &MS::state);
+                bindComponent<MS>();
+
                 using ARZ = ECS::AudioReverbZoneComponent;
                 registerClass<ARZ>("AudioReverbZone", "3D spatial reverb zone with smooth boundary blend")
                     .property("enabled", &ARZ::enabled)

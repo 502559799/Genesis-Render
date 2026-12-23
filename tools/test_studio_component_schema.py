@@ -133,8 +133,30 @@ class SceneSchemaTest(unittest.TestCase):
         self.assertEqual({f"genesis.{name}" for name in anim_calls}, self.full["anim_lua"].keys())
         nav_bt_calls = re.findall(r'\{"((?:nav|bt)_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
         self.assertEqual({f"genesis.{name}" for name in nav_bt_calls}, self.full["nav_bt_lua"].keys())
+        net_calls = re.findall(r'\{"(net_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
+        self.assertEqual({f"genesis.{name}" for name in net_calls}, self.full["net_lua"].keys())
         audio_calls = re.findall(r'\{"(audio_\w+)",\s*lua_\w+\}', source("script/script_system.cpp"))
         self.assertEqual({f"genesis.{name}" for name in audio_calls}, self.full["audio_lua"].keys())
+
+    def test_sync_network_ids_and_smoothing(self):
+        from genesis_cli import validate_multiplayer_fields
+
+        def errors_for(*configs):
+            errors = []
+            entities = [dict(components=dict(multiplayer_sync=config)) for config in configs]
+            validate_multiplayer_fields(dict(entities=entities), "arena", errors)
+            return errors
+
+        first = dict(network_id=1)
+        self.assertFalse(errors_for(first, dict(network_id=65535, smooth_ms=0)))
+        self.assertTrue(errors_for(first, first))
+        for bad in (None, {}, dict(network_id=True), dict(network_id=1.1), dict(network_id=65536),
+                    dict(network_id=0), dict(network_id=1, smooth_ms=-1), dict(network_id=1, smooth_ms=501)):
+            self.assertTrue(errors_for(bad), bad)
+        self.assertTrue(errors_for(*(dict(network_id=i) for i in range(1, 34))))
+        errors = []
+        validate_multiplayer_fields(asset("scenes/relay_arena.scene.json"), "arena", errors)
+        self.assertFalse(errors)
 
     def test_ui_field_types(self):
         header = source("game/ui_layout.hpp")

@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 
@@ -310,6 +311,7 @@ namespace Genesis
 
     void Engine::shutdown()
     {
+        multiplayer_.close();
         if (!initialized_ && !device_) return;
         if (device_) device_->waitIdle();
         Profile::flushTraceResults();
@@ -373,6 +375,7 @@ namespace Genesis
             game_ui_.reset();
         }
 
+        unloadAssetPackage();
         ray_tracing_.reset();
         encoder_decoder_.reset();
         if (compute_) compute_->shutdown();
@@ -619,6 +622,7 @@ namespace Genesis
         last_pause_change_ = now;
         simulation_delta_ = 0.0f;
         world_->setSimulationSuspended(suspended);
+        if (suspended && multiplayer_.active()) multiplayer_.close();
         if (suspended && vision_) vision_->stop(*world_);
         if (hasAudio()) audio_server_->setSimulationSuspended(suspended);
     }
@@ -648,7 +652,11 @@ namespace Genesis
                 simulation_delta_ = std::min(frame_delta, float(std::max(0.0, frame_start_seconds_ - last_pause_change_)));
             sim_time_ += simulation_delta_;
         }
+        // Receive before scripts and transform propagation. Publish the completed
+        // host frame after gameplay and physics, without touching offline worlds.
+        if (multiplayer_.active()) multiplayer_.receive(*world_, simulation_delta_);
         world_->update(simulation_delta_);
+        if (multiplayer_.active()) multiplayer_.send(*world_);
     }
 
     bool Engine::captureFrame(std::vector<uint8_t> &rgba_out, uint32_t &width, uint32_t &height)
@@ -685,11 +693,34 @@ namespace Genesis
         std::string safe_name = package->name();
         for (char &c : safe_name)
             if (!(std::isalnum((unsigned char)c) || c == '-' || c == '_')) c = '_';
-        const std::string root = ResourceIO::joinPath(ResourceIO::joinPath(config_.asset_dir, ".package_cache"), safe_name);
+        const auto cache = ResourceIO::joinPath(config_.asset_dir, ".package_cache");
+        std::string root;
         std::error_code ec;
-        std::filesystem::remove_all(root, ec);
+        if (config_.isolate_package_cache)
+        {
+            // Claim a new directory atomically. No process may clear another player's
+            // files while scripts, streamed textures or audio are still using them.
+            std::filesystem::create_directories(cache, ec);
+            for (int i = 0; !ec && i < 16; ++i)
+            {
+                const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+                const auto candidate = ResourceIO::joinPath(cache, ".session-" + std::to_string(stamp) + "-" + std::to_string(i));
+                if (std::filesystem::create_directory(candidate, ec)) { root = candidate; break; }
+            }
+            if (root.empty())
+            {
+                if (error) *error = "Cannot reserve a private package directory in " + cache;
+                return nullptr;
+            }
+        }
+        else
+        {
+            root = ResourceIO::joinPath(cache, safe_name.empty() ? "unnamed" : safe_name);
+            std::filesystem::remove_all(root, ec);
+        }
         if (!package->extractAll(root, error))
         {
+            if (config_.isolate_package_cache) std::filesystem::remove_all(root, ec);
             GEN_LOG_ERROR("[Package] extraction failed for %s", path.c_str());
             return nullptr;
         }
@@ -703,6 +734,11 @@ namespace Genesis
     void Engine::unloadAssetPackage()
     {
         active_package_.reset();
+        if (config_.isolate_package_cache && !package_root_.empty())
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(package_root_, ec);
+        }
         package_root_.clear();
     }
 

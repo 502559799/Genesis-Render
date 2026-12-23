@@ -112,6 +112,7 @@ _COMPONENTS = {
                              occlusion_enabled="bool", occlusion_damp_db="number",
                              occlusion_cutoff_hz="number", occlusion_smoothing="number",
                              reverb_send_scale="number", debug_draw="bool")),
+    "multiplayer_sync": ("MultiplayerSync", dict(network_id="int"), dict(smooth_ms="number")),
     "audio_reverb_zone": ("AudioReverbZone", dict(shape="sphere|box", reverb_bus="string"),
                           dict(enabled="bool", radius="number", half_extents="vec3", blend_distance="number",
                                send_level="number", override_bus_reverb="bool", room_size="number",
@@ -273,7 +274,7 @@ def reference(compact=False):
         ui=dict(_UI), lua=_LUA, examples=dict(_EXAMPLES),
     )
     if compact:
-        result["scope"] = "Selected fields; use JSON keys, not Lua types. '' patches prefab root."
+        result["scope"] = "Selected JSON fields. '' patches prefab root."
     else:
         result["lua_types"] = dict(transform="Transform", mesh="Mesh", prefab="PrefabInstance",
                                    **{key: entry[0] for key, entry in _COMPONENTS.items()})
@@ -322,6 +323,10 @@ def reference(compact=False):
         result["audio_bus_asset"] = dict(version=1, active_snapshot="string",
                                          buses="bus[] (name, send, volume_db, mute, solo, bypass_effects, ducking?, effects[])",
                                          snapshots="snapshot[] (name, buses[])")
+        result["net_lua"] = {
+            "genesis.net_status": "() -> {role='offline'|'host'|'client', connected, age_ms, sent, received, rejected}",
+            "genesis.net_input": "([x,y,buttons]) -> remote x,y,buttons on host. Client sends held axes [-1,1] and uint16 buttons.",
+        }
         result["audio_lua"] = {
             "genesis.audio_load_bus_layout": "(path) -> bool",
             "genesis.audio_set_bus_db": "(bus, db) -> bool",

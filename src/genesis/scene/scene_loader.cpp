@@ -1046,6 +1046,16 @@ namespace Genesis
                         ap3.loop = b(j, "loop", false);
                         world.addComponent<ECS::AudioStreamPlayer3DComponent>(entity, ap3);
                     }
+                    if (c.contains("multiplayer_sync"))
+                    {
+                        const Json &j = c["multiplayer_sync"];
+                        ECS::MultiplayerSyncComponent sync;
+                        sync.network_id = j.is_object() && j.contains("network_id") &&
+                                          j["network_id"].is_number_integer() && j["network_id"] >= 1 &&
+                                          j["network_id"] <= 65535 ? j["network_id"].get<int>() : 0;
+                        if (j.is_object() && j.contains("smooth_ms")) sync.smooth_ms = f(j, "smooth_ms", -1.f);
+                        world.addComponent<ECS::MultiplayerSyncComponent>(entity, sync);
+                    }
                     if (c.contains("audio_reverb_zone") && c["audio_reverb_zone"].is_object())
                     {
                         const Json &j = c["audio_reverb_zone"];
@@ -2434,6 +2444,8 @@ namespace Genesis
                         {"autoplay", ap3->autoplay},
                         {"loop", ap3->loop}};
                 }
+                if (const auto *sync = world.getComponent<ECS::MultiplayerSyncComponent>(e))
+                    comps["multiplayer_sync"] = Json{{"network_id", sync->network_id}, {"smooth_ms", sync->smooth_ms}};
                 if (const auto *rz = world.getComponent<ECS::AudioReverbZoneComponent>(e))
                 {
                     comps["audio_reverb_zone"] = Json{

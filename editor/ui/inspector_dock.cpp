@@ -1409,6 +1409,28 @@ namespace Genesis
                 ImGui::SameLine();
                 ImGui::Checkbox("Playing", &ap->playing);
             }
+            else if (desc.id == "multiplayer_sync")
+            {
+                auto *s = world.getComponent<ECS::MultiplayerSyncComponent>(entity);
+                if (!s) return;
+                const auto &net = engine_->multiplayer();
+                const bool zh = ImGui::GetFont()->FindGlyphNoFallback(0x8054) != nullptr;
+                ImGui::BeginDisabled(net.active());
+                ImGui::DragInt("Network ID", &s->network_id, 1, 1, 65535, "%d", ImGuiSliderFlags_AlwaysClamp);
+                track("Change replication ID");
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", zh ? "同步 ID 必须唯一。两端的 ID 和节点名需一致，断开后可改。"
+                                               : "Unique per scene. IDs and names must match both peers. Disconnect to edit.");
+                ImGui::DragFloat("Smoothing", &s->smooth_ms, 1, 0, 500, "%.0f ms", ImGuiSliderFlags_AlwaysClamp);
+                track("Change client smoothing");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", zh ? "客户端平滑时间。0 直接对齐，数值越大越平滑，延迟也越明显。"
+                                               : "Client smoothing time. Zero snaps. Higher values add visual delay.");
+                ImGui::TextDisabled("State  %d   /   %s", s->state, Net::roleName(net.status().role));
+                ImGui::TextWrapped("%s", zh ? "在 Game > Multiplayer 连接。主机同步本地位置、旋转和一个运行时整数。"
+                                             : "Connect under Game > Multiplayer. The host sends local position, rotation and one runtime integer.");
+            }
             else if (desc.id == "audio_reverb_zone")
             {
                 auto *rz = world.getComponent<ECS::AudioReverbZoneComponent>(entity);

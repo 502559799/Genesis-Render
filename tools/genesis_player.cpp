@@ -454,8 +454,43 @@ namespace
     //------------------------------------------------------------------
     // Session Manager shared by direct & Playtest IPC modes
     //------------------------------------------------------------------
+    // Only the caller may opt in. Never accept addresses from a game package or IPC request.
+    struct NetOptions
+    {
+        Net::Role role = Net::Role::Offline;
+        std::string address;
+        int port = 0;
+
+        bool parse(Net::Role requested, const std::string &arg)
+        {
+            const auto sep = arg.find(':');
+            if (role != Net::Role::Offline || sep == std::string::npos || !sep ||
+                sep + 1 == arg.size() || arg.size() - sep > 6) return false;
+            for (size_t i = sep + 1; i < arg.size(); ++i)
+            {
+                if (arg[i] < '0' || arg[i] > '9') return false;
+                port = port * 10 + (arg[i] - '0');
+            }
+            if (port > 65535 || (!port && requested == Net::Role::Client)) return false;
+            role = requested;
+            address = arg.substr(0, sep);
+            return true;
+        }
+    };
+
     struct PlayerSession
     {
+        NetOptions network;
+
+        bool startNetwork(std::string &error_out)
+        {
+            if (network.role == Net::Role::Offline) return true;
+            auto &net = engine->multiplayer();
+            if (net.open(engine->world(), network.role, network.address, network.port)) return true;
+            error_out = "Multiplayer: " + net.status().message;
+            return false;
+        }
+
         enum class BuiltinMode
         {
             None = 0,
@@ -651,6 +686,7 @@ namespace
             if (quality == "performance") cfg.resolution_preset = Render::ResolutionPreset::Performance;
 #endif
             cfg.app_name = app_name;
+            cfg.isolate_package_cache = network.role != Net::Role::Offline;
             cfg.quit_on_escape = quit_on_escape;
             cfg.asset_dir = asset_root;
             cfg.width = width;
@@ -680,7 +716,7 @@ namespace
             if (!audio_bus_layout.empty() && engine->hasAudio())
                 engine->audio().loadBusLayoutFile(audio_bus_layout);
 
-            if (!loadInitialContent(error_out))
+            if (!loadInitialContent(error_out) || !startNetwork(error_out))
             {
                 close();
                 return false;
@@ -849,7 +885,8 @@ namespace
             engine->render().clearCommandBuffers();
             engine->render().clearDebugLines();
             engine->clearScriptErrors();
-            if (!loadInitialContent(error_out)) return false;
+            engine->multiplayer().close();
+            if (!loadInitialContent(error_out) || !startNetwork(error_out)) return false;
             tickOnce();
             Json dummy;
             std::string bridge_err;
@@ -963,6 +1000,11 @@ namespace
             out["height"] = engine->render().height();
             out["logical_size"] = {engine->render().logicalWidth(), engine->render().logicalHeight()};
             out["entity_count"] = engine->world().entityCount();
+            const auto &net = engine->multiplayer().status();
+            out["multiplayer"] = {{"role", Net::roleName(net.role)}, {"connected", net.connected},
+                                  {"local_port", net.local_port}, {"objects", net.objects}, {"age_ms", net.age_ms},
+                                  {"sent", net.sent}, {"received", net.received}, {"rejected", net.rejected},
+                                  {"message", net.message}};
             out["physics_bodies"] = engine->hasPhysics() ? engine->physics().bodyCount() : 0;
             out["physics_contacts"] = engine->hasPhysics() ? engine->physics().contactCount() : 0;
             out["active_voices"] = engine->hasAudio() ? engine->audio().activeVoiceCount() : 0;
@@ -1280,13 +1322,14 @@ namespace
         }
     };
 
-    int runPlaytestIpc(RHI::BackendType default_be)
+    int runPlaytestIpc(RHI::BackendType default_be, const NetOptions &network)
     {
         Logger::instance().setForceStderr(true);
         Logger::instance().setColorOutput(false);
 
         PlayerSession session;
         session.backend = default_be;
+        session.network = network;
 
         std::string line;
         while (std::getline(std::cin, line))
@@ -1415,6 +1458,8 @@ namespace
                      "  --package <file.gpkg>                Load packed Genesis game package\n"
                      "  --assets <dir>                       Override asset_root directory\n"
                      "  --backend <metal|gl|vulkan|webgpu>   Select rendering backend\n"
+                     "  --net-host <IPv4:port>               Host one client on this interface (0 picks a port)\n"
+                     "  --net-join <IPv4:port>               Join a trusted host on macOS/Linux desktop\n"
                      "  --headless                           Run without presenting a visible window\n"
                      "  --width <W> --height <H>             Viewport dimensions\n"
                      "  --frames <N>                         Run exactly N frames then exit (0 = interactive)\n"
@@ -1645,6 +1690,7 @@ int main(int argc, char **argv)
     bool dump_schema = false;
     std::string dump_path;
     bool playtest_ipc = false;
+    NetOptions network;
     RHI::BackendType backend = defaultBackend();
     Json open_params = Json::object();
     open_params["headless"] = false;
@@ -1662,6 +1708,14 @@ int main(int argc, char **argv)
             if (i + 1 < argc && argv[i + 1][0] != '-') dump_path = argv[++i];
         }
         else if (a == "--playtest-ipc") playtest_ipc = true;
+        else if (a == "--net-host" || a == "--net-join")
+        {
+            if (!network.parse(a == "--net-host" ? Net::Role::Host : Net::Role::Client, next()))
+            {
+                std::fprintf(stderr, "Use one of --net-host IPv4:port or --net-join IPv4:port\n");
+                return 2;
+            }
+        }
         else if (a == "--project") open_params["project"] = next();
         else if (a == "--scene") open_params["scene"] = next();
         else if (a == "--package") open_params["package"] = next();
@@ -1719,10 +1773,11 @@ int main(int argc, char **argv)
 #endif
 
     if (playtest_ipc)
-        return runPlaytestIpc(backend);
+        return runPlaytestIpc(backend, network);
 
     PlayerSession session;
     session.backend = backend;
+    session.network = network;
     if (!open_params.contains("fixed_dt") && !open_params.value("headless", false))
         open_params["fixed_dt"] = 0.0f;
 

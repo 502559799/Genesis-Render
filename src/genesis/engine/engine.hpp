@@ -15,6 +15,7 @@
 
 #include "api/engine_apis.hpp"
 #include "ecs/components.hpp"
+#include "game/multiplayer.hpp"
 #include "ecs/systems.hpp"
 #include "platform_layer/input_system.hpp"
 #if defined(GENESIS_MOBILE)
@@ -107,6 +108,8 @@ namespace Genesis
         std::string sdf_font_path;      // TTF for SDF text; "" disables text/overlay
         Render::ResolutionPreset resolution_preset = Render::ResolutionPreset::Scene;
         bool resizable = true;
+        // Concurrent players must not replace each other's file-backed assets.
+        bool isolate_package_cache = false;
     };
 
     struct GraphRaySources;
@@ -140,6 +143,8 @@ namespace Genesis
         Render::RenderSystem &render() { return *render_; }
         const Render::RenderSystem &render() const { return *render_; }
         UI::UISystem &ui() { return ui_; }
+        Net::Session &multiplayer() { return multiplayer_; }
+        const Net::Session &multiplayer() const { return multiplayer_; }
         Script::ScriptSystem &script() { return *script_; }
         bool hasScript() const { return script_ != nullptr; }
         Script::JSSystem &js() { return *js_; }
@@ -206,7 +211,7 @@ namespace Genesis
 
         // ---- dynamic asset packages ---------------------------------
         // Loads a .gpkg and extracts it into <asset_dir>/.package_cache/<name>
-        // so that the existing file based importers can consume it.  The
+        // (or a private directory for isolated sessions). The
         // package stays alive (and is exposed to the package browser) until
         // unloadAssetPackage().
         AssetPackagePtr loadAssetPackage(const std::string &path, std::string *error = nullptr);
@@ -247,6 +252,7 @@ namespace Genesis
         // Systems are owned by the world's scheduler; the engine keeps raw
         // pointers for direct access (render settings, capture, scripting).
         Render::RenderSystem *render_ = nullptr;
+        Net::Session multiplayer_;
         Script::ScriptSystem *script_ = nullptr;
         Script::JSSystem *js_ = nullptr;
         Animation::AnimationSystem *animation_ = nullptr;

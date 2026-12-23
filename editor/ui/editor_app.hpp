@@ -162,6 +162,9 @@ namespace Genesis
             WorkspaceTab workspace_ = WorkspaceTab::Space3D;
             bool game_scene_ = false;
             GamePreviewPlayback preview_playback_;
+            char multiplayer_address_[16] = "127.0.0.1";
+            int multiplayer_port_ = 27845;
+            void drawMultiplayerControls();
             GameCenter game_center_;
             GameCenter::Action game_action_;
             struct StudioState

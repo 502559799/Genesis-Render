@@ -348,7 +348,8 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 37);
+        ED_CHECK(descs.size() == 38);
+        ED_CHECK(findComponentDescriptor("multiplayer_sync") != nullptr);
         ED_CHECK(findComponentDescriptor("audio_reverb_zone") != nullptr);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
         ED_CHECK(findComponentDescriptor("CameraCapture") == findComponentDescriptor("camera_capture"));
@@ -1900,6 +1901,60 @@ int main()
             fs::remove_all(extract_dir, ec);
         }
         fs::remove(aud_gpkg, ec);
+    }
+
+    // P4-5: runtime state and connection details must never leak into a saved asset.
+    {
+        using Sync = ECS::MultiplayerSyncComponent;
+        const std::string scene = ResourceIO::joinPath(asset_root, "scenes/relay_arena.scene.json");
+        std::string name, error;
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, scene, asset_root, uids, &name, nullptr, &error));
+        auto &w = engine.world();
+        auto cyan = w.findEntity("Cyan");
+        auto cam = w.findEntity("MainCamera");
+        const auto *desc = findComponentDescriptor("multiplayer_sync");
+        ED_CHECK(desc && desc->has(engine, cyan) && cam.valid());
+        if (desc && desc->has(engine, cyan) && cam.valid())
+        {
+            ED_CHECK(!engine.multiplayer().active());
+            desc->add_default(engine, cam);
+            ED_CHECK(desc->capture_json(engine, cam).value("network_id", 0) == 4);
+            desc->remove(engine, cam);
+            ED_CHECK(!desc->has(engine, cam));
+            const auto saved = desc->capture_json(engine, cyan);
+            desc->remove(engine, cyan);
+            desc->restore_json(engine, cyan, saved);
+            ED_CHECK(findEditorProperty(engine, cyan, "multiplayer_sync.smooth_ms"));
+            ED_CHECK(findEditorProperty(engine, cyan, "multiplayer_sync.network_id"));
+            ED_CHECK(!findEditorProperty(engine, cyan, "multiplayer_sync.state"));
+            w.getComponent<Sync>(cyan)->state = 77;
+            ED_CHECK(desc->capture_json(engine, cyan) == saved && saved.size() == 2);
+            PackageExportOptions opts;
+            const auto path = fs::temp_directory_path() / "genesis_editor_p45_relay.gpkg";
+            opts.package_name = "RelayArena";
+            opts.package_path = path.string();
+            opts.asset_root = asset_root;
+            opts.source_scene = scene;
+            const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+            ED_CHECK(result.ok);
+            if (result.ok)
+            {
+                AssetPackage pkg;
+                ED_CHECK(pkg.loadFromFile(path.string()));
+                ED_CHECK(pkg.exists("scripts/relay_arena.lua"));
+                const auto dir = fs::temp_directory_path() / "genesis_editor_p45_extract";
+                ED_CHECK(pkg.extractAll(dir.string()));
+                SceneTemplates::resetSceneClean(engine, uids);
+                ED_CHECK(Scene::loadFromFile(engine, (dir / "scenes/RelayArena.scene.json").string(), dir.string()).ok);
+                cyan = w.findEntity("Cyan");
+                ED_CHECK(desc->capture_json(engine, cyan) == saved);
+                ED_CHECK(w.getComponent<Sync>(cyan) && w.getComponent<Sync>(cyan)->state == 0);
+                ED_CHECK(!engine.multiplayer().active());
+                std::error_code ec;
+                fs::remove_all(dir, ec);
+                fs::remove(path, ec);
+            }
+        }
     }
 
     vfs.unbind();
