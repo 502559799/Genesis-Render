@@ -841,6 +841,9 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
         set_target_properties(GenesisGameLibraryTests PROPERTIES OUTPUT_NAME "genesis_game_library_tests")
         add_test(NAME genesis_game_library_tests COMMAND $<TARGET_FILE:GenesisGameLibraryTests>)
         if(GENESIS_BUILD_TOOLS AND Python3_Interpreter_FOUND)
+            add_test(NAME genesis_regression_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_genesis_regression.py")
+            set_tests_properties(genesis_regression_tests PROPERTIES SKIP_RETURN_CODE 77)
             add_test(NAME genesis_web_export_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_web_export.py")
             add_test(NAME genesis_mobile_export_tests

@@ -56,6 +56,8 @@
 
 ### Pipeline 工作区
 
+在顶部勾选 **Regression**，可在独立 Player 中对已保存场景录制性能和画面基线。点 **Compare** 复测，查看帧耗时、内存变化和差异热力图。没有已保存场景时可直接使用 Relay Arena。详见[自动性能与画面回归](P61_REGRESSION.md)。
+
 | Render path | 可配置内容 | 查看画面 |
 |---|---|---|
 | Forward | 选择内置全屏后处理 | 从列表选择场景颜色、相机深度或最终输出 |
@@ -96,7 +98,8 @@
   --assets <dir>                       指定项目 res:// 资产根目录（默认自动定位 assets/）
   --scene <file.scene.json>            启动时直接打开指定 Schema v2 场景文件
   --editor-socket <absolute-path>      显式开启本机对象级 MCP（macOS / Linux）
-  --workspace <3d|2d|pipeline|rhi|profiler|game|studio|agent|center>  指定工作区，rhi 打开 Pipeline 的设备诊断面板
+  --workspace <3d|2d|pipeline|rhi|profiler|regression|game|studio|agent|center>  指定工作区，rhi 打开 Pipeline 的设备诊断面板
+  --regression-dir <dir>               在 Pipeline 的 Regression 面板查看包含 latest.json 的报告目录
   --rhi-report <file.json>             配合 --frames 导出设备能力和最后一帧的实际渲染路径
   --new-game <dir>                     创建新游戏工程并试玩，目录必须不存在
   --game-template <id>                 指定模板，搭配 --new-game

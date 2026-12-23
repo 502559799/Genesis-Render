@@ -412,6 +412,7 @@ namespace Genesis
                     studio_.task->cancel();
                 studio_.running.wait();
             }
+            regression_.shutdown(engine_);
             game_center_.shutdown(engine_);
             bottom_panels_.shutdown();
             viewport_2d_.shutdown();
@@ -719,6 +720,8 @@ namespace Genesis
             if (options.game_agent) studio_.use_agent = true;
             pg_show_rhi_ = options.show_rhi;
             pg_profiler_ = options.show_profiler;
+            pg_regression_ = options.show_regression;
+            regression_.setReportFolder(options.regression_dir);
             history_.threshold = options.slow_ms;
             history_.enabled = !options.no_profile && (!options.benchmark_frames || options.benchmark_profile);
             export_rhi_ = !options.rhi_report.empty();
@@ -1403,8 +1406,9 @@ namespace Genesis
             const bool open = ImGui::Begin("Viewport", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             const bool inspect = open && workspace_ == WorkspaceTab::Pipeline;
+            if (!inspect || !pg_regression_) regression_.releaseImages(engine_);
             engine_.render().inspectRoutes(export_rhi_ || (inspect && pg_show_rhi_));
-            engine_.render().inspectPasses(inspect && !pg_show_rhi_ && !pg_profiler_ &&
+            engine_.render().inspectPasses(inspect && !pg_show_rhi_ && !pg_profiler_ && !pg_regression_ &&
                 (pg_thumbnails_ || pg_show_passes_ || !engine_.render().settings().use_pipeline_graph), pg_selected_preview_);
             engine_.render().setGameViewTarget({});
             engine_.render().setEditorViewportOutput({}, false);

@@ -1,4 +1,5 @@
 #include "editor/ui/game_center.hpp"
+#include "editor/ui/preview_texture.hpp"
 #include "editor/core/game_library.hpp"
 #include "editor/core/game_studio.hpp"
 #include "editor/core/mobile_export.hpp"
@@ -59,48 +60,6 @@ namespace Genesis::Editor
             char date[32]{};
             if (auto *t = std::localtime(&time)) std::strftime(date, sizeof(date), "   /   %Y-%m-%d", t);
             return category(game) + std::string(date);
-        }
-
-        // Bound both compressed input and decoded size before passing the PNG to
-        // the engine. These are UI images, not imports into the active project.
-        RHI::RHITexture *upload(Engine &engine, const Cover &cover)
-        {
-            const auto bytes = GameLibrary::readCover(cover);
-            if (bytes.size() < 24 || std::memcmp(bytes.data(), "\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16)) return nullptr;
-            auto dimension = [&](size_t i) {
-                return uint32_t(bytes[i]) << 24 | uint32_t(bytes[i + 1]) << 16 |
-                       uint32_t(bytes[i + 2]) << 8 | uint32_t(bytes[i + 3]);
-            };
-            const auto w = dimension(16), h = dimension(20);
-            if (!w || !h || w > 4096 || h > 4096 || w * h > 9 * 1024 * 1024) return nullptr;
-            auto image = ResourceIO::loadImageFromMemory(bytes.data(), bytes.size(), "game.center.cover");
-            if (!image || image->width != w || image->height != h || image->pixels.size() != w * h * 4) return nullptr;
-
-            RHI::TextureDesc desc;
-            desc.name = "game.center.thumbnail";
-            desc.usage |= uint32_t(RHI::TextureUsageFlagBits::TransferDst);
-            const float scale = std::min(1.f, 512.f / std::max(w, h));
-            desc.width = std::max(1u, uint32_t(w * scale));
-            desc.height = std::max(1u, uint32_t(h * scale));
-            auto *pixels = image->pixels.data();
-            if (scale < 1.f)
-                for (uint32_t y = 0; y < desc.height; ++y)
-                    for (uint32_t x = 0; x < desc.width; ++x)
-                    {
-                        const auto src = (y * h / desc.height) * w + x * w / desc.width;
-                        const auto dst = y * desc.width + x;
-                        if (src != dst) std::memcpy(pixels + dst * 4, pixels + src * 4, 4);
-                    }
-            auto *texture = engine.device()->createTexture(desc);
-            if (texture) engine.device()->writeTexture(texture, pixels, desc.width * desc.height * 4, desc.width, desc.height);
-            return texture;
-        }
-
-        void release(Engine &engine, RHI::RHITexture *texture)
-        {
-            if (!texture) return;
-            engine.render().forgetTexture(texture);
-            engine.render().frames().release(texture);
         }
 
         // Small, deterministic illustrations for projects that don't have a
@@ -512,7 +471,7 @@ namespace Genesis::Editor
                 auto matches = [&](const Entry &g) { return g.cover == old; };
                 const auto &games = library.games();
                 if (std::any_of(games.begin(), games.end(), matches)) { ++it; continue; }
-                release(engine, it->second.texture);
+                releasePreview(engine, it->second.texture);
                 it = thumbnails.erase(it);
             }
             dirty = false;
@@ -532,12 +491,12 @@ namespace Genesis::Editor
                         return a.second.last_use < b.second.last_use;
                     });
                     if (oldest->second.last_use == last_draw) return nullptr;
-                    release(engine, oldest->second.texture);
+                    releasePreview(engine, oldest->second.texture);
                     thumbnails.erase(oldest);
                 }
                 ++uploads;
                 // Cache failures too: a corrupt PNG must not be decoded every frame.
-                it = thumbnails.emplace(cover.path, Thumbnail{cover, upload(engine, cover)}).first;
+                it = thumbnails.emplace(cover.path, Thumbnail{cover, uploadPreview(engine, cover)}).first;
             }
             it->second.last_use = last_draw;
             return it->second.texture;
@@ -665,9 +624,9 @@ namespace Genesis::Editor
         auto &s = *state_;
         s.job.shutdown();
         if (s.pending_settings) s.sync(engine);
-        release(engine, s.draft.texture);
+        releasePreview(engine, s.draft.texture);
         s.draft = {};
-        for (const auto &item : s.thumbnails) release(engine, item.second.texture);
+        for (const auto &item : s.thumbnails) releasePreview(engine, item.second.texture);
         s.thumbnails.clear();
     }
 
@@ -677,13 +636,13 @@ namespace Genesis::Editor
         auto &draft = state_->draft;
         if (draft.source.path != png)
         {
-            release(engine, draft.texture);
+            releasePreview(engine, draft.texture);
             draft = {};
             draft.source.path = png;
             std::error_code ec;
             draft.source.modified = std::filesystem::last_write_time(png, ec);
             if (!ec) draft.source.bytes = std::filesystem::file_size(png, ec);
-            if (!ec) draft.texture = upload(engine, draft.source);
+            if (!ec) draft.texture = uploadPreview(engine, draft.source);
         }
         if (!draft.texture) return;
         const float w = std::min(400.f, ImGui::GetContentRegionAvail().x);

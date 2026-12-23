@@ -16,6 +16,7 @@
 #include "editor/ui/bottom_panels.hpp"
 #include "editor/ui/filesystem_import_dock.hpp"
 #include "editor/ui/game_center.hpp"
+#include "editor/ui/regression_panel.hpp"
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/ui/scene_tree_dock.hpp"
 #include "editor/ui/viewport_2d.hpp"
@@ -74,6 +75,8 @@ namespace Genesis
             std::string rhi_report;
             bool show_rhi = false;
             bool show_profiler = false;
+            bool show_regression = false;
+            std::string regression_dir;
             std::string profile_report;
             float slow_ms = 33.3f;
             std::string resource_report;      // `--resource-report <out.json>` (closure + memory budget)
@@ -227,6 +230,8 @@ namespace Genesis
             bool pg_show_passes_ = false;
             bool pg_show_rhi_ = false;
             bool pg_profiler_ = false;
+            bool pg_regression_ = false;
+            RegressionPanel regression_;
             FrameHistory history_;
             bool export_rhi_ = false;
             bool rhi_issues_only_ = false;

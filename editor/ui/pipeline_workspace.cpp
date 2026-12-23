@@ -216,15 +216,27 @@ namespace Genesis::Editor
             pg_output_node_ = 0;
             undo_redo_.markExplicitDirty();
         }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("RHI", &pg_show_rhi_)) pg_profiler_ = false;
+        if (avail_size.x >= 532.f) ImGui::SameLine();
+        if (ImGui::Checkbox("RHI", &pg_show_rhi_)) pg_profiler_ = pg_regression_ = false;
         ImGui::SameLine();
         if (ImGui::Checkbox("Profiler", &pg_profiler_))
         {
-            pg_show_rhi_ = false;
+            pg_show_rhi_ = pg_regression_ = false;
             engine_.render().inspectPasses(false);
             if (pg_profiler_ && !history_.pinned && !history_.slow.empty())
                 history_.pinned = history_.slow.back();
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Regression", &pg_regression_))
+        {
+            pg_show_rhi_ = pg_profiler_ = false;
+            engine_.render().inspectPasses(false);
+            engine_.render().inspectRoutes(export_rhi_);
+        }
+        if (pg_regression_)
+        {
+            regression_.draw(engine_, current_scene_path_, asset_root_, undo_redo_.isDirty());
+            return;
         }
         if (pg_profiler_)
         {

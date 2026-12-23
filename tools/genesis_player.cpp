@@ -12,10 +12,12 @@
  *
  *   3. Automated Playtest IPC (line-delimited JSON-RPC over stdin/stdout, logs forced to stderr):
  *      genesis_player --playtest-ipc [--backend metal|gl|vulkan|webgpu]
- *      Operations: open, act, inspect, capture, captureFrame, reset, close
+ *      Operations: open, act, inspect, profile, capture, captureFrame, reset, close
  */
 #include "animation/animation_system.hpp"
 #include "audio/audio.hpp"
+#include "assets/asset_pipeline.hpp"
+#include "debug/frame_profile.hpp"
 #include "engine/engine.hpp"
 #include "foundation_layer/genesis_log.hpp"
 #include "game/game_storage.hpp"
@@ -35,6 +37,9 @@
 #include "external/json.hpp"
 
 #include <SDL2/SDL.h>
+#if !defined(__EMSCRIPTEN__) && !defined(GENESIS_MOBILE) && (defined(__APPLE__) || defined(__linux__))
+#include <sys/resource.h>
+#endif
 #if defined(GENESIS_MOBILE)
 #include "mobile_boot.hpp"
 #if GENESIS_MOBILE_PROFILE
@@ -711,8 +716,12 @@ namespace
             }
             if (headless && params.value("touch", false))
                 engine->input().setTouchViewport(engine->render().logicalWidth(), engine->render().logicalHeight());
-            if (!storage_namespace.empty() && engine->hasStorage())
-                engine->storage().configure(asset_root, storage_namespace);
+            // The regression runner supplies a fresh save directory for each
+            // Player. Never load a previous score or write back to the user's save.
+            const auto scratch = headless ? params.value("save_root", std::string()) : std::string();
+            if (engine->hasStorage() && (!scratch.empty() || !storage_namespace.empty()))
+                engine->storage().configure(scratch.empty() ? asset_root : scratch,
+                    storage_namespace.empty() ? app_name : storage_namespace);
             if (!audio_bus_layout.empty() && engine->hasAudio())
                 engine->audio().loadBusLayoutFile(audio_bus_layout);
 
@@ -987,6 +996,80 @@ namespace
                 }
             });
             return found;
+        }
+
+        // Batch only. Sample ordinary Player ticks, keeping each submission's own
+        // asynchronous GPU result. No screenshots, IPC or waitIdle inside the sample loop.
+        Json profileFrames(const Json &params)
+        {
+            auto fail = [](const char *reason) { return Json{{"ok", false}, {"error", reason}}; };
+            if (!engine || !headless || !(fixed_dt > 0) || engine->multiplayer().active())
+                return fail("profile requires an offline, headless, fixed-step session");
+            auto count = [&](const char *key, int fallback) {
+                if (!params.contains(key)) return fallback;
+                const auto &n = params.at(key);
+                return n.is_number_integer() && n >= 0 && n <= 600 ? n.get<int>() : -1;
+            };
+            const int warmup = count("warmup", 30), samples = count("samples", 90);
+            if (warmup < 0 || samples < 5) return fail("Expected warmup 0..600 and samples 5..600");
+            for (int i = 0; i < warmup; ++i)
+                if (!tickOnce()) return fail("Player stopped during warmup");
+
+            struct Sample
+            {
+                std::shared_ptr<Profile::Frame> frame;
+                unsigned draws, triangles, width, height;
+                uint64_t gpu_texture_bytes;
+            };
+            std::vector<Sample> frames;
+            frames.reserve(samples);
+            engine->device()->waitIdle();
+            const auto start = Profile::Clock::now();
+            for (int i = 0; i < samples; ++i)
+            {
+                auto f = std::make_shared<Profile::Frame>();
+                Profile::Capture capture(f);
+                if (!tickOnce()) return fail("Player stopped while profiling");
+                capture.finish();
+                if (!f->index || (!frames.empty() && f->index <= frames.back().frame->index))
+                    return fail("Incomplete frame submission");
+                const auto &stats = engine->render().stats();
+                frames.push_back({std::move(f), stats.draw_calls, stats.triangles, stats.scene_width,
+                                  stats.scene_height, engine->render().scene().textures().gpuBytes()});
+            }
+            engine->device()->waitIdle();
+            const double elapsed = Profile::elapsed(start);
+            Profile::flushTraceResults();
+            Json peak_rss = nullptr;
+#if !defined(__EMSCRIPTEN__) && !defined(GENESIS_MOBILE) && (defined(__APPLE__) || defined(__linux__))
+            struct rusage usage{};
+            if (getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_maxrss > 0)
+            {
+#if defined(__APPLE__)
+                peak_rss = usage.ru_maxrss;
+#else
+                peak_rss = uint64_t(usage.ru_maxrss) * 1024;
+#endif
+            }
+#endif
+            Json rows = Json::array();
+            for (const auto &s : frames)
+            {
+                const auto &f = *s.frame;
+                const auto *gpu = f.result();
+                const auto &cpu = f.counters;
+                rows.push_back({{"index", f.index}, {"wall_ms", f.wall_ms},
+                    {"update_ms", cpu[Profile::Update].ms}, {"render_ms", cpu[Profile::Render].ms},
+                    {"gpu_ms", gpu && gpu->ms >= 0 ? Json(gpu->ms) : Json(nullptr)},
+                    {"gpu_source", f.gpu_note}, {"draw_calls", s.draws}, {"triangles", s.triangles},
+                    {"scene_size", {s.width, s.height}}, {"gpu_texture_bytes", s.gpu_texture_bytes}});
+            }
+            const auto cpu_bytes = engine->hasAssets() ? engine->assets().cpuTextureCacheBytes() +
+                engine->assets().cpuModelCacheBytes() : 0;
+            return {{"ok", true}, {"frames", std::move(rows)}, {"elapsed_ms", elapsed}, {"peak_rss_bytes", peak_rss},
+                    {"device", engine->device()->info().device_name}, {"cpu_asset_bytes", cpu_bytes},
+                    {"pipeline", engine->render().stats().effective_pipeline},
+                    {"dynamic_resolution", engine->render().settings().dynamic_resolution}};
         }
 
         Json buildInspectJson()
@@ -1375,6 +1458,8 @@ namespace
                 if (!session.engine) resp = Json{{"ok", false}, {"error", "no active session"}};
                 else resp = session.buildInspectJson();
             }
+            else if (op == "profile")
+                resp = session.profileFrames(params);
             else if (op == "capture" || op == "captureFrame")
             {
                 if (!session.engine)

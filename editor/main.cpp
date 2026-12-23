@@ -28,7 +28,8 @@ namespace
             "  --export-package <out.gpkg>          Export loaded scene to .gpkg\n"
             "  --make-particles-replica <out.gpkg>  Build 1:1 '3d particles' replica & export .gpkg\n"
             "  --headless                           Run without presenting an OS window\n"
-            "  --workspace <3d|2d|pipeline|rhi|profiler|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --workspace <3d|2d|pipeline|rhi|profiler|regression|game|studio|agent|center>  Select the initial editor workspace\n"
+            "  --regression-dir <dir>              View a regression directory containing latest.json\n"
             "  --no-profile                         Start without Editor history (Tracy remains independent)\n"
             "  --profile-report <file.json>         Write bounded frame history (requires --frames)\n"
             "  --slow-ms <ms>                       Slow wall-frame threshold, 0.1 to 10000 (default 33.3)\n"
@@ -162,11 +163,12 @@ int main(int argc, char **argv)
             {
                 if (ws == "3d" || ws == "3D") opts.initial_workspace = 0;
                 else if (ws == "2d" || ws == "2D") opts.initial_workspace = 1;
-                else if (ws == "pipeline" || ws == "rhi" || ws == "profiler")
+                else if (ws == "pipeline" || ws == "rhi" || ws == "profiler" || ws == "regression")
                 {
                     opts.initial_workspace = 2;
                     opts.show_rhi = ws == "rhi";
                     opts.show_profiler = ws == "profiler";
+                    opts.show_regression = ws == "regression";
                 }
                 else if (ws == "game") opts.initial_workspace = 3;
                 else if (ws == "studio" || ws == "agent")
@@ -176,6 +178,13 @@ int main(int argc, char **argv)
                 }
                 else if (ws == "center") opts.initial_workspace = 5;
             }
+        }
+        else if (arg == "--regression-dir")
+        {
+            nextArg(opts.regression_dir);
+            opts.initial_workspace = 2;
+            opts.show_rhi = opts.show_profiler = false;
+            opts.show_regression = true;
         }
         else if (arg == "--no-profile")
             opts.no_profile = true;
