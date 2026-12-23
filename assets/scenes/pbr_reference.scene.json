@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "name": "PBR Reference / Damaged Helmet",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": false,
+    "tonemap": "none",
+    "exposure": 1.0,
+    "gamma": 2.2,
+    "saturation": 1.0,
+    "vignette": 0.0,
+    "ambient": [0.0, 0.0, 0.0, 1.0],
+    "ambient_intensity": 0.0,
+    "shading": "cook_torrance",
+    "shadows": false,
+    "taa": false,
+    "bloom": false,
+    "ssao": false,
+    "dynamic_resolution": false,
+    "render_scale": 1.0
+  },
+  "environment": {
+    "hdr": "textures/small_equirect.hdr",
+    "intensity": 0.65,
+    "rotation": 0.0,
+    "skybox": false,
+    "ibl": true
+  },
+  "entities": [
+    {
+      "name": "Reference Camera",
+      "transform": {"position": [0, 0, 4]},
+      "components": {"camera": {"active": true, "fov": 32.0, "near": 0.1, "far": 50.0}}
+    },
+    {
+      "name": "Key",
+      "transform": {"euler": [-38, -32, 0]},
+      "components": {"light": {"type": "directional", "color": [1, 0.94, 0.86, 1], "intensity": 2.35}}
+    },
+    {
+      "name": "Rim",
+      "transform": {"euler": [-18, 120, 0]},
+      "components": {"light": {"type": "directional", "color": [0.55, 0.74, 1, 1], "intensity": 3.8}}
+    },
+    {
+      "name": "Subject",
+      "transform": {"position": [0, 0, 0], "euler": [6, -25, 0], "scale": [0.92, 0.92, 0.92]},
+      "mesh": {"model": "models/DamagedHelmet.glb"}
+    }
+  ]
+}

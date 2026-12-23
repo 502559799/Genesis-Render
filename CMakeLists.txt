@@ -844,6 +844,9 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
             add_test(NAME genesis_regression_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_genesis_regression.py")
             set_tests_properties(genesis_regression_tests PROPERTIES SKIP_RETURN_CODE 77)
+            add_test(NAME genesis_reference_tests
+                     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_genesis_reference.py")
+            set_tests_properties(genesis_reference_tests PROPERTIES SKIP_RETURN_CODE 77)
             add_test(NAME genesis_web_export_tests
                      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_web_export.py")
             add_test(NAME genesis_mobile_export_tests

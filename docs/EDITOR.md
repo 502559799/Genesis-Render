@@ -56,7 +56,7 @@
 
 ### Pipeline 工作区
 
-在顶部勾选 **Regression**，可在独立 Player 中对已保存场景录制性能和画面基线。点 **Compare** 复测，查看帧耗时、内存变化和差异热力图。没有已保存场景时可直接使用 Relay Arena。详见[自动性能与画面回归](P61_REGRESSION.md)。
+在顶部勾选 **Regression**，可在独立 Player 中对已保存场景录制性能和画面基线。点 **Compare** 复测，查看帧耗时、内存变化和差异热力图。也可以直接选择 **Relay Arena** 球场或 **PBR Reference** 标准头盔。详见[自动性能与画面回归](P61_REGRESSION.md)。如需和 Three.js、Filament 对照，请用[跨引擎基准工具](M11_REFERENCE.md)生成浏览器报告。
 
 | Render path | 可配置内容 | 查看画面 |
 |---|---|---|

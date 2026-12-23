@@ -17,6 +17,8 @@ cmake --build build --target GenesisEditor GenesisPlayer -j 8
 4. 勾选 **All 4 backends** 后使用单独的基线目录。先录制再比较，点击后端名切换报告。在非 GL 后端勾选 **Compare images to GL**，左图切换为本轮 OpenGL 画面。下方性能表始终比较该后端与自己的历史基线。
 5. 展开 **Pass criteria** 查看判定标准。**?** 提供操作说明，**Cancel** 中止采集，**Reload** 从磁盘重读报告，**Copy report path** 复制 `latest.json` 的路径。确认画面更改符合预期后，才用 **Replace baseline... → Replace** 更新基线。失败的录制不会替换已有基线。
 
+选择 **PBR Reference** 可用同样的步骤复测标准头盔的高光、磨损纹理和环境光。它读取内置的 [PBR 场景](../assets/scenes/pbr_reference.scene.json)，不切换当前编辑的场景。若要比较 Genesis、Three.js 和 Filament 的画面，按[标准画质与性能基准](M11_REFERENCE.md)运行命令行工具。Editor 的 **Compare** 只复测原生 Player。
+
 ## 命令行与报告
 
 Editor 和命令行共用 [genesis_regression.py](../tools/genesis_regression.py)。以下示例需要本机四个图形后端均可用。只测一个后端时，将两条命令中的 `--all-backends` 都换为 `--backend metal`，并使用另一个输出目录。

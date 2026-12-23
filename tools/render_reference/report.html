@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis · 画质与性能基准</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101416;color:#f6f7f8;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1250px;margin:auto;padding:28px 4vw 48px}header,nav,.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}h1{font-size:26px;letter-spacing:1px}h2{font-size:18px;margin:24px 0 4px}
+a{color:#93dfd1}nav{margin:14px 0}button,select{font:inherit;color:inherit;border-radius:6px;background:#242a2f;border:1px solid #394248;padding:6px 14px;cursor:pointer}
+button[aria-pressed=true]{color:#0c2320;background:#8ce1d1;border-color:#8ce1d1;font-weight:600}
+p,#meta,small{color:#afbbc2;font-size:14px}p{margin:7px 0 15px}.shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+figure{margin:0}figcaption{padding:4px 0;color:#cdd5d9;font-weight:600}img{width:100%;display:block;aspect-ratio:16/9;background:black}
+.bar{margin:22px 0 10px}#preview{margin:auto;position:relative;max-width:960px;background:black;overflow:hidden}
+#overlay,#line,#handle{position:absolute;inset:0}#line{width:1px;background:white;box-shadow:0 0 3px #000;pointer-events:none}
+#handle{width:100%;height:100%;cursor:ew-resize;opacity:0;margin:0}#preview:focus-within{outline:2px solid #93dfd1}
+#info{text-align:center;margin-top:10px;color:#c9f2ec;font-variant-numeric:tabular-nums}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+th,td{border-bottom:1px solid #343b41;padding:10px}th{color:#adbbc1;font-size:13px}th:first-child,td:first-child{text-align:left}
+@media(max-width:640px){.shots{grid-template-columns:1fr}main{padding:14px}.bar{gap:6px}button,select{padding:5px 8px}h1{font-size:21px}}
+</style>
+<main>
+<header><h1>Genesis · 画质与性能基准</h1><a href="report.json">查看原始数据 ↗</a></header>
+<div id="meta"></div>
+<nav id="tabs" aria-label="场景"></nav>
+<p id="description"></p>
+<div class="shots" id="shots"></div>
+<div class="bar">
+  <b>左侧 Genesis　/　右侧 <select id="reference" aria-label="对照引擎"><option value="three">Three.js</option><option value="filament">Filament</option></select></b>
+  <label><input id="diff" type="checkbox"> 显示差异热力图</label>
+  <a id="package">下载场景 .gpkg</a>
+</div>
+<div id="preview">
+  <img id="right" alt="参考画面">
+  <img id="overlay" alt="Genesis 画面">
+  <div id="line"></div>
+  <input id="handle" type="range" min="0" max="1000" value="500" aria-label="拖动或用方向键调整分割线">
+</div>
+<div id="info"></div>
+<p>拖动分割线查看同一位置。轮廓重合度用于排查机位偏差，平均误差仅统计前景，SSIM 统计全图。色彩转换、环境光预过滤与材质模型都会影响结果。热力图越亮，颜色偏差越大。</p>
+<h2>浏览器实测</h2>
+<div class="scroll"><table><thead><tr><th>引擎</th><th>帧间隔 P50</th><th>帧间隔 P95</th><th>JS 堆</th><th>缓冲区等</th><th>站点体积</th><th>gzip 后</th></tr></thead><tbody id="runtime"></tbody></table></div>
+<p>同一个 Chrome 串行运行，帧间隔受刷新率限制。JS 堆和缓冲区为采样结束时 V8 报告的内存，未统计进程总内存及显存。站点含运行库、场景与资源，gzip 为各文件分别压缩后求和。</p>
+<div id="native">
+<h2>Genesis 原生 Player · 独立采集</h2>
+<div class="scroll"><table><thead><tr><th>后端</th><th>整帧 P50</th><th>整帧 P95</th><th>GPU P50</th><th>GPU P95</th><th>峰值 RSS</th><th>绘制次数</th></tr></thead><tbody id="player"></tbody></table></div>
+<p>离线固定步长采集。各后端 GPU 计时范围有差异，不能与浏览器帧间隔直接比较。<a id="raw">查看原生报告 ↗</a></p>
+</div>
+</main>
+<script>
+const report = /*REPORT*/;
+const $ = id => document.getElementById(id);
+const descriptions = {
+    helmet: ["头盔", "观察面罩的绿色发光纹理、磨损边缘与下颌金属管的高光。"],
+    gallery: ["材质展廊", "从左到右依次为黄铜、透射玻璃、绒面和清漆。观察第二个球后方的竖线、第三个球的边缘光和第四个球的高光。前景火花固定在同一时刻。"],
+    car: ["汽车", "观察前灯、轮毂细节、侧窗和车身连续高光。"],
+    character: ["角色", "观察肩甲、胸甲、头部装饰和脚部的纹理及高光。此处使用静态模型。"]
+};
+const names = {genesis: "Genesis · WebGPU", three: "Three.js "+report.versions.three+" · WebGL 2",
+               filament: "Filament "+report.versions.filament+" · WebGL 2"};
+const ms = value => value == null ? "N/A" : value.toFixed(3)+" ms";
+const mib = value => value == null ? "N/A" : (value/1048576).toFixed(2)+" MiB";
+$("meta").textContent = "Chrome "+report.browser+"　·　"+report.size.join(" × ")+"　·　预热 "+report.warmup+" 帧　·　采集 "+report.samples+" 个间隔";
+let selected;
+function split() {
+    const x = $("handle").value/10;
+    $("overlay").style.clipPath = "inset(0 "+(100-x)+"% 0 0)";
+    $("line").style.left = x+"%";
+}
+function update() {
+    const ref = $("reference").value, diff = $("diff").checked;
+    $("right").src = selected+"/"+ref+(diff ? ".diff.png" : ".png");
+    $("overlay").src = selected+"/genesis.png";
+    for (const id of ["line","overlay","handle"]) $(id).style.display = diff ? "none" : "block";
+    const d = report.cases[selected].results[ref].difference;
+    $("info").textContent = "轮廓重合度 "+(100*d.iou).toFixed(2)+"%　·　前景平均误差 "+d.foreground_mae.toFixed(2)+" / 255　·　SSIM "+d.ssim.toFixed(5);
+    split();
+}
+function row(table, cells) {
+    const tr = $(table).insertRow();
+    for (const cell of cells) tr.insertCell().textContent = cell;
+}
+function show(key) {
+    selected = key;
+    for (const btn of $("tabs").children) btn.setAttribute("aria-pressed", btn.value === key);
+    const item = report.cases[key];
+    $("description").textContent = descriptions[key][1];
+    $("package").href = key+"/"+key+".gpkg";
+    for (const id of ["shots","runtime","player"]) $(id).replaceChildren();
+    for (const [engine,r] of Object.entries(item.results)) {
+        const figure = document.createElement("figure"), caption = document.createElement("figcaption");
+        const link = document.createElement("a"), img = new Image();
+        caption.textContent = img.alt = names[engine];
+        img.src = link.href = key+"/"+engine+".png";
+        link.target = "_blank";
+        link.append(img);
+        figure.append(caption, link);
+        $("shots").append(figure);
+        row("runtime", [names[engine], ms(r.p50_ms), ms(r.p95_ms), mib(r.js_heap_bytes), mib(r.backing_store_bytes), mib(r.bytes), mib(r.gzip_bytes)]);
+    }
+    $("native").hidden = !item.native;
+    $("raw").href = key+"/native/latest.json";
+    for (const [name,r] of Object.entries(item.native || {}))
+        row("player", [name,ms(r.frame_p50_ms),ms(r.frame_p95_ms),ms(r.gpu_p50_ms),ms(r.gpu_p95_ms),mib(r.peak_rss_mib*1048576),r.draws]);
+    update();
+}
+for (const key of Object.keys(report.cases)) {
+    const btn = document.createElement("button");
+    btn.textContent = descriptions[key][0];
+    btn.value = key;
+    btn.onclick = () => show(key);
+    $("tabs").append(btn);
+}
+$("reference").onchange = $("diff").onchange = update;
+$("handle").oninput = split;
+show(Object.keys(report.cases)[0]);
+</script>
+</html>

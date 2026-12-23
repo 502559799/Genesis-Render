@@ -117,7 +117,9 @@ namespace Genesis::Editor
         std::future<Json> job;
         fs::path external, dir;
         std::string selected, message, image_key;
-        bool all = false, use_sample = false, parity = false, baseline = false;
+        enum class Source { Saved, Arena, Pbr };
+        Source source = Source::Saved;
+        bool all = false, parity = false, baseline = false;
         int zoom = -1;
         Json report;
         std::array<RHI::RHITexture *, 3> textures{};
@@ -355,16 +357,20 @@ namespace Genesis::Editor
             if (ImGui::Button("Back to captures")) s.external.clear();
         }
         const bool viewing = !s.external.empty();
+        using Source = State::Source;
+        auto target = s.source == Source::Saved && scene.empty() ? Source::Arena : s.source;
         if (!viewing)
         {
             ImGui::BeginDisabled(busy);
             ImGui::SetNextItemWidth(142);
-            int target = s.use_sample || scene.empty() ? 1 : 0;
-            if (ImGui::BeginCombo("##source", target ? "Relay Arena" : "Saved scene"))
+            const char *title = target == Source::Saved ? "Saved scene" :
+                                target == Source::Arena ? "Relay Arena" : "PBR Reference";
+            if (ImGui::BeginCombo("##source", title))
             {
-                if (ImGui::Selectable("Saved scene", target == 0, scene.empty() ? ImGuiSelectableFlags_Disabled : 0))
-                    s.use_sample = false;
-                if (ImGui::Selectable("Relay Arena", target == 1)) s.use_sample = true;
+                if (ImGui::Selectable("Saved scene", target == Source::Saved, scene.empty() ? ImGuiSelectableFlags_Disabled : 0))
+                    target = s.source = Source::Saved;
+                if (ImGui::Selectable("Relay Arena", target == Source::Arena)) target = s.source = Source::Arena;
+                if (ImGui::Selectable("PBR Reference", target == Source::Pbr)) target = s.source = Source::Pbr;
                 ImGui::EndCombo();
             }
             ImGui::SameLine();
@@ -372,9 +378,10 @@ namespace Genesis::Editor
             if (ImGui::GetContentRegionAvail().x > 598) ImGui::SameLine();
             ImGui::EndDisabled();
         }
-        const bool sample = scene.empty() || s.use_sample;
+        const bool sample = target != Source::Saved;
         const std::string root = sample ? GENESIS_ASSET_DIR : assets;
-        const auto source = fs::absolute(sample ? fs::path(root) / "scenes/relay_arena.scene.json" : fs::path(scene)).lexically_normal().string();
+        const char *file = target == Source::Pbr ? "pbr_reference.scene.json" : "relay_arena.scene.json";
+        const auto source = fs::absolute(sample ? fs::path(root) / "scenes" / file : fs::path(scene)).lexically_normal().string();
         const auto dir = viewing ? s.external : outputDir(source, s.all ? "all" : backend);
         if (s.dir != dir && !busy)
         {
@@ -453,7 +460,8 @@ namespace Genesis::Editor
                 ImGui::TextWrapped("2. Save your changes, then Compare to check CPU, GPU, memory and pixels.");
             }
             ImGui::TextDisabled("960 x 540   /   30 warmup + 90 measured frames   /   60 Hz simulation");
-            if (scene.empty()) ImGui::TextWrapped("No saved scene selected. Using the built-in Relay Arena sample.");
+            if (scene.empty() && s.source == Source::Saved)
+                ImGui::TextWrapped("No saved scene selected. Using the built-in Relay Arena sample.");
         }
         ImGui::Spacing();
         if (!s.report.is_null())
