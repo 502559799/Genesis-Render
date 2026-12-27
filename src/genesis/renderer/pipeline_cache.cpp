@@ -5,6 +5,7 @@
 #include "renderer/render_internal.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#include <chrono>
 #include <cstring>
 
 namespace Genesis
@@ -31,6 +32,34 @@ namespace Genesis
                 return h;
             }
         } // namespace
+
+        PipelineKey PipelineKey::canonical() const
+        {
+            PipelineKey key = *this;
+            if (depth_format == RHI::PixelFormat::Undefined) key.depth_test = false;
+            if (!key.depth_test)
+            {
+                key.depth_write = false;
+                key.depth_compare = RHI::CompareOp::LessOrEqual;
+            }
+            return key;
+        }
+
+        PipelineKey PipelineKey::fullscreen(const char *fragment, const RHI::RHIResourceLayout *layout,
+                                             RHI::PixelFormat color, RHI::PixelFormat depth, bool test)
+        {
+            PipelineKey key;
+            key.vertex_shader = "common/fullscreen.vert";
+            key.fragment_shader = fragment;
+            key.layout = &layout->desc();
+            key.vertex_layout = VertexLayoutKind::Fullscreen;
+            key.cull = RHI::CullMode::None;
+            key.depth_test = test;
+            key.depth_write = false;
+            key.color_format = color;
+            key.depth_format = depth;
+            return key;
+        }
 
         uint64_t PipelineKey::hash() const
         {
@@ -87,16 +116,38 @@ namespace Genesis
 
         RHI::RHIPipeline *PipelineCache::get(const PipelineKey &key, const char *debug_name)
         {
-            auto it = pipelines_.find(key);
-            if (it != pipelines_.end()) return it->second;
+            return lookup(key, debug_name, false);
+        }
 
+        RHI::RHIPipeline *PipelineCache::lookup(const PipelineKey &request, const char *debug_name, bool speculative)
+        {
+            const auto key = request.canonical();
+            auto it = pipelines_.find(key);
+            if (it != pipelines_.end())
+            {
+                if (it->second) ++counts_.hits;
+                else ++counts_.failed;
+                return it->second;
+            }
+
+            const auto start = std::chrono::steady_clock::now();
+            auto *pipeline = create(key, debug_name);
+            counts_.create_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (pipeline) ++counts_.created;
+            else ++counts_.failed;
+            if (pipeline || !speculative) pipelines_.emplace(key, pipeline);
+            return pipeline;
+        }
+
+        RHI::RHIPipeline *PipelineCache::create(const PipelineKey &key, const char *debug_name)
+        {
+            if (!device_ || !key.vertex_shader || !key.fragment_shader) return nullptr;
             RHI::PipelineDesc d;
             d.name = debug_name ? debug_name : (std::string(key.vertex_shader) + "+" + key.fragment_shader);
             RHI::ShaderStageDesc vs, fs;
             if (!detail::fillShaderStage(key.vertex_shader, device_->backend(), RHI::ShaderStageFlagBits::Vertex, vs) ||
                 !detail::fillShaderStage(key.fragment_shader, device_->backend(), RHI::ShaderStageFlagBits::Fragment, fs))
             {
-                pipelines_[key] = nullptr;
                 return nullptr;
             }
             d.shaders = {vs, fs};
@@ -105,8 +156,8 @@ namespace Genesis
             d.rasterizer.cull_mode = key.cull;
             d.rasterizer.front_face = RHI::FrontFace::CounterClockwise;
             d.rasterizer.polygon_mode = key.polygon;
-            d.depth_stencil.depth_test = key.depth_test && key.depth_format != RHI::PixelFormat::Undefined;
-            d.depth_stencil.depth_write = key.depth_write && d.depth_stencil.depth_test;
+            d.depth_stencil.depth_test = key.depth_test;
+            d.depth_stencil.depth_write = key.depth_write;
             d.depth_stencil.depth_compare = key.depth_compare;
 
             RHI::BlendAttachmentState &b = d.blend.attachments[0];
@@ -145,16 +196,16 @@ namespace Genesis
 
             RHI::RHIPipeline *p = device_->createPipeline(d);
             if (!p) GEN_LOG_ERROR("[Pipeline] failed to create '%s'", d.name.c_str());
-            pipelines_[key] = p;
             return p;
         }
 
         void PipelineCache::shutdown()
         {
-            if (!device_) return;
             for (auto &kv : pipelines_)
                 if (kv.second) device_->destroyPipeline(kv.second);
             pipelines_.clear();
+            counts_ = {};
+            device_ = nullptr;
         }
 
     } // namespace Render

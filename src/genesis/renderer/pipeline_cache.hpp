@@ -55,6 +55,10 @@ namespace Genesis
             RHI::PixelFormat color_format = RHI::PixelFormat::RGBA16_SFLOAT;
             RHI::PixelFormat depth_format = RHI::PixelFormat::Undefined;
 
+            PipelineKey canonical() const;
+            static PipelineKey fullscreen(const char *fragment, const RHI::RHIResourceLayout *layout,
+                                          RHI::PixelFormat color, RHI::PixelFormat depth = RHI::PixelFormat::Undefined,
+                                          bool depth_test = false);
             uint64_t hash() const;
             bool operator==(const PipelineKey &o) const;
         };
@@ -62,6 +66,17 @@ namespace Genesis
         struct PipelineKeyHasher
         {
             size_t operator()(const PipelineKey &k) const { return (size_t)k.hash(); }
+        };
+
+        struct PipelineCounts
+        {
+            uint64_t hits = 0, created = 0, failed = 0;
+            double create_ms = 0;
+
+            PipelineCounts operator-(const PipelineCounts &old) const
+            {
+                return {hits - old.hits, created - old.created, failed - old.failed, create_ms - old.create_ms};
+            }
         };
 
         class PipelineCache
@@ -72,11 +87,17 @@ namespace Genesis
 
             // Returns nullptr (and logs once) when the pipeline cannot be built.
             RHI::RHIPipeline *get(const PipelineKey &key, const char *debug_name = nullptr);
+            // A failed speculative creation must not poison the on-demand path.
+            bool prewarm(const PipelineKey &key) { return lookup(key, nullptr, true) != nullptr; }
+            const PipelineCounts &counts() const { return counts_; }
             size_t size() const { return pipelines_.size(); }
 
             static RHI::VertexLayout vertexLayout(VertexLayoutKind kind);
 
         private:
+            RHI::RHIPipeline *lookup(const PipelineKey &key, const char *debug_name, bool speculative);
+            RHI::RHIPipeline *create(const PipelineKey &key, const char *debug_name);
+            PipelineCounts counts_;
             RHI::RHIDevice *device_ = nullptr;
             std::unordered_map<PipelineKey, RHI::RHIPipeline *, PipelineKeyHasher> pipelines_;
         };

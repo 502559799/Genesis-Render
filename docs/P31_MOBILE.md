@@ -78,7 +78,13 @@ python3 tools/genesis_cli.py export-mobile /tmp/Prism.gpkg --platform ios \
 
 构建目录默认为 `build-mobile/<平台>`。用 `--build-dir` 覆盖时，每个平台独立使用一个目录。输出和编译缓存均放在输入工程之外，以免被打入游戏包。Android 调试密钥 `genesis-debug.p12` 保存在构建目录中，仅供本地测试。覆盖安装需要相同 ID 和签名。换机器或清理构建缓存后，若要保留旧存档，请使用原签名重新打包，或改 ID 并行测试。卸载会清除原存档。
 
+### iOS 窗口与场景生命周期
+
+iOS 27.2.1 上，使用 iOS 27.1 SDK 构建的旧版 SDL2 Player 在进入引擎前触发 UIKit 的 `NoSceneLifecycleAdoption` 检查并退出。新版 `Info.plist` 声明单个 UIKit 场景，由 `GenesisSceneDelegate` 把 SDL 持有的窗口绑定到对应的 `UIWindowScene`。SDL 创建 Metal 视图后再显示窗口，销毁前先隐藏。SDL 继续负责输入、前后台通知和内存警告。这里的 UIKit 场景与游戏的 `.scene.json` 相互独立。已有游戏包无需改动，旧版原生应用需重新构建和签名。
+
 ## 画质与场景优先级
+
+`--tier scene|auto|low|medium|high` 为没有显式 `render.quality_tier` 的场景设置效果预算，默认 `scene` 保留原画质。可配合 `--quality adaptive` 使用，参见[效果档位、判级规则与验收](M24_EFFECT_QUALITY.md)。
 
 `--quality` 为未指定分辨率的场景提供初始策略。Android 和 iOS 复用 [引擎动态分辨率控制器](P18_RESOLUTION.md)，比例按每条边计算，预算指 GPU 耗时，不是锁帧承诺。
 
@@ -89,7 +95,7 @@ python3 tools/genesis_cli.py export-mobile /tmp/Prism.gpkg --platform ios \
 
 场景 `render` 中只要显式设置了 `dynamic_resolution` 或 `render_scale`，就按场景配置执行，包括固定 100%。单独设置 `min_render_scale` 或 `target_gpu_ms` 只覆盖相应参数。运行时修改仍生效。旧 Editor 可能已经把默认值写成了显式配置；在 `Scene resolution / VRS` 勾选 `Use Player resolution defaults`，保存并重新导出即可恢复继承。取消勾选或编辑模式、比例则固定为该场景自己的策略。
 
-标准管线只调整 3D 场景目标，不改窗口、最终 HUD、触控和自定义离屏纹理尺寸。自定义管线保留自己的尺寸。每四帧异步采样一次，持续超预算时降档，持续有余量时回升；若缺少有效 GPU 时间戳，保持当前比例，不用 CPU 帧时或垂直同步等待代替。
+标准管线只调整 3D 场景目标，不改窗口、最终 HUD、触控和自定义离屏纹理尺寸。自定义管线保留自己的尺寸。通常每四帧异步采样一次，移动 Auto 在启动校准期逐帧采样。持续超预算时降低比例，持续有余量时回升。连续 3 个有效样本超过 250 ms 时可直接降到策略下限。若缺少有效 GPU 时间戳，保持当前比例，不用 CPU 帧时或垂直同步等待代替。
 
 ## 真机性能复测
 

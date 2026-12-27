@@ -831,6 +831,22 @@ TEST_GPU(pipeline_inspector, actual_pass_outputs_across_render_paths)
         Image img;
         CHECK(te.capture(img));
         checkEditorView();
+        if (i == uint32_t(Render::PipelinePreset::MaterialGlow))
+        {
+            // The composite attachment is already tone mapped. Its preview and
+            // the displayed frame should differ only by half-float rounding.
+            Image composite, output;
+            for (const auto &pass : rs.passPreviews())
+            {
+                auto *node = pg.findNode(pass.node);
+                if (!node || pass.depth || !pass.thumbnail) continue;
+                if (node->kind == Render::GraphNodeKind::HdrComposite) composite = readPreview(pass);
+                if (node->kind == Render::GraphNodeKind::ViewportOutput) output = readPreview(pass);
+            }
+            CHECK(composite.valid() && output.valid());
+            CHECK(composite.meanAbsDifference(output) < .001f);
+            CHECK(std::abs(output.averageLuminance() - img.averageLuminance()) < .001f);
+        }
     }
     for (auto kind : {Render::GraphNodeKind::RayTrace, Render::GraphNodeKind::HybridTrace,
                       Render::GraphNodeKind::CustomCommands, Render::GraphNodeKind::GaussianSplats,

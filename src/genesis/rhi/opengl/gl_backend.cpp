@@ -30,6 +30,16 @@ namespace Genesis
             case PixelFormat::RG8_UNORM: return {GL_RG8, GL_RG, GL_UNSIGNED_BYTE};
             case PixelFormat::RGB8_UNORM: return {GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE};
             case PixelFormat::RGBA8_UNORM: return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ETC2_RGB8_UNORM: return {0x9274, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ETC2_RGB8_SRGB: return {0x9275, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ETC2_RGBA8_UNORM: return {0x9278, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ETC2_RGBA8_SRGB: return {0x9279, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_4x4_UNORM: return {0x93B0, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_4x4_SRGB: return {0x93D0, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_6x6_UNORM: return {0x93B4, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_6x6_SRGB: return {0x93D4, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_8x8_UNORM: return {0x93B7, GL_RGBA, GL_UNSIGNED_BYTE};
+            case PixelFormat::ASTC_8x8_SRGB: return {0x93D7, GL_RGBA, GL_UNSIGNED_BYTE};
             case PixelFormat::RGBA8_SRGB: return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE};
             case PixelFormat::BGRA8_UNORM: return {GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE};
             case PixelFormat::R16_SFLOAT: return {GL_R16F, GL_RED, GL_HALF_FLOAT};
@@ -460,6 +470,13 @@ namespace Genesis
                 info_.supports_compute = major > 4 || (major == 4 && minor >= 3);
             }
 #endif
+            // ETC2 is core from GL 4.3, or exposed by ES3 compatibility.
+            GLint gl_major = 0, gl_minor = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &gl_major);
+            glGetIntegerv(GL_MINOR_VERSION, &gl_minor);
+            info_.supports_etc2 = gl_major > 4 || (gl_major == 4 && gl_minor >= 3) ||
+                                  SDL_GL_ExtensionSupported("GL_ARB_ES3_compatibility");
+            info_.supports_astc_ldr = SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr");
             info_.supports_geometry_shader = true;
             auto &probes = info_.probes;
             using P = ProbeState;
@@ -750,6 +767,7 @@ namespace Genesis
 
         RHITexture *GLDevice::createTexture(const TextureDesc &desc)
         {
+            if (pixelFormatIsCompressed(desc.format) && !info_.supportsCompressedTexture(desc)) return nullptr;
             GLuint id = 0;
             glGenTextures(1, &id);
             GLenum target = glTextureTarget(desc.type);
@@ -799,7 +817,10 @@ namespace Genesis
                 {
                     uint32_t w = std::max(1u, desc.width >> mip);
                     uint32_t h = std::max(1u, desc.height >> mip);
-                    glTexImage2D(target, mip, fmt.internal_format, w, h, 0, fmt.format, fmt.type, nullptr);
+                    if (pixelFormatIsCompressed(desc.format))
+                        glCompressedTexImage2D(target, mip, fmt.internal_format, w, h, 0,
+                                               GLsizei(textureLevelBytes(desc.format, w, h)), nullptr);
+                    else glTexImage2D(target, mip, fmt.internal_format, w, h, 0, fmt.format, fmt.type, nullptr);
                 }
             }
 
@@ -1190,7 +1211,12 @@ namespace Genesis
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
             uint32_t bpp = pixelFormatBytesPerPixel(t->format());
-            if (target == GL_TEXTURE_CUBE_MAP)
+            if (pixelFormatIsCompressed(t->format()))
+            {
+                if (size == textureLevelBytes(t->format(), width, height))
+                    glCompressedTexSubImage2D(target, mip, 0, 0, width, height, fmt.internal_format, GLsizei(size), data);
+            }
+            else if (target == GL_TEXTURE_CUBE_MAP)
             {
                 for (uint32_t layer = 0; layer < layer_count; ++layer)
                 {

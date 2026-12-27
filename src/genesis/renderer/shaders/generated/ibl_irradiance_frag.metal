@@ -60,6 +60,23 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _109 [[bu
     float3 right = fast::normalize(cross(up, N));
     float3 tangent_up = cross(N, right);
     float3 irradiance = float3(0.0);
+    int count = int(_109.u_ibl_a.w);
+    if (count > 0)
+    {
+        float area = ((1.5 * _109.u_ibl_b.z) * _109.u_ibl_b.z) / float(count);
+        float2 dir = float2(1.0, 0.0);
+        for (int i = 0; i < count; i++)
+        {
+            float r2 = (float(i) + 0.5) / float(count);
+            float z = sqrt(1.0 - r2);
+            float3 L = (N * z) + (((right * dir.x) + (tangent_up * dir.y)) * sqrt(r2));
+            float lod = fast::max(0.0, 0.5 * log2(area / z));
+            irradiance += u_src_cube.sample(u_src_cubeSmplr, L, level(lod)).xyz;
+            dir = float2x2(float2(-0.737368881702423095703125, 0.675490319728851318359375), float2(-0.675490319728851318359375, -0.737368881702423095703125)) * dir;
+        }
+        out.out_color = float4(fast::max(irradiance / float3(float(count)), float3(0.0)), 1.0);
+        return out;
+    }
     float sample_count = 0.0;
     for (float phi = 0.0; phi < 6.283185482025146484375; phi += 0.052359879016876220703125)
     {
@@ -75,4 +92,3 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _109 [[bu
     out.out_color = float4(fast::max(irradiance, float3(0.0)), 1.0);
     return out;
 }
-

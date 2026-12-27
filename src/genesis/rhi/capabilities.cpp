@@ -320,7 +320,15 @@ namespace Genesis::RHI
                         "Opaque scene and sky only", Implementation::Native, Cause::None, p.rate_map} :
                 optionalStage("vrs", "Variable rate shading", false, p.rate_map,
                               "Exposed rate control has no enabled pipeline on this device."),
-            textures
+            textures,
+            (info.supports_astc_ldr || info.supports_etc2) ?
+                Feature{"ktx2", "KTX2 / Basis Universal", Support::Full,
+                        info.supports_astc_ldr ? (info.supports_etc2 ? "ASTC + ETC2" : "ASTC") : "ETC2",
+                        "2D LDR. See Material Texture Maps for the format selected per texture.",
+                        Implementation::Native, Cause::None, {ProbeState::Exposed, "Enabled texture compression"}} :
+                Feature{"ktx2", "KTX2 / Basis Universal", Support::Degraded, "RGBA8",
+                        "Neither ETC2 nor ASTC LDR is exposed by this backend. Decode on the CPU.",
+                        Implementation::Fallback, Cause::ApiLimited, {ProbeState::ApiLimited, "No enabled texture compression"}}
         };
     }
 }

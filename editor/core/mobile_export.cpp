@@ -41,6 +41,8 @@ namespace Genesis::Editor
                            !fs::path(signing_config).is_absolute() || (platform == "ipa" && icon.empty()))) ||
             (install_confirmed && (platform == "ios" || platform == "web")) ||
             (preview_web && platform != "web") ||
+            (!tier.empty() && tier != "scene" && tier != "auto" && tier != "low" &&
+             tier != "medium" && tier != "high") ||
             (!quality.empty() && quality != "adaptive" && quality != "scene" &&
              quality != "quality" && quality != "performance")) return {};
 
@@ -71,6 +73,7 @@ namespace Genesis::Editor
         add("--app-name", app_name);
         add("--icon", icon);
         add("--quality", quality);
+        add("--tier", tier);
         if (profile) args.emplace_back("--profile");
         if (install_confirmed)
         {

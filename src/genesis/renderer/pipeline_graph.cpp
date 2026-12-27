@@ -171,7 +171,25 @@ namespace Genesis
                      {0.26f, 0.58f, 0.82f, 1.0f},
                      {{"HDR Color", GraphPinType::HdrColor, false},
                       {"Scene Depth", GraphPinType::DepthBuffer, true}},
-                     {{"Resolved HDR", GraphPinType::HdrColor, false}}}
+                     {{"Resolved HDR", GraphPinType::HdrColor, false}}},
+                    {GraphNodeKind::ScreenReflection, "screen_reflection", "Floor Reflection (SSR)", "HDR Lighting & Tonemap",
+                     "Trace visible objects on a horizontal plane at Floor Y. Connect depth from the same camera. Misses keep the original lighting.",
+                     {0.17f, 0.49f, 0.62f, 1.f},
+                     {{"HDR Color", GraphPinType::HdrColor}, {"Scene Depth", GraphPinType::DepthBuffer}},
+                     {{"Reflected HDR", GraphPinType::HdrColor}}},
+                    {GraphNodeKind::DepthOfField, "depth_of_field", "Depth of Field", "HDR Lighting & Tonemap",
+                     "Keep the focus band sharp. Blur increases with distance from focus. Use the same camera's depth before HDR Composite.",
+                     {0.17f, 0.49f, 0.62f, 1.f},
+                     {{"HDR Color", GraphPinType::HdrColor}, {"Scene Depth", GraphPinType::DepthBuffer}},
+                     {{"Focused HDR", GraphPinType::HdrColor}}},
+                    {GraphNodeKind::ColorLut, "color_lut", "Color LUT", "Post FX Filters",
+                     "Apply a 3D color lookup after HDR Composite. Use a horizontal PNG strip of N blue slices, red across, green down.",
+                     {0.54f, 0.32f, 0.58f, 1.f},
+                     {{"Linear LDR", GraphPinType::ColorImage}}, {{"Graded", GraphPinType::ColorImage}}},
+                    {GraphNodeKind::FXAA, "fxaa", "Spatial AA (FXAA)", "Post FX Filters",
+                     "Smooth high-contrast edges in a single frame. Place after HDR Composite and grading, before Viewport Output.",
+                     {0.26f, 0.58f, 0.82f, 1.f},
+                     {{"Image", GraphPinType::ColorImage}}, {{"Antialiased", GraphPinType::ColorImage}}}
                 };
                 return kSpecs;
             }
@@ -186,6 +204,9 @@ namespace Genesis
         {
             nodes_.clear();
             links_.clear();
+            compiled_index_.clear();
+            input_offsets_.clear();
+            input_links_.clear();
             compiled_order_.clear();
             next_node_id_ = 1;
             next_link_id_ = 1;
@@ -201,6 +222,8 @@ namespace Genesis
             case PipelinePreset::SplitNeonVsPbr: return "Split-Screen Wipe: PBR vs Neon Sobel Branch";
             case PipelinePreset::DreamySoftGlow: return "Dual-Branch Dreamy Soft-Focus + Warm Grade";
             case PipelinePreset::RetroCyberCrt: return "Retro Cyber CRT (Pixelate + Scanline + Lens)";
+            case PipelinePreset::MaterialGlow: return "Material glow (Scene + Bloom + ACES)";
+            case PipelinePreset::CameraEffects: return "Camera effects (Floor SSR + DOF + LUT + FXAA + sRGB)";
             default: return "Custom Pipeline";
             }
         }
@@ -315,8 +338,20 @@ namespace Genesis
                 n.params = Math::Vec4(1, 0.8f, 0.9f, 1); // shadows, AO radius, reflection strength, denoise
                 break;
             case GraphNodeKind::ViewportOutput:
-                // x = gamma
+                // mode 0 = legacy gamma, 1 = IEC sRGB. x = legacy gamma
                 n.params = Math::Vec4(2.2f, 1.0f, 0.0f, 0.0f);
+                break;
+            case GraphNodeKind::ScreenReflection:
+                n.params = Math::Vec4(.52f, 0.f, 12.f, .15f); // strength, plane Y, distance, thickness
+                break;
+            case GraphNodeKind::DepthOfField:
+                n.params = Math::Vec4(6.f, 1.f, 14.f, 7.f); // focus, sharp width, aperture, max radius at 1080p
+                break;
+            case GraphNodeKind::ColorLut:
+                n.params = Math::Vec4(1.f, 0.f, 0.f, 0.f);
+                break;
+            case GraphNodeKind::FXAA:
+                n.params = Math::Vec4(1.f, .125f, .04f, 0.f); // strength, relative and absolute edge thresholds
                 break;
             case GraphNodeKind::TAA:
                 // x = blend, y = variance_gamma, z = sharpen, w = unused
@@ -375,6 +410,16 @@ namespace Genesis
             for (const GraphLink &l : links_)
                 if (l.to_node == to_node && l.to_slot == to_slot) return &l;
             return nullptr;
+        }
+
+        const GraphLink *PipelineGraph::executionInput(uint32_t node, uint32_t slot) const
+        {
+            const int32_t index = compiledIndex(node);
+            if (index < 0 || size_t(index) + 1 >= input_offsets_.size()) return nullptr;
+            const auto first = input_offsets_[index];
+            if (slot >= input_offsets_[index + 1] - first) return nullptr;
+            const auto link = input_links_[first + slot];
+            return link < links_.size() ? &links_[link] : nullptr;
         }
 
         bool PipelineGraph::wouldCreateCycle(uint32_t from_node, uint32_t to_node) const
@@ -500,6 +545,7 @@ namespace Genesis
             uint32_t max_id = 0;
             for (GraphNode &n : nodes_)
             {
+                n.bypass_reason = nullptr;
                 n.live = false;
                 n.execution_order = -1;
                 max_id = std::max(max_id, n.id);
@@ -515,6 +561,30 @@ namespace Genesis
             compiled_index_.assign(std::min(uint64_t(max_id) + 1, uint64_t(node_count) * 2 + 1), -1);
             for (size_t i = 0; i < node_count; ++i)
                 if (nodes_[i].id < compiled_index_.size()) compiled_index_[nodes_[i].id] = (int32_t)i;
+
+            // Compile the editable wires once. Following bypasses during graph
+            // construction or each draw would repeatedly scan the whole DAG.
+            input_offsets_.resize(node_count + 1);
+            input_offsets_[0] = 0;
+            for (size_t i = 0; i < node_count; ++i)
+                input_offsets_[i + 1] = input_offsets_[i] + nodeSpec(nodes_[i].kind).inputs.size();
+            input_links_.assign(input_offsets_.back(), links_.size());
+            for (size_t i = 0; i < links_.size(); ++i)
+            {
+                const auto &link = links_[i];
+                const int32_t dst = compiledIndex(link.to_node);
+                if (dst >= 0 && link.to_slot < nodeSpec(nodes_[dst].kind).inputs.size())
+                    input_links_[input_offsets_[dst] + link.to_slot] = i;
+            }
+            for (auto &wire : input_links_)
+            {
+                for (size_t hop = 0; wire < links_.size() && hop < node_count; ++hop)
+                {
+                    const int32_t src = compiledIndex(links_[wire].from_node);
+                    if (src < 0 || nodes_[src].enabled || !nodes_[src].isCameraFilter()) break;
+                    wire = input_links_[input_offsets_[src]];
+                }
+            }
 
             // Locate sink node: either Solo node (if alive) or ViewportOutput
             int32_t sink_idx = -1;
@@ -547,11 +617,12 @@ namespace Genesis
             rev_q.push_back(sink_idx);
             for (size_t head = 0; head < rev_q.size(); ++head)
             {
-                const uint32_t cur_id = nodes_[(size_t)rev_q[head]].id;
-                for (const GraphLink &l : links_)
+                const auto dst = rev_q[head];
+                for (size_t pin = input_offsets_[dst]; pin < input_offsets_[dst + 1]; ++pin)
                 {
-                    if (l.to_node != cur_id || l.from_node > max_id) continue;
-                    const int32_t up_idx = compiledIndex(l.from_node);
+                    const auto wire = input_links_[pin];
+                    if (wire >= links_.size()) continue;
+                    const int32_t up_idx = compiledIndex(links_[wire].from_node);
                     if (up_idx < 0 || !nodes_[(size_t)up_idx].enabled) continue;
                     if (!reachable[(size_t)up_idx])
                     {
@@ -567,7 +638,9 @@ namespace Genesis
             for (const GraphLink &l : links_)
             {
                 if (l.from_node > max_id || l.to_node > max_id) continue;
-                const int32_t u = compiledIndex(l.from_node);
+                const auto *active = executionInput(l.to_node, l.to_slot);
+                if (!active) continue;
+                const int32_t u = compiledIndex(active->from_node);
                 const int32_t v = compiledIndex(l.to_node);
                 if (u < 0 || v < 0 || !reachable[(size_t)u] || !reachable[(size_t)v]) continue;
                 adj[(size_t)u].push_back(v);
@@ -707,6 +780,38 @@ namespace Genesis
                 addLink(n_blr, 0, n_grd, 0);
                 addLink(n_grd, 0, n_mix, 1);
                 addLink(n_mix, 0, n_out, 0);
+            }
+            else if (preset == PipelinePreset::CameraEffects)
+            {
+                const auto scene = addNode(GraphNodeKind::ScenePass, {20, 40});
+                const auto reflection = addNode(GraphNodeKind::ScreenReflection, {265, 40});
+                const auto focus = addNode(GraphNodeKind::DepthOfField, {510, 150});
+                const auto composite = addNode(GraphNodeKind::HdrComposite, {755, 150});
+                const auto lut = addNode(GraphNodeKind::ColorLut, {1000, 150});
+                const auto aa = addNode(GraphNodeKind::FXAA, {1245, 150});
+                const auto output = addNode(GraphNodeKind::ViewportOutput, {1490, 150});
+                findNode(output)->mode = 1;
+                addLink(scene, 0, reflection, 0);
+                addLink(scene, 1, reflection, 1);
+                addLink(reflection, 0, focus, 0);
+                addLink(scene, 1, focus, 1);
+                addLink(focus, 0, composite, 0);
+                addLink(composite, 0, lut, 0);
+                addLink(lut, 0, aa, 0);
+                addLink(aa, 0, output, 0);
+            }
+            else if (preset == PipelinePreset::MaterialGlow)
+            {
+                const auto scene = addNode(GraphNodeKind::ScenePass, {20.f, 40.f});
+                const auto bloom = addNode(GraphNodeKind::Bloom, {265.f, 170.f});
+                const auto composite = addNode(GraphNodeKind::HdrComposite, {510.f, 40.f});
+                const auto output = addNode(GraphNodeKind::ViewportOutput, {755.f, 40.f});
+                findNode(bloom)->params = Math::Vec4(.5f, .2f, .8f, 1.f);
+                findNode(composite)->params = Math::Vec4(1.1f, .6f, 0.f, 0.f);
+                addLink(scene, 0, composite, 0);
+                addLink(scene, 0, bloom, 0);
+                addLink(bloom, 0, composite, 2);
+                addLink(composite, 0, output, 0);
             }
             else // RetroCyberCrt
             {

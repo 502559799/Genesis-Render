@@ -65,6 +65,7 @@ namespace Genesis
             case ImportResourceType::ShaderSource: return "ShaderSource";
             case ImportResourceType::GaussianSplat: return "GaussianSplat";
             case ImportResourceType::AssetPackage: return "AssetPackage";
+            case ImportResourceType::Ktx2: return "Ktx2";
             case ImportResourceType::SpriteSequence: return "SpriteSequence";
             case ImportResourceType::Count: break;
             }
@@ -97,6 +98,7 @@ namespace Genesis
             case ImportResourceType::ShaderSource: return "Shader Source";
             case ImportResourceType::GaussianSplat: return "3D Gaussian Splat";
             case ImportResourceType::AssetPackage: return "Genesis Asset Package (.gpkg)";
+            case ImportResourceType::Ktx2: return "KTX2 / GPU Texture";
             case ImportResourceType::SpriteSequence: return "Sprite Sequence / Frame Animation";
             case ImportResourceType::Count: break;
             }
@@ -196,6 +198,7 @@ namespace Genesis
             const std::string ext = ResourceIO::pathExtension(path);
             const std::string fname = lowerAscii(ResourceIO::pathFilename(path));
 
+            if (ext == "ktx2") return ImportResourceType::Ktx2;
             if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" || ext == "hdr")
                 return ImportResourceType::Texture2D;
 
@@ -554,6 +557,7 @@ namespace Genesis
                     s.push_back(makeBool("verify_toc", "Verify Package TOC", "Package", true));
                     break;
 
+                case ImportResourceType::Ktx2:
                 case ImportResourceType::Count:
                     break;
                 }

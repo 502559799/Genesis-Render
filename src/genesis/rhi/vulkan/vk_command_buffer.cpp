@@ -754,7 +754,7 @@ namespace Genesis
         {
             GS_PROFILE_SCOPE(Readback);
             VkTextureRHI *t = static_cast<VkTextureRHI *>(src);
-            if (!t || !dst || !device) return false;
+            if (!t || pixelFormatIsCompressed(t->format()) || !dst || !device) return false;
             if (inside_pass)
             {
                 GEN_LOG_ERROR("[VK] readImagePixels called inside a render pass");

@@ -4,6 +4,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "animation/ragdoll.hpp"
 #include "animation/skeleton.hpp"
+#include "animation/animation_system.hpp"
 #include "assets/assets.hpp"
 #include "audio/audio.hpp"
 #include "engine/engine.hpp"
@@ -477,7 +478,13 @@ namespace Genesis
                             })
                     .method("destroy", [](EntityHandle &h) { h.world->destroyEntity(h.entity); })
                     .method("setMesh", [](EntityHandle &h, MeshAssetPtr mesh, std::shared_ptr<Render::Material> material)
-                            { return attachMesh(h.entity, mesh, material); },
+                            {
+                                if (!attachMesh(h.entity, mesh, material)) return false;
+                                if (mesh->model && mesh->model->has_morph_targets)
+                                    if (auto *engine = context().engine; engine && engine->hasAnimation())
+                                        engine->animation().setupModel(*h.world, h.entity);
+                                return true;
+                            },
                             "renders `mesh` (MeshAsset) with an optional Material on this entity")
                     .method("setMaterial", [](EntityHandle &h, std::shared_ptr<Render::Material> m, Value slot)
                             {
@@ -1415,6 +1422,13 @@ namespace Genesis
                     .property("alpha_cutoff", [](Mat &m) { return m.alpha_cutoff; }, [](Mat &m, float v) { m.alpha_cutoff = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("subsurface", [](Mat &m) { return m.subsurface; }, [](Mat &m, float v) { m.subsurface = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("subsurface_color", [](Mat &m) { return m.subsurface_color; }, [](Mat &m, Math::Color c) { m.subsurface_color = c; m.touch(); })
+                    .property("clearcoat", [](Mat &m) { return m.clearcoat; }, [](Mat &m, float v) { m.clearcoat = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("clearcoat_roughness", [](Mat &m) { return m.clearcoat_roughness; }, [](Mat &m, float v) { m.clearcoat_roughness = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("transmission", [](Mat &m) { return m.transmission; }, [](Mat &m, float v) { m.transmission = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("ior", [](Mat &m) { return m.ior; }, [](Mat &m, float v) { m.ior = v; m.touch(); }).range(1.0f, 3.0f)
+                    .property("anisotropy", [](Mat &m) { return m.anisotropy; }, [](Mat &m, float v) { m.anisotropy = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("anisotropy_rotation", [](Mat &m) { return m.anisotropy_rotation; }, [](Mat &m, float v) { m.anisotropy_rotation = v; m.touch(); }).range(-3.141593f, 3.141593f)
+                    .property("transmission_thickness", [](Mat &m) { return m.transmission_thickness; }, [](Mat &m, float v) { m.transmission_thickness = v; m.touch(); }).range(0.0f, 10.0f)
                     .property("sheen", [](Mat &m) { return m.sheen; }, [](Mat &m, float v) { m.sheen = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("sheen_roughness", [](Mat &m) { return m.sheen_roughness; }, [](Mat &m, float v) { m.sheen_roughness = v; m.touch(); }).range(0.04f, 1.0f)
                     .property("sheen_color", [](Mat &m) { return m.sheen_color; }, [](Mat &m, Math::Color c) { m.sheen_color = c; m.touch(); })

@@ -123,6 +123,9 @@ namespace Genesis
         }
         if (!config_.headless)
         {
+#if defined(GENESIS_MOBILE) && defined(__APPLE__)
+            SDL_ShowWindow(window_.handle());
+#endif
             // SDL queries the true Retina backing resolution only after the
             // GL context / Metal view / Vulkan surface has been attached.
             window_.refreshDrawableSize();
@@ -159,6 +162,15 @@ namespace Genesis
         world_ = std::make_unique<ECS::World>("main");
 
         render_ = world_->scheduler().addSystem<Render::RenderSystem>(device_);
+        uint32_t ram_mib = 0;
+#if !defined(__EMSCRIPTEN__)
+        ram_mib = uint32_t(std::max(0, SDL_GetSystemRAM()));
+#endif
+#if defined(GENESIS_MOBILE)
+        render_->setQualityDefaults(config_.effect_tier, ram_mib, true);
+#else
+        render_->setQualityDefaults(config_.effect_tier, ram_mib);
+#endif
         // Resolve the SDF font: explicit path, or a default under the asset dir.
         std::string font_path = config_.sdf_font_path;
         if (font_path.empty())
@@ -383,6 +395,9 @@ namespace Genesis
         rendering_.reset();
         if (device_)
         {
+#if defined(GENESIS_MOBILE) && defined(__APPLE__)
+            if (window_.handle()) SDL_HideWindow(window_.handle());
+#endif
             device_->shutdown();
             delete device_;
             device_ = nullptr;
@@ -394,7 +409,8 @@ namespace Genesis
     bool Engine::tick()
     {
         if (!initialized_) return false;
-        bool sample_resolution = render_->settings().dynamic_resolution && frame_count_ % 4 == 0;
+        bool sample_resolution = render_->calibratingQuality() ||
+                                 (render_->settings().dynamic_resolution && frame_count_ % 4 == 0);
 #if defined(GENESIS_MOBILE)
         if (in_background_) sample_resolution = false;
 #endif
@@ -778,7 +794,7 @@ namespace Genesis
         binding.entity = entity;
         binding.mesh_indices = gpu_meshes;
         render_->bindEntityMeshes(binding);
-        if (!model->skins.empty() || !model->animations.empty())
+        if (model->needsPose())
         {
             Animation::SkeletonSystem::initializeSkeleton(*world_, entity);
             animation_->setupModel(*world_, entity);
@@ -894,7 +910,7 @@ namespace Genesis
             if (animation_) animation_->invalidateVideo(record.source_path);
             return;
         }
-        if (Assets::isImageImportType(record.import_type))
+        if (Assets::isImageImportType(record.import_type) || record.import_type == Assets::ImportResourceType::Ktx2)
         {
             if (record.import_type == Assets::ImportResourceType::SpriteSequence)
             {
@@ -956,7 +972,7 @@ namespace Genesis
 
                         world_->removeComponent<ECS::AnimationPlayerComponent>(e);
                         world_->removeComponent<ECS::SkeletonComponent>(e);
-                        if (!fresh->skins.empty() || !fresh->animations.empty())
+                        if (fresh->needsPose())
                         {
                             Animation::SkeletonSystem::initializeSkeleton(*world_, e);
                             if (animation_)

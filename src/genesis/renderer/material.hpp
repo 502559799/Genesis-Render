@@ -6,7 +6,7 @@
  *   parameters  : base colour, emissive colour + strength, metallic,
  *                 roughness, normal scale, occlusion strength, alpha cutoff,
  *                 uv scale / offset
- *   textures    : five slots (base colour, metallic-roughness, normal,
+ *   textures    : five base slots (base colour, metallic-roughness, normal,
  *                 occlusion, emissive).  A slot references either an image
  *                 file (through the texture cache) or a RenderTexture, and
  *                 can be toggled without losing the reference
@@ -37,6 +37,7 @@ namespace Genesis
     namespace Render
     {
         class RenderScene;
+        struct MaterialProgram;
 
         struct GpuTexture
         {
@@ -46,6 +47,7 @@ namespace Genesis
             uint32_t width = 0, height = 0;
             bool srgb = false;
             bool owns = true;
+            const char *ktx_codec = nullptr; // static codec name, when backed by KTX2
             std::shared_ptr<class VirtualTexture> pages;
             bool valid() const { return texture != nullptr; }
         };
@@ -82,7 +84,11 @@ namespace Genesis
             Normal = 2,
             Occlusion = 3,
             Emissive = 4,
-            Count = 5,
+            Surface = 5, // coat R, coat roughness G, transmission B, thickness A
+            Sheen = 6,   // sRGB tint, roughness A
+            CoatNormal = 7,
+            Anisotropy = 8,
+            Count = 9,
         };
         const char *textureSlotName(TextureSlot slot);
         bool textureSlotFromName(const std::string &name, TextureSlot &out);
@@ -113,7 +119,19 @@ namespace Genesis
             float sheen = 0.0f;
             float sheen_roughness = 0.6f;
             Math::Color sheen_color = Math::Color(0.9f, 0.88f, 0.85f, 1.0f);
-            // Clear-coat / transmission reserved for the Lit extension.
+            // Lit surface. Rotation in radians, transmission thickness in world units.
+            float clearcoat = 0.0f;
+            float clearcoat_roughness = 0.0f;
+            float transmission = 0.0f;
+            float ior = 1.5f;
+            float anisotropy = 0.0f;
+            float anisotropy_rotation = 0.0f;
+            float transmission_thickness = 0.0f;
+            float coat_normal_scale = 1.f;
+            Math::Color attenuation_color{1, 1, 1, 1};
+            float attenuation_distance = 0.f;
+            uint32_t extension_uv1 = 0;
+            // Subsurface scattering uses a separate optical thickness.
             float thickness = 1.0f;
             float alpha_cutoff = 0.5f;
             Math::Vec2 uv_scale = Math::Vec2(1.0f, 1.0f);
@@ -155,7 +173,48 @@ namespace Genesis
             std::string textureSource(TextureSlot slot) const { return slots[(size_t)slot].source; }
 
             // ---- queries ----------------------------------------------
-            bool isTransparent() const { return blend == MaterialBlend::Transparent || blend == MaterialBlend::Additive; }
+            MaterialShading effectiveShading(ShadingMode fallback) const
+            {
+                if (shading != MaterialShading::Default) return shading;
+                return fallback == ShadingMode::Unlit ? MaterialShading::Unlit :
+                       fallback == ShadingMode::BlinnPhong ? MaterialShading::BlinnPhong : MaterialShading::CookTorrance;
+            }
+            // Layout and batching queries without a pass stay conservative for
+            // inherited materials. Draw state always supplies the pass default.
+            bool isLit(ShadingMode fallback = ShadingMode::CookTorrance) const
+            {
+                const auto model = effectiveShading(fallback);
+                return model == MaterialShading::CookTorrance || model == MaterialShading::BlinnPhong;
+            }
+            void setGraph(std::shared_ptr<const MaterialProgram> program);
+            const std::shared_ptr<const MaterialProgram> &graph() const { return graph_; }
+            bool usesGraph() const { return graph_active_ && (isLit() || shading == MaterialShading::Unlit); }
+            bool usesPhysicalLayout() const { return usesGraph() || usesPhysicalMaps(); }
+            bool usesPhysicalMaps() const
+            {
+                return isLit() && (sheen > 0.f || attenuation_distance > 0.f ||
+                    hasTexture(TextureSlot::Surface) || hasTexture(TextureSlot::Sheen) ||
+                    hasTexture(TextureSlot::CoatNormal) || hasTexture(TextureSlot::Anisotropy));
+            }
+            bool hasAdvancedLobes(ShadingMode fallback = ShadingMode::CookTorrance) const
+            {
+                return isLit(fallback) && (clearcoat > 0.f || anisotropy > 0.f || ior != 1.5f || transmits(fallback));
+            }
+            const char *opaqueFragment(ShadingMode fallback = ShadingMode::CookTorrance, bool compact = false) const
+            {
+                if (hasAdvancedLobes(fallback)) return "scene/pbr_advanced.frag";
+                if (virtualBaseColor()) return "scene/pbr_virtual.frag";
+                return compact ? "scene/pbr_mesh_low.frag" : "scene/pbr_mesh.frag";
+            }
+            bool transmits(ShadingMode fallback = ShadingMode::CookTorrance) const
+            {
+                return transmission > 0.f && isLit(fallback) && blend != MaterialBlend::Additive &&
+                       (metallic < 1.f || graph_writes_metallic_ || hasTexture(TextureSlot::MetallicRoughness));
+            }
+            bool isTransparent(ShadingMode fallback = ShadingMode::CookTorrance) const
+            {
+                return blend == MaterialBlend::Transparent || blend == MaterialBlend::Additive || transmits(fallback);
+            }
             RHI::CullMode rhiCull() const
             {
                 if (double_sided || cull == MaterialCull::None) return RHI::CullMode::None;
@@ -170,12 +229,22 @@ namespace Genesis
             int32_t index = -1;                         // position in the scene library
             RHI::RHIDescriptorSet *descriptor_set = nullptr;
             uint64_t texture_revision = 1;              // bumped when a slot changes
-            uint64_t bound_revision = 0;                // revision the set was built for
+            uint64_t bound_revision = 0;
+            std::weak_ptr<RenderTexture> bound_background;
+            uint32_t background_generation = 0;
+            bool has_graph_binding = false;
+            bool has_physical_binding = false;
+            bool has_background_binding = false;                // revision the set was built for
             uint64_t ubo_frame = ~0ull;                 // frame stamp of the cached UBO slice
             uint32_t ubo_offset = 0;                    // dynamic offset of that slice
             uint64_t revision = 1;                      // bumped by any edit through the API
 
             void touch() { ++revision; }
+
+        private:
+            std::shared_ptr<const MaterialProgram> graph_;
+            bool graph_active_ = false;
+            bool graph_writes_metallic_ = false;
         };
 
         using MaterialPtr = std::shared_ptr<Material>;

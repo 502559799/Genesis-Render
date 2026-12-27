@@ -187,6 +187,8 @@ namespace Genesis
             has_immediates_ = want((WGPUFeatureName)0x00030001 /* WGPUNativeFeature_Immediates */);
             has_line_mode_ = want((WGPUFeatureName)0x00030013 /* PolygonModeLine */);
             has_border_clamp_ = want((WGPUFeatureName)0x00030012 /* AddressModeClampToBorder */);
+            info_.supports_astc_ldr = want(WGPUFeatureName_TextureCompressionASTC);
+            info_.supports_etc2 = want(WGPUFeatureName_TextureCompressionETC2);
             has_d32s8_ = want(WGPUFeatureName_Depth32FloatStencil8);
             has_float32_filterable_ = want(WGPUFeatureName_Float32Filterable);
             want(WGPUFeatureName_Float32Blendable);

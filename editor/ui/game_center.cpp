@@ -197,12 +197,13 @@ namespace Genesis::Editor
             char output[4097]{}, app_id[256]{}, app_name[256]{}, icon[4097]{}, device[256]{}, build[4097]{};
             char signing_config[4097]{}, version[32] = "1.0.0";
             int build_number = 1;
-            int platform = 0, quality = 0;
+            int platform = 0, quality = 0, tier = 0;
             bool open = false, profile = false, confirm = false, custom_output = false;
             bool web = false, preview = false;
 
             static constexpr const char *platforms[] = {"android", "ios-simulator", "ios", "aab", "ipa"};
             bool release() const { return platform == 3 || platform == 4; }
+            static constexpr const char *tiers[] = {"", "auto", "low", "medium", "high"};
             static constexpr const char *qualities[] = {"", "adaptive", "scene", "quality", "performance"};
 
             void suggestOutput()
@@ -279,7 +280,10 @@ namespace Genesis::Editor
                     ImGui::InputTextWithHint("App name", "Auto from scene", app_name, sizeof(app_name));
                     ImGui::InputTextWithHint("Icon", platform == 4 ? "Required 1024x1024 PNG" : "Optional square PNG path",
                                              icon, sizeof(icon));
-                    ImGui::Combo("Quality", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
+                    ImGui::Combo("Effect tier", &tier, "Scene (original)\0Auto on device\0Low\0Medium\0High\0");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                        "Applies to scenes set to Inherit Player. Caps shadow, reflection, cloud, fog and DDGI work.");
+                    ImGui::Combo("Resolution", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
                     ImGui::TextWrapped("Short clips (up to 120 s) are converted locally with FFmpeg. "
                                        "The mobile copy can be larger. Source files stay unchanged.");
                     ImGui::InputTextWithHint("Build dir", "Default platform cache", build, sizeof(build));
@@ -329,6 +333,7 @@ namespace Genesis::Editor
                     options.app_name = app_name;
                     options.icon = icon;
                     options.quality = qualities[quality];
+                    options.tier = tiers[tier];
                     options.profile = profile;
                     options.build_dir = build;
                     options.install_confirmed = confirm && !release();

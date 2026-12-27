@@ -238,25 +238,19 @@ namespace Genesis
                 RHI::PixelFormat format;
                 float roughness;
             };
-            auto runBake = [&](const char *frag, RHI::RHIDescriptorSet *set, const std::vector<BakeTarget> &targets,
-                               uint32_t samples) -> bool
+            const bool mobile = quality_device_.mobile;
+            auto runBatch = [&](const char *frag, RHI::RHIDescriptorSet *set, const BakeTarget *first,
+                                const BakeTarget *end, uint32_t samples) -> bool
             {
                 RHI::RHICommandBuffer *cmd = device_->createCommandBuffer(RHI::CommandBufferUsage::OneTimeSubmit);
                 if (!cmd) return false;
                 cmd->begin(RHI::CommandBufferUsage::OneTimeSubmit);
                 bool ok = true;
-                for (const BakeTarget &t : targets)
+                for (auto it = first; it != end; ++it)
                 {
+                    const BakeTarget &t = *it;
                     RHI::RHIFramebuffer *fb = faceFramebuffer(t.texture, t.mip, t.layer, t.format, "ibl.face");
-                    PipelineKey key;
-                    key.vertex_shader = "common/fullscreen.vert";
-                    key.fragment_shader = frag;
-                    key.layout = &ibl_layout_->desc();
-                    key.vertex_layout = VertexLayoutKind::Fullscreen;
-                    key.cull = RHI::CullMode::None;
-                    key.depth_test = false;
-                    key.depth_write = false;
-                    key.color_format = t.format;
+                    auto key = PipelineKey::fullscreen(frag, ibl_layout_, t.format);
                     RHI::RHIPipeline *pipeline = pipelines_.get(key, frag);
                     if (!fb || !pipeline)
                     {
@@ -266,7 +260,7 @@ namespace Genesis
                     }
                     IblParamsUBO params;
                     params.a = GpuVec4((float)t.layer, t.roughness, (float)t.mip, (float)samples);
-                    params.b = GpuVec4(std::cos(rotation), std::sin(rotation), 0.0f, 0.0f);
+                    params.b = GpuVec4(std::cos(rotation), std::sin(rotation), mobile ? float(cube_size) : 0.f, 0.f);
                     const uint32_t offset = frames_.pushUniform(params);
 
                     RHI::RenderPassBeginInfo begin;
@@ -283,32 +277,62 @@ namespace Genesis
                 cmd->end();
                 device_->submitAndWait(cmd);
                 device_->destroyCommandBuffer(cmd);
-                return ok;
+                return ok && !device_->deviceLost();
+            };
+            auto runBake = [&](const char *frag, RHI::RHIDescriptorSet *set, const std::vector<BakeTarget> &targets,
+                               uint32_t samples) -> bool
+            {
+                // Keep complete faces in one render pass. Bound work per submission
+                // on mobile without changing texture sizes, mip levels or barriers.
+                if (targets.empty()) return false;
+                const auto *first = targets.data(), *end = first + targets.size();
+                if (mobile && samples)
+                {
+                    constexpr uint64_t batch_budget = 16ull * 1024 * 1024;
+                    uint64_t work = 0;
+                    for (auto it = first; it != end; ++it)
+                    {
+                        // Only the specular pass has nonzero roughness.
+                        const auto count = it->roughness > 0.f && !it->mip ? 1u : samples;
+                        const uint64_t cost = uint64_t(it->size) * it->size * count;
+                        if (it != first && work + cost > batch_budget)
+                        {
+                            if (!runBatch(frag, set, first, it, samples)) return false;
+                            first = it;
+                            work = 0;
+                        }
+                        work += cost;
+                    }
+                }
+                return runBatch(frag, set, first, end, samples);
             };
             auto finishTexture = [&](RHI::RHITexture *texture, bool mips)
             {
                 RHI::RHICommandBuffer *cmd = device_->createCommandBuffer(RHI::CommandBufferUsage::OneTimeSubmit);
+                if (!cmd) return false;
                 cmd->begin(RHI::CommandBufferUsage::OneTimeSubmit);
                 if (mips) cmd->generateMipmaps(texture);
                 else transition(cmd, texture, RHI::TextureLayout::ShaderReadOnlyOptimal);
                 cmd->end();
                 device_->submitAndWait(cmd);
                 device_->destroyCommandBuffer(cmd);
+                return !device_->deviceLost();
             };
 
             // 4. equirect -> cubemap faces, then its mip chain
             std::vector<BakeTarget> faces;
             for (uint32_t face = 0; face < 6; ++face) faces.push_back({env_cubemap_, 0, face, cube_size, cube_format, 0.0f});
             bool ok = runBake("ibl/equirect_to_cube.frag", ibl_set_equirect_, faces, 0);
-            if (ok) finishTexture(env_cubemap_, true);
+            if (ok) ok = finishTexture(env_cubemap_, true);
 
             // 5. irradiance convolution
             if (ok)
             {
                 faces.clear();
                 for (uint32_t face = 0; face < 6; ++face) faces.push_back({irradiance_cubemap_, 0, face, irradiance_size, irradiance_format, 0.0f});
-                ok = runBake("ibl/irradiance.frag", ibl_set_cube_, faces, 0);
-                if (ok) finishTexture(irradiance_cubemap_, false);
+                // The desktop path uses the original 120 x 60 angular grid.
+                ok = runBake("ibl/irradiance.frag", ibl_set_cube_, faces, mobile ? 512u : 0u);
+                if (ok) ok = finishTexture(irradiance_cubemap_, false);
             }
 
             // 6. prefiltered specular (roughness ramp over the mips)
@@ -323,7 +347,7 @@ namespace Genesis
                         faces.push_back({prefiltered_cubemap_, mip, face, size, prefilter_format, std::max(roughness, 0.0001f)});
                 }
                 ok = runBake("ibl/prefilter.frag", ibl_set_cube_, faces, cfg.prefilter_samples);
-                if (ok) finishTexture(prefiltered_cubemap_, false);
+                if (ok) ok = finishTexture(prefiltered_cubemap_, false);
             }
 
             // 7. BRDF integration LUT
@@ -332,7 +356,7 @@ namespace Genesis
                 faces.clear();
                 faces.push_back({brdf_lut_, 0, 0, lut_size, lut_format, 0.0f});
                 ok = runBake("ibl/brdf_lut.frag", ibl_set_cube_, faces, cfg.brdf_samples);
-                if (ok) finishTexture(brdf_lut_, false);
+                if (ok) ok = finishTexture(brdf_lut_, false);
             }
             if (!ok)
             {

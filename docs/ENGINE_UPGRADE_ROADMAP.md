@@ -51,14 +51,14 @@ P6-1 之后先完成以下四个阶段，再回到 P6-2。每行单独开发和�
 | 顺序 | 工作项 | 进度 |
 |---|---|---|
 | M1-1 | [标准画质与性能基准场景](M11_REFERENCE.md)，Genesis、Three.js、Filament 共享输入 | 已提交，[首轮评测结论](M11_REFERENCE.md#首轮评测结论) |
-| M1-2 | 高级 PBR 材质，清漆、透射、折射率和各向异性 | 待开始 |
-| M1-3 | glTF 导入，Morph Target、材质扩展、Draco、Meshopt | 待开始 |
-| M1-4 | 材质编辑器，材质节点和 Shader 扩展 | 待开始 |
-| M1-5 | 色彩管理、LUT、抗锯齿、反射和景深 | 待开始 |
-| M2-1 | GPU 压缩纹理，KTX2、ASTC、ETC2、Basis Universal | 待开始 |
-| M2-2 | 移动渲染路径，控制带宽、全屏 Pass 和中间纹理开销 | 待开始 |
-| M2-3 | Shader 变体裁剪和预热 | 待开始 |
-| M2-4 | 设备能力与移动画质分级 | 待开始 |
+| M1-2 | [高级 PBR 材质](M12_MATERIALS.md)，清漆、透射、折射率和各向异性 | 已验收 |
+| M1-3 | [glTF 导入](M13_GLTF.md)，Morph Target、材质扩展、Draco、Meshopt | 已验收 |
+| M1-4 | [材质节点编辑器与逐像素 Shader 表达式](M14_MATERIAL_GRAPH.md) | 已验收 |
+| M1-5 | [色彩管理、LUT、抗锯齿、反射和景深](M15_CAMERA_EFFECTS.md) | 已验收 |
+| M2-1 | [GPU 压缩纹理，KTX2、ASTC、ETC2、Basis Universal](M21_COMPRESSED_TEXTURES.md) | 已验收 |
+| M2-2 | [移动渲染路径，控制带宽、全屏 Pass 和中间纹理开销](M22_MOBILE_POST.md) | 已验收 |
+| M2-3 | [Shader 变体裁剪和预热](M23_SHADER_PIPELINES.md) | 已验收 |
+| M2-4 | [设备能力与移动画质分级](M24_EFFECT_QUALITY.md) | 双端真机已复测，已验收。Redmi 压力场景自适应平均 9.67 提交帧/秒 |
 | M2-5 | 模块裁剪、包体、内存和启动性能 | 待开始 |
 | M3-1 | GPU 粒子模拟 | 待开始 |
 | M3-2 | 网格粒子和软粒子 | 待开始 |

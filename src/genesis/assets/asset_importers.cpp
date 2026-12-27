@@ -1,6 +1,7 @@
 /*
  * Genesis Render - Asset Pipeline importers implementation
  */
+#include "resource/ktx2.hpp"
 #include "assets/asset_importers.hpp"
 #include "assets/resource_closure.hpp"
 
@@ -300,6 +301,7 @@ namespace Genesis
                 case ImportResourceType::JsonScene:
                 case ImportResourceType::MaterialAsset:
                 case ImportResourceType::AudioBusLayout:
+                case ImportResourceType::Ktx2:
                 case ImportResourceType::GaussianSplat:
                 case ImportResourceType::AssetPackage: return "gmeta.json";
                 case ImportResourceType::Keep:
@@ -1400,6 +1402,14 @@ namespace Genesis
                 {
                     if (pm.mesh_index < 0 || (size_t)pm.mesh_index >= model->meshes.size()) continue;
                     MeshData copy = model->meshes[(size_t)pm.mesh_index];
+                    if (!copy.morph_targets.empty() && size_t(pm.node_index) < model->nodes.size())
+                    {
+                        std::vector<Vertex> vertices;
+                        copy.morphVertices(model->nodes[pm.node_index].morph_weights, vertices, copy.bounds);
+                        copy.vertices.swap(vertices);
+                        copy.morph_targets.clear();
+                        model->has_morph_targets = false;
+                    }
                     const Math::Mat4 nmat = pm.transform.normalMatrix();
                     for (auto &v : copy.vertices)
                     {
@@ -1951,6 +1961,23 @@ namespace Genesis
                     res.metadata["entity_count"] = parsed["entities"].size();
                 if (parsed.is_object() && parsed.contains("buses") && parsed["buses"].is_array())
                     res.metadata["bus_count"] = parsed["buses"].size();
+            }
+            else if (type == ImportResourceType::Ktx2)
+            {
+                Ktx2::Bytes file;
+                Ktx2::Info info;
+                if (!ResourceIO::readFileDirect(record.source_path, file))
+                {
+                    res.error = "Cannot read KTX2: " + record.source_path;
+                    return res;
+                }
+                if (!Ktx2::inspect(file, info, res.error)) return res;
+                res.metadata["byte_size"] = file.size();
+                res.metadata["width"] = info.width;
+                res.metadata["height"] = info.height;
+                res.metadata["levels"] = info.levels;
+                res.metadata["codec"] = info.codec;
+                res.metadata["srgb"] = info.srgb;
             }
             else if (type == ImportResourceType::GaussianSplat)
             {

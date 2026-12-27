@@ -105,6 +105,7 @@ namespace Genesis
             // Loads (or reuses) the texture referenced by `ref`.  Returns the
             // default texture for `fallback_key` when the reference is invalid.
             GpuTexture acquire(const TextureRef &ref, bool srgb, const std::string &fallback_key = "white");
+            GpuTexture acquireColorLut(const std::string &path);
             GpuTexture acquirePath(const std::string &path, bool srgb);
 
             GpuTexture createFromImage(const ImageData &image, const std::string &key, bool srgb, bool mipmap = true);
@@ -151,7 +152,7 @@ namespace Genesis
             std::unordered_map<std::string, std::string> path_lookup_;
             // Embedded cache keys contain an address; retain the source so a
             // later import cannot reuse that address for different pixels.
-            std::unordered_map<std::string, std::shared_ptr<ImageData>> embedded_sources_;
+            std::unordered_map<std::string, std::shared_ptr<const void>> embedded_sources_;
             std::unordered_map<std::string, RHI::RHISampler *> samplers_;
             GpuTexture white_, black_, normal_, grey_, black_cube_;
         };
@@ -219,7 +220,8 @@ namespace Genesis
 
             // Builds / refreshes the descriptor set of a material (set 1).
             // `uniform_ring` is the frame allocator's uniform buffer.
-            bool prepareMaterial(Material &material);
+            bool prepareMaterial(Material &material, const RenderTexturePtr &background = {},
+                                 RHI::RHIResourceLayout *transmission_layout = nullptr);
 
             // Convenience editors kept for code and tests that address
             // materials by index.

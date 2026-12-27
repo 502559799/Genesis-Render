@@ -365,6 +365,26 @@ namespace Genesis
             bool supports_geometry_shader = false;
             bool supports_tessellation = false;
             bool supports_multisample = true;
+            bool supports_astc_ldr = false;
+            bool supports_etc2 = false;
+            bool supportsTexture2D(PixelFormat format, uint32_t w, uint32_t h) const
+            {
+                if (!w || !h || w > max_texture_size || h > max_texture_size) return false;
+                if (!pixelFormatIsCompressed(format)) return true;
+                const auto side = pixelBlock(format).side;
+                if (backend == BackendType::WebGPU && (w % side || h % side)) return false;
+                return format >= PixelFormat::ASTC_4x4_UNORM ? supports_astc_ldr : supports_etc2;
+            }
+            bool supportsCompressedTexture(const TextureDesc &d) const
+            {
+                constexpr auto invalid = uint32_t(TextureUsageFlagBits::RenderTarget) |
+                                         uint32_t(TextureUsageFlagBits::DepthStencil) |
+                                         uint32_t(TextureUsageFlagBits::Storage);
+                return d.type == TextureType::Tex2D && d.depth == 1 && d.array_layers == 1 &&
+                       d.sample_count == 1 && !d.generate_mipmaps && !(d.usage & invalid) &&
+                       d.mip_levels > 0 && d.mip_levels <= 32 && ((d.width | d.height) >> (d.mip_levels - 1)) &&
+                       supportsTexture2D(d.format, d.width, d.height);
+            }
             bool supports_srgb_framebuffer = true;
             bool supports_mesh_shader = false;
             bool supports_task_shader = false;

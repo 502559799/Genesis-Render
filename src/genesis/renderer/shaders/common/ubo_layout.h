@@ -85,6 +85,16 @@ GS_UBO(1, 0, Material)
                                 // z = sheen/cloth strength, w = sheen roughness
     vec4 u_uv_transform;        // xy = uv scale, zw = uv offset
     vec4 u_material_color2;     // rgb = subsurface / sheen tint (linear), a = transmission/thickness
+#ifdef GS_PHYSICAL_MAPS
+    vec4 u_sheen;
+    vec4 u_attenuation;
+    vec4 u_map_params;
+#ifdef GS_MATERIAL_GRAPH
+#include "common/material_ops.h"
+    vec4 u_graph_outputs;
+    vec4 u_graph_code[GS_GRAPH_LIMIT];
+#endif
+#endif
 };
 
 //----------------------------------------------------------------------

@@ -1,5 +1,9 @@
 # PBR 光照实现说明
 
+清漆分层、透射、折射率与各向异性请看 [M1-2 高级 PBR 材质](M12_MATERIALS.md)。glTF 扩展贴图的通道、绒面和体积衰减见 [M1-3 glTF 导入](M13_GLTF.md)。下文描述基础光照路径。
+
+[M1-4 材质节点](M14_MATERIAL_GRAPH.md) 在贴图采样和法线计算后、光照前处理底色、自发光、粗糙度和金属度。未连接的输出保留原材质输入。
+
 着色器源码：`src/genesis/renderer/shaders/common/pbr.h`（BRDF 库）、
 `scene/pbr_mesh.frag`（直接光 + 间接光合成）、`ibl/*.frag`（IBL 烘焙）。
 C++ 侧常量与 UBO：`src/genesis/renderer/render_ubo.hpp`。

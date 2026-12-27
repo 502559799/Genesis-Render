@@ -2,9 +2,11 @@
  * Genesis Render - material system implementation.
  */
 #include "renderer/material.hpp"
+#include "renderer/material_graph.hpp"
 #include "renderer/render_scene.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -21,6 +23,10 @@ namespace Genesis
             case TextureSlot::Normal: return "normal";
             case TextureSlot::Occlusion: return "occlusion";
             case TextureSlot::Emissive: return "emissive";
+            case TextureSlot::Surface: return "surface";
+            case TextureSlot::Sheen: return "sheen";
+            case TextureSlot::CoatNormal: return "coat_normal";
+            case TextureSlot::Anisotropy: return "anisotropy";
             default: return "unknown";
             }
         }
@@ -80,7 +86,7 @@ namespace Genesis
 
         static bool slotIsColour(TextureSlot slot)
         {
-            return slot == TextureSlot::BaseColor || slot == TextureSlot::Emissive;
+            return slot == TextureSlot::BaseColor || slot == TextureSlot::Emissive || slot == TextureSlot::Sheen;
         }
 
         bool Material::setTexture(TextureSlot slot, const std::string &path)
@@ -166,13 +172,9 @@ namespace Genesis
             u.params0 = GpuVec4(metallic, roughness, normal_scale, occlusion_strength);
             float alpha_mode = 0.0f;
             if (blend == MaterialBlend::Masked) alpha_mode = 1.0f;
-            else if (isTransparent()) alpha_mode = 2.0f;
-            float model = (float)renderer_default;
-            if (shading == MaterialShading::CookTorrance) model = (float)ShadingMode::CookTorrance;
-            else if (shading == MaterialShading::BlinnPhong) model = (float)ShadingMode::BlinnPhong;
-            else if (shading == MaterialShading::Unlit) model = 2.0f; // GS_SHADING_UNLIT
-            else if (shading == MaterialShading::Subsurface) model = 3.0f;
-            else if (shading == MaterialShading::Cloth) model = 4.0f;
+            else if (blend == MaterialBlend::Transparent || blend == MaterialBlend::Additive) alpha_mode = 2.0f;
+            // Explicit MaterialShading values are the shader model IDs plus one.
+            const float model = float(uint32_t(effectiveShading(renderer_default)) - 1u);
             u.params1 = GpuVec4(alpha_cutoff, alpha_mode, double_sided ? 1.0f : 0.0f, model);
             u.texture_mask = GpuVec4(hasTexture(TextureSlot::BaseColor) ? 1.0f : 0.0f,
                                      hasTexture(TextureSlot::MetallicRoughness) ? 1.0f : 0.0f,
@@ -185,16 +187,51 @@ namespace Genesis
             // tint reuses the same vec4 when the cloth model is selected.
             const Math::Color &tint = (shading == MaterialShading::Cloth) ? sheen_color : subsurface_color;
             u.color2 = GpuVec4(tint.r, tint.g, tint.b, thickness);
+            // Lit, Cloth and Subsurface are mutually exclusive. Keep the 128-byte
+            // block shared by instanced draws, mesh shaders and legacy materials.
+            if (isLit(renderer_default))
+            {
+                u.extra.y = std::clamp(clearcoat, 0.f, 1.f);
+                u.extra.z = std::clamp(clearcoat_roughness, 0.f, 1.f);
+                u.extra.w = transmits(renderer_default) ? std::min(transmission, 1.f) : 0.f;
+                const float strength = std::clamp(anisotropy, 0.f, 1.f);
+                u.color2 = GpuVec4(std::clamp(ior, 1.f, 3.f), strength,
+                                   strength > 0.f ? anisotropy_rotation : 0.f,
+                                   std::max(transmission_thickness, 0.f));
+            }
+            if (virtualBaseColor()) u.texture_mask.x = 2.f;
             return u;
+        }
+
+        void Material::setGraph(std::shared_ptr<const MaterialProgram> program)
+        {
+            graph_ = std::move(program);
+            graph_active_ = graph_ && graph_->graph.enabled && graph_->count > 0;
+            // Even a fully metallic base can become dielectric at some pixels.
+            graph_writes_metallic_ = graph_active_ && graph_->graph.outputs[3] != 0;
+            ubo_frame = ~0ull;
+            touch();
         }
 
         void Material::copyFrom(const Material &o)
         {
+            setGraph(o.graph());
             base_color = o.base_color;
             emissive = o.emissive;
             emissive_strength = o.emissive_strength;
             metallic = o.metallic;
             roughness = o.roughness;
+            clearcoat = o.clearcoat;
+            clearcoat_roughness = o.clearcoat_roughness;
+            transmission = o.transmission;
+            ior = o.ior;
+            anisotropy = o.anisotropy;
+            anisotropy_rotation = o.anisotropy_rotation;
+            transmission_thickness = o.transmission_thickness;
+            coat_normal_scale = o.coat_normal_scale;
+            attenuation_color = o.attenuation_color;
+            attenuation_distance = o.attenuation_distance;
+            extension_uv1 = o.extension_uv1;
             normal_scale = o.normal_scale;
             occlusion_strength = o.occlusion_strength;
             subsurface = o.subsurface;

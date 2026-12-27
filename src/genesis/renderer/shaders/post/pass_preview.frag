@@ -20,6 +20,10 @@ void main()
     } else if (u_fg1.x == 3.0) {
         c = max(c * u_fg2.z, vec3(0.0));
         c = pow(c / (1.0 + c), vec3(1.0 / 2.2));
+    } else if (u_fg1.x == 6.0) {
+        // The graph already tone mapped this attachment. Mirror the output
+        // gamma without re-applying exposure or compressing highlights.
+        c = u_fg3.x > 0.5 ? gsLinearToSrgb(c) : pow(max(c, vec3(0.0)), vec3(1.0 / max(u_fg2.w, 0.1)));
     } else if (u_fg1.x == 4.0 || u_fg1.x == 5.0) {
         // Keep negative normal/position components visible. The GBuffer
         // marks background pixels with zero alpha.

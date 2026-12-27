@@ -11,6 +11,7 @@
 #define __GENESIS_RENDER_UBO_HPP__
 
 #include "foundation_layer/math/math.hpp"
+#include "renderer/shaders/common/material_ops.h"
 
 #include <cstdint>
 #include <string>
@@ -109,11 +110,31 @@ namespace Genesis
             GpuVec4 params0;           // metallic, roughness, normal scale, occlusion strength
             GpuVec4 params1;           // alpha cutoff, alpha mode, double sided, shading model
             GpuVec4 texture_mask;      // base colour, metallic-roughness, normal, occlusion (0/1)
-            GpuVec4 extra;             // emissive tex, sss strength, sheen strength, sheen roughness
+            GpuVec4 extra;             // emissive tex + (coat, coat roughness, transmission) or (SSS, sheen, sheen roughness)
             GpuVec4 uv_transform;      // uv scale xy, uv offset zw
-            GpuVec4 color2;            // rgb subsurface/sheen tint, a thickness/transmission
+            GpuVec4 color2;            // Lit: IOR, anisotropy, rotation, thickness. SSS/Cloth: tint + thickness
         };
         static_assert(sizeof(MaterialUBO) == 128, "MaterialUBO must match the GLSL layout");
+        struct PhysicalMaterialUBO
+        {
+            MaterialUBO base;
+            GpuVec4 sheen; // linear tint times strength, roughness
+            GpuVec4 attenuation; // transmittance at reference distance, distance
+            GpuVec4 maps; // enabled textures, UV1 channel mask, coat normal scale, background valid
+        };
+        static_assert(sizeof(PhysicalMaterialUBO) == 176);
+
+        struct MaterialGraphCode
+        {
+            GpuVec4 outputs;
+            GpuVec4 instructions[GS_GRAPH_LIMIT];
+        };
+        struct GraphMaterialUBO
+        {
+            PhysicalMaterialUBO surface;
+            MaterialGraphCode code;
+        };
+        static_assert(sizeof(GraphMaterialUBO) == 176 + 16 * (GS_GRAPH_LIMIT + 1));
 
         //==================================================================
         // set 2 / binding 0 (dynamic offset per draw)

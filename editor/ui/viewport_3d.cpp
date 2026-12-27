@@ -585,7 +585,9 @@ namespace Genesis
                     {
                         Math::AABB sb;
                         for (const auto &sm : sk->skinned_meshes)
-                            if (sm.bounds.valid) sb.expand(sm.bounds);
+                            if (sm.bounds.valid)
+                                sb.expand(!sm.skinned && size_t(sm.node_index) < sk->global_poses.size()
+                                    ? sm.bounds.transformed(sk->global_poses[sm.node_index]) : sm.bounds);
                         if (sb.valid)
                         {
                             box = sb.transformed(wm);

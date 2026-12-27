@@ -1,6 +1,7 @@
 /*
  * Genesis Render - Engine Asset Pipeline implementation
  */
+#include "resource/ktx2.hpp"
 #include "debug/frame_profile.hpp"
 #include "assets/asset_pipeline.hpp"
 
@@ -141,7 +142,7 @@ namespace Genesis
 
             std::string roleForImportType(ImportResourceType t)
             {
-                if (isImageImportType(t)) return "Texture / Image";
+                if (isImageImportType(t) || t == ImportResourceType::Ktx2) return "Texture / Image";
                 if (isModelImportType(t)) return "3D Model / Scene";
                 switch (t)
                 {
@@ -1852,6 +1853,8 @@ namespace Genesis
             std::lock_guard<std::recursive_mutex> lock(mutex_);
             AssetRecord *rec = ensureExternalRecordLocked(path);
             if (!rec) return nullptr;
+            if (rec->import_type == ImportResourceType::Ktx2)
+                return ResourceIO::loadImageSource(rec->source_path, true);
             if (!isImageImportType(rec->import_type)) return nullptr;
 
             // Fast zero-overhead path when an untouched Texture2D uses built-in defaults
@@ -1885,9 +1888,17 @@ namespace Genesis
                                                          const std::string &debug_name)
         {
             if (!device) return nullptr;
+            const std::string label = debug_name.empty() ? toVirtualPath(path) : debug_name;
+            if (ResourceIO::pathExtension(path) == "ktx2")
+            {
+                Ktx2::Bytes file;
+                Ktx2::Texture tex;
+                std::string error;
+                if (!loadBytes(path, file) || !Ktx2::prepare(file, device->info(), -1, tex, error)) return nullptr;
+                return Ktx2::upload(*device, tex, label);
+            }
             GtexContainer gtex;
             if (!loadGtexContainer(path, gtex)) return nullptr;
-            const std::string label = debug_name.empty() ? toVirtualPath(path) : debug_name;
             return createGpuTextureFromGtex(device, gtex, label);
         }
 
@@ -1995,7 +2006,7 @@ namespace Genesis
             if (belongsToRoot(phys) && isPathIgnored(phys)) return nullptr;
 
             const ImportResourceType t = getAssetImportType(path);
-            if (!isImageImportType(t)) return nullptr;
+            if (!isImageImportType(t) && t != ImportResourceType::Ktx2) return nullptr;
             return loadImportedImage(path, -1);
         }
 
@@ -2342,6 +2353,8 @@ namespace Genesis
                 {
                     b += (uint64_t)mesh.vertices.size() * sizeof(Vertex);
                     b += (uint64_t)mesh.indices.size() * sizeof(uint32_t);
+                    for (const auto &t : mesh.morph_targets)
+                        b += sizeof(t) + (t.positions.size() + t.normals.size() + t.tangents.size()) * sizeof(Math::Vec3);
                 }
                 for (const auto &img : m.images)
                 {
@@ -2349,6 +2362,13 @@ namespace Genesis
                     b += (uint64_t)img->pixels.size();
                     b += (uint64_t)img->hdr.size() * sizeof(float);
                 }
+                // One buffer view may supply multiple materials and both color spaces.
+                std::unordered_set<const Ktx2::Bytes *> compressed;
+                for (const auto &mat : m.materials)
+                    for (auto *slot : {&mat.base_color, &mat.metallic_roughness, &mat.normal, &mat.occlusion,
+                                       &mat.emissive, &mat.surface_map, &mat.sheen_map, &mat.coat_normal, &mat.anisotropy_map})
+                        if (slot->ktx2 && compressed.insert(slot->ktx2.get()).second)
+                            b += slot->ktx2->size();
                 b += (uint64_t)m.nodes.size() * sizeof(decltype(m.nodes)::value_type);
                 for (const auto &sk : m.skins)
                     b += (uint64_t)sk.joints.size() * (sizeof(int32_t) + sizeof(Math::Mat4));

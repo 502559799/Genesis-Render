@@ -106,6 +106,7 @@ namespace Genesis
         float fixed_delta_time = 0.0f;  // > 0: every frame advances by exactly this (recording)
         uint32_t max_frames = 0;        // 0 == run until the window closes
         std::string sdf_font_path;      // TTF for SDF text; "" disables text/overlay
+        Render::EffectTier effect_tier = Render::EffectTier::Scene;
         Render::ResolutionPreset resolution_preset = Render::ResolutionPreset::Scene;
         bool resizable = true;
         // Concurrent players must not replace each other's file-backed assets.

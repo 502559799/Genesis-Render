@@ -48,6 +48,8 @@ namespace Genesis
         // asset document that `loadFromText` / `loadFromFile` can round-trip.
         std::string saveToText(Engine &engine, const std::string &asset_root = "",
                                const std::string &scene_name = "Genesis Scene", int indent = 2);
+        // Editor preflight must finish before replacing the current scene.
+        bool validateMaterialGraphs(const nlohmann::json &document, const std::string &asset_root, std::string *error);
         // Solo is editor-only. Check the actual sink before writing the scene.
         bool validatePipelineForSave(Engine &engine, std::string *error);
         bool saveToFile(Engine &engine, const std::string &scene_path, const std::string &asset_root = "",

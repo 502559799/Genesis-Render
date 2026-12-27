@@ -63,6 +63,16 @@ namespace Genesis
                 case PixelFormat::RG8_UNORM: return MTLPixelFormatRG8Unorm;
                 case PixelFormat::RGB8_UNORM: return MTLPixelFormatRGBA8Unorm;
                 case PixelFormat::RGBA8_UNORM: return MTLPixelFormatRGBA8Unorm;
+                case PixelFormat::ETC2_RGB8_UNORM: return MTLPixelFormatETC2_RGB8;
+                case PixelFormat::ETC2_RGB8_SRGB: return MTLPixelFormatETC2_RGB8_sRGB;
+                case PixelFormat::ETC2_RGBA8_UNORM: return MTLPixelFormatEAC_RGBA8;
+                case PixelFormat::ETC2_RGBA8_SRGB: return MTLPixelFormatEAC_RGBA8_sRGB;
+                case PixelFormat::ASTC_4x4_UNORM: return MTLPixelFormatASTC_4x4_LDR;
+                case PixelFormat::ASTC_4x4_SRGB: return MTLPixelFormatASTC_4x4_sRGB;
+                case PixelFormat::ASTC_6x6_UNORM: return MTLPixelFormatASTC_6x6_LDR;
+                case PixelFormat::ASTC_6x6_SRGB: return MTLPixelFormatASTC_6x6_sRGB;
+                case PixelFormat::ASTC_8x8_UNORM: return MTLPixelFormatASTC_8x8_LDR;
+                case PixelFormat::ASTC_8x8_SRGB: return MTLPixelFormatASTC_8x8_sRGB;
                 case PixelFormat::RGBA8_SRGB: return MTLPixelFormatRGBA8Unorm_sRGB;
                 case PixelFormat::BGRA8_UNORM: return MTLPixelFormatBGRA8Unorm;
                 case PixelFormat::R16_SFLOAT: return MTLPixelFormatR16Float;
@@ -747,6 +757,11 @@ namespace Genesis
                 info_.max_uniform_buffer_range = 64 * 1024;
                 info_.min_uniform_buffer_offset_alignment = 256;
                 info_.max_push_constant_size = 4096;
+                if (@available(macOS 10.15, iOS 13.0, *))
+                {
+                    info_.supports_astc_ldr = [device supportsFamily:MTLGPUFamilyApple2];
+                    info_.supports_etc2 = [device supportsFamily:MTLGPUFamilyApple1];
+                }
                 info_.supports_compute = true;
                 auto &probes = info_.probes;
                 probes = {};
@@ -1154,6 +1169,7 @@ namespace Genesis
 
             RHITexture *createTexture(const TextureDesc &d) override
             {
+                if (pixelFormatIsCompressed(d.format) && !info_.supportsCompressedTexture(d)) return nullptr;
                 MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
                 const bool cube = d.type == TextureType::TexCube;
                 td.textureType = cube ? MTLTextureTypeCube
@@ -1631,8 +1647,11 @@ namespace Genesis
                 const PixelFormat pf = t->format();
                 const uint32_t src_bpp = pixelFormatBytesPerPixel(pf);
                 const uint32_t dst_bpp = mtlBytesPerPixel(pf);
-                const size_t layer_src = (size_t)width * height * src_bpp;
-                const size_t layer_dst = (size_t)width * height * dst_bpp;
+                const bool blocks = pixelFormatIsCompressed(pf);
+                const size_t row_bytes = blocks ? textureLevelBytes(pf, width, 1) : size_t(width) * dst_bpp;
+                const size_t layer_src = textureLevelBytes(pf, width, height);
+                const size_t layer_dst = blocks ? layer_src : row_bytes * height;
+                if (!layer_src || size / layer_src < layer_count) return;
                 id<MTLBuffer> staging = [device newBufferWithLength:std::max<size_t>(layer_dst * layer_count, 16)
                                                             options:MTLResourceStorageModeShared];
                 if (!staging)
@@ -1676,7 +1695,7 @@ namespace Genesis
                 {
                     [blit copyFromBuffer:staging
                              sourceOffset:l * layer_dst
-                        sourceBytesPerRow:(NSUInteger)width * dst_bpp
+                        sourceBytesPerRow:row_bytes
                       sourceBytesPerImage:layer_dst
                                sourceSize:MTLSizeMake(width, height, 1)
                                 toTexture:t->texture
@@ -2014,8 +2033,8 @@ namespace Genesis
                 if (!set) continue;
                 for (const auto &kv : set->entries)
                 {
-                    const uint32_t slot = set->set_index * 8 + kv.first;
                     const MTLDescriptorSetRHI::Entry &e = kv.second;
+                    const uint32_t slot = e.texture ? flatTextureUnit(set->set_index, kv.first) : set->set_index * 8 + kv.first;
                     if (e.scene) bindMetalScene(compute_enc, e.scene, slot);
                     else if (resourceTypeIsBuffer(e.type))
                     {
@@ -2251,13 +2270,16 @@ namespace Genesis
             const uint32_t bpp = mtlBytesPerPixel(t->format());
             const uint32_t row_px = r.buffer_row_length ? r.buffer_row_length : r.width;
             const uint32_t rows = r.buffer_image_height ? r.buffer_image_height : r.height;
+            const bool blocks = pixelFormatIsCompressed(t->format());
+            const auto pitch = blocks ? textureLevelBytes(t->format(), row_px, 1) : uint64_t(row_px) * bpp;
+            const auto layer = blocks ? textureLevelBytes(t->format(), row_px, rows) : pitch * rows;
             id<MTLBlitCommandEncoder> b = blitEncoder();
             for (uint32_t l = 0; l < std::max(1u, r.layer_count); ++l)
             {
                 [b copyFromBuffer:s->buffer
-                         sourceOffset:r.buffer_offset + (uint64_t)l * row_px * rows * bpp
-                    sourceBytesPerRow:(NSUInteger)row_px * bpp
-                  sourceBytesPerImage:(NSUInteger)row_px * rows * bpp
+                         sourceOffset:r.buffer_offset + (uint64_t)l * layer
+                    sourceBytesPerRow:(NSUInteger)pitch
+                  sourceBytesPerImage:(NSUInteger)layer
                            sourceSize:MTLSizeMake(r.width, r.height, std::max(1u, r.depth))
                             toTexture:t->texture
                      destinationSlice:r.base_layer + l
@@ -2274,6 +2296,9 @@ namespace Genesis
             const uint32_t bpp = mtlBytesPerPixel(t->format());
             const uint32_t row_px = r.buffer_row_length ? r.buffer_row_length : r.width;
             const uint32_t rows = r.buffer_image_height ? r.buffer_image_height : r.height;
+            const bool blocks = pixelFormatIsCompressed(t->format());
+            const auto pitch = blocks ? textureLevelBytes(t->format(), row_px, 1) : uint64_t(row_px) * bpp;
+            const auto layer = blocks ? textureLevelBytes(t->format(), row_px, rows) : pitch * rows;
             id<MTLBlitCommandEncoder> b = blitEncoder();
             for (uint32_t l = 0; l < std::max(1u, r.layer_count); ++l)
             {
@@ -2283,9 +2308,9 @@ namespace Genesis
                                 sourceOrigin:MTLOriginMake(r.offset_x, r.offset_y, r.offset_z)
                                   sourceSize:MTLSizeMake(r.width, r.height, std::max(1u, r.depth))
                                     toBuffer:d->buffer
-                           destinationOffset:r.buffer_offset + (uint64_t)l * row_px * rows * bpp
-                      destinationBytesPerRow:(NSUInteger)row_px * bpp
-                    destinationBytesPerImage:(NSUInteger)row_px * rows * bpp];
+                           destinationOffset:r.buffer_offset + (uint64_t)l * layer
+                      destinationBytesPerRow:(NSUInteger)pitch
+                    destinationBytesPerImage:(NSUInteger)layer];
             }
         }
 
@@ -2330,7 +2355,7 @@ namespace Genesis
         {
             GS_PROFILE_SCOPE(Readback);
             MTLTextureRHI *t = static_cast<MTLTextureRHI *>(src);
-            if (!t || !dst) return false;
+            if (!t || pixelFormatIsCompressed(t->format()) || !dst) return false;
             if (render)
             {
                 GEN_LOG_ERROR("[Metal] readImagePixels called inside a render pass");

@@ -365,6 +365,7 @@ typedef struct cgltf_attribute
 	cgltf_attribute_type type;
 	cgltf_int index;
 	cgltf_accessor* data;
+	cgltf_uint draco_id; /* Genesis: Draco unique IDs are independent of glTF accessors. */
 } cgltf_attribute;
 
 typedef struct cgltf_image
@@ -1552,7 +1553,7 @@ cgltf_result cgltf_load_buffers(const cgltf_options* options, cgltf_data* data, 
 
 static cgltf_size cgltf_calc_index_bound(cgltf_buffer_view* buffer_view, cgltf_size offset, cgltf_component_type component_type, cgltf_size count)
 {
-	char* data = (char*)buffer_view->buffer->data + offset + buffer_view->offset;
+	const char* data = (const char*)cgltf_buffer_view_data(buffer_view) + offset;
 	cgltf_size bound = 0;
 
 	switch (component_type)
@@ -1627,7 +1628,7 @@ cgltf_result cgltf_validate(cgltf_data* data)
 							sparse->indices_component_type != cgltf_component_type_r_16u &&
 							sparse->indices_component_type != cgltf_component_type_r_32u, cgltf_result_invalid_gltf);
 
-			if (sparse->indices_buffer_view->buffer->data)
+			if (cgltf_buffer_view_data(sparse->indices_buffer_view))
 			{
 				cgltf_size index_bound = cgltf_calc_index_bound(sparse->indices_buffer_view, sparse->indices_byte_offset, sparse->indices_component_type, sparse->count);
 
@@ -1714,7 +1715,7 @@ cgltf_result cgltf_validate(cgltf_data* data)
 			CGLTF_ASSERT_IF(indices && indices->type != cgltf_type_scalar, cgltf_result_invalid_gltf);
 			CGLTF_ASSERT_IF(indices && indices->stride != cgltf_component_size(indices->component_type), cgltf_result_invalid_gltf);
 
-			if (indices && indices->buffer_view && indices->buffer_view->buffer->data)
+			if (indices && indices->buffer_view && cgltf_buffer_view_data(indices->buffer_view))
 			{
 				cgltf_size index_bound = cgltf_calc_index_bound(indices->buffer_view, indices->offset, indices->component_type, indices->count);
 
@@ -2387,7 +2388,7 @@ static const uint8_t* cgltf_find_sparse_index(const cgltf_accessor* accessor, cg
 		return NULL;
 
 	cgltf_size index = cgltf_component_read_index(index_data + offset * index_stride, sparse->indices_component_type);
-	return index == needle ? value_data + offset * accessor->stride : NULL;
+	return index == needle ? value_data + offset * cgltf_calc_size(accessor->type, accessor->component_type) : NULL;
 }
 
 cgltf_bool cgltf_accessor_read_float(const cgltf_accessor* accessor, cgltf_size index, cgltf_float* out, cgltf_size element_size)
@@ -6711,7 +6712,10 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 				CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.buffer_view, data->buffer_views, data->buffer_views_count);
 				for (cgltf_size m = 0; m < data->meshes[i].primitives[j].draco_mesh_compression.attributes_count; ++m)
 				{
-					CGLTF_PTRFIXUP_REQ(data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data, data->accessors, data->accessors_count);
+					cgltf_attribute* attribute = &data->meshes[i].primitives[j].draco_mesh_compression.attributes[m];
+					if (!attribute->data) return CGLTF_ERROR_JSON;
+					attribute->draco_id = (cgltf_uint)((cgltf_size)attribute->data - 1);
+					attribute->data = NULL;
 				}
 			}
 

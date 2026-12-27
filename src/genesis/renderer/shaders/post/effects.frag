@@ -15,7 +15,7 @@ GS_UBO(0, 0, PostParams)
     vec4 u_post_a; // x = exposure, y = gamma, z = tonemap mode (0 none / 1 Reinhard / 2 ACES), w = flip uv.y
     vec4 u_post_b; // x = vignette, y = saturation, z = time (s), w = effect id
     vec4 u_post_c; // effect parameters: x = strength, y = radius / size (px), z, w = extra
-    vec4 u_post_d; // xy = source texel size, z = apply tone mapping (0/1), w = unused
+    vec4 u_post_d; // xy = source texel size, z = apply tone mapping (0/1), w = sRGB transfer
     vec4 u_tint;   // colour parameter (tint / edge colour)
 };
 
@@ -175,7 +175,7 @@ void main()
     if (u_post_d.z > 0.5)
     {
         float gamma = max(u_post_a.y, 0.1);
-        color = pow(max(color, vec3(0.0)), vec3(1.0 / gamma));
+        color = u_post_d.w > 0.5 ? gsLinearToSrgb(color) : pow(max(color, vec3(0.0)), vec3(1.0 / gamma));
         out_color = vec4(gsSaturate(color), 1.0);
     }
     else

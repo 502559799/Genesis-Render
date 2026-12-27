@@ -75,6 +75,7 @@ namespace Genesis
             AssetPackage,   // Packed .gpkg archive
             SpriteSequence,  // Numbered frame sequence / sprite manifest -> atlas + .gseq.json
 
+            Ktx2, // GPU texture container, preserves the supplied mip chain
             Count
         };
 

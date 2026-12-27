@@ -436,6 +436,29 @@ if(GENESIS_PLATFORM_MACOS)
          ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis/vision/vision_apple_backend.mm)
 endif()
 
+# Keep the glTF codecs in the same archive as the engine for mobile and Web.
+# Draco only contains its glTF decoder subset. Meshoptimizer v1.0 is required
+# for KHR_meshopt_compression (vertex stream v1 and the COLOR filter).
+file(GLOB_RECURSE GENESIS_DRACO_SOURCES CONFIGURE_DEPENDS ${GENESIS_EXTERNAL_DIR}/draco/*.cc)
+list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_DRACO_SOURCES}
+    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/indexcodec.cpp
+    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexcodec.cpp
+    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexfilter.cpp)
+# KTX2 runtime only. No encoder, network fetch or host-specific codec dependency.
+set(GENESIS_KTX_SOURCES
+    ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
+    ${GENESIS_EXTERNAL_DIR}/basisu/zstd/zstddeclib.c
+    ${GENESIS_EXTERNAL_DIR}/detex/clamp.c
+    ${GENESIS_EXTERNAL_DIR}/detex/decompress-etc.c
+    ${GENESIS_EXTERNAL_DIR}/detex/decompress-eac.c)
+list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_KTX_SOURCES})
+set_source_files_properties(${GENESIS_KTX_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
+set_property(SOURCE ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    BASISD_SUPPORT_DXT1=0 BASISD_SUPPORT_DXT5A=0 BASISD_SUPPORT_BC7=0
+    BASISD_SUPPORT_ATC=0 BASISD_SUPPORT_PVRTC1=0 BASISD_SUPPORT_PVRTC2=0
+    BASISD_SUPPORT_FXT1=0 BASISD_SUPPORT_ETC2_EAC_RG11=0
+    BASISD_SUPPORT_ASTC_HIGHER_OPAQUE_QUALITY=1 BASISD_USE_UNALIGNED_WORD_READS=0)
 add_subdirectory(src/external/JoltPhysics)
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 
@@ -643,6 +666,9 @@ set_source_files_properties(${IMGUI_SOURCES} ${LUA_SOURCES} PROPERTIES COMPILE_F
 # ---------------------------------------------------------------------------
 if(IOS OR ANDROID)
     add_subdirectory(mobile)
+    if(GENESIS_MOBILE_PROFILE)
+        set_property(SOURCE src/genesis/resource/ktx2.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_MOBILE_PROFILE=1)
+    endif()
 endif()
 
 if(GENESIS_BUILD_DEMO)
@@ -832,6 +858,10 @@ if(GENESIS_BUILD_EDITOR AND NOT EMSCRIPTEN)
         set_target_properties(GenesisEditorTests PROPERTIES OUTPUT_NAME "genesis_editor_tests")
         enable_testing()
         add_test(NAME genesis_editor_tests COMMAND $<TARGET_FILE:GenesisEditorTests>)
+        add_executable(GenesisMaterialGraphTests editor/tests/test_material_graph.cpp)
+        target_link_libraries(GenesisMaterialGraphTests PRIVATE GenesisEditorCore)
+        set_target_properties(GenesisMaterialGraphTests PROPERTIES OUTPUT_NAME "genesis_material_graph_tests")
+        add_test(NAME genesis_material_graph_tests COMMAND $<TARGET_FILE:GenesisMaterialGraphTests>)
         add_executable(GenesisStudioTests editor/tests/test_game_studio.cpp)
         target_link_libraries(GenesisStudioTests PRIVATE GenesisEditorCore)
         set_target_properties(GenesisStudioTests PROPERTIES OUTPUT_NAME "genesis_studio_tests")

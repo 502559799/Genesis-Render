@@ -37,6 +37,7 @@ namespace Genesis
             std::function<void(ECS::Entity root)> onSaveAsVfx;
             std::function<void(ECS::Entity entity)> onSaveAnimGraph;
             std::function<void()> onFocusAnimationEditor;
+            std::function<void()> onFocusMaterialGraph;
             std::function<void(ECS::Entity entity)> onSaveBehaviorTree;
             std::function<void()> onFocusNavBtEditor;
             std::function<void(const std::string &)> onFocusAudioMixer;

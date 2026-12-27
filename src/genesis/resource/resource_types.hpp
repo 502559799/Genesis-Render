@@ -154,10 +154,15 @@ namespace Genesis
         bool srgb = true;                        // colour textures are sRGB, data textures are not
         bool valid = false;
 
+        // Embedded KHR_texture_basisu payload. Select the target format only
+        // when the destination GPU is known.
+        std::shared_ptr<const std::vector<uint8_t>> ktx2;
+
         std::string describe() const
         {
             if (!valid) return "<none>";
             if (!path.empty()) return path;
+            if (ktx2) return "<embedded KTX2>";
             if (embedded) return embedded->name.empty() ? "<embedded>" : embedded->name;
             return "<none>";
         }
@@ -181,6 +186,21 @@ namespace Genesis
         Math::Color base_color_factor = Math::Color(1, 1, 1, 1);
         float metallic_factor = 1.0f;
         float roughness_factor = 1.0f;
+        float clearcoat = 0.0f;
+        float clearcoat_roughness = 0.0f;
+        float transmission = 0.0f;
+        float ior = 1.5f;
+        float anisotropy = 0.0f;
+        float anisotropy_rotation = 0.0f;
+        float transmission_thickness = 0.0f;
+        bool unlit = false;
+        float emissive_strength = 1.f;
+        Math::Color sheen_color{0, 0, 0, 1};
+        float sheen_roughness = 0.f;
+        float coat_normal_scale = 1.f;
+        Math::Color attenuation_color{1, 1, 1, 1};
+        float attenuation_distance = 0.f;
+        uint32_t extension_uv1 = 0;
         Math::Color emissive_factor = Math::Color(0, 0, 0, 1);
         float normal_scale = 1.0f;
         float occlusion_strength = 1.0f;
@@ -196,6 +216,10 @@ namespace Genesis
         TextureRef normal;
         TextureRef occlusion;
         TextureRef emissive;
+        // Packed on import to stay below the 16 fragment sampler limit.
+        TextureRef surface_map; // coat R, coat roughness G, transmission B, volume thickness A
+        TextureRef sheen_map;   // sRGB tint, linear roughness in alpha
+        TextureRef coat_normal, anisotropy_map;
 
         // Convenience: scalar metallic/roughness fallbacks used when no
         // metallic-roughness texture is present.
@@ -204,13 +228,21 @@ namespace Genesis
 
         bool hasAnyTexture() const
         {
-            return base_color.valid || metallic_roughness.valid || normal.valid || occlusion.valid || emissive.valid;
+            return base_color.valid || metallic_roughness.valid || normal.valid || occlusion.valid || emissive.valid ||
+                   surface_map.valid || sheen_map.valid || coat_normal.valid || anisotropy_map.valid;
         }
     };
 
     //======================================================================
     // Mesh
     //======================================================================
+    struct MorphTarget
+    {
+        std::string name;
+        // Each present stream contains one delta per vertex. Tangent.w is invariant.
+        std::vector<Math::Vec3> positions, normals, tangents;
+    };
+
     struct MeshData
     {
         std::string name = "mesh";
@@ -222,6 +254,9 @@ namespace Genesis
         bool has_tangents = false;
         bool has_uv1 = false;
         bool has_skin = false;
+
+        std::vector<MorphTarget> morph_targets;
+        void morphVertices(const std::vector<float> &weights, std::vector<Vertex> &out, Math::AABB &box) const;
 
         // Fills in missing normals (flat shading) and tangents (from uv0).
         void computeNormals();
@@ -239,6 +274,7 @@ namespace Genesis
         Math::Transform local_pose;
         int32_t parent = -1;
         int32_t skin_index = -1; // glTF skin associated with this mesh node
+        std::vector<float> morph_weights; // node overrides, otherwise mesh weights or zero
         std::vector<int32_t> children;
         std::vector<int32_t> meshes; // indices into ModelData::meshes
     };
@@ -267,6 +303,9 @@ namespace Genesis
         std::vector<std::shared_ptr<Animation::AnimationClip>> animations;
         Math::AABB bounds;
         std::string importer; // "gltf" | "fbx" | "obj" | "procedural"
+
+        bool has_morph_targets = false;
+        bool needsPose() const { return has_morph_targets || !skins.empty() || !animations.empty(); }
 
         // Collapses the node hierarchy into a single list of world-space meshes.
         // Used by the simple (non-animated) render path.

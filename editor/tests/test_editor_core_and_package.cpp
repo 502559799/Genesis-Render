@@ -37,6 +37,7 @@
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
 #include "resource/asset_package.hpp"
+#include "renderer/material_graph.hpp"
 #include "scene/scene_loader.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
@@ -901,6 +902,20 @@ int main()
         auto mat_cyl = activeEntityMaterial(engine, meshes[4]);
         auto mat_cap = activeEntityMaterial(engine, meshes[5]);
         ED_CHECK(mat_cyl != mat_cap);
+        mat_cyl->clearcoat = .84f;
+        mat_cyl->clearcoat_roughness = .07f;
+        mat_cyl->ior = 1.33f;
+        mat_cyl->transmission = .72f;
+        mat_cyl->transmission_thickness = .24f;
+        mat_cyl->anisotropy = .56f;
+        mat_cyl->anisotropy_rotation = -.87f;
+        const auto *desc = findComponentDescriptor("mesh");
+        const auto snapshot = desc->capture_json(engine, meshes[4]);
+        mat_cyl->transmission = mat_cyl->clearcoat = mat_cyl->anisotropy = 0.f;
+        desc->restore_json(engine, meshes[4], snapshot);
+        mat_cyl = activeEntityMaterial(engine, meshes[4]);
+        ED_CHECK(mat_cyl->transmission == .72f && mat_cyl->clearcoat == .84f && mat_cyl->anisotropy == .56f);
+        ED_CHECK(!mat_cap->hasAdvancedLobes());
 
         ED_CHECK(mat_cyl->setTexture(Render::TextureSlot::BaseColor, "textures/checker_albedo.png"));
         ED_CHECK(mat_cyl->setTexture(Render::TextureSlot::MetallicRoughness, "textures/checker_metallic_roughness.png"));
@@ -921,6 +936,10 @@ int main()
         auto cyl_mat_after = activeEntityMaterial(engine, cyl_after);
         ED_CHECK(cyl_mat_after && cyl_mat_after->hasTexture(Render::TextureSlot::BaseColor));
         ED_CHECK(cyl_mat_after && cyl_mat_after->hasTexture(Render::TextureSlot::Emissive));
+        ED_CHECK(cyl_mat_after && cyl_mat_after->transmission == .72f && cyl_mat_after->ior == 1.33f &&
+                 cyl_mat_after->transmission_thickness == .24f && cyl_mat_after->clearcoat == .84f &&
+                 cyl_mat_after->clearcoat_roughness == .07f && cyl_mat_after->anisotropy == .56f &&
+                 cyl_mat_after->anisotropy_rotation == -.87f);
     }
 
     // -----------------------------------------------------------------------
@@ -1954,6 +1973,83 @@ int main()
                 fs::remove_all(dir, ec);
                 fs::remove(path, ec);
             }
+        }
+    }
+
+    // M1-4: a live edit must survive component restore, scene save and the
+    // exporter's separate materials file. A failed open must keep the world.
+    {
+        const std::string scene = ResourceIO::joinPath(asset_root, "scenes/material_graph_lab.scene.json");
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, scene, asset_root, uids));
+        auto entity = [&] { return engine.world().findEntity("01 / Polar rim"); };
+        auto material = [&] { return activeEntityMaterial(engine, entity()); };
+        auto mat = material();
+        const auto *desc = findComponentDescriptor("mesh");
+        ED_CHECK(desc && mat && mat->usesGraph());
+        if (desc && mat && mat->usesGraph())
+        {
+            auto graph = mat->graph()->graph;
+            graph.nodes.at(1).expression = "a * 0.35";
+            std::string error;
+            mat->setGraph(Render::compileMaterialGraph(graph, error));
+            const auto expected = graph.serialize();
+            const auto snap = desc->capture_json(engine, entity());
+            ED_CHECK(snap.at("material").at("graph") == expected);
+            mat->setGraph(nullptr);
+            desc->restore_json(engine, entity(), snap);
+            auto restored = [&] {
+                auto current = material();
+                ED_CHECK(current && current->usesGraph() && current->graph()->graph.serialize() == expected);
+            };
+            restored();
+            // A scene-level warmup survives both Editor serialization and
+            // the exporter's material split. It must not run on a failed open.
+            ED_CHECK(!engine.render().settings().prewarm_pipelines);
+            engine.render().settings().prewarm_pipelines = true;
+            engine.render().settings().effect_tier = Render::EffectTier::Auto;
+            const auto text = SceneIoBridge::serializeSceneToText(engine, "Graph", asset_root);
+            ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, asset_root, uids));
+            ED_CHECK(engine.render().settings().prewarm_pipelines);
+            ED_CHECK(engine.render().settings().effect_tier == Render::EffectTier::Auto);
+            const auto &warm = engine.render().pipelineWarmup();
+            ED_CHECK(warm.requested && warm.warm.created + warm.warm.hits > 0 && !warm.warm.failed);
+            const auto prepared = engine.render().pipelines().counts();
+            restored();
+            mat = material();
+            bool replaced = false;
+            ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
+                R"({"materials":[{"name":"Bad","graph":{"version":1,"nodes":[],"outputs":{"metallic":42}}}],"entities":[]})",
+                asset_root, uids, nullptr, nullptr, &error, [&] { replaced = true; }));
+            ED_CHECK(!replaced && error.find("Bad") != std::string::npos && material() == mat);
+            ED_CHECK(engine.render().pipelines().counts().hits == prepared.hits);
+            ED_CHECK(engine.render().pipelines().counts().created == prepared.created);
+
+            PackageExportOptions opts;
+            const auto dir = fs::temp_directory_path() /
+                ("genesis_graph_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            fs::create_directories(dir);
+            opts.package_name = "GraphLab";
+            opts.package_path = (dir / "GraphLab.gpkg").string();
+            opts.asset_root = asset_root;
+            opts.source_scene = scene;
+            const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+            ED_CHECK(result.ok);
+            if (result.ok)
+            {
+                AssetPackage pkg;
+                ED_CHECK(pkg.loadFromFile(opts.package_path));
+                ED_CHECK(pkg.exists("materials/GraphLab.materials.json") && pkg.exists("textures/small_equirect.hdr"));
+                ED_CHECK(pkg.extractAll(dir.string()));
+                SceneTemplates::resetSceneClean(engine, uids);
+                ED_CHECK(engine.render().settings().effect_tier == Render::EffectTier::Inherit);
+                ED_CHECK(Scene::loadFromFile(engine, (dir / "scenes/GraphLab.scene.json").string(), dir.string()).ok);
+                ED_CHECK(engine.render().settings().prewarm_pipelines);
+                ED_CHECK(engine.render().settings().effect_tier == Render::EffectTier::Auto);
+                ED_CHECK(engine.render().pipelineWarmup().requested && !engine.render().pipelineWarmup().warm.failed);
+                restored();
+            }
+            std::error_code ec;
+            fs::remove_all(dir, ec);
         }
     }
 

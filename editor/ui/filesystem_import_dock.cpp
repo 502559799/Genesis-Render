@@ -22,7 +22,7 @@ namespace Genesis
                 if (e.resource_type == Assets::ImportResourceType::AssetPackage) return EditorIcon::PackageFile;
                 if (e.resource_type == Assets::ImportResourceType::JsonScene) return EditorIcon::SceneFile;
                 if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return EditorIcon::Sprite2D;
-                if (Assets::isImageImportType(e.resource_type)) return EditorIcon::TextureFile;
+                if (Assets::isImageImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::Ktx2) return EditorIcon::TextureFile;
                 if (Assets::isModelImportType(e.resource_type)) return EditorIcon::Mesh;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return EditorIcon::ScriptFile;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return EditorIcon::Audio;
@@ -35,7 +35,7 @@ namespace Genesis
                 if (e.is_directory) return IM_COL32(238, 192, 92, 255);
                 if (e.resource_type == Assets::ImportResourceType::AssetPackage) return Theme::kAccentBright;
                 if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return IM_COL32(255, 190, 120, 255);
-                if (Assets::isImageImportType(e.resource_type)) return IM_COL32(130, 215, 165, 255);
+                if (Assets::isImageImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::Ktx2) return IM_COL32(130, 215, 165, 255);
                 if (Assets::isModelImportType(e.resource_type)) return Theme::kNode3D;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return Theme::kWarning;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return Theme::kNodeAudio;

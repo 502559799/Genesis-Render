@@ -712,9 +712,9 @@ TEST(shaders, registry_has_all_three_variants)
         const Shaders::ShaderBinary *b = Shaders::findShader(name);
         CHECK_MSG(b != nullptr, std::string("shader present: ") + name);
         if (!b) continue;
-        CHECK_MSG(b->glsl && b->glsl_size > 0, std::string("GLSL variant: ") + name);
-        CHECK_MSG(b->spirv && b->spirv_words > 0, std::string("SPIR-V variant: ") + name);
-        CHECK_MSG(b->msl && b->msl_size > 0 && std::strstr(b->msl, "main0") != nullptr,
+        if (GENESIS_RHI_OPENGL) CHECK_MSG(b->glsl && b->glsl_size > 0, std::string("GLSL variant: ") + name);
+        if (GENESIS_RHI_VULKAN || GENESIS_RHI_WEBGPU) CHECK_MSG(b->spirv && b->spirv_words > 0, std::string("SPIR-V variant: ") + name);
+        if (GENESIS_RHI_METAL) CHECK_MSG(b->msl && b->msl_size > 0 && std::strstr(b->msl, "main0") != nullptr,
                   std::string("MSL variant (entry main0): ") + name);
         if (b->spirv && b->spirv_words > 0)
         {

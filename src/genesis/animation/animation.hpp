@@ -101,6 +101,8 @@ namespace Genesis
             uint8_t mask = 0;
         };
 
+        inline std::string morphProperty(size_t target) { return "weights[" + std::to_string(target) + "]"; }
+
         struct PropertyPose
         {
             int32_t node_index = -1;

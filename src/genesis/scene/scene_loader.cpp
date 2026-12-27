@@ -22,6 +22,7 @@
 #include "physics/physics.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "renderer/render_system.hpp"
+#include "renderer/material_graph.hpp"
 #include "resource/procedural_mesh.hpp"
 #include "resource/resource_types.hpp"
 
@@ -500,7 +501,7 @@ namespace Genesis
                         }
                     }
                     if (loaded_external_model && mesh->model &&
-                        (!mesh->model->skins.empty() || !mesh->model->animations.empty()))
+                        mesh->model->needsPose())
                     {
                         Animation::SkeletonSystem::initializeSkeleton(world, entity);
                         if (engine.hasAnimation()) engine.animation().setupModel(world, entity);
@@ -1249,6 +1250,70 @@ namespace Genesis
             }
         } // namespace
 
+        struct PreparedMaterials
+        {
+            std::vector<Json> definitions;
+            std::vector<Render::MaterialProgramPtr> programs;
+        };
+
+        // Compile both inline and packaged materials before mutating the scene.
+        static bool prepareMaterials(const Json &document, const std::string &root, PreparedMaterials &prepared, std::string &error)
+        {
+            // ---- materials ----------------------------------------------
+            auto &material_defs = prepared.definitions;
+            if (document.contains("materials") && document["materials"].is_array())
+                for (const Json &j : document["materials"]) material_defs.push_back(j);
+            if (document.contains("material_files") && document["material_files"].is_array())
+            {
+                for (const Json &path_value : document["material_files"])
+                {
+                    if (!path_value.is_string()) continue;
+                    const std::string full = resolve(root, path_value.get<std::string>());
+                    std::string text;
+                    if (!ResourceIO::readFileText(full, text)) continue;
+                    try
+                    {
+                        Json file = Json::parse(text);
+                        if (file.is_array()) for (const Json &j : file) material_defs.push_back(j);
+                        else if (file.contains("materials") && file["materials"].is_array())
+                            for (const Json &j : file["materials"]) material_defs.push_back(j);
+                        else material_defs.push_back(file);
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        GEN_LOG_WARN("[Scene] material file %s: %s", full.c_str(), ex.what());
+                    }
+                }
+            }
+            prepared.programs.resize(material_defs.size());
+            for (size_t i = 0; i < material_defs.size(); ++i)
+            {
+                const auto &j = material_defs[i];
+                if (!j.contains("graph")) continue;
+                prepared.programs[i] = Render::loadMaterialGraph(j["graph"], error);
+                if (!prepared.programs[i])
+                {
+                    error = "Material '" + s(j, "name", "material") + "': " + error;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool validateMaterialGraphs(const Json &document, const std::string &asset_root, std::string *error)
+        {
+            PreparedMaterials prepared;
+            std::string message;
+            if (prepareMaterials(document, asset_root, prepared, message)) return true;
+            if (error) *error = message;
+            return false;
+        }
+
+        static LoadResult loadPreparedDocument(Engine &engine, const Json &document, const std::string &asset_root,
+                                               const std::string &debug_name, const PreparedMaterials &prepared,
+                                               std::vector<ECS::Entity> *out_entities, int prefab_depth,
+                                               std::vector<std::string> *prefab_stack);
+
         LoadResult loadFromText(Engine &engine, const std::string &json_text, const std::string &asset_root,
                                 const std::string &debug_name)
         {
@@ -1272,6 +1337,8 @@ namespace Genesis
                 return result;
             }
 
+            PreparedMaterials prepared;
+            if (!prepareMaterials(document, asset_root, prepared, result.error)) return result;
             Render::RenderSystem &render = engine.render();
             Render::RenderSettings &settings = render.settings();
             ECS::World &world = engine.world();
@@ -1331,6 +1398,9 @@ namespace Genesis
                 settings.taa_variance_gamma = defaults.taa_variance_gamma;
                 settings.taa_sharpen = defaults.taa_sharpen;
                 settings.vrs_enabled = defaults.vrs_enabled;
+                settings.fuse_output = defaults.fuse_output;
+                settings.prewarm_pipelines = defaults.prewarm_pipelines;
+                settings.effect_tier = defaults.effect_tier;
                 const auto render_json = document.find("render");
                 const bool authored = render_json != document.end() &&
                     (render_json->contains("render_scale") || render_json->contains("dynamic_resolution"));
@@ -1407,6 +1477,9 @@ namespace Genesis
                 settings.taa_variance_gamma = std::clamp(f(j, "taa_variance_gamma", settings.taa_variance_gamma), 0.5f, 3.0f);
                 settings.taa_sharpen = std::clamp(f(j, "taa_sharpen", settings.taa_sharpen), 0.0f, 0.5f);
                 settings.vrs_enabled = b(j, "vrs", settings.vrs_enabled);
+                settings.fuse_output = b(j, "fuse_output", settings.fuse_output);
+                settings.prewarm_pipelines = b(j, "prewarm_pipelines", false);
+                settings.effect_tier = Render::parseTier(lower(s(j, "quality_tier")));
                 settings.dynamic_resolution = b(j, "dynamic_resolution", settings.dynamic_resolution);
                 settings.render_scale = std::clamp(f(j, "render_scale", settings.render_scale), 0.5f, 1.f);
                 // An explicit desktop default can differ from the mobile Quality preset.
@@ -1510,12 +1583,13 @@ namespace Genesis
                     engine.audio().applySnapshot(snap, 0.0f);
             }
 
-            LoadResult ent_res = loadEntitiesFromDocument(engine, document, root, debug_name);
+            LoadResult ent_res = loadPreparedDocument(engine, document, root, debug_name, prepared, nullptr, 0, nullptr);
             if (!ent_res.ok)
             {
                 result.error = ent_res.error;
                 return result;
             }
+            render.onSceneLoaded(world, engine.config().headless);
             result.entities += ent_res.entities;
             result.materials += ent_res.materials;
             result.scripts += ent_res.scripts;
@@ -1538,43 +1612,37 @@ namespace Genesis
                 return result;
             }
 
+            PreparedMaterials prepared;
+            if (!prepareMaterials(document, asset_root, prepared, result.error)) return result;
+            return loadPreparedDocument(engine, document, asset_root, debug_name, prepared, out_entities, prefab_depth, prefab_stack);
+        }
+
+        static LoadResult loadPreparedDocument(Engine &engine, const Json &document, const std::string &asset_root,
+                                               const std::string &debug_name, const PreparedMaterials &prepared,
+                                               std::vector<ECS::Entity> *out_entities, int prefab_depth,
+                                               std::vector<std::string> *prefab_stack)
+        {
+            LoadResult result;
             Render::RenderSystem &render = engine.render();
             ECS::World &world = engine.world();
             const std::string root = asset_root;
 
-            // ---- materials ----------------------------------------------
-            std::vector<Json> material_defs;
-            if (document.contains("materials") && document["materials"].is_array())
-                for (const Json &j : document["materials"]) material_defs.push_back(j);
-            if (document.contains("material_files") && document["material_files"].is_array())
+            for (size_t i = 0; i < prepared.definitions.size(); ++i)
             {
-                for (const Json &path_value : document["material_files"])
-                {
-                    if (!path_value.is_string()) continue;
-                    const std::string full = resolve(root, path_value.get<std::string>());
-                    std::string text;
-                    if (!ResourceIO::readFileText(full, text)) continue;
-                    try
-                    {
-                        Json file = Json::parse(text);
-                        if (file.is_array()) for (const Json &j : file) material_defs.push_back(j);
-                        else if (file.contains("materials") && file["materials"].is_array())
-                            for (const Json &j : file["materials"]) material_defs.push_back(j);
-                        else material_defs.push_back(file);
-                    }
-                    catch (const std::exception &ex)
-                    {
-                        GEN_LOG_WARN("[Scene] material file %s: %s", full.c_str(), ex.what());
-                    }
-                }
-            }
-            for (const Json &j : material_defs)
-            {
+                const auto &j = prepared.definitions[i];
                 if (!j.is_object()) continue;
                 Render::MaterialPtr material = render.scene().createMaterial(s(j, "name", "material"));
+                if (prepared.programs[i]) material->setGraph(prepared.programs[i]);
                 material->base_color = color(j, "base_color", Math::Color(1, 1, 1, 1));
                 material->metallic = f(j, "metallic", 0.0f);
                 material->roughness = f(j, "roughness", 0.5f);
+                material->clearcoat = f(j, "clearcoat", 0.0f);
+                material->clearcoat_roughness = f(j, "clearcoat_roughness", 0.0f);
+                material->transmission = f(j, "transmission", 0.0f);
+                material->ior = f(j, "ior", 1.5f);
+                material->anisotropy = f(j, "anisotropy", 0.0f);
+                material->anisotropy_rotation = f(j, "anisotropy_rotation", 0.0f);
+                material->transmission_thickness = f(j, "transmission_thickness", 0.0f);
                 material->emissive = color(j, "emissive", Math::Color(0, 0, 0, 1));
                 material->emissive_strength = f(j, "emissive_strength", 1.0f);
                 material->normal_scale = f(j, "normal_scale", 1.0f);
@@ -1582,6 +1650,10 @@ namespace Genesis
                 material->alpha_cutoff = f(j, "alpha_cutoff", 0.5f);
                 material->subsurface = f(j, "subsurface", 0.0f);
                 material->subsurface_color = color(j, "subsurface_color", Math::Color(1.0f, 0.45f, 0.32f, 1.0f));
+                material->coat_normal_scale = f(j, "coat_normal_scale", 1.0f);
+                material->attenuation_distance = f(j, "attenuation_distance", 0.0f);
+                material->attenuation_color = color(j, "attenuation_color", Math::Color(1, 1, 1, 1));
+                material->extension_uv1 = j.value("extension_uv1", 0u) & 255u;
                 material->sheen = f(j, "sheen", 0.0f);
                 material->sheen_roughness = f(j, "sheen_roughness", 0.6f);
                 material->sheen_color = color(j, "sheen_color", Math::Color(0.9f, 0.88f, 0.85f, 1.0f));
@@ -1819,6 +1891,8 @@ namespace Genesis
             rj["text_components"] = rs.draw_text_components;
             rj["framegraph"] = rs.framegraph;
             rj["fg_shadows"] = rs.fg_shadows;
+            if (!rs.fuse_output) rj["fuse_output"] = false;
+            if (rs.prewarm_pipelines) rj["prewarm_pipelines"] = true;
             rj["pipeline"] = rs.pipeline_mode == Render::PipelineMode::Custom ? "custom" :
                              rs.use_pipeline_graph ? "graph" : "forward";
             if (rs.use_pipeline_graph)
@@ -1858,6 +1932,8 @@ namespace Genesis
             rj["taa_variance_gamma"] = rs.taa_variance_gamma;
             rj["taa_sharpen"] = rs.taa_sharpen;
             rj["vrs"] = rs.vrs_enabled;
+            if (rs.effect_tier != Render::EffectTier::Inherit)
+                rj["quality_tier"] = Render::tierName(rs.effect_tier);
             // Do not bake the desktop Player's 1x default into a mobile package.
             // A floor or a budget alone does not opt out of adapting.
             const auto preset = engine.config().resolution_preset;
@@ -1987,12 +2063,20 @@ namespace Genesis
                 exported.emplace(i, name);
                 Json mj;
                 mj["name"] = name;
+                if (m->graph()) mj["graph"] = m->graph()->graph.serialize();
                 mj["shading"] = shadingToName(m->shading);
                 mj["blend"] = blendToName(m->blend);
                 mj["cull"] = cullToName(m->cull);
                 mj["base_color"] = toJsonColor(m->base_color);
                 mj["metallic"] = m->metallic;
                 mj["roughness"] = m->roughness;
+                mj["clearcoat"] = m->clearcoat;
+                mj["clearcoat_roughness"] = m->clearcoat_roughness;
+                mj["transmission"] = m->transmission;
+                mj["ior"] = m->ior;
+                mj["anisotropy"] = m->anisotropy;
+                mj["anisotropy_rotation"] = m->anisotropy_rotation;
+                mj["transmission_thickness"] = m->transmission_thickness;
                 mj["emissive"] = toJsonColor(m->emissive);
                 mj["emissive_strength"] = m->emissive_strength;
                 mj["normal_scale"] = m->normal_scale;
@@ -2000,6 +2084,13 @@ namespace Genesis
                 mj["alpha_cutoff"] = m->alpha_cutoff;
                 mj["subsurface"] = m->subsurface;
                 mj["subsurface_color"] = toJsonColor(m->subsurface_color);
+                if (m->coat_normal_scale != 1.f) mj["coat_normal_scale"] = m->coat_normal_scale;
+                if (m->extension_uv1) mj["extension_uv1"] = m->extension_uv1;
+                if (m->attenuation_distance > 0.f)
+                {
+                    mj["attenuation_distance"] = m->attenuation_distance;
+                    mj["attenuation_color"] = toJsonColor(m->attenuation_color);
+                }
                 mj["sheen"] = m->sheen;
                 mj["sheen_roughness"] = m->sheen_roughness;
                 mj["sheen_color"] = toJsonColor(m->sheen_color);
@@ -2014,7 +2105,7 @@ namespace Genesis
                 {
                     const auto &slot = m->slots[s_idx];
                     if (slot.enabled && !slot.source.empty() &&
-                        slot.source.find(":embedded:") == std::string::npos &&
+                        slot.source.find(":embedded:") == std::string::npos && slot.source.rfind("embedded:", 0) != 0 &&
                         slot.source.rfind("rt:", 0) != 0)
                     {
                         texs[Render::textureSlotName((Render::TextureSlot)s_idx)] =

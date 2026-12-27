@@ -492,6 +492,7 @@ def main():
     header_lines.append("")
     header_lines.append("// Number of shaders baked into the binary.")
     header_lines.append("size_t shaderCount();")
+    header_lines.append("const ShaderBinary *shaderAt(size_t index);")
     header_lines.append("// Lookup by relative source path, e.g. \"pbr/mesh.vert\". Returns nullptr when missing.")
     header_lines.append("const ShaderBinary *findShader(const char *name);")
     header_lines.append("")
@@ -508,6 +509,36 @@ def main():
     source_lines.append("namespace Genesis {")
     source_lines.append("namespace Shaders {")
     source_lines.append("namespace {")
+    source_lines.append("""// WebGPU also uses SPIR-V for reflection and native shader translation.
+#if !defined(GENESIS_STRIP_UNUSED_SHADER_VARIANTS) || GENESIS_RHI_OPENGL
+#define GS_KEEP_GLSL 1
+#define GS_GLSL(data, length) data, length
+#else
+#define GS_KEEP_GLSL 0
+#define GS_GLSL(data, length) nullptr, 0
+#endif
+#if !defined(GENESIS_STRIP_UNUSED_SHADER_VARIANTS) || GENESIS_RHI_VULKAN || GENESIS_RHI_WEBGPU
+#define GS_KEEP_SPIRV 1
+#define GS_SPIRV(data, length) data, length
+#else
+#define GS_KEEP_SPIRV 0
+#define GS_SPIRV(data, length) nullptr, 0
+#endif
+#if !defined(GENESIS_STRIP_UNUSED_SHADER_VARIANTS) || GENESIS_RHI_METAL
+#define GS_KEEP_MSL 1
+#define GS_MSL(data, length) data, length
+#else
+#define GS_KEEP_MSL 0
+#define GS_MSL(data, length) nullptr, 0
+#endif
+#if !defined(GENESIS_STRIP_UNUSED_SHADER_VARIANTS) || GENESIS_RHI_WEBGPU
+#define GS_KEEP_WGSL 1
+#define GS_WGSL(data, length) data, length
+#else
+#define GS_KEEP_WGSL 0
+#define GS_WGSL(data, length) nullptr, 0
+#endif
+""")
 
     for rel, full in sources:
         ident = identifier_for(rel)
@@ -520,10 +551,12 @@ def main():
             if not ok:
                 sys.stderr.write("[build_shaders] OpenGL(4.10) variant of %s failed:\n%s\n" % (rel, log))
                 fail("GLSL 410 validation failed for %s" % rel)
+        source_lines.append("#if GS_KEEP_GLSL")
         source_lines.append("// ---- %s (OpenGL 4.10 variant) ----" % rel)
         source_lines.append("static const char %s[] =" % gl_ident)
         source_lines.append("    " + c_string_literal(gl_text) + ";")
         source_lines.append("static const size_t %s_size = %d;" % (gl_ident, len(gl_text.encode("utf-8"))))
+        source_lines.append("#endif")
         source_lines.append("")
         count_gl += 1
 
@@ -534,11 +567,13 @@ def main():
             vk_text = build_variant(full, shader_dir, "vk")
             compile_spirv(glslang, glslc_mode, vk_text, spv_path, stage)
             words = spv_words(spv_path)
+            source_lines.append("#if GS_KEEP_SPIRV")
             source_lines.append("// ---- %s (SPIR-V, Vulkan 1.1) ----" % rel)
             source_lines.append("static const uint32_t %s[] = {" % vk_ident)
             source_lines.append(c_byte_array(words))
             source_lines.append("};")
             source_lines.append("static const size_t %s = %d;" % (vk_size_ident, len(words)))
+            source_lines.append("#endif")
             source_lines.append("")
             count_vk += 1
             msl_ref = "nullptr, 0"
@@ -546,10 +581,12 @@ def main():
                 msl_text, _ = compile_msl(glslang, glslc_mode, spirv_cross, build_variant(full, shader_dir, "msl"),
                                           stage, os.path.join(stage_dir, ident))
                 msl_ident = "%s_msl" % ident
+                source_lines.append("#if GS_KEEP_MSL")
                 source_lines.append("// ---- %s (Metal Shading Language 2.1, via SPIRV-Cross) ----" % rel)
                 source_lines.append("static const char %s[] =" % msl_ident)
                 source_lines.append("    " + c_string_literal(msl_text) + ";")
                 source_lines.append("static const size_t %s_size = %d;" % (msl_ident, len(msl_text.encode("utf-8"))))
+                source_lines.append("#endif")
                 source_lines.append("")
                 msl_ref = "%s, %s_size" % (msl_ident, msl_ident)
                 count_msl += 1
@@ -567,20 +604,22 @@ def main():
                 if args.require_wgsl and not wgsl_text.strip():
                     fail("--require-wgsl: naga produced empty WGSL for %s" % rel)
                 wgsl_ident = "%s_wgsl" % ident
+                source_lines.append("#if GS_KEEP_WGSL")
                 source_lines.append("// ---- %s (WGSL, Dawn / Emscripten via naga) ----" % rel)
                 source_lines.append("static const char %s[] =" % wgsl_ident)
                 source_lines.append("    " + c_string_literal(wgsl_text) + ";")
                 source_lines.append("static const size_t %s_size = %d;"
                                     % (wgsl_ident, len(wgsl_text.encode("utf-8"))))
+                source_lines.append("#endif")
                 source_lines.append("")
                 wgsl_ref = "%s, %s_size" % (wgsl_ident, wgsl_ident)
                 count_wgsl += 1
 
-            registry_lines.append('    ShaderBinary{"%s", %s, %s_size, %s, %s, %s, %s},'
+            registry_lines.append('    ShaderBinary{"%s", GS_GLSL(%s, %s_size), GS_SPIRV(%s, %s), GS_MSL(%s), GS_WGSL(%s)},'
                                   % (rel.replace(os.sep, "/"), gl_ident, gl_ident,
                                      vk_ident, vk_size_ident, msl_ref, wgsl_ref))
         else:
-            registry_lines.append('    ShaderBinary{"%s", %s, %s_size, nullptr, 0, nullptr, 0, nullptr, 0},'
+            registry_lines.append('    ShaderBinary{"%s", GS_GLSL(%s, %s_size), nullptr, 0, nullptr, 0, nullptr, 0},'
                                   % (rel.replace(os.sep, "/"), gl_ident, gl_ident))
 
     source_lines.append("static const ShaderBinary k_shaders[] = {")
@@ -593,6 +632,11 @@ def main():
     source_lines.append("size_t shaderCount()")
     source_lines.append("{")
     source_lines.append("    return sizeof(k_shaders) / sizeof(k_shaders[0]);")
+    source_lines.append("}")
+    source_lines.append("")
+    source_lines.append("const ShaderBinary *shaderAt(size_t index)")
+    source_lines.append("{")
+    source_lines.append("    return index < shaderCount() ? &k_shaders[index] : nullptr;")
     source_lines.append("}")
     source_lines.append("")
     source_lines.append("const ShaderBinary *findShader(const char *name)")

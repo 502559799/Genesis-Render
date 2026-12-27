@@ -291,6 +291,7 @@ namespace Genesis
             capture_target_.reset();
             game_view_target_.reset();
             graph_scene_targets_.clear();
+            scratch_targets_.clear();
             pass_previews_.clear();
             pass_routes_.clear();
             inspect_routes_ = false;
@@ -324,6 +325,8 @@ namespace Genesis
 
             frames_.flushReleases();
             pipelines_.shutdown();
+            warmup_ = {};
+            frame_start_ = {};
             if (quad_vb_) { device_->destroyBuffer(quad_vb_); quad_vb_ = nullptr; }
             if (white_) { device_->destroyTexture(white_); white_ = nullptr; }
             if (default_light_grid_) { device_->destroyTexture(default_light_grid_); default_light_grid_ = nullptr; }
@@ -350,11 +353,10 @@ namespace Genesis
             taa_history_[1].reset();
             taa_w_ = taa_h_ = 0;
             resetTaaHistory();
-            fg_ssao_raw_.reset(); fg_temp_a_.reset(); fg_ao_final_.reset();
-            fg_bright_.reset(); fg_bloom_final_.reset();
-            for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
+            destroyEffectChain();
+            for (RHI::RHIResourceLayout **l : {&mesh_layout_, &physical_layout_, &transmission_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
-                                               &fg_nearest_layout_, &fg_composite_layout_, &fg_taa_layout_, &atmosphere_layout_})
+                                               &fg_nearest_layout_, &fg_composite_layout_, &fg_color_depth_layout_, &atmosphere_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
                 *l = nullptr;
@@ -376,6 +378,14 @@ namespace Genesis
                                   tex(1, 3, "u_normal"), tex(1, 4, "u_occlusion"), tex(1, 5, "u_emissive"), ubo(2, 0, "PerDraw")})
                 mesh.bindings.push_back(b);
             mesh_layout_ = device_->createResourceLayout(mesh);
+            mesh.name = "mesh.transmission";
+            mesh.bindings.push_back(tex(1, 6, "u_background"));
+            transmission_layout_ = device_->createResourceLayout(mesh);
+            mesh.name = "mesh.physical";
+            for (const auto &b : {tex(1, 7, "u_surface_map"), tex(1, 8, "u_sheen_map"),
+                                  tex(1, 9, "u_coat_normal"), tex(1, 10, "u_anisotropy_map")})
+                mesh.bindings.push_back(b);
+            physical_layout_ = device_->createResourceLayout(mesh);
 
             RHI::ResourceLayoutDesc sky;
             sky.name = "skybox";
@@ -438,11 +448,11 @@ namespace Genesis
             fg_composite_layout_ = device_->createResourceLayout(fgc);
 
             RHI::ResourceLayoutDesc fgt;
-            fgt.name = "fg.taa";
+            fgt.name = "fg.color_depth";
             fgt.bindings = {ubo(0, 0, "FgParams"), tex(0, 1, "u_hdr_color"), tex(0, 2, "u_taa_history"),
                             tex(0, 3, "u_scene_depth")};
             fgt.bindings.back().unfilterable_float = true;
-            fg_taa_layout_ = device_->createResourceLayout(fgt);
+            fg_color_depth_layout_ = device_->createResourceLayout(fgt);
 
             RHI::ResourceLayoutDesc atmosphere;
             atmosphere.name = "atmosphere";
@@ -452,7 +462,7 @@ namespace Genesis
 
             if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
                 !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
-                !fg_nearest_layout_ || !fg_composite_layout_ || !fg_taa_layout_)
+                !fg_nearest_layout_ || !fg_composite_layout_ || !fg_color_depth_layout_)
             {
                 GEN_LOG_ERROR("[Render] failed to create the resource layouts");
                 return false;
@@ -676,14 +686,12 @@ namespace Genesis
             addRt(atmosphere_target_, "rt.atmosphere");
             addRt(taa_history_[0], "rt.taa_history_0");
             addRt(taa_history_[1], "rt.taa_history_1");
-            addRt(fg_ssao_raw_, "rt.fg_ssao_raw");
             addRt(fg_temp_a_, "rt.fg_temp_a");
             addRt(fg_ao_final_, "rt.fg_ao_final");
-            addRt(fg_bright_, "rt.fg_bright");
             addRt(fg_bloom_final_, "rt.fg_bloom_final");
             for (const auto &rt : graph_rt_pool_) addRt(rt, "rt.graph_pool");
             for (const auto &rt : graph_scene_targets_) addRt(rt, "rt.graph_scene");
-            for (const auto &rt : scratch_targets_) addRt(rt, "rt.blit_scratch");
+            for (const auto &rt : scratch_targets_) addRt(rt.texture, "rt.blit_scratch");
             for (const auto &pv : pass_previews_) addRt(pv.thumbnail, "rt.pass_preview");
             out_render_targets.peak_bytes = out_render_targets.used_bytes;
 
@@ -737,23 +745,25 @@ namespace Genesis
 
         void RenderSystem::ensureShadowMap()
         {
-            const uint32_t size = std::max(256u, settings_.shadow_map_size);
+            const uint32_t size = stats_.quality.atlasSize(settings_.shadow_map_size);
             if (shadow_rt_ && shadow_rt_size_ == size && shadow_rt_->valid()) return;
-            // Descriptor set b7 references the colour texture; recreate only
-            // while the device is idle so the immutable scene set can be
-            // rewritten safely (this happens on enable / resolution change).
-            device_->waitIdle();
-            if (!shadow_rt_)
-                shadow_rt_ = createRenderTexture("fg.shadow_map", size, size, true, true);
-            else
-                shadow_rt_->resize(size, size);
+            // Like the editor view, swap the atlas and its immutable binding
+            // together. In-flight frames keep their old set and texture until
+            // their slot retires. A failed upgrade leaves the last atlas usable.
+            auto atlas = createRenderTexture("fg.shadow_map", size, size, true, true);
+            if (!atlas) return;
+            auto *set = device_->createDescriptorSet(mesh_layout_, 0);
+            if (!set) return;
+            writeSceneDescriptorSet(set, atlas->color(), light_grid_tex_);
+            frames_.release(scene_set_);
+            scene_set_ = set;
+            shadow_rt_ = std::move(atlas);
             shadow_rt_size_ = size;
-            writeSceneDescriptorSet(scene_set_, shadowMapTexture(), light_grid_tex_);
         }
 
         bool RenderSystem::ensureEditorSceneSet(bool needs_shadow, uint32_t grid_w, uint32_t grid_h)
         {
-            const uint32_t size = std::max(256u, settings_.shadow_map_size);
+            const uint32_t size = stats_.quality.atlasSize(settings_.shadow_map_size);
             const bool resize = needs_shadow && (!editor_shadow_rt_ || !editor_shadow_rt_->valid() ||
                                                  editor_shadow_rt_->width() != size);
             const bool resize_grid = (grid_w > 0 && grid_h > 0) &&
@@ -960,37 +970,49 @@ namespace Genesis
             for (auto &kv : fg_sets_)
                 if (kv.second.set) frames_.release(kv.second.set);
             fg_sets_.clear();
-            fg_ssao_raw_.reset();
             fg_temp_a_.reset();
             fg_ao_final_.reset();
-            fg_bright_.reset();
             fg_bloom_final_.reset();
             graph_rt_pool_.clear();
             graph_node_textures_.clear();
             fg_chain_w_ = fg_chain_h_ = 0;
         }
 
-        void RenderSystem::ensureEffectChain(uint32_t full_w, uint32_t full_h, RHI::RHICommandBuffer *cmd)
+        void RenderSystem::ensureEffectChain(uint32_t full_w, uint32_t full_h, bool ao, bool bloom,
+                                             RHI::RHICommandBuffer *cmd)
         {
-            const uint32_t hw = std::max(1u, full_w / 2);
-            const uint32_t hh = std::max(1u, full_h / 2);
-            if (hw == fg_chain_w_ && hh == fg_chain_h_ && fg_ao_final_ && fg_bloom_final_) return;
-
-            // RenderTexture's release hook retires only descriptors that
-            // referred to the previous attachments, with their frame slot.
-
-            auto make = [&](RenderTexturePtr &rt, const char *name)
+            const auto w = std::max(1u, full_w / 2), h = std::max(1u, full_h / 2);
+            if (fg_chain_w_ == w && fg_chain_h_ == h && bool(fg_temp_a_) == (ao || bloom) &&
+                bool(fg_ao_final_) == ao && bool(fg_bloom_final_) == bloom) return;
+            fg_chain_w_ = w;
+            fg_chain_h_ = h;
+            auto prepare = [&](RenderTexturePtr &rt, bool active, const char *name)
             {
-                if (!rt) rt = createRenderTexture(name, hw, hh, true, false);
-                else if (!rt->resizeDeferred(hw, hh, cmd)) rt->resize(hw, hh);
+                if (!active) rt.reset();
+                else if (!rt) rt = createRenderTexture(name, fg_chain_w_, fg_chain_h_, true, false);
+                else if (!rt->resizeDeferred(fg_chain_w_, fg_chain_h_, cmd)) rt.reset();
             };
-            make(fg_ssao_raw_, "fg.ssao_raw");
-            make(fg_temp_a_, "fg.temp_a");
-            make(fg_ao_final_, "fg.ao_final");
-            make(fg_bright_, "fg.bright");
-            make(fg_bloom_final_, "fg.bloom_final");
-            fg_chain_w_ = hw;
-            fg_chain_h_ = hh;
+            // The release hook invalidates affected descriptors. Old GPU objects
+            // retire with their frame slot, including on allocation failure.
+            prepare(fg_temp_a_, ao || bloom, "fg.temp_a");
+            prepare(fg_ao_final_, ao && fg_temp_a_, "fg.ao_final");
+            prepare(fg_bloom_final_, bloom && fg_temp_a_, "fg.bloom_final");
+        }
+
+        void RenderSystem::collectPostStats()
+        {
+            auto &post = stats_.post;
+            auto add = [&](const RenderTexturePtr &rt)
+            {
+                if (!rt) return;
+                post.target_bytes += rtBytes(rt);
+                ++post.targets;
+            };
+            add(fg_temp_a_);
+            add(fg_ao_final_);
+            add(fg_bloom_final_);
+            for (const auto &rt : graph_rt_pool_) add(rt);
+            post.capture_bytes = rtBytes(capture_target_);
         }
 
         RHI::RHIDescriptorSet *RenderSystem::fgSingleSet(RHI::RHIResourceLayout *layout,
@@ -1077,13 +1099,13 @@ namespace Genesis
             return set;
         }
 
-        RHI::RHIDescriptorSet *RenderSystem::fgTaaSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
-                                                      RHI::RHITexture *depth)
+        RHI::RHIDescriptorSet *RenderSystem::fgColorDepthSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
+                                                             RHI::RHITexture *depth)
         {
-            if (!fg_taa_layout_ || !hdr || !depth) return nullptr;
+            if (!fg_color_depth_layout_ || !hdr || !depth) return nullptr;
             RHI::RHITexture *hist = history ? history : hdr;
             uint64_t key = 1469598103934665603ull;
-            for (uintptr_t p : {(uintptr_t)fg_taa_layout_, (uintptr_t)hdr, (uintptr_t)hist, (uintptr_t)depth})
+            for (uintptr_t p : {(uintptr_t)fg_color_depth_layout_, (uintptr_t)hdr, (uintptr_t)hist, (uintptr_t)depth})
             {
                 key ^= (uint64_t)p;
                 key *= 1099511628211ull;
@@ -1091,7 +1113,7 @@ namespace Genesis
             auto it = fg_sets_.find(key);
             if (it != fg_sets_.end()) return it->second.set;
 
-            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(fg_taa_layout_, 0);
+            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(fg_color_depth_layout_, 0);
             if (!set) return nullptr;
             RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, sizeof(FgParamsUBO)};
             RHI::DescriptorImageInfo imgs[3] = {
@@ -1144,18 +1166,25 @@ namespace Genesis
         {
             destroyTargets();
             hdr_target_ = createRenderTexture("camera.hdr", width, height, true, true);
-            capture_target_ = createRenderTexture("capture", width, height, false, false);
-            if (!hdr_target_ || !capture_target_)
+            if (!hdr_target_)
             {
-                GEN_LOG_ERROR("[Render] failed to create the camera targets");
+                GEN_LOG_ERROR("[Render] failed to create the camera target");
                 return false;
             }
-            capture_target_->setRow0Top(true);
             settings_.hdr_width = hdr_target_->width();
             settings_.hdr_height = hdr_target_->height();
-            GEN_LOG_INFO("[Render] targets: hdr %ux%u (fmt %u, depth fmt %u), capture %ux%u", hdr_target_->width(),
+            GEN_LOG_INFO("[Render] targets: hdr %ux%u (fmt %u, depth fmt %u)", hdr_target_->width(),
                          hdr_target_->height(), (unsigned)hdr_target_->colorFormat(),
-                         (unsigned)device_->info().depth_format, capture_target_->width(), capture_target_->height());
+                         (unsigned)device_->info().depth_format);
+            return true;
+        }
+
+        bool RenderSystem::ensureCaptureTarget()
+        {
+            if (capture_target_ && capture_target_->valid()) return true;
+            capture_target_ = createRenderTexture("capture", width(), height(), false, false);
+            if (!capture_target_) return false;
+            capture_target_->setRow0Top(true);
             return true;
         }
 
@@ -1168,14 +1197,15 @@ namespace Genesis
         void RenderSystem::resize(uint32_t width, uint32_t height)
         {
             if (!device_ || width == 0 || height == 0) return;
-            if (capture_target_ && capture_target_->width() == width && capture_target_->height() == height) return;
+            if (this->width() == width && this->height() == height) return;
             device_->waitIdle();
             resolution_pending_.clear();
             resolution_.resetSamples();
+            calibration_.interrupt();
             resolution_ms_ = 0;
             missing_timings_ = 0;
             if (hdr_target_) hdr_target_->resize(width, height);
-            if (capture_target_) capture_target_->resize(width, height);
+            capture_target_.reset();
             scratch_targets_.clear();
             graph_rt_pool_.clear();
             graph_node_textures_.clear();

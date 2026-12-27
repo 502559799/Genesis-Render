@@ -588,6 +588,29 @@ TEST_GPU(pbr, point_and_spot_lights_attenuate)
     CHECK_MSG(red > blue * 1.2, "warm light adds clearly more red than blue");
 }
 
+TEST_GPU(ibl, disabled_environment_defers_bake_until_first_consumer)
+{
+    TestEngine te;
+    if (!te.init(64, 64)) return;
+    auto &world = te.engine.world();
+    auto &render = te.engine.render();
+    auto &env = world.addComponent<ECS::EnvironmentComponent>(world.createEntity("Environment"));
+    env.cubemap_size = env.irradiance_size = env.prefiltered_size = env.brdf_lut_size = 16;
+    env.show_skybox = env.use_ibl = false;
+    render.syncFromWorld(world, 0);
+    CHECK(env.ibl_dirty && !render.iblReady());
+    env.use_ibl = true;
+    render.syncFromWorld(world, 0);
+    CHECK(!env.ibl_dirty && render.iblReady());
+    env.use_ibl = false;
+    env.ibl_dirty = true;
+    render.syncFromWorld(world, 0);
+    CHECK(env.ibl_dirty);
+    env.show_skybox = true;
+    render.syncFromWorld(world, 0);
+    CHECK(!env.ibl_dirty && render.iblReady());
+}
+
 TEST_GPU(ibl, brdf_lut_matches_cpu_reference)
 {
     if (!g_available) return;

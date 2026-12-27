@@ -105,8 +105,19 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _299 [[bu
     float total_weight = 0.0;
     float3 prefiltered = float3(0.0);
     float mip_bias = 0.0;
-    float _417;
-    for (uint i = 0u; i < sample_count; i++)
+    bool _337 = _299.u_ibl_b.z > 0.0;
+    bool _343;
+    if (_337)
+    {
+        _343 = _299.u_ibl_a.z == 0.0;
+    }
+    else
+    {
+        _343 = _337;
+    }
+    uint iterations = (_343 && (roughness <= 9.9999997473787516355514526367188e-05)) ? 1u : sample_count;
+    float _432;
+    for (uint i = 0u; i < iterations; i++)
     {
         uint param_2 = i;
         uint param_3 = sample_count;
@@ -129,28 +140,27 @@ fragment main0_out main0(main0_in in [[stage_in]], constant IBLParams& _299 [[bu
             float sa_sample = 1.0 / ((float(sample_count) * pdf) + 9.9999997473787516355514526367188e-06);
             if (roughness == 0.0)
             {
-                _417 = 0.0;
+                _432 = 0.0;
             }
             else
             {
-                _417 = 0.5 * log2(sa_sample / sa_texel);
+                _432 = 0.5 * log2(sa_sample / sa_texel);
             }
-            mip_bias = _417;
+            mip_bias = _432;
             prefiltered += (u_src_cube.sample(u_src_cubeSmplr, L, level(mip_bias)).xyz * NoL);
             total_weight += NoL;
         }
     }
-    float3 _447;
+    float3 _462;
     if (total_weight > 0.0)
     {
-        _447 = prefiltered / float3(total_weight);
+        _462 = prefiltered / float3(total_weight);
     }
     else
     {
-        _447 = float3(0.0);
+        _462 = float3(0.0);
     }
-    prefiltered = _447;
+    prefiltered = _462;
     out.out_color = float4(fast::max(prefiltered, float3(0.0)), 1.0);
     return out;
 }
-

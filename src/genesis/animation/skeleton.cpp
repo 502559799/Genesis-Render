@@ -99,19 +99,19 @@ namespace Genesis
             }
         } // namespace
 
-        bool skinMesh(const MeshData &mesh, const std::vector<Math::Mat4> &palette,
-                      std::vector<Vertex> &out, Math::AABB *bounds)
+        static bool skinVertices(const std::vector<Vertex> &source, bool has_skin,
+                                 const std::vector<Math::Mat4> &palette, std::vector<Vertex> &out, Math::AABB *bounds)
         {
-            if (!mesh.has_skin || palette.empty() || mesh.vertices.empty())
+            if (!has_skin || palette.empty() || source.empty())
             {
-                out = mesh.vertices;
+                out = source;
                 return false;
             }
-            if (out.size() != mesh.vertices.size())
+            if (out.size() != source.size())
             {
                 // Copy static vertex attributes (UVs, colors, joint/weight streams,
                 // tangent handedness) once; subsequent frames reuse `out` in place.
-                out = mesh.vertices;
+                out = source;
             }
 
             thread_local std::vector<Math::Mat4> normal_palette;
@@ -121,9 +121,9 @@ namespace Genesis
                 normal_palette[j] = palette[j].normalMatrix();
 
             Math::AABB computed;
-            const Vertex *src_verts = mesh.vertices.data();
+            const Vertex *src_verts = source.data();
             Vertex *dst_verts = out.data();
-            const size_t vert_count = mesh.vertices.size();
+            const size_t vert_count = source.size();
 
             for (size_t vi = 0; vi < vert_count; ++vi)
             {
@@ -182,6 +182,12 @@ namespace Genesis
             return true;
         }
 
+        bool skinMesh(const MeshData &mesh, const std::vector<Math::Mat4> &palette,
+                      std::vector<Vertex> &out, Math::AABB *bounds)
+        {
+            return skinVertices(mesh.vertices, mesh.has_skin, palette, out, bounds);
+        }
+
         bool solveTwoBoneIK(ECS::SkeletonComponent &s, const ECS::TwoBoneIK &ik)
         {
             using namespace Math;
@@ -238,7 +244,16 @@ namespace Genesis
         {
             if (out.cpu_revision == s.pose_revision) return;
             const auto &mesh = s.model->meshes[out.mesh_index];
-            if (!skinMesh(mesh, out.palette, out.vertices, &out.bounds)) out.bounds = mesh.bounds;
+            if (out.hasMorph())
+            {
+                // glTF applies all relative deltas in object space before skinning.
+                // Each vertex only reads itself, so skin the result in place.
+                mesh.morphVertices(out.morph_weights, out.vertices, out.bounds);
+                out.cached_weights = out.morph_weights;
+                if (out.skinned && mesh.has_skin && !out.palette.empty())
+                    skinVertices(out.vertices, true, out.palette, out.vertices, &out.bounds);
+            }
+            else if (!skinMesh(mesh, out.palette, out.vertices, &out.bounds)) out.bounds = mesh.bounds;
             out.cpu_revision = s.pose_revision;
         }
 
@@ -295,15 +310,17 @@ namespace Genesis
             skeleton.skinned_meshes.clear();
             for (const ModelData::PlacedMesh &placed : model.flattenedNodes())
             {
-                if (placed.skin_index < 0 || (size_t)placed.skin_index >= model.skins.size() ||
-                    placed.mesh_index < 0 || (size_t)placed.mesh_index >= model.meshes.size()) continue;
-                const SkinData &skin = model.skins[(size_t)placed.skin_index];
-                if (skin.joints.empty()) continue;
+                if (size_t(placed.mesh_index) >= model.meshes.size() || size_t(placed.node_index) >= count) continue;
+                const bool skinned = size_t(placed.skin_index) < model.skins.size() &&
+                                     !model.skins[placed.skin_index].joints.empty();
+                const auto &targets = model.meshes[placed.mesh_index].morph_targets;
+                if (!skinned && targets.empty()) continue;
                 ECS::SkinnedMeshData data;
                 data.node_index = placed.node_index;
                 data.mesh_index = placed.mesh_index;
                 data.bounds = model.meshes[(size_t)placed.mesh_index].bounds;
-                data.skinned = true;
+                data.skinned = skinned;
+                if (!targets.empty()) data.morph_weights = model.nodes[placed.node_index].morph_weights;
                 skeleton.skinned_meshes.push_back(std::move(data));
             }
             skeleton.initialized = true;
@@ -348,7 +365,9 @@ namespace Genesis
                 if (ragdoll && (ragdoll->active || ragdoll->recovery_remaining > 0)) ik.enabled = false;
                 if (!skeleton.skin_dirty && skeleton.pose_revision > 0 &&
                     ik == skeleton.cached_ik && skeleton.cached_gpu == skeleton.gpu_skinning &&
-                    posesIdentical(skeleton.local_poses, skeleton.cached_local_poses))
+                    posesIdentical(skeleton.local_poses, skeleton.cached_local_poses) &&
+                    (!skeleton.model->has_morph_targets || std::all_of(skeleton.skinned_meshes.begin(),
+                        skeleton.skinned_meshes.end(), [](const auto &m) { return m.morph_weights == m.cached_weights; })))
                 {
                     return;
                 }
@@ -361,6 +380,13 @@ namespace Genesis
                 for (ECS::SkinnedMeshData &output : skeleton.skinned_meshes)
                 {
                     if (output.mesh_index < 0 || (size_t)output.mesh_index >= skeleton.model->meshes.size()) continue;
+                    if (!output.skinned)
+                    {
+                        if (output.vertices.empty() || output.morph_weights != output.cached_weights)
+                            ensureCpuSkin(skeleton, output);
+                        else output.cpu_revision = skeleton.pose_revision;
+                        continue;
+                    }
                     const NodeData &node = skeleton.model->nodes[(size_t)output.node_index];
                     if (node.skin_index < 0 || (size_t)node.skin_index >= skeleton.model->skins.size()) continue;
                     const SkinData &skin = skeleton.model->skins[(size_t)node.skin_index];
@@ -381,7 +407,7 @@ namespace Genesis
                     }
                     if (!valid) output.palette.clear();
                     const auto &mesh = skeleton.model->meshes[output.mesh_index];
-                    if (skeleton.gpu_skinning && mesh.has_skin && !output.palette.empty()) skinBounds(mesh, output);
+                    if (!output.hasMorph() && skeleton.gpu_skinning && mesh.has_skin && !output.palette.empty()) skinBounds(mesh, output);
                     else ensureCpuSkin(skeleton, output);
                 }
                 skeleton.cached_local_poses = skeleton.local_poses;

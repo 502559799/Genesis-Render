@@ -3,6 +3,7 @@
  */
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "renderer/material_graph.hpp"
 
 #include "animation/animation_system.hpp"
 #include "animation/animation_io.hpp"
@@ -75,15 +76,27 @@ namespace Genesis
             {
                 Json j;
                 j["name"] = m.name;
+                if (m.graph()) j["graph"] = m.graph()->graph.serialize();
                 j["base_color"] = jColor(m.base_color);
                 j["emissive"] = jColor(m.emissive);
                 j["emissive_strength"] = m.emissive_strength;
                 j["metallic"] = m.metallic;
                 j["roughness"] = m.roughness;
+                j["clearcoat"] = m.clearcoat;
+                j["clearcoat_roughness"] = m.clearcoat_roughness;
+                j["transmission"] = m.transmission;
+                j["ior"] = m.ior;
+                j["anisotropy"] = m.anisotropy;
+                j["anisotropy_rotation"] = m.anisotropy_rotation;
+                j["transmission_thickness"] = m.transmission_thickness;
                 j["normal_scale"] = m.normal_scale;
                 j["occlusion_strength"] = m.occlusion_strength;
                 j["subsurface"] = m.subsurface;
                 j["subsurface_color"] = jColor(m.subsurface_color);
+                j["coat_normal_scale"] = m.coat_normal_scale;
+                j["attenuation_distance"] = m.attenuation_distance;
+                j["attenuation_color"] = jColor(m.attenuation_color);
+                j["extension_uv1"] = m.extension_uv1;
                 j["sheen"] = m.sheen;
                 j["sheen_roughness"] = m.sheen_roughness;
                 j["sheen_color"] = jColor(m.sheen_color);
@@ -110,15 +123,30 @@ namespace Genesis
 
             void applyMaterialSnapshot(Render::Material &m, const Json &j)
             {
+                std::string error;
+                auto program = j.contains("graph") ? Render::loadMaterialGraph(j["graph"], error) : nullptr;
+                if (!error.empty()) return;
+                m.setGraph(std::move(program));
                 m.base_color = toColor(j.value("base_color", Json::array()), m.base_color);
                 m.emissive = toColor(j.value("emissive", Json::array()), m.emissive);
                 m.emissive_strength = j.value("emissive_strength", m.emissive_strength);
                 m.metallic = j.value("metallic", m.metallic);
                 m.roughness = j.value("roughness", m.roughness);
+                m.clearcoat = j.value("clearcoat", m.clearcoat);
+                m.clearcoat_roughness = j.value("clearcoat_roughness", m.clearcoat_roughness);
+                m.transmission = j.value("transmission", m.transmission);
+                m.ior = j.value("ior", m.ior);
+                m.anisotropy = j.value("anisotropy", m.anisotropy);
+                m.anisotropy_rotation = j.value("anisotropy_rotation", m.anisotropy_rotation);
+                m.transmission_thickness = j.value("transmission_thickness", m.transmission_thickness);
                 m.normal_scale = j.value("normal_scale", m.normal_scale);
                 m.occlusion_strength = j.value("occlusion_strength", m.occlusion_strength);
                 m.subsurface = j.value("subsurface", m.subsurface);
                 m.subsurface_color = toColor(j.value("subsurface_color", Json::array()), m.subsurface_color);
+                m.coat_normal_scale = j.value("coat_normal_scale", m.coat_normal_scale);
+                m.attenuation_distance = j.value("attenuation_distance", m.attenuation_distance);
+                m.attenuation_color = toColor(j.value("attenuation_color", Json::array()), m.attenuation_color);
+                m.extension_uv1 = j.value("extension_uv1", m.extension_uv1);
                 m.sheen = j.value("sheen", m.sheen);
                 m.sheen_roughness = j.value("sheen_roughness", m.sheen_roughness);
                 m.sheen_color = toColor(j.value("sheen_color", Json::array()), m.sheen_color);
@@ -139,7 +167,8 @@ namespace Genesis
                         const std::string src = sj.value("source", std::string());
                         const auto slot = (Render::TextureSlot)i;
                         if (src.empty()) m.clearTexture(slot);
-                        else m.setTexture(slot, src);
+                        else if (src != m.textureSource(slot) && src.find(":embedded:") == std::string::npos &&
+                                 src.rfind("embedded:", 0) != 0) m.setTexture(slot, src);
                         m.setTextureEnabled(slot, sj.value("enabled", true));
                     }
                 }
@@ -306,7 +335,7 @@ namespace Genesis
             // including embedded maps and alpha mode, on every submesh.
             if (!Reflect::attachMesh(e, asset, prev_mat)) return false;
             detachModelRig(engine.world(), e, asset->model.get());
-            if (asset->model && (!asset->model->skins.empty() || !asset->model->animations.empty()))
+            if (asset->model && asset->model->needsPose())
             {
                 Animation::SkeletonSystem::initializeSkeleton(engine.world(), e);
                 if (engine.hasAnimation())

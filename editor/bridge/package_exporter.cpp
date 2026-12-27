@@ -62,7 +62,7 @@ namespace Genesis
             bool isAlreadyCompressedExt(const std::string &path)
             {
                 const std::string ext = toLower(fs::path(path).extension().string());
-                return ext == ".gvt" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
+                return ext == ".gvt" || ext == ".png" || ext == ".ktx2" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
                        ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv";
             }
 
@@ -120,6 +120,24 @@ namespace Genesis
                     {
                         const fs::path src_parent = fs::path(phys).parent_path();
                         const fs::path dst_parent = dst.parent_path();
+                        // Preserve relative paths of referenced KTX2 maps, including
+                        // textures/ subfolders. Never copy unreferenced texture archives.
+                        for (const auto &ref : Assets::scanAssetDirectRefs(phys, asset_root))
+                        {
+                            if (!ref.exists || ResourceIO::pathExtension(ref.raw_ref) != "ktx2") continue;
+                            const auto rel = (fs::path(pkg_rel).parent_path() / ref.raw_ref).lexically_normal();
+                            if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") return {};
+                            auto src_rel = fs::relative(ref.canonical_path, asset_root.empty() ? src_parent : fs::path(asset_root), ec);
+                            if (ec || src_rel.empty() || *src_rel.begin() == "..")
+                            {
+                                src_rel = fs::relative(ref.canonical_path, src_parent, ec);
+                                if (ec || src_rel.empty() || *src_rel.begin() == "..") return {};
+                            }
+                            if (copied_rel_paths.count(rel.generic_string())) continue;
+                            fs::create_directories((staging_dir / rel).parent_path(), ec);
+                            if (ec || !fs::copy_file(ref.canonical_path, staging_dir / rel, fs::copy_options::none, ec)) return {};
+                            copied_rel_paths.insert(rel.generic_string());
+                        }
                         for (const auto &sib : fs::directory_iterator(src_parent, ec))
                         {
                             if (ec || !sib.is_regular_file()) continue;
@@ -393,7 +411,7 @@ namespace Genesis
                                     continue;
                                 }
                                 const auto ext = ResourceIO::pathExtension(asset);
-                                const bool supported = texture ? (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "hdr")
+                                const bool supported = texture ? (ext == "png" || ext == "ktx2" || ext == "jpg" || ext == "jpeg" || ext == "hdr")
                                                                : (ext == "wav" || ext == "mp3" || ext == "ogg");
                                 if (supported && !scriptDependency(asset)) return false;
                                 continue;
@@ -1069,7 +1087,8 @@ namespace Genesis
                 for (auto &node : scene_doc["render"]["pipeline_graph"]["nodes"])
                 {
                     if (!node.contains("asset")) continue;
-                    if (!media.resource(node["asset"], "splats")) return res;
+                    const bool lut = node.value("type", "") == "color_lut";
+                    if (!media.resource(node["asset"], lut ? "textures" : "splats")) return res;
                 }
             }
 
@@ -1223,6 +1242,10 @@ namespace Genesis
             }
 
             Json manifest = {
+                // This profile uses the Player's baked shaders. Inventory the
+                // actual dependencies instead of requiring placeholder files.
+                {"format", "genesis.editor_scene"},
+                {"required_assets", copied_rel_paths},
                 {"name", slug},
                 {"version", "1.0.0"},
                 {"description", "Authored and exported by Genesis Editor 2.0 (Schema v2)"},
@@ -1232,6 +1255,7 @@ namespace Genesis
                 {"backends", Json::array({"OpenGL", "Vulkan", "Metal", "WebGPU"})},
                 {"created_utc", (int64_t)std::time(nullptr)},
             };
+            if (!motion_script_rel.empty()) manifest["required_assets"].push_back(motion_script_rel);
             if (!writeStaged("package.json", manifest.dump(2) + "\n")) return res;
 
             Json pkg_info = {

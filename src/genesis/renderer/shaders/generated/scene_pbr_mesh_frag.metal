@@ -971,4 +971,3 @@ fragment main0_out main0(main0_in in [[stage_in]], constant PerFrame& _988 [[buf
     out.out_color = float4(fast::max(color, float3(0.0)), alpha);
     return out;
 }
-

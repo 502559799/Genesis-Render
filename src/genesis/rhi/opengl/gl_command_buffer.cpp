@@ -505,6 +505,13 @@ namespace Genesis
                 const uintptr_t offset = (uintptr_t)region.buffer_offset +
                                          (uintptr_t)layer * row_bytes * region.height;
                 const void *src_pixels = reinterpret_cast<const void *>(offset);
+                if (pixelFormatIsCompressed(d->format()))
+                {
+                    glCompressedTexSubImage2D(d->target(), region.mip_level, region.offset_x, region.offset_y,
+                                              region.width, region.height, fmt.internal_format,
+                                              GLsizei(textureLevelBytes(d->format(), region.width, region.height)), src_pixels);
+                    continue;
+                }
                 if (d->target() == GL_TEXTURE_CUBE_MAP)
                 {
                     GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X + ((region.base_layer + layer) % 6);
@@ -528,6 +535,20 @@ namespace Genesis
             GLTexture *s = static_cast<GLTexture *>(src);
             GLBuffer *d = static_cast<GLBuffer *>(dst);
             if (!s || !d) return;
+            if (pixelFormatIsCompressed(s->format()))
+            {
+                if (region.mip_level >= s->mipLevels() || region.offset_x || region.offset_y ||
+                    region.width != std::max(1u, s->width() >> region.mip_level) ||
+                    region.height != std::max(1u, s->height() >> region.mip_level) ||
+                    region.buffer_offset > d->size() ||
+                    textureLevelBytes(s->format(), region.width, region.height) > d->size() - region.buffer_offset) return;
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, d->id());
+                glBindTexture(s->target(), s->id());
+                glGetCompressedTexImage(s->target(), region.mip_level, reinterpret_cast<void *>(uintptr_t(region.buffer_offset)));
+                glBindTexture(s->target(), 0);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+                return;
+            }
             glBindBuffer(d->target(), d->id());
             void *mapped = glMapBufferRange(d->target(), (GLintptr)region.buffer_offset,
                                             (GLsizeiptr)(d->size() - region.buffer_offset), GL_MAP_WRITE_BIT);
@@ -605,7 +626,7 @@ namespace Genesis
         {
             GS_PROFILE_SCOPE(Readback);
             GLTexture *s = static_cast<GLTexture *>(src);
-            if (!s || !dst) return false;
+            if (!s || pixelFormatIsCompressed(s->format()) || !dst) return false;
             GLFormatMapping fmt = glPixelFormatMapping(s->format());
             uint32_t w = std::max(1u, s->width() >> mip);
             uint32_t h = std::max(1u, s->height() >> mip);

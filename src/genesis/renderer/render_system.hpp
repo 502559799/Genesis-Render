@@ -41,6 +41,7 @@
 #include "renderer/shadow_csm.hpp"
 #include "renderer/taa.hpp"
 #include "renderer/resolution.hpp"
+#include "renderer/effect_quality.hpp"
 #include <deque>
 
 namespace Genesis::Profile { struct GPU; }
@@ -124,6 +125,10 @@ namespace Genesis
             // When true, renderFrame compiles and executes `RenderSystem::pipelineGraph()`
             // (editable node DAG with parallel branches, FX filters, blend/wipe & solo).
             bool use_pipeline_graph = false;
+            // Fold the display transfer into eligible terminal filters at 1:1 resolution.
+            bool fuse_output = true;
+            // Opt in to a bounded synchronous graphics pipeline warmup at scene load.
+            bool prewarm_pipelines = false;
             // When false (default), intermediate transient RTs whose downstream consumers
             // have all finished are recycled immediately (ping-pong pooling). Set to true
             // when the Graph Studio UI needs every node's live thumbnail simultaneously.
@@ -161,6 +166,7 @@ namespace Genesis
             uint32_t gpu_driven_min_batch = 2;   // minimum shared instances per (mesh, material) to batch
 
             bool vrs_enabled = false;
+            EffectTier effect_tier = EffectTier::Inherit;
             // Explicit fixed 1x is distinct from inheriting the Player's policy.
             // Keep that distinction through Editor saves and package exports.
             bool resolution_authored = false;
@@ -224,7 +230,7 @@ namespace Genesis
         };
 
         //==================================================================
-        enum class PassDisplay { Color, Depth, Red, Hdr, Normal, Position };
+        enum class PassDisplay { Color, Depth, Red, Hdr, Normal, Position, Linear };
 
         struct GraphSourcePass
         {
@@ -263,6 +269,25 @@ namespace Genesis
             RenderTexturePtr thumbnail;
         };
 
+        // Logical color attachment sizes. Excludes tile compression, GPU caches
+        // and any driver padding. This is not a measurement of DRAM traffic.
+        struct PipelineWarmup
+        {
+            PipelineCounts warm, first, last;
+            double elapsed_ms = 0;
+            bool requested = false, limited = false, first_ready = false;
+        };
+
+        struct PostStats
+        {
+            uint32_t draws = 0;
+            uint32_t targets = 0;
+            uint64_t write_bytes = 0;
+            uint64_t target_bytes = 0; // SSAO, bloom and Visual Graph pool
+            uint64_t capture_bytes = 0;
+            const char *output = "standard";
+        };
+
         struct RenderStats
         {
             uint32_t draw_calls = 0;
@@ -277,12 +302,15 @@ namespace Genesis
             uint32_t commands = 0;
             uint32_t batched_quads = 0;
             uint32_t passes = 0;
+            PostStats post;
             uint32_t feedback_skips = 0; // draws skipped because they sampled the target being rendered
             uint32_t particles = 0;
             uint32_t particle_batches = 0;
             uint32_t trails = 0;
             uint32_t trail_segments = 0;
-            uint32_t shadow_cascades = 0;
+            EffectQuality quality;
+            uint32_t shadow_atlas = 0, shadow_cascades = 0;
+            uint32_t reflection_steps = 0, volume_steps = 0;
             uint32_t fp_tiles_x = 0;
             uint32_t fp_tiles_y = 0;
             uint32_t fp_local_lights = 0;
@@ -361,11 +389,31 @@ namespace Genesis
             void resetResolution()
             {
                 resolution_ = {};
+                calibration_ = {};
                 resolution_pending_.clear();
                 resolution_ms_ = 0;
                 missing_timings_ = 0;
             }
+            bool calibratingQuality() const
+            {
+                if (!quality_device_.mobile || !calibration_.active() ||
+                    settings_.pipeline_mode == PipelineMode::Custom) return false;
+                const auto q = effectQuality();
+                return q.requested == EffectTier::Auto && q.effective != EffectTier::Low;
+            }
             void sampleResolution(const std::shared_ptr<Profile::GPU> &gpu);
+            void setQualityDefaults(EffectTier tier, uint32_t ram_mib, bool mobile = false)
+            {
+                default_tier_ = tier;
+                quality_device_ = {ram_mib, device_->info().max_texture_size, device_->info().supports_compute, mobile};
+                calibration_ = {};
+            }
+            const QualityDevice &qualityDevice() const { return quality_device_; }
+            EffectQuality effectQuality() const
+            {
+                return EffectQuality::resolve(settings_.effect_tier == EffectTier::Inherit ?
+                                              default_tier_ : settings_.effect_tier, quality_device_, calibration_.cap());
+            }
             void setAdaptiveCap(float cap) { adaptive_cap_ = ResolutionController::clampScale(cap); }
             void renderFrame(ECS::World &world, float delta_time, bool present_to_swapchain);
             // Renders into an internal RGBA8 target and reads it back
@@ -391,6 +439,9 @@ namespace Genesis
             RHI::RHIDevice *device() { return device_; }
             FrameAllocator &frames() { return frames_; }
             PipelineCache &pipelines() { return pipelines_; }
+            const PipelineWarmup &pipelineWarmup() const { return warmup_; }
+            void onSceneLoaded(ECS::World &world, bool headless);
+            void prewarmPipelines(ECS::World &world, bool headless);
             Text::Font *font() { return font_.ready() ? &font_ : nullptr; }
             const GpuSkinning &skinning() const { return skinning_; }
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
@@ -420,6 +471,9 @@ namespace Genesis
                 editor_allow_skip_main_ = allow_skip_main;
                 editor_canvas_only_ = false;
             }
+            // Display a node on its actual mesh for the next rendered frame.
+            // Never changes the material, descriptors, saved graph or undo history.
+            bool previewMaterialNode(const MaterialPtr &material, int node, std::string &error);
             // A 2D canvas is composed by the UI callback, without a 3D resolve.
             void setEditorCanvasOnly()
             {
@@ -586,8 +640,15 @@ namespace Genesis
         private:
             friend class FrameExecutor;
 
+            PipelineKey batchKey(const TargetRef &target, bool test, BlendPreset blend) const;
+            PipelineKey shadowKey(const TargetRef &target) const;
+            PipelineKey meshKey(const Material &material, ShadingMode mode, bool background, const TargetRef &target, bool compact) const;
+            Material *meshMaterial(const ECS::MeshComponent &mc, const EntityMeshBinding &binding,
+                                   size_t slot, const GpuMesh &mesh) const;
             bool createLayouts();
             bool createTargets(uint32_t width, uint32_t height);
+            bool ensureCaptureTarget();
+            void collectPostStats();
             void destroyTargets();
             RHI::RHIFramebuffer *faceFramebuffer(RHI::RHITexture *texture, uint32_t mip, uint32_t layer,
                                                  RHI::PixelFormat format, const std::string &name);
@@ -610,6 +671,8 @@ namespace Genesis
             VirtualStreamer streamer_;
             FrameAllocator frames_;
             PipelineCache pipelines_;
+            PipelineWarmup warmup_;
+            PipelineCounts frame_start_;
             Text::Font font_;
             ECS::World *world_ = nullptr;
             bool initialized_ = false;
@@ -621,6 +684,8 @@ namespace Genesis
             float camera_aspect_override_ = 0.0f;
 
             // Resource layouts
+            RHI::RHIResourceLayout *physical_layout_ = nullptr;
+            RHI::RHIResourceLayout *transmission_layout_ = nullptr;
             RHI::RHIResourceLayout *mesh_layout_ = nullptr;   // sets 0..2 of the mesh pipelines
             RHI::RHIResourceLayout *skybox_layout_ = nullptr; // set 0 scene + set 1 sky textures
             RHI::RHIResourceLayout *post_layout_ = nullptr;   // set 0: PostParams (dyn) + source
@@ -659,6 +724,9 @@ namespace Genesis
             // Targets
             void prepareResolution(RHI::RHICommandBuffer *cmd, const TargetRef &output);
             ResolutionController resolution_;
+            EffectTier default_tier_ = EffectTier::Scene;
+            QualityDevice quality_device_;
+            QualityCalibration calibration_;
             float adaptive_cap_ = 1.f;
             std::deque<std::shared_ptr<Profile::GPU>> resolution_pending_;
             double resolution_ms_ = 0;
@@ -674,6 +742,13 @@ namespace Genesis
             bool inspect_passes_ = false;
             int expanded_preview_ = -1;
             std::vector<RenderTexturePtr> graph_scene_targets_;
+            struct NodePreview
+            {
+                std::weak_ptr<Material> target;
+                std::weak_ptr<const MaterialProgram> source;
+                int node = 0;
+                MaterialGraphCode code{};
+            } node_preview_;
             CommandBufferPtr editor_view_commands_;
             RenderTexturePtr editor_viewport_output_;
             bool editor_allow_skip_main_ = false;
@@ -713,7 +788,12 @@ namespace Genesis
             std::vector<std::weak_ptr<RenderTexture>> render_textures_;
             RHI::RHIRenderPass *swapchain_load_pass_ = nullptr;
             RHI::PixelFormat swapchain_load_format_ = RHI::PixelFormat::Undefined;
-            std::vector<RenderTexturePtr> scratch_targets_; // blit ping-pong targets
+            struct ScratchTarget
+            {
+                RenderTexturePtr texture;
+                uint64_t last_frame = 0;
+            };
+            std::vector<ScratchTarget> scratch_targets_; // blit and transmission snapshots
 
             // ---- FrameGraph extended-effect chain (v6) ------------------
             // Persistent square directional shadow map (RGBA16F depth + depth).
@@ -733,16 +813,16 @@ namespace Genesis
             Math::Vec3 taa_prev_cam_fwd_ = Math::Vec3(0.0f, 0.0f, -1.0f);
             Math::Vec2 taa_prev_jitter_uv_ = Math::Vec2(0.0f);
             // Half-resolution SSAO / bloom targets (created on demand).
-            RenderTexturePtr fg_ssao_raw_;
+            // Each chain overwrites its raw image with blurV only after
+            // blurH has consumed it. The two chains share horizontal scratch.
             RenderTexturePtr fg_temp_a_;
             RenderTexturePtr fg_ao_final_;
-            RenderTexturePtr fg_bright_;
             RenderTexturePtr fg_bloom_final_;
             uint32_t fg_chain_w_ = 0, fg_chain_h_ = 0;
             RHI::RHIResourceLayout *fg_single_layout_ = nullptr;    // FgParams + 1 filterable texture
             RHI::RHIResourceLayout *fg_nearest_layout_ = nullptr;     // FgParams + 1 nearest-only texture
             RHI::RHIResourceLayout *fg_composite_layout_ = nullptr; // FgParams + hdr/ao/bloom
-            RHI::RHIResourceLayout *fg_taa_layout_ = nullptr;       // FgParams + hdr/history/depth(unfilterable)
+            RHI::RHIResourceLayout *fg_color_depth_layout_ = nullptr;       // FgParams + hdr/history/depth(unfilterable)
             struct FgSetEntry
             {
                 RHI::RHIDescriptorSet *set = nullptr;
@@ -759,7 +839,8 @@ namespace Genesis
             bool ensureEditorSceneSet(bool needs_shadow, uint32_t grid_w = 0, uint32_t grid_h = 0);
             bool uploadLightGrid(bool editor, uint32_t grid_w, uint32_t grid_h, const std::vector<uint8_t> &rgba);
             bool ensureTaaTargets(uint32_t w, uint32_t h, RHI::RHICommandBuffer *cmd);
-            void ensureEffectChain(uint32_t full_w, uint32_t full_h, RHI::RHICommandBuffer *cmd);
+            void ensureEffectChain(uint32_t full_w, uint32_t full_h, bool ao, bool bloom,
+                                   RHI::RHICommandBuffer *cmd);
             void destroyEffectChain();
             // Descriptor set for a single-source FG effect (dynamic FgParams
             // at binding 0 + combined sampler at binding 1).
@@ -767,9 +848,9 @@ namespace Genesis
             // Three-source composite set (bindings 1 hdr, 2 ao, 3 bloom).
             RHI::RHIDescriptorSet *fgCompositeSet(RHI::RHITexture *hdr, RHI::RHITexture *ao,
                                                   RHI::RHITexture *bloom);
-            // Three-source TAA set (bindings 1 hdr, 2 history, 3 unfilterable depth).
-            RHI::RHIDescriptorSet *fgTaaSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
-                                            RHI::RHITexture *depth);
+            // TAA and camera filters use HDR, optional history and nearest-only depth.
+            RHI::RHIDescriptorSet *fgColorDepthSet(RHI::RHITexture *hdr, RHI::RHITexture *history,
+                                                   RHI::RHITexture *depth);
 
             // Fullscreen quad
             RHI::RHIBuffer *quad_vb_ = nullptr;
@@ -866,12 +947,18 @@ namespace Genesis
                     RHI::RHITexture *tex = nullptr;
                     uint32_t w = 1;
                     uint32_t h = 1;
-                    bool is_hdr = false;
+                    // Texture format alone cannot distinguish tone-mapped
+                    // linear colour from display-encoded images and data masks.
+                    enum class Encoding { Data, HDR, Linear, Display };
+                    Encoding encoding = Encoding::Data;
                     float gain = 1.0f;
                     uint32_t fg_rid = UINT32_MAX;
                     int32_t pool_slot = -1;
                     int32_t remaining_reads = 0;
+                    GraphPinState *alias = nullptr; // bypassed filter, points inside the fixed per-frame pin array
                 };
+                // Reused only for graphs mixing lit and unlit transmission.
+                std::vector<RenderItem> alternate_opaque, alternate_transparent;
                 std::vector<RenderItem> view_opaque;
                 std::vector<RenderItem> view_transparent;
                 std::vector<BatchVertex> vertices;

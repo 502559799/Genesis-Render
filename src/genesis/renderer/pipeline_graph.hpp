@@ -11,6 +11,7 @@
 #define __GENESIS_RENDER_PIPELINE_GRAPH_HPP__
 
 #include "foundation_layer/math/math.hpp"
+#include "renderer/render_ubo.hpp"
 
 #include <cstdint>
 #include <string>
@@ -42,6 +43,10 @@ namespace Genesis
             GaussianSplats,
             ScreenText,
             TAA,
+            ScreenReflection,
+            DepthOfField,
+            ColorLut,
+            FXAA,
             Count
         };
 
@@ -61,6 +66,8 @@ namespace Genesis
             SplitNeonVsPbr,
             DreamySoftGlow,
             RetroCyberCrt,
+            MaterialGlow,
+            CameraEffects,
             Count
         };
 
@@ -97,7 +104,7 @@ namespace Genesis
             uint32_t id = 0;
             GraphNodeKind kind = GraphNodeKind::ScenePass;
             std::string title;
-            std::string asset; // GaussianSplats source PLY
+            std::string asset; // GaussianSplats PLY or ColorLut strip
             Math::Vec2 pos = Math::Vec2(100.0f, 100.0f); // Canvas coordinates
             bool enabled = true;
             uint32_t scene_layers = AllSceneLayers;
@@ -107,6 +114,20 @@ namespace Genesis
             int mode = 0;
             Math::Vec4 params = Math::Vec4(1.0f, 1.0f, 0.0f, 0.0f);
             Math::Color tint = Math::Color(0.15f, 0.92f, 1.0f, 1.0f);
+
+            ShadingMode sceneShading() const
+            {
+                return mode == 1 ? ShadingMode::BlinnPhong : mode == 2 ? ShadingMode::Unlit : ShadingMode::CookTorrance;
+            }
+
+            bool isCameraFilter() const
+            {
+                return kind == GraphNodeKind::ScreenReflection || kind == GraphNodeKind::DepthOfField ||
+                       kind == GraphNodeKind::ColorLut || kind == GraphNodeKind::FXAA;
+            }
+
+            // Per-frame diagnostics only. Never serialized into a scene or preset.
+            const char *bypass_reason = nullptr;
 
             // Populated by compile():
             bool live = false;         // false if culled by reachability or disabled
@@ -154,6 +175,10 @@ namespace Genesis
 
             const GraphLink *findInputLink(uint32_t to_node, uint32_t to_slot) const;
 
+            // Follows input zero through disabled camera filters without
+            // changing the editable wires or scheduling their other inputs.
+            const GraphLink *executionInput(uint32_t node, uint32_t slot) const;
+
             // Solo debug preview: 0 = normal ViewportOutput, >0 = preview that node's first output
             void setSoloNode(uint32_t node_id) { solo_node_id_ = node_id; dirty_ = true; }
             uint32_t soloNode() const { return solo_node_id_; }
@@ -197,6 +222,8 @@ namespace Genesis
             std::vector<GraphLink> links_;
             std::vector<uint32_t> compiled_order_;
             std::vector<int32_t> compiled_index_;
+            // Dense input table of link indices, safe when an undo snapshot copies the graph.
+            std::vector<size_t> input_offsets_, input_links_;
         };
     } // namespace Render
 } // namespace Genesis

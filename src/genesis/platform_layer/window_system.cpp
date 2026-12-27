@@ -18,6 +18,9 @@ namespace Genesis
     {
         static bool s_sdl_initialized = false;
         static int s_sdl_refcount = 0;
+#if defined(GENESIS_MOBILE) && defined(__APPLE__)
+        bool attachPlayerWindow(SDL_Window *window);
+#endif
 
         bool WindowSystem::sdlInitialized() { return s_sdl_initialized; }
 
@@ -68,7 +71,13 @@ namespace Genesis
             }
 #endif
             if (desc.resizable) flags |= SDL_WINDOW_RESIZABLE;
+#if defined(GENESIS_MOBILE) && defined(__APPLE__)
+            // SDL replaces the temporary UIKit view with the Metal view while
+            // creating the device. Keep the controller off screen until then.
+            flags |= SDL_WINDOW_HIDDEN;
+#else
             if (desc.hidden) flags |= SDL_WINDOW_HIDDEN;
+#endif
 #if defined(__EMSCRIPTEN__)
             // On web the RHI fixes the canvas drawing-buffer size; SDL high-DPI
             // handling would otherwise multiply it by devicePixelRatio.
@@ -84,6 +93,14 @@ namespace Genesis
                 GEN_LOG_ERROR("[Window] SDL_CreateWindow failed: %s", SDL_GetError());
                 return false;
             }
+#if defined(GENESIS_MOBILE) && defined(__APPLE__)
+            if (!attachPlayerWindow(window_))
+            {
+                GEN_LOG_ERROR("[Window] Cannot attach SDL window to the iOS player scene");
+                shutdown();
+                return false;
+            }
+#endif
             hidden_ = desc.hidden;
             int ww = 0, wh = 0;
             SDL_GetWindowSize(window_, &ww, &wh);

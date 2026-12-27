@@ -1,6 +1,7 @@
 /*
  * Genesis Render - render scene implementation
  */
+#include "resource/ktx2.hpp"
 #include "renderer/render_scene.hpp"
 #include "renderer/virtual_texture.hpp"
 #include "rhi/rhi_raytracing.hpp"
@@ -262,10 +263,45 @@ namespace Genesis
             }
             out.sampler = samplerFor(eff_mipmap, eff_address, eff_filter);
             cache_[key] = out;
-            const uint64_t base_bytes = (uint64_t)desc.width * desc.height * 4ull;
-            trackBytes(key, (desc.mip_levels > 1) ? (base_bytes + base_bytes / 3ull) : base_bytes);
+            trackBytes(key, RHI::textureMipBytes(desc.format, desc.width, desc.height, desc.mip_levels));
             last_used_by_key_[key] = current_frame_;
             return out;
+        }
+
+        GpuTexture TextureCache::acquireColorLut(const std::string &path)
+        {
+            if (path.empty()) return {};
+            // LUT bytes are data. Never use an imported sRGB view or generate
+            // mipmaps that would interpolate between adjacent blue slices.
+            const std::string lookup = path + "|lut";
+            auto found = path_lookup_.find(lookup);
+            if (found != path_lookup_.end())
+            {
+                if (found->second.empty()) return {}; // retry on asset invalidation
+                auto it = cache_.find(found->second);
+                if (it != cache_.end())
+                {
+                    last_used_by_key_[it->first] = current_frame_;
+                    return it->second;
+                }
+            }
+            auto image = ResourceIO::loadImage(path);
+            if (image && !image->is_hdr && image->height >= 2 && image->height <= 64 &&
+                image->width == image->height * image->height)
+            {
+                auto data = *image;
+                data.color_space_override = 0;
+                data.mipmap_override = 0;
+                const auto texture = createFromImage(data, path, false, false);
+                if (texture.valid() && texture.key == path)
+                {
+                    for (const auto &entry : cache_)
+                        if (entry.second.texture == texture.texture) { path_lookup_[lookup] = entry.first; break; }
+                    return texture;
+                }
+            }
+            path_lookup_[lookup] = {};
+            return {};
         }
 
         GpuTexture TextureCache::acquirePath(const std::string &path, bool srgb)
@@ -320,6 +356,51 @@ namespace Genesis
                     trackBytes(id, uint64_t(texture.width) * texture.height * 4);
                     return texture;
                 }
+            }
+            if (ref.ktx2 || (!image && ResourceIO::pathExtension(ref.path) == "ktx2"))
+            {
+                const bool embedded = bool(ref.ktx2);
+                if (embedded)
+                {
+                    char buf[80];
+                    std::snprintf(buf, sizeof(buf), "embedded:ktx2:%p:%s", (const void *)ref.ktx2.get(),
+                                  srgb ? "srgb" : "linear");
+                    key = buf;
+                }
+                const auto id = embedded ? key : lookup_key + "|ktx2";
+                if (auto it = cache_.find(id); it != cache_.end())
+                {
+                    last_used_by_key_[id] = current_frame_;
+                    return it->second;
+                }
+                Ktx2::Bytes file;
+                Ktx2::Texture prepared;
+                std::string error;
+                GpuTexture texture;
+                if (!embedded && !ResourceIO::readFile(ref.path, file)) error = "cannot read file";
+                else if (Ktx2::prepare(embedded ? *ref.ktx2 : file, device_->info(), srgb, prepared, error))
+                    texture.texture = Ktx2::upload(*device_, prepared, key);
+                if (!texture.texture)
+                {
+                    GEN_LOG_WARN("[TextureCache] KTX2 '%s': %s", key.c_str(), error.empty() ? "GPU upload failed" : error.c_str());
+                    return fallback();
+                }
+                texture.key = key;
+                texture.width = texture.texture->width();
+                texture.height = texture.texture->height();
+                const auto levels = texture.texture->mipLevels();
+                texture.srgb = srgb;
+                texture.ktx_codec = prepared.codec;
+                texture.sampler = samplerFor(levels > 1, RHI::AddressMode::Repeat);
+                if (embedded) embedded_sources_[key] = ref.ktx2;
+                else path_lookup_[lookup_key] = id;
+                cache_[id] = texture;
+                last_used_by_key_[id] = current_frame_;
+                trackBytes(id, RHI::textureMipBytes(prepared.format, texture.width, texture.height, levels));
+                return texture;
+            }
+            if (!ref.path.empty())
+            {
                 if (!image) image = ResourceIO::loadImage(ref.path);
             }
             else if (image)
@@ -724,9 +805,27 @@ namespace Genesis
             // glTF stores base colour / emissive factors in linear space.
             m->base_color = data.base_color_factor;
             m->emissive = Math::Color(data.emissive_factor.r, data.emissive_factor.g, data.emissive_factor.b, 1.0f);
-            m->emissive_strength = 1.0f;
+            m->emissive_strength = data.emissive_strength;
+            if (data.unlit) m->shading = MaterialShading::Unlit;
+            if (std::max({data.sheen_color.r, data.sheen_color.g, data.sheen_color.b}) > 0.f)
+            {
+                m->sheen_color = data.sheen_color;
+                m->sheen_roughness = data.sheen_roughness;
+                m->sheen = 1.f;
+            }
+            m->attenuation_color = data.attenuation_color;
+            m->attenuation_distance = data.attenuation_distance;
+            m->coat_normal_scale = data.coat_normal_scale;
+            m->extension_uv1 = data.extension_uv1;
             m->metallic = data.metallic_factor;
             m->roughness = data.roughness_factor;
+            m->clearcoat = data.clearcoat;
+            m->clearcoat_roughness = data.clearcoat_roughness;
+            m->transmission = data.transmission;
+            m->ior = data.ior;
+            m->anisotropy = data.anisotropy;
+            m->anisotropy_rotation = data.anisotropy_rotation;
+            m->transmission_thickness = data.transmission_thickness;
             m->normal_scale = data.normal_scale;
             m->occlusion_strength = data.occlusion_strength;
             m->alpha_cutoff = data.alpha_cutoff;
@@ -749,6 +848,10 @@ namespace Genesis
             assign(TextureSlot::Normal, data.normal, false);
             assign(TextureSlot::Occlusion, data.occlusion, false);
             assign(TextureSlot::Emissive, data.emissive, true);
+            assign(TextureSlot::Surface, data.surface_map, false);
+            assign(TextureSlot::Sheen, data.sheen_map, true);
+            assign(TextureSlot::CoatNormal, data.coat_normal, false);
+            assign(TextureSlot::Anisotropy, data.anisotropy_map, false);
             ++m->texture_revision;
             return m->index;
         }
@@ -764,7 +867,8 @@ namespace Genesis
             return m.get();
         }
 
-        bool RenderScene::prepareMaterial(Material &m)
+        bool RenderScene::prepareMaterial(Material &m, const RenderTexturePtr &background,
+                                          RHI::RHIResourceLayout *transmission_layout)
         {
             // Render textures may have been resized (new GPU objects).
             for (auto &slot : m.slots)
@@ -775,7 +879,13 @@ namespace Genesis
                     ++m.texture_revision;
                 }
             }
-            if (m.descriptor_set && m.bound_revision == m.texture_revision) return true;
+            const bool physical = m.usesPhysicalLayout();
+            const bool graph = m.usesGraph();
+            if (m.descriptor_set && m.bound_revision == m.texture_revision && m.has_physical_binding == physical && m.has_graph_binding == graph &&
+                m.has_background_binding == bool(background) &&
+                (!background || (m.background_generation == background->generation() &&
+                                 m.bound_background.lock() == background))) return true;
+            if ((physical || background) && !transmission_layout) return false;
             if (!mesh_layout_ || !frames_ || !frames_->uniformBuffer()) return false;
             // Re-acquire any slot whose cached texture was previously evicted under budget pressure.
             for (size_t i = 0; i < (size_t)TextureSlot::Count; ++i)
@@ -784,12 +894,12 @@ namespace Genesis
                 if (slot.enabled && !slot.render_texture && !slot.texture.valid() &&
                     !slot.source.empty() && slot.source.rfind("rt:", 0) != 0 && slot.source.rfind("embedded:", 0) != 0)
                 {
-                    const bool srgb = (i == (size_t)TextureSlot::BaseColor || i == (size_t)TextureSlot::Emissive);
+                    const bool srgb = (i == (size_t)TextureSlot::BaseColor || i == (size_t)TextureSlot::Emissive || i == (size_t)TextureSlot::Sheen);
                     slot.texture = texture_cache_.acquirePath(slot.source, srgb);
                 }
             }
 
-            RHI::RHIDescriptorSet *set = device_->createDescriptorSet(mesh_layout_, 1);
+            RHI::RHIDescriptorSet *set = device_->createDescriptorSet((physical || background) ? transmission_layout : mesh_layout_, 1);
             if (!set) return false;
 
             auto pick = [&](TextureSlot slot, const GpuTexture &fallback, RHI::RHITexture *&tex, RHI::RHISampler *&samp)
@@ -810,8 +920,9 @@ namespace Genesis
                 }
             };
 
-            RHI::DescriptorBufferInfo ubo{frames_->uniformBuffer(), 0, sizeof(MaterialUBO)};
-            RHI::DescriptorImageInfo images[5];
+            RHI::DescriptorBufferInfo ubo{frames_->uniformBuffer(), 0,
+                graph ? sizeof(GraphMaterialUBO) : physical ? sizeof(PhysicalMaterialUBO) : sizeof(MaterialUBO)};
+            RHI::DescriptorImageInfo images[size_t(TextureSlot::Count)];
             const GpuTexture *fallbacks[5] = {&texture_cache_.white(), &texture_cache_.grey(), &texture_cache_.flatNormal(),
                                               &texture_cache_.white(), &texture_cache_.black()};
             for (uint32_t i = 0; i < 5; ++i)
@@ -821,11 +932,35 @@ namespace Genesis
                 pick((TextureSlot)i, *fallbacks[i], tex, samp);
                 images[i] = RHI::DescriptorImageInfo{tex, samp, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
             }
-            RHI::WriteDescriptorSet writes[6];
+            RHI::WriteDescriptorSet writes[2 + size_t(TextureSlot::Count)];
             writes[0] = RHI::WriteDescriptorSet{0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &ubo, nullptr};
             for (uint32_t i = 0; i < 5; ++i)
                 writes[i + 1] = RHI::WriteDescriptorSet{i + 1, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
-            set->write(writes, 6);
+            RHI::DescriptorImageInfo scene_color{};
+            if (background || physical)
+            {
+                scene_color = {background ? background->color() : texture_cache_.black().texture,
+                               background ? background->sampler() : texture_cache_.black().sampler,
+                               RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+                writes[6] = {6, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &scene_color};
+            }
+            if (physical)
+                for (uint32_t i = 5; i < uint32_t(TextureSlot::Count); ++i)
+                {
+                    RHI::RHITexture *tex = nullptr;
+                    RHI::RHISampler *samp = nullptr;
+                    pick(TextureSlot(i), texture_cache_.white(), tex, samp);
+                    images[i] = {tex, samp, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+                    writes[i + 2] = {i + 2, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &images[i]};
+                }
+            set->write(writes, physical ? uint32_t(TextureSlot::Count) + 2 : background ? 7 : 6);
+            if (m.has_graph_binding != graph || m.has_physical_binding != physical || (physical && bool(background) != m.has_background_binding))
+                m.ubo_frame = ~0ull;
+            m.has_graph_binding = graph;
+            m.has_physical_binding = physical;
+            m.bound_background = background;
+            m.has_background_binding = bool(background);
+            m.background_generation = background ? background->generation() : 0;
 
             if (m.descriptor_set) frames_->release(m.descriptor_set);
             m.descriptor_set = set;
@@ -880,7 +1015,7 @@ namespace Genesis
                     if (ResourceIO::samePhysicalFile(slot.source, path))
                     {
                         const bool is_colour = ((TextureSlot)si == TextureSlot::BaseColor ||
-                                                (TextureSlot)si == TextureSlot::Emissive);
+                                                (TextureSlot)si == TextureSlot::Emissive || (TextureSlot)si == TextureSlot::Sheen);
                         GpuTexture fresh = texture_cache_.acquirePath(slot.source, is_colour);
                         if (fresh.valid())
                         {

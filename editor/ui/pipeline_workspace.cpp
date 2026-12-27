@@ -2,10 +2,12 @@
 #include "editor/bridge/rhi_report.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "assets/asset_pipeline.hpp"
+#include "genesis_shaders_generated.h"
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <string_view>
 
 namespace Genesis::Editor
 {
@@ -86,6 +88,79 @@ namespace Genesis::Editor
             return true;
         }
 
+        void drawCameraFilter(Render::PipelineGraph &graph, Render::GraphNode &node, Engine &engine)
+        {
+            using K = Render::GraphNodeKind;
+            ImGui::TextWrapped("%s", graph.nodeSpec(node.kind).tooltip);
+            auto control = [&](const char *label, float &value, float speed, float min, float max)
+            {
+                ImGui::SetNextItemWidth(86.f);
+                if (ImGui::DragFloat(label, &value, speed, min, max, "%.3f", ImGuiSliderFlags_AlwaysClamp))
+                    graph.markDirty();
+            };
+            auto &p = node.params;
+            if (node.kind == K::ScreenReflection)
+            {
+                ImGui::SetNextItemWidth(115.f);
+                if (ImGui::Combo("Max steps", &node.mode, "32\0" "64\0" "96\0")) graph.markDirty();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("More steps keep thin reflections continuous at higher GPU cost.");
+                ImGui::SameLine();
+                control("Strength", p.x, .005f, 0.f, 1.f);
+                ImGui::SameLine();
+                control("Floor Y", p.y, .005f, -10000.f, 10000.f);
+                ImGui::SameLine();
+                control("Ray length", p.z, .05f, .01f, 500.f);
+                ImGui::SameLine();
+                control("Hit thickness", p.w, .001f, .001f, 2.f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Depth tolerance in scene units. Too high can reflect unrelated foreground objects.");
+            }
+            else if (node.kind == K::DepthOfField)
+            {
+                control("Focus distance", p.x, .02f, .001f, 10000.f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance along the camera's forward axis, in scene units.");
+                ImGui::SameLine();
+                control("Sharp width", p.y, .01f, 0.f, 10000.f);
+                ImGui::SameLine();
+                control("Aperture", p.z, .1f, 0.f, 80.f);
+                ImGui::SameLine();
+                control("Max px at 1080p", p.w, .05f, 0.f, 16.f);
+            }
+            else if (node.kind == K::FXAA)
+            {
+                control("Strength", p.x, .005f, 0.f, 1.f);
+                ImGui::SameLine();
+                control("Relative threshold", p.y, .001f, 0.f, 1.f);
+                ImGui::SameLine();
+                control("Min contrast", p.z, .001f, 0.f, 1.f);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Raise the threshold to leave more low-contrast detail intact.");
+            }
+            else if (node.kind == K::ColorLut)
+            {
+                ImGui::SetNextItemWidth(200.f);
+                const auto label = node.asset.empty() ? "None" : std::filesystem::path(node.asset).filename().string();
+                if (ImGui::BeginCombo("LUT strip", label.c_str()))
+                {
+                    if (ImGui::Selectable("None", node.asset.empty())) { node.asset.clear(); graph.markDirty(); }
+                    if (engine.hasAssets())
+                        for (const auto &asset : engine.assets().listAssets())
+                        {
+                            if (asset.import_type != Assets::ImportResourceType::Texture2D &&
+                                asset.import_type != Assets::ImportResourceType::Image) continue;
+                            if (ImGui::Selectable(asset.virtual_path.c_str(), asset.source_path == node.asset))
+                            { node.asset = asset.source_path; graph.markDirty(); }
+                        }
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(110.f);
+                if (ImGui::Combo("LUT space", &node.mode, "Linear\0sRGB\0")) graph.markDirty();
+                ImGui::SameLine();
+                control("Strength", p.x, .005f, 0.f, 1.f);
+            }
+            if (node.live && node.bypass_reason)
+                ImGui::TextColored({1.f,.7f,.4f,1.f}, "Bypassed. %s", node.bypass_reason);
+        }
+
         const char *const *parameterLabels(Render::GraphNodeKind kind)
         {
             using K = Render::GraphNodeKind;
@@ -98,7 +173,6 @@ namespace Genesis::Editor
             static const char *blend[] = {"Factor", "Line width", nullptr};
             static const char *effect[] = {"Strength", "Radius / levels", nullptr};
             static const char *splat[] = {"Size", "Opacity", "Max radius", nullptr};
-            static const char *gamma[] = {"Gamma", nullptr};
             static const char *taa[] = {"History blend", "Variance gamma", "Sharpen", nullptr};
             switch (kind)
             {
@@ -110,7 +184,6 @@ namespace Genesis::Editor
             case K::ColorGrade: return grade;
             case K::TwoWayBlend: return blend;
             case K::GaussianSplats: return splat;
-            case K::ViewportOutput: return gamma;
             case K::TAA: return taa;
             case K::PostProcess: case K::GaussianBlur: case K::SobelEdge:
             case K::ChromaticAberration: case K::StylizedFX: return effect;
@@ -198,102 +271,10 @@ namespace Genesis::Editor
         ImGui::EndChild();
     }
 
-    void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)
+    void EditorApp::drawPipelineSettings()
     {
-        auto &pg = engine_.render().pipelineGraph();
-        auto &rsettings = engine_.render().settings();
-
         using namespace Render;
-        int path = rsettings.pipeline_mode == PipelineMode::Custom ? 3 :
-                   rsettings.use_pipeline_graph ? 2 : rsettings.framegraph ? 1 : 0;
-        ImGui::SetNextItemWidth(166);
-        if (ImGui::Combo("Render path", &path, "Forward\0FrameGraph\0Visual graph\0Custom buffers\0"))
-        {
-            rsettings.pipeline_mode = path == 3 ? PipelineMode::Custom : PipelineMode::Forward;
-            rsettings.framegraph = path == 1;
-            rsettings.use_pipeline_graph = path == 2;
-            pg_selected_preview_ = -1;
-            pg_output_node_ = 0;
-            undo_redo_.markExplicitDirty();
-        }
-        if (avail_size.x >= 532.f) ImGui::SameLine();
-        if (ImGui::Checkbox("RHI", &pg_show_rhi_)) pg_profiler_ = pg_regression_ = false;
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Profiler", &pg_profiler_))
-        {
-            pg_show_rhi_ = pg_regression_ = false;
-            engine_.render().inspectPasses(false);
-            if (pg_profiler_ && !history_.pinned && !history_.slow.empty())
-                history_.pinned = history_.slow.back();
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("Regression", &pg_regression_))
-        {
-            pg_show_rhi_ = pg_profiler_ = false;
-            engine_.render().inspectPasses(false);
-            engine_.render().inspectRoutes(export_rhi_);
-        }
-        if (pg_regression_)
-        {
-            regression_.draw(engine_, current_scene_path_, asset_root_, undo_redo_.isDirty());
-            return;
-        }
-        if (pg_profiler_)
-        {
-            drawFrameProfiler();
-            return;
-        }
-        if (pg_show_rhi_)
-        {
-            drawRhiDiagnostics();
-            return;
-        }
-        if (path == 2)
-        {
-            ImGui::SameLine();
-            if (ImGui::Checkbox("Pass inspector", &pg_show_passes_)) pg_output_node_ = 0;
-            if (!pg_show_passes_)
-            {
-                ImGui::SameLine();
-                ImGui::Checkbox("Thumbnails", &pg_thumbnails_);
-            }
-        }
-        const auto &previews = engine_.render().passPreviews();
-        if (!engine_.render().stats().pipeline_fallback.empty())
-            ImGui::TextWrapped("Forward fallback: %s", engine_.render().stats().pipeline_fallback.c_str());
-        if (!engine_.render().pipelineSourceError().empty())
-            ImGui::TextWrapped("%s", engine_.render().pipelineSourceError().c_str());
-        auto displayPreview = [](const PassPreview &item, float width)
-        {
-            if (item.thumbnail && item.thumbnail->valid())
-                ImGui::Image((ImTextureID)item.thumbnail->color(),
-                    ImVec2(width, width * item.height / std::max(1u, item.width)), ImVec2(0,1), ImVec2(1,0));
-        };
-        if (path != 2)
-        {
-            if (path == 1)
-            {
-                bool shadows = rsettings.shadows_enabled && rsettings.fg_shadows;
-                bool changed = ImGui::Checkbox("Shadows", &shadows);
-                if (changed) rsettings.shadows_enabled = rsettings.fg_shadows = shadows;
-                ImGui::SameLine(); changed |= ImGui::Checkbox("AO", &rsettings.fg_ssao);
-                ImGui::SameLine(); changed |= ImGui::Checkbox("Bloom", &rsettings.fg_bloom);
-                if (changed) undo_redo_.markExplicitDirty();
-            }
-            if (path == 0)
-            {
-                if (ImGui::BeginCombo("Post effect", postEffectName(rsettings.post_effect)))
-                {
-                    for (unsigned i = 0; i < unsigned(PostEffect::Count); ++i)
-                        if (ImGui::Selectable(postEffectName(PostEffect(i)), rsettings.post_effect == PostEffect(i)))
-                        {
-                            rsettings.post_effect = PostEffect(i);
-                            undo_redo_.markExplicitDirty();
-                        }
-                    ImGui::EndCombo();
-                }
-            }
-        }
+        auto &rsettings = engine_.render().settings();
         if (ImGui::CollapsingHeader("Virtual textures / Streaming"))
         {
             const auto &v = engine_.render().stats().streaming;
@@ -554,6 +535,246 @@ namespace Genesis::Editor
                                 rstats.meshlet_draws);
             if (p16_changed) undo_redo_.markExplicitDirty();
         }
+    }
+
+    void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)
+    {
+        auto &pg = engine_.render().pipelineGraph();
+        auto &rsettings = engine_.render().settings();
+
+        using namespace Render;
+        int path = rsettings.pipeline_mode == PipelineMode::Custom ? 3 :
+                   rsettings.use_pipeline_graph ? 2 : rsettings.framegraph ? 1 : 0;
+        ImGui::SetNextItemWidth(166);
+        if (ImGui::Combo("Render path", &path, "Forward\0FrameGraph\0Visual graph\0Custom buffers\0"))
+        {
+            rsettings.pipeline_mode = path == 3 ? PipelineMode::Custom : PipelineMode::Forward;
+            rsettings.framegraph = path == 1;
+            rsettings.use_pipeline_graph = path == 2;
+            pg_selected_preview_ = -1;
+            pg_output_node_ = 0;
+            undo_redo_.markExplicitDirty();
+        }
+        if (avail_size.x >= 532.f) ImGui::SameLine();
+        if (ImGui::Checkbox("RHI", &pg_show_rhi_)) pg_profiler_ = pg_regression_ = false;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Profiler", &pg_profiler_))
+        {
+            pg_show_rhi_ = pg_regression_ = false;
+            engine_.render().inspectPasses(false);
+            if (pg_profiler_ && !history_.pinned && !history_.slow.empty())
+                history_.pinned = history_.slow.back();
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Regression", &pg_regression_))
+        {
+            pg_show_rhi_ = pg_profiler_ = false;
+            engine_.render().inspectPasses(false);
+            engine_.render().inspectRoutes(export_rhi_);
+        }
+        if (pg_regression_)
+        {
+            regression_.draw(engine_, current_scene_path_, asset_root_, undo_redo_.isDirty());
+            return;
+        }
+        if (pg_profiler_)
+        {
+            drawFrameProfiler();
+            return;
+        }
+        if (pg_show_rhi_)
+        {
+            drawRhiDiagnostics();
+            return;
+        }
+        if (path == 2)
+        {
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Pass inspector", &pg_show_passes_)) pg_output_node_ = 0;
+            if (!pg_show_passes_)
+            {
+                ImGui::SameLine();
+                ImGui::Checkbox("Thumbnails", &pg_thumbnails_);
+            }
+        }
+        ImGui::SetNextItemOpen(rsettings.effect_tier != EffectTier::Inherit, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Effect quality"))
+        {
+            auto &render = engine_.render();
+            const auto &d = render.qualityDevice();
+            const auto &frame = render.stats();
+            int choice = int(rsettings.effect_tier);
+            ImGui::SetNextItemWidth(185.f);
+            if (ImGui::Combo("Scene tier", &choice, "Inherit Player\0Scene (original)\0Auto on device\0Low\0Medium\0High\0"))
+            {
+                rsettings.effect_tier = EffectTier(choice);
+                undo_redo_.markExplicitDirty();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                "Saved with the scene. Inherit lets the exported Player choose. Scene preserves the original costs.\n"
+                "Mobile Auto also checks GPU load during scene startup. Mobile Low reduces shading samples.\n"
+                "Fixed tiers cap enabled effects and leave resolution and HUD alone.");
+            const auto q = render.effectQuality();
+            if (avail_size.x > 480.f) ImGui::SameLine();
+            ImGui::Text("  Active tier   %s", tierName(q.effective));
+            if (q.requested == EffectTier::Auto)
+            {
+                if (d.ram_mib) ImGui::Text("System RAM   %u MiB", d.ram_mib);
+                else ImGui::TextUnformatted("System RAM   unknown");
+                ImGui::SameLine();
+                ImGui::TextWrapped("   Max texture edge   %u px    Compute   %s", d.max_texture, d.compute ? "yes" : "no");
+                const std::string_view reason = q.reason;
+                ImGui::TextWrapped("%s", reason == "low_memory" ? "At most 4 GiB of system RAM." :
+                    reason == "sustained_gpu_load" ? "Sustained GPU load reduced the mobile tier for this scene." :
+                    reason == "texture_limit" ? "Maximum texture edge is 4096 or less." :
+                    reason == "unknown_capacity" ? "Missing device limits. Using the medium fallback." :
+                    reason == "moderate_memory" ? "System RAM is below 7.5 GiB." :
+                    reason == "moderate_texture_limit" ? "Maximum texture edge is below 16384." :
+                    reason == "no_compute" ? "Compute is unavailable on this backend." :
+                    "At least 7.5 GiB of RAM, 16384 px texture support and compute.");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                    "A capacity estimate for this device. Check frame times in Profiler on the target device.");
+            }
+            if (ImGui::BeginTable("Effect budgets", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            {
+                ImGui::TableSetupColumn("Effect");
+                ImGui::TableSetupColumn("Limit");
+                ImGui::TableSetupColumn("Last frame");
+                ImGui::TableHeadersRow();
+                auto row = [&](const char *label, uint32_t cap, uint32_t actual, const char *help) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(label);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+                    ImGui::TableNextColumn();
+                    if (q.effective == EffectTier::Scene) ImGui::TextDisabled("Original");
+                    else ImGui::Text("%u", cap);
+                    ImGui::TableNextColumn();
+                    if (actual && frame.quality.requested == q.requested) ImGui::Text("%u", actual);
+                    else ImGui::TextDisabled("-");
+                };
+                const auto &l = q.limits;
+                row("Shadow atlas", l.atlas, frame.shadow_atlas, "Directional shadow texture edge in pixels.");
+                row("Cascades", l.cascades, frame.shadow_cascades, "Directional shadow splits after graph overrides.");
+                row("SSR steps", l.reflection_steps, frame.reflection_steps, "Largest ray step limit sent to a floor reflection pass.");
+                row("Volume steps", l.volume_steps, frame.volume_steps, "Cloud sample setting. Fog uses half, with at least four per segment.");
+                row("DDGI updates", l.probes_per_frame, frame.atmosphere.updated, "Probes refreshed this frame. Static lighting can finish and stop.");
+                ImGui::EndTable();
+            }
+            ImGui::TextDisabled("A dash means no work was recorded. Resolution is independent.");
+        }
+        ImGui::SetNextItemOpen(rsettings.prewarm_pipelines && rsettings.effect_tier == EffectTier::Inherit, ImGuiCond_Once);
+        if (ImGui::CollapsingHeader("Shader pipelines"))
+        {
+            auto &render = engine_.render();
+            const auto &w = render.pipelineWarmup();
+            if (ImGui::Checkbox("Prewarm on scene load", &rsettings.prewarm_pipelines))
+                undo_redo_.markExplicitDirty();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                "Save with the scene to prepare up to 32 graphics pipelines during load.\n"
+                "Trades loading time for fewer first-frame stalls. Other variants are created on demand.");
+            ImGui::SameLine();
+            if (ImGui::Button("Warm now")) render.prewarmPipelines(engine_.world(), engine_.config().headless);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                "Prepare current scene variants once. Already drawn variants are cached.\n"
+                "The first-frame measurement stays unchanged. Restart to test a cold cache.");
+            if (w.requested)
+                ImGui::TextWrapped("Last warmup   %u new   %u cached   %u failed   %.2f ms%s",
+                    unsigned(w.warm.created), unsigned(w.warm.hits), unsigned(w.warm.failed), w.elapsed_ms,
+                    w.limited ? "   32-key limit" : "");
+            if (w.first_ready)
+                ImGui::TextWrapped("First frame   %u new   %.2f ms     Last frame   %u new   %u hits   %.2f ms",
+                    unsigned(w.first.created), w.first.create_ms, unsigned(w.last.created),
+                    unsigned(w.last.hits), w.last.create_ms);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                "CPU creation time for the first frame after scene load and the last frame.\n"
+                "Includes environment baking and Editor preview pipelines. Excludes GPU execution.");
+            if (w.first.failed || w.last.failed)
+                ImGui::TextColored(Theme::vec4(Theme::kWarning), "Failed requests   first %u   last %u",
+                                    unsigned(w.first.failed), unsigned(w.last.failed));
+            size_t bytes = 0, variants = 0;
+            for (size_t i = 0; i < Shaders::shaderCount(); ++i)
+            {
+                const auto *s = Shaders::shaderAt(i);
+                bytes += s->glsl_size + s->msl_size + s->wgsl_size + s->spirv_words * sizeof(uint32_t);
+                variants += !!s->glsl + !!s->msl + !!s->wgsl + !!s->spirv;
+            }
+            ImGui::TextDisabled("Build   %zu shaders   %zu variants   %.2f MiB", Shaders::shaderCount(), variants, bytes / 1048576.);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(
+                "Shader payloads embedded for enabled backends. WebGPU uses both WGSL and SPIR-V.\n"
+                "This figure excludes driver caches, textures and package assets.");
+        }
+        const auto &post = engine_.render().stats().post;
+        if (path == 2)
+        {
+            if (ImGui::Checkbox("Fuse output", &rsettings.fuse_output)) undo_redo_.markExplicitDirty();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Combine the final HDR Composite or linear FXAA with Viewport Output at 1:1.\n"
+                                  "Turn off Pass inspector, Thumbnails and Solo to see the runtime path.");
+            ImGui::SameLine();
+            const std::string_view route = post.output;
+            if (route == "fxaa" || route == "composite")
+                ImGui::TextColored(Theme::vec4(Theme::kSuccess), "Fused with %s",
+                                   route == "fxaa" ? "FXAA" : "HDR Composite");
+            else if (route == "preview")
+                ImGui::TextWrapped("Separate output while previews are active");
+            else if (route == "resample")
+                ImGui::TextWrapped("Separate output for resolution scaling");
+            else if (route == "solo")
+                ImGui::TextWrapped("Separate output for Solo");
+            else if (route == "separate")
+                ImGui::TextWrapped("Separate output for this final pass");
+            else
+                ImGui::TextDisabled("Output: %s", post.output);
+        }
+        ImGui::TextWrapped("Post draws %u    Color writes %.2f MiB/frame    Graph targets %u (%.2f MiB)",
+                           post.draws, post.write_bytes / 1048576., post.targets, post.target_bytes / 1048576.);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Estimated full-target color writes for post effects and blits, including half resolution.\n"
+                              "Graph targets count AO, Bloom and the graph pool. Excludes camera, history and previews.\n"
+                              "These sizes do not measure device memory traffic.");
+        const auto &previews = engine_.render().passPreviews();
+        if (!engine_.render().stats().pipeline_fallback.empty())
+            ImGui::TextWrapped("Forward fallback: %s", engine_.render().stats().pipeline_fallback.c_str());
+        if (!engine_.render().pipelineSourceError().empty())
+            ImGui::TextWrapped("%s", engine_.render().pipelineSourceError().c_str());
+        auto displayPreview = [](const PassPreview &item, float width)
+        {
+            if (item.thumbnail && item.thumbnail->valid())
+                ImGui::Image((ImTextureID)item.thumbnail->color(),
+                    ImVec2(width, width * item.height / std::max(1u, item.width)), ImVec2(0,1), ImVec2(1,0));
+        };
+        if (path != 2)
+        {
+            if (path == 1)
+            {
+                bool shadows = rsettings.shadows_enabled && rsettings.fg_shadows;
+                bool changed = ImGui::Checkbox("Shadows", &shadows);
+                if (changed) rsettings.shadows_enabled = rsettings.fg_shadows = shadows;
+                ImGui::SameLine(); changed |= ImGui::Checkbox("AO", &rsettings.fg_ssao);
+                ImGui::SameLine(); changed |= ImGui::Checkbox("Bloom", &rsettings.fg_bloom);
+                if (changed) undo_redo_.markExplicitDirty();
+            }
+            if (path == 0)
+            {
+                if (ImGui::BeginCombo("Post effect", postEffectName(rsettings.post_effect)))
+                {
+                    for (unsigned i = 0; i < unsigned(PostEffect::Count); ++i)
+                        if (ImGui::Selectable(postEffectName(PostEffect(i)), rsettings.post_effect == PostEffect(i)))
+                        {
+                            rsettings.post_effect = PostEffect(i);
+                            undo_redo_.markExplicitDirty();
+                        }
+                    ImGui::EndCombo();
+                }
+            }
+        }
+        if (ImGui::CollapsingHeader("Renderer settings   /   Streaming, DDGI, TAA, shadows, GPU Driven, resolution, meshlets"))
+        {
+            const float h = std::clamp(ImGui::GetContentRegionAvail().y * .4f, 88.f, 280.f);
+            if (ImGui::BeginChild("##global_settings", {0, h}, true)) drawPipelineSettings();
+            ImGui::EndChild();
+        }
         if (pg_show_passes_ || path != 2)
         {
             if (pg_output_node_)
@@ -615,6 +836,7 @@ namespace Genesis::Editor
                 if (ImGui::MenuItem(Render::PipelineGraph::presetName(preset)))
                 {
                     pg.loadPreset(preset);
+                    pg_canvas_ = PipelineCanvas{};
                     pg_error_.clear();
                     pg.compile(&pg_error_);
                 }
@@ -633,7 +855,7 @@ namespace Genesis::Editor
                 pg_error_.clear();
                 try
                 {
-                    if (loaded.loadFromFile(file, &pg_error_)) { pg = std::move(loaded); ImGui::CloseCurrentPopup(); }
+                    if (loaded.loadFromFile(file, &pg_error_)) { pg = std::move(loaded); pg_canvas_ = PipelineCanvas{}; ImGui::CloseCurrentPopup(); }
                 }
                 catch (const std::exception &e) { pg_error_ = e.what(); }
             }
@@ -657,7 +879,8 @@ namespace Genesis::Editor
                 const auto &spec = Render::PipelineGraph::nodeSpec(kind);
                 if (ImGui::MenuItem(spec.display_name))
                 {
-                    pg.addNode(kind, Math::Vec2(220.0f - pg_pan_.x, 160.0f - pg_pan_.y));
+                    pg_canvas_.selected = pg.addNode(kind, Math::Vec2((220.f - pg_canvas_.pan.x) / pg_canvas_.zoom,
+                                                                       (160.f - pg_canvas_.pan.y) / pg_canvas_.zoom));
                     pg_error_.clear();
                     pg.compile(&pg_error_);
                 }
@@ -665,13 +888,28 @@ namespace Genesis::Editor
             ImGui::EndPopup();
         }
 
+        ImGui::SameLine();
+        if (ImGui::Button("Fit")) pg_canvas_.fit = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Help##pipeline")) ImGui::OpenPopup("Pipeline help");
+        if (ImGui::BeginPopup("Pipeline help"))
+        {
+            ImGui::PushTextWrapPos(410.f);
+            ImGui::TextWrapped("Drag a port in either direction. Drag an existing wire to change its source or destination. Right-click a wire or input to disconnect, or an output to inspect. Drop on empty space or press Esc to cancel.");
+            ImGui::TextWrapped("Scroll to zoom. Drag empty space to pan. Select a pass to edit its settings.");
+            ImGui::TextWrapped("Scene Geometry evaluates surface graphs on the meshes it draws. Its Shading setting applies to Renderer Default materials. Inspect each material under Open Material Graph.");
+            ImGui::PopTextWrapPos();
+            ImGui::EndPopup();
+        }
         std::string compile_err;
         if (pg.isDirty() && !pg.compile(&compile_err)) pg_error_ = compile_err;
-        if (auto *selected = pg.findNode(pg_selected_node_))
+        if (auto *selected = pg.findNode(pg_canvas_.selected))
         {
             ImGui::TextUnformatted(selected->title.c_str());
             ImGui::SameLine();
             if (ImGui::Checkbox("Enabled", &selected->enabled)) pg.markDirty();
+            if (selected->isCameraFilter() && ImGui::IsItemHovered())
+                ImGui::SetTooltip("Disable to pass the original image through without drawing this effect.");
             ImGui::SameLine();
             if (ImGui::SmallButton(pg.soloNode() == selected->id ? "Exit solo" : "Solo"))
                 pg.setSoloNode(pg.soloNode() == selected->id ? 0 : selected->id);
@@ -683,13 +921,29 @@ namespace Genesis::Editor
                 pg_output_depth_ = false;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("Remove node")) { pg.removeNode(selected->id); pg_selected_node_ = 0; }
+            if (ImGui::SmallButton("Remove node")) { pg.removeNode(selected->id); pg_canvas_.selected = 0; }
             else
             {
-                if (selected->kind == GraphNodeKind::ScenePass)
+                if (selected->isCameraFilter()) drawCameraFilter(pg, *selected, engine_);
+                else if (selected->kind == GraphNodeKind::ViewportOutput)
+                {
+                    ImGui::SetNextItemWidth(180.f);
+                    if (ImGui::Combo("Display transfer", &selected->mode, "Gamma (legacy)\0sRGB (IEC 61966-2-1)\0")) pg.markDirty();
+                    if (selected->mode == 0)
+                    {
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(90.f);
+                        if (ImGui::DragFloat("Gamma", &selected->params.x, .01f, .1f, 5.f)) pg.markDirty();
+                    }
+                    ImGui::TextDisabled("Encoded once for linear color. Display-ready inputs pass through.");
+                }
+                else if (selected->kind == GraphNodeKind::ScenePass)
                 {
                     ImGui::SetNextItemWidth(160);
                     if (ImGui::Combo("Shading", &selected->mode, "Cook-Torrance PBR\0Blinn-Phong\0Unlit\0")) pg.markDirty();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("Applies to Renderer Default materials");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Explicit material shading takes priority. Unlit ignores Roughness and Metallic outputs.");
                 }
                 else if (selected->kind == GraphNodeKind::DirectionalShadow)
                 {
@@ -793,146 +1047,18 @@ namespace Genesis::Editor
                     if (ImGui::ColorEdit4("Tint", &selected->tint.r)) pg.markDirty();
             }
         }
-        if (!pg_error_.empty()) ImGui::TextWrapped("%s", pg_error_.c_str());
-        ImGui::SameLine(0.0f, 16.0f);
-        ImGui::TextDisabled("Live Passes: %u  |  Culled: %u", pg.liveNodeCount(), pg.culledNodeCount());
+        if (!pg_error_.empty()) ImGui::TextColored({1.f,.63f,.47f,1.f}, "%s", pg_error_.c_str());
+        else ImGui::TextDisabled("Live passes %u   /   Culled %u   /   Zoom %.0f%%", pg.liveNodeCount(), pg.culledNodeCount(), pg_canvas_.zoom * 100.f);
 
-        const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
         const ImVec2 canvas_sz(std::max(64.0f, avail_size.x - 4.0f),
                                std::max(64.0f, ImGui::GetContentRegionAvail().y - 4.0f));
-        ImGui::InvisibleButton("##pg_canvas", canvas_sz,
-                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-        const bool hovered = ImGui::IsItemHovered();
-        ImGuiIO &io = ImGui::GetIO();
-        if (hovered && (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || ImGui::IsMouseDragging(ImGuiMouseButton_Right)))
+        if (auto output = pg_canvas_.draw(pg, canvas_sz, previews, pg_thumbnails_, pg_error_))
         {
-            pg_pan_.x += io.MouseDelta.x;
-            pg_pan_.y += io.MouseDelta.y;
+            pg_output_node_ = output.node;
+            const auto &spec = pg.nodeSpec(pg.findNode(output.node)->kind);
+            pg_output_depth_ = spec.outputs[output.index()].type == GraphPinType::DepthBuffer;
+            pg_show_passes_ = true;
         }
-
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBgViewport);
-        dl->PushClipRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), true);
-
-        for (float gx = std::fmod(pg_pan_.x, 32.0f); gx < canvas_sz.x; gx += 32.0f)
-            dl->AddLine(ImVec2(canvas_pos.x + gx, canvas_pos.y), ImVec2(canvas_pos.x + gx, canvas_pos.y + canvas_sz.y), IM_COL32(255, 255, 255, 13));
-        for (float gy = std::fmod(pg_pan_.y, 32.0f); gy < canvas_sz.y; gy += 32.0f)
-            dl->AddLine(ImVec2(canvas_pos.x, canvas_pos.y + gy), ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + gy), IM_COL32(255, 255, 255, 13));
-
-        const float node_w = 175.0f;
-        auto pinPos = [&](const Render::GraphNode &n, bool output, size_t slot) -> ImVec2 {
-            return ImVec2(canvas_pos.x + pg_pan_.x + n.pos.x + (output ? node_w : 0.0f),
-                          canvas_pos.y + pg_pan_.y + n.pos.y + 38.0f + (float)slot * 20.0f);
-        };
-
-        // Draw Bezier links
-        for (const auto &lnk : pg.links())
-        {
-            const auto *fn = pg.findNode(lnk.from_node);
-            const auto *tn = pg.findNode(lnk.to_node);
-            if (!fn || !tn) continue;
-            const ImVec2 p0 = pinPos(*fn, true, lnk.from_slot);
-            const ImVec2 p1 = pinPos(*tn, false, lnk.to_slot);
-            dl->AddBezierCubic(p0, ImVec2(p0.x + 60.0f, p0.y), ImVec2(p1.x - 60.0f, p1.y), p1,
-                               Theme::kAccentBright, 2.4f);
-        }
-
-        // Draw & drag nodes
-        for (auto &node : pg.nodes())
-        {
-            const auto &spec = Render::PipelineGraph::nodeSpec(node.kind);
-            const size_t pin_rows = std::max(spec.inputs.size(), spec.outputs.size());
-            const PassPreview *thumbnail = nullptr;
-            if (pg_thumbnails_ && node.live)
-                for (const auto &item : previews)
-                    if (item.node == node.id && !item.depth && item.thumbnail) thumbnail = &item;
-            const float thumb_h = thumbnail ? 62.f : 0.f;
-            const float node_h = thumb_h + 34.0f + (float)std::max<size_t>(1, pin_rows) * 20.0f + 8.0f;
-            const ImVec2 n0(canvas_pos.x + pg_pan_.x + node.pos.x, canvas_pos.y + pg_pan_.y + node.pos.y);
-            const ImVec2 n1(n0.x + node_w, n0.y + node_h);
-
-            const ImU32 hdr_col = ImGui::ColorConvertFloat4ToU32(
-                ImVec4(spec.header_color.r, spec.header_color.g, spec.header_color.b, node.live ? 0.92f : 0.42f));
-            dl->AddRectFilled(n0, n1, node.live ? IM_COL32(36, 42, 52, 240) : IM_COL32(28, 31, 36, 190), 5.0f);
-            dl->AddRectFilled(n0, ImVec2(n1.x, n0.y + 24.0f), hdr_col, 5.0f, ImDrawFlags_RoundCornersTop);
-            dl->AddRect(n0, n1, node.live ? Theme::kBorder : Theme::kBorderSubtle, 5.0f);
-            dl->AddText(ImVec2(n0.x + 8.0f, n0.y + 4.0f), Theme::kTextBright,
-                        node.title.empty() ? spec.display_name : node.title.c_str());
-
-            if (thumbnail)
-            {
-                const float w = std::min(node_w - 8, thumb_h * thumbnail->width / std::max(1u, thumbnail->height));
-                dl->AddImage((ImTextureID)thumbnail->thumbnail->color(),
-                             ImVec2(n0.x + 4, n1.y - thumb_h - 2), ImVec2(n0.x + 4 + w, n1.y - 2),
-                             ImVec2(0, 1), ImVec2(1, 0));
-            }
-            for (size_t i = 0; i < spec.inputs.size(); ++i)
-            {
-                const ImVec2 pp = pinPos(node, false, i);
-                dl->AddCircleFilled(pp, 4.8f, Theme::kNode2D, 10);
-                dl->AddText(ImVec2(pp.x + 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.inputs[i].name);
-                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
-                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                    pg.disconnectInput(node.id, uint32_t(i));
-                if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
-                    pg_link_from_node_ >= 0 && std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                {
-                    pg_error_.clear();
-                    if (pg.addLink((uint32_t)pg_link_from_node_, (uint32_t)pg_link_from_slot_, node.id, (uint32_t)i, &pg_error_))
-                        pg.compile(&pg_error_);
-                    pg_link_from_node_ = -1;
-                }
-            }
-            for (size_t i = 0; i < spec.outputs.size(); ++i)
-            {
-                const ImVec2 pp = pinPos(node, true, i);
-                dl->AddCircleFilled(pp, 4.8f, Theme::kNodeVfx, 10);
-                const ImVec2 ts = ImGui::CalcTextSize(spec.outputs[i].name);
-                dl->AddText(ImVec2(pp.x - ts.x - 8.0f, pp.y - 7.0f), Theme::kTextDim, spec.outputs[i].name);
-                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
-                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                {
-                    pg_selected_node_ = node.id;
-                    pg_output_node_ = node.id;
-                    pg_output_depth_ = spec.outputs[i].type == GraphPinType::DepthBuffer;
-                    pg_show_passes_ = true;
-                }
-                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                    std::hypot(io.MousePos.x - pp.x, io.MousePos.y - pp.y) <= 10.0f)
-                {
-                    pg_link_from_node_ = (int)node.id;
-                    pg_link_from_slot_ = (int)i;
-                }
-            }
-
-            if (hovered && pg_link_from_node_ < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                io.MousePos.x >= n0.x && io.MousePos.x <= n1.x && io.MousePos.y >= n0.y && io.MousePos.y <= n0.y + 24.0f)
-            {
-                pg_selected_node_ = node.id;
-                pg_drag_node_id_ = (int)node.id;
-            }
-            if (pg_drag_node_id_ == (int)node.id)
-            {
-                if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
-                {
-                    node.pos.x += io.MouseDelta.x;
-                    node.pos.y += io.MouseDelta.y;
-                }
-                else pg_drag_node_id_ = -1;
-            }
-        }
-
-        if (pg_link_from_node_ >= 0)
-        {
-            if (const auto *fn = pg.findNode((uint32_t)pg_link_from_node_))
-            {
-                const ImVec2 p0 = pinPos(*fn, true, (size_t)pg_link_from_slot_);
-                dl->AddBezierCubic(p0, ImVec2(p0.x + 50.0f, p0.y), ImVec2(io.MousePos.x - 50.0f, io.MousePos.y),
-                                   io.MousePos, Theme::kGizmoActive, 2.2f);
-            }
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) pg_link_from_node_ = -1;
-        }
-
         if (pg_before_edit_ && !ImGui::IsMouseDown(0) && !ImGui::IsMouseDown(1) && !ImGui::IsAnyItemActive())
         {
             if (pg_before_edit_->saveToJson() != pg.saveToJson())
@@ -941,8 +1067,6 @@ namespace Genesis::Editor
                     [this, after = pg] { engine_.render().pipelineGraph() = after; });
             pg_before_edit_.reset();
         }
-        dl->PopClipRect();
-        dl->AddRect(canvas_pos, ImVec2(canvas_pos.x + canvas_sz.x, canvas_pos.y + canvas_sz.y), Theme::kBorder);
     }
 
 }

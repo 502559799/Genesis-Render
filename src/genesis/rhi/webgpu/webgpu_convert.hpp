@@ -20,6 +20,16 @@ namespace Genesis
             // WebGPU has no 3-channel 8-bit texture format; expand to RGBA8.
             case PixelFormat::RGB8_UNORM: return WGPUTextureFormat_RGBA8Unorm;
             case PixelFormat::RGBA8_UNORM: return WGPUTextureFormat_RGBA8Unorm;
+            case PixelFormat::ETC2_RGB8_UNORM: return WGPUTextureFormat_ETC2RGB8Unorm;
+            case PixelFormat::ETC2_RGB8_SRGB: return WGPUTextureFormat_ETC2RGB8UnormSrgb;
+            case PixelFormat::ETC2_RGBA8_UNORM: return WGPUTextureFormat_ETC2RGBA8Unorm;
+            case PixelFormat::ETC2_RGBA8_SRGB: return WGPUTextureFormat_ETC2RGBA8UnormSrgb;
+            case PixelFormat::ASTC_4x4_UNORM: return WGPUTextureFormat_ASTC4x4Unorm;
+            case PixelFormat::ASTC_4x4_SRGB: return WGPUTextureFormat_ASTC4x4UnormSrgb;
+            case PixelFormat::ASTC_6x6_UNORM: return WGPUTextureFormat_ASTC6x6Unorm;
+            case PixelFormat::ASTC_6x6_SRGB: return WGPUTextureFormat_ASTC6x6UnormSrgb;
+            case PixelFormat::ASTC_8x8_UNORM: return WGPUTextureFormat_ASTC8x8Unorm;
+            case PixelFormat::ASTC_8x8_SRGB: return WGPUTextureFormat_ASTC8x8UnormSrgb;
             case PixelFormat::RGBA8_SRGB: return WGPUTextureFormat_RGBA8UnormSrgb;
             case PixelFormat::BGRA8_UNORM: return WGPUTextureFormat_BGRA8Unorm;
             case PixelFormat::R16_SFLOAT: return WGPUTextureFormat_R16Float;

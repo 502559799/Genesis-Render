@@ -37,8 +37,22 @@ vec3 bounce(vec3 world, vec3 n)
     vec3 total = vec3(0);
     float weights = 0.0;
     ivec3 face = ivec3(0,1,2) + ivec3(step(vec3(0),-n))*3;
+#ifdef GS_COMPACT_ATMOSPHERE
+    // Tetrahedral interpolation on low-end devices visits four corners of
+    // the same cell. Keep visibility moments and the facing term per probe.
+    int first = f.x>=f.y && f.x>=f.z ? 1 : (f.y>=f.z ? 2 : 4);
+    int last = f.z<=f.x && f.z<=f.y ? 4 : (f.y<=f.x ? 2 : 1);
+    float hi = max(max(f.x,f.y),f.z), lo = min(min(f.x,f.y),f.z);
+    float mid = clamp(f.x+f.y+f.z-hi-lo,lo,hi);
+    vec4 bary = vec4(1.0-hi,hi-mid,mid-lo,lo);
+    ivec4 corners = ivec4(0, first, 7-last, 7);
+    for (int j=0;j<4;++j)
+    {
+        int i = corners[j];
+#else
     for (int i=0;i<8;++i)
     {
+#endif
         vec3 side = vec3(i&1,(i>>1)&1,(i>>2)&1);
         vec3 q = cell+side;
         int b = 8*int(q.x+q.y*6.0+q.z*18.0);
@@ -47,9 +61,13 @@ vec3 bounce(vec3 world, vec3 n)
         vec3 delta = p-q;
         float dist = max(length(delta),0.0001);
         vec3 dir = delta/dist;
-        vec3 w = mix(1.0-f,f,side);
         float facing = clamp(0.5-0.5*dot(n,dir),0.0,1.0);
+#ifdef GS_COMPACT_ATMOSPHERE
+        float weight = bary[j]*(0.04+facing*facing);
+#else
+        vec3 w = mix(1.0-f,f,side);
         float weight = w.x*w.y*w.z*(0.04+facing*facing);
+#endif
         vec3 a = abs(dir);
         int axis = a.x>a.y ? (a.x>a.z?0:2) : (a.y>a.z?1:2);
         bool neg = dir[axis]<0.0;
@@ -131,6 +149,27 @@ void main()
     float start = clamp(min(t0,t1),0.0,endT);
     float stop = clamp(max(t0,t1),0.0,endT);
     bool hasLayer = params.z>0.0 && stop>start;
+#ifdef GS_COMPACT_ATMOSPHERE
+    // Integrate the clamped exponential height field without
+    // wind noise. Retain the full march on rays that intersect cloud cover.
+    if (params.y > 0.0 && !hasLayer)
+    {
+        float h0 = origin.y-layer.w+4.0;
+        float h1 = h0+ray.y*endT;
+        float lo = min(h0,h1), hi = max(h0,h1);
+        float dh = hi-lo;
+        float mean = exp(-0.29*max(0.0,0.5*(h0+h1)));
+        if (dh > 0.01)
+        {
+            float below = clamp(-lo,0.0,dh);
+            float above = (exp(-0.29*max(lo,0.0))-exp(-0.29*max(hi,0.0)))/0.29;
+            mean = (below+above)/dh;
+        }
+        trans = exp(-params.y*endT*exp(4.0*0.29)*mean);
+        out_color = vec4(mix(air,color,trans),1.0);
+        return;
+    }
+#endif
     if (params.y>0.0 || hasLayer)
     {
         // Divide the ray into disjoint intervals. Concentrate samples inside

@@ -52,6 +52,14 @@ class MobileExportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
         return json.loads(result.stdout) if success else result.stderr
 
+    def test_effect_tier_is_independent_of_resolution(self):
+        self.make({})
+        original = self.package.read_bytes()
+        self.assertEqual(self.cli()["tier"], "scene")
+        result = self.cli("--tier", "low", "--quality", "quality")
+        self.assertEqual((result["quality"], result["tier"]), ("quality", "low"))
+        self.assertEqual(original, self.package.read_bytes())
+
     def test_migration_is_lossless_and_idempotent(self):
         self.make({"sprite_animation": {"size": [10, 20], "columns": 2, "texture": "res://textures/sheet.png"},
                    "ui_layout": {"size": [100, 200]}})

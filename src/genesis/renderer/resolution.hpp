@@ -27,7 +27,7 @@ namespace Genesis::Render
         }
     };
 
-    // Sampled every fourth submitted frame. A larger recovery window and
+    // Normally sampled every fourth submitted frame. A larger recovery window and
     // asymmetric thresholds keep adjacent scale levels from chasing vsync.
     class ResolutionController
     {
@@ -57,12 +57,26 @@ namespace Genesis::Render
         void resetSamples()
         {
             average_ = 0;
-            over_ = under_ = cooldown_ = 0;
+            over_ = under_ = cooldown_ = severe_ = 0;
         }
+        // Reject missing/disjoint queries, but allow sustained sub-4 FPS GPU
+        // workloads through. A single long shader compile cannot trigger a cut.
+        static bool validTiming(double ms) { return std::isfinite(ms) && ms > 0 && ms <= 4000; }
         bool sample(double ms)
         {
-            if (!auto_ || !std::isfinite(ms) || ms <= 0 || ms > 250) return false;
+            if (!auto_ || !validTiming(ms)) { severe_ = 0; return false; }
             if (cooldown_) { --cooldown_; return false; }
+            if (ms > 250)
+            {
+                // Preserve the old outlier filter unless three consecutive
+                // timestamps confirm overload. Don't feed these into the EMA.
+                if (scale_ <= min_ || ++severe_ < 3) return false;
+                scale_ = min_;
+                resetSamples();
+                cooldown_ = 5;
+                return true;
+            }
+            severe_ = 0;
             // Limit the influence of individual shader compilations / uploads.
             ms = std::min(ms, 2.0 * target_);
             average_ = average_ ? average_ * 0.75 + ms * 0.25 : ms;
@@ -81,6 +95,6 @@ namespace Genesis::Render
         bool auto_ = false;
         float min_ = 0.5f, max_ = 1, target_ = 16.67f, scale_ = 1;
         double average_ = 0;
-        unsigned over_ = 0, under_ = 0, cooldown_ = 0;
+        unsigned over_ = 0, under_ = 0, cooldown_ = 0, severe_ = 0;
     };
 }

@@ -16,7 +16,7 @@
 GS_UBO(0, 0, IBLParams)
 {
     vec4 u_ibl_a; // (face index, roughness, mip level, sample count)
-    vec4 u_ibl_b; // (cos(env rotation), sin(env rotation), unused, unused)
+    vec4 u_ibl_b; // (cos(env rotation), sin(env rotation), mobile source face size or zero, unused)
 };
 GS_TEXCUBE(0, 2, u_src_cube);
 
@@ -68,7 +68,10 @@ void main()
     vec3 prefiltered = vec3(0.0);
 
     float mip_bias = 0.0;
-    for (uint i = 0u; i < sample_count; ++i)
+    // The mirror mip has a degenerate GGX lobe. All half vectors are N
+    // at float precision. Keep the original PDF and sample count for LOD.
+    uint iterations = u_ibl_b.z > 0.0 && u_ibl_a.z == 0.0 && roughness <= 0.0001 ? 1u : sample_count;
+    for (uint i = 0u; i < iterations; ++i)
     {
         vec2 xi = hammersley(i, sample_count);
         vec3 H = importanceSampleGGX(xi, N, roughness);

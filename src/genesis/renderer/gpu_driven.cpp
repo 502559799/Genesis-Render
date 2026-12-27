@@ -40,17 +40,6 @@ namespace Genesis
                 return std::max(cap, v);
             }
 
-            bool isItemGpuDrivenEligible(const RenderItem &it)
-            {
-                if (!it.mesh || !it.material) return false;
-                if (!it.mesh->vertex_buffer || !it.mesh->index_buffer || it.mesh->index_count == 0) return false;
-                if (it.material->isTransparent()) return false;
-                if (it.cpu_vertices && it.cpu_vertex_count > 0) return false;
-                if (it.vertex_buffer_override != nullptr) return false;
-                if (it.mesh->use_animated_vertex_buffer && it.mesh->animated_vertex_buffer) return false;
-                return true;
-            }
-
             struct InstancedPushPC
             {
                 uint32_t batch_params[4] = {0, 0, 0, 0};
@@ -108,6 +97,17 @@ namespace Genesis
         //==================================================================
         // GpuDrivenPlan::build
         //==================================================================
+        bool GpuDrivenPlan::eligible(const RenderItem &it)
+        {
+            if (!it.mesh || !it.material) return false;
+            if (!it.mesh->vertex_buffer || !it.mesh->index_buffer || it.mesh->index_count == 0) return false;
+            if (it.material->isTransparent() || it.material->usesPhysicalLayout()) return false;
+            if (it.cpu_vertices && it.cpu_vertex_count > 0) return false;
+            if (it.vertex_buffer_override != nullptr) return false;
+            if (it.mesh->use_animated_vertex_buffer && it.mesh->animated_vertex_buffer) return false;
+            return true;
+        }
+
         GpuDrivenPlan GpuDrivenPlan::build(const std::vector<RenderItem> &opaque_items,
                                            uint32_t min_batch_size,
                                            const std::function<bool(const Material &)> &skip_material)
@@ -128,7 +128,7 @@ namespace Genesis
             for (size_t i = 0; i < opaque_items.size(); ++i)
             {
                 const RenderItem &it = opaque_items[i];
-                if (!isItemGpuDrivenEligible(it) || (skip_material && skip_material(*it.material)))
+                if (!eligible(it) || (skip_material && skip_material(*it.material)))
                 {
                     plan.fallback_items.push_back(it);
                     continue;
@@ -837,13 +837,47 @@ namespace Genesis
             cmd->bufferBarrier(s.visible_buf, RHI::BufferAccess::ShaderWrite, RHI::BufferAccess::ShaderRead);
         }
 
+        PipelineKey GpuDrivenRenderer::opaqueKey(const Material &m, bool wireframe, RHI::PixelFormat color_format,
+                                                 RHI::PixelFormat depth_format, bool compact) const
+        {
+            PipelineKey key;
+            key.vertex_shader = "scene/pbr_mesh_instanced.vert";
+            key.fragment_shader = m.opaqueFragment(ShadingMode::CookTorrance, compact);
+            key.layout = &mesh_instanced_layout_->desc();
+            key.vertex_layout = VertexLayoutKind::Mesh;
+            key.cull = m.rhiCull();
+            key.polygon = wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
+            key.depth_test = m.depth_test;
+            key.depth_write = m.depth_write;
+            key.blend = BlendPreset::Opaque;
+            key.color_format = color_format;
+            key.depth_format = depth_format;
+            return key;
+        }
+
+        PipelineKey GpuDrivenRenderer::shadowKey(RHI::PixelFormat color_format, RHI::PixelFormat depth_format) const
+        {
+            PipelineKey key;
+            key.vertex_shader = "scene/shadow_depth_instanced.vert";
+            key.fragment_shader = "scene/shadow_depth.frag";
+            key.layout = &shadow_instanced_layout_->desc();
+            key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
+            key.cull = RHI::CullMode::Back;
+            key.depth_test = true;
+            key.depth_write = true;
+            key.blend = BlendPreset::Opaque;
+            key.color_format = color_format;
+            key.depth_format = depth_format;
+            return key;
+        }
+
         uint32_t GpuDrivenRenderer::drawOpaqueBatches(RHI::RHICommandBuffer *cmd, const GpuDrivenPlan &plan,
                                                       const GpuCullViewResult &view, RenderScene &scene,
                                                       RHI::RHIDescriptorSet *scene_set,
                                                       uint32_t view_offset, uint32_t lights_offset, uint32_t env_offset,
                                                       const std::function<uint32_t(Material &)> &material_offset_fn,
                                                       RHI::PixelFormat color_format, RHI::PixelFormat depth_format,
-                                                      bool wireframe, uint32_t &triangles_out)
+                                                      bool wireframe, uint32_t &triangles_out, bool compact)
         {
             triangles_out = 0;
             if (!initialized_ || !cmd || !view.valid || !plan.hasBatches() || slots_.empty()) return 0;
@@ -851,18 +885,7 @@ namespace Genesis
             if (!s.indirect_buf) return 0;
 
             auto getPipe = [&](const Material &m) -> RHI::RHIPipeline * {
-                PipelineKey key;
-                key.vertex_shader = "scene/pbr_mesh_instanced.vert";
-                key.fragment_shader = m.virtualBaseColor() ? "scene/pbr_virtual.frag" : "scene/pbr_mesh.frag";
-                key.layout = &mesh_instanced_layout_->desc();
-                key.vertex_layout = VertexLayoutKind::Mesh;
-                key.cull = m.rhiCull();
-                key.polygon = wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
-                key.depth_test = m.depth_test;
-                key.depth_write = m.depth_write;
-                key.blend = BlendPreset::Opaque;
-                key.color_format = color_format;
-                key.depth_format = depth_format;
+                const auto key = opaqueKey(m, wireframe, color_format, depth_format, compact);
                 return pipelines_->get(key, "pbr-instanced");
             };
 
@@ -934,17 +957,7 @@ namespace Genesis
             FlightSlot &s = slots_[active_slot_];
             if (!s.indirect_buf) return 0;
 
-            PipelineKey key;
-            key.vertex_shader = "scene/shadow_depth_instanced.vert";
-            key.fragment_shader = "scene/shadow_depth.frag";
-            key.layout = &shadow_instanced_layout_->desc();
-            key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
-            key.cull = RHI::CullMode::Back;
-            key.depth_test = true;
-            key.depth_write = true;
-            key.blend = BlendPreset::Opaque;
-            key.color_format = color_format;
-            key.depth_format = depth_format;
+            const auto key = shadowKey(color_format, depth_format);
             RHI::RHIPipeline *pipe = pipelines_->get(key, "shadow-instanced");
             if (!pipe) return 0;
 

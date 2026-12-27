@@ -193,7 +193,7 @@ namespace Genesis
                     rec.import_type == Assets::ImportResourceType::Cubemap ||
                     rec.import_type == Assets::ImportResourceType::Image ||
                     rec.import_type == Assets::ImportResourceType::SpriteSequence ||
-                    ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" ||
+                    ext == "ktx2" || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" ||
                     (include_hdr && ext == "hdr"))
                 {
                     out.push_back(rec);
@@ -300,7 +300,7 @@ namespace Genesis
             {
                 const std::string ext = toLower(ResourceIO::pathExtension(os_path));
                 if (ext == "glb" || ext == "gltf" || ext == "obj") subdir = "models";
-                else if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "hdr") subdir = "textures";
+                else if (ext == "ktx2" || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "hdr") subdir = "textures";
                 else if (ext == "wav" || ext == "mp3" || ext == "ogg") subdir = "audio";
                 else if (ext == "lua" || ext == "js") subdir = "scripts";
                 else if (ext == "json") subdir = "scenes";

@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "name": "M1-3 / Iris - glTF Import Lab",
+  "render": {"pipeline": "forward", "framegraph": false, "tonemap": "aces", "exposure": 1.1, "gamma": 2.2, "saturation": 1.0, "vignette": 0.0, "ambient": [0.0, 0.0, 0.0, 1.0], "ambient_intensity": 0.0, "shading": "cook_torrance", "shadows": false, "taa": false, "bloom": false, "ssao": false, "dynamic_resolution": false, "render_scale": 1.0},
+  "environment": {"hdr": "textures/small_equirect.hdr", "intensity": 0.78, "rotation": 0.0, "skybox": false, "ibl": true},
+  "entities": [
+    {"name": "Reference Camera", "transform": {"position": [0, 0, 6.45]}, "components": {"camera": {"active": true, "fov": 32.0, "near": 0.1, "far": 50.0}}},
+    {"name": "Key", "transform": {"euler": [-27, -26, 0]}, "components": {"light": {"type": "directional", "color": [1, 0.94, 0.86, 1], "intensity": 2.25}}},
+    {"name": "Rim", "transform": {"euler": [-18, 72, 0]}, "components": {"light": {"type": "directional", "color": [0.55, 0.74, 1, 1], "intensity": 2.7}}},
+    {"name": "01 / Original", "mesh": {"model": "models/iris_raw.glb"}, "transform": {"position": [-1.78, 0.09, 0]}, "components": {"animation_player": {"auto_play": true, "initial_clip": "Bloom"}}},
+    {"name": "Original / plinth", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.78, -0.896, 0], "scale": [1.47, 0.24, 1.47]}, "material": "Ceramic"},
+    {"name": "Original / recessed top", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.78, -0.775, 0], "scale": [1.31, 0.012, 1.31]}, "material": "Midnight"},
+    {"name": "Original / light ring", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.78, -0.861, 0], "scale": [1.478, 0.014, 1.478]}, "material": "Teal"},
+    {"name": "Original / backplate", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [-2.1538, 0, -1.16], "scale": [2.09, 2.94, 0.035]}, "material": "Inlay"},
+    {"name": "Original / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [-2.1538, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "02 / Draco", "mesh": {"model": "models/iris_draco.glb"}, "transform": {"position": [0.0, 0.09, 0]}, "components": {"animation_player": {"auto_play": true, "initial_clip": "Bloom"}}},
+    {"name": "Draco / plinth", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [0.0, -0.896, 0], "scale": [1.47, 0.24, 1.47]}, "material": "Ceramic"},
+    {"name": "Draco / recessed top", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [0.0, -0.775, 0], "scale": [1.31, 0.012, 1.31]}, "material": "Midnight"},
+    {"name": "Draco / light ring", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [0.0, -0.861, 0], "scale": [1.478, 0.014, 1.478]}, "material": "Teal"},
+    {"name": "Draco / backplate", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0.0, 0, -1.16], "scale": [2.09, 2.94, 0.035]}, "material": "Inlay"},
+    {"name": "Draco / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [-0.0525, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "Draco / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0.0525, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "03 / Meshopt", "mesh": {"model": "models/iris_meshopt.glb"}, "transform": {"position": [1.78, 0.09, 0]}, "components": {"animation_player": {"auto_play": true, "initial_clip": "Bloom"}}},
+    {"name": "Meshopt / plinth", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.78, -0.896, 0], "scale": [1.47, 0.24, 1.47]}, "material": "Ceramic"},
+    {"name": "Meshopt / recessed top", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.78, -0.775, 0], "scale": [1.31, 0.012, 1.31]}, "material": "Midnight"},
+    {"name": "Meshopt / light ring", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.78, -0.861, 0], "scale": [1.478, 0.014, 1.478]}, "material": "Teal"},
+    {"name": "Meshopt / backplate", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [2.1538, 0, -1.16], "scale": [2.09, 2.94, 0.035]}, "material": "Inlay"},
+    {"name": "Meshopt / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [2.0488, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "Meshopt / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [2.1538, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "Meshopt / index", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [2.2588, 1.18, -1.11], "scale": [0.061, 0.12, 0.025]}, "material": "Amber"},
+    {"name": "Clip comparison", "components": {"script": {"path": "scripts/gltf_import_lab.lua", "language": "lua"}}},
+    {"name": "Backdrop", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0, 0, -1.26], "scale": [12, 6, 0.02]}, "material": "Midnight"},
+    {"name": "Ground", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0, -1.049, 0], "scale": [12, 0.05, 5]}, "material": "Midnight"}
+  ],
+  "materials": [
+    {"name": "Midnight", "base_color": [0.011, 0.021, 0.045, 1], "shading": "unlit"},
+    {"name": "Ceramic", "base_color": [0.016, 0.028, 0.055, 1], "roughness": 0.37, "metallic": 0.68},
+    {"name": "Teal", "base_color": [0.04, 0.94, 0.98, 1], "shading": "unlit"},
+    {"name": "Amber", "base_color": [1, 0.55, 0.13, 1], "shading": "unlit"},
+    {"name": "Marker", "base_color": [0.12, 0.25, 0.37, 1], "shading": "unlit"},
+    {"name": "Inlay", "base_color": [0.015, 0.04, 0.078, 1], "shading": "unlit"}
+  ]
+}

@@ -39,6 +39,7 @@ namespace Genesis
 
             bool validateDocument(const Json &doc, const std::string &root, std::string *error)
             {
+                if (!Scene::validateMaterialGraphs(doc, root, error)) return false;
                 if (doc.contains("render") && doc["render"].contains("pipeline_graph"))
                 {
                     Render::PipelineGraph graph;

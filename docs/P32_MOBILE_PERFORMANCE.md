@@ -42,6 +42,9 @@ python3 -B tools/genesis_cli.py profile-mobile --log ios-player.log -o ios-run.j
 
 报告包含 `summary`、`measurements` 和 `events`。默认未启用 `--profile` 的包不记录帧窗口。
 
+- `Genesis startup` 在启动 tick 后记录 SDL main 以来的 `boot_ms`、硬件格式能力和纹理缓存总量。`Genesis texture` 记录此时缓存中普通贴图的实际格式、尺寸、级数与有效字节，按格式汇总到 `summary.texture_bytes_by_format`。总缓存还可包括默认图、虚拟页等。运行中加载的贴图不会补写到启动清单。
+- iOS 的 `Genesis memory` 每个完整帧统计窗口查询一次当前进程的 `TASK_VM_INFO.phys_footprint`。查看 `summary.ios_footprint_bytes` 中的采样数、最后一次值与采样最大值。接口不可用时省略。它和 Android PSS 的共享内存等计量规则不同，只适合在同一设备、同一采样时机对比。两者都不能捕获采样间隙的瞬时峰值。
+- `Genesis ktx2` 在每次准备 KTX2 后记录耗时、成功状态、所选起始 mip 和目标字节数。`summary.ktx2` 累计捕获时段内准备次数、失败次数、准备阶段降级次数和 CPU 时间。GPU 分配重试、磁盘读取和上传时间不计入其中。查看首次加载需保留从启动开始的日志并用 `--log` 解析，实时的 `--app-id` 模式只收集开始采样后的新事件。详见[移动端对照包](M21_COMPRESSED_TEXTURES.md#移动端对照包)。
 - `Genesis pacing` 按相邻两次成功提交完成的时间差计数，约 2 秒或 512 个间隔输出一窗。保留前台卡顿，重置跨前后台的间隔。首尾未完成窗口不代表完整测试时间。`submit_fps` 为总间隔数除以覆盖秒数，不是合成器呈现帧率。`window_gaps` 表示同一前台期间检测到的不连续窗口数，非零时检查日志丢失。
 - `p50_ms / p95_ms / p99_ms / max_ms` 为单窗指标，`worst_window_p95_ms` 是最差窗口的 P95，并非整场 P95。`over33 / over50` 统计严格超过 1000/30 ms、50 ms 的间隔，后者属于前者。`thermal / ceiling / scale` 是窗口末的系统状态、当前上限和实际比例。
 - `Genesis profile` 是独立的单帧 CPU、上传、GPU 和尺寸采样。`gpu_ms=-1` 表示没有取得结果。`cpu_asset_bytes` 仅含解码纹理和模型，`gpu_texture_bytes` 仅含纹理缓存。`pss_kib` 是 Android 进程内存，不能与 GPU 缓存相加。若 ROM 不提供计数器则保留空值。

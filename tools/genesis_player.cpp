@@ -685,11 +685,21 @@ namespace
 
             EngineConfig cfg;
 #if defined(GENESIS_MOBILE)
+            cfg.effect_tier = Render::parseTier(GENESIS_MOBILE_TIER);
             const std::string quality = GENESIS_MOBILE_QUALITY;
             if (quality == "adaptive") cfg.resolution_preset = Render::ResolutionPreset::Adaptive;
             if (quality == "quality") cfg.resolution_preset = Render::ResolutionPreset::Quality;
             if (quality == "performance") cfg.resolution_preset = Render::ResolutionPreset::Performance;
 #endif
+            if (params.contains("tier"))
+            {
+                if (!params["tier"].is_string() ||
+                    (cfg.effect_tier = Render::parseTier(params["tier"].get<std::string>())) == Render::EffectTier::Inherit)
+                {
+                    error_out = "Expected tier scene, auto, low, medium or high";
+                    return false;
+                }
+            }
             cfg.app_name = app_name;
             cfg.isolate_package_cache = network.role != Net::Role::Offline;
             cfg.quit_on_escape = quit_on_escape;
@@ -746,7 +756,11 @@ namespace
                 });
             }
             // Run 1 boot frame so scripts execute start() and physics syncs initial bodies
-            tickOnce();
+            if (!tickOnce() && engine->device() && engine->device()->deviceLost())
+            {
+                error_out = "Rendering device lost during boot frame";
+                return false;
+            }
             Json dummy;
             std::string bridge_err;
             invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
@@ -1020,6 +1034,8 @@ namespace
                 std::shared_ptr<Profile::Frame> frame;
                 unsigned draws, triangles, width, height;
                 uint64_t gpu_texture_bytes;
+                Render::PostStats post;
+                Render::PipelineCounts pipelines;
             };
             std::vector<Sample> frames;
             frames.reserve(samples);
@@ -1035,7 +1051,8 @@ namespace
                     return fail("Incomplete frame submission");
                 const auto &stats = engine->render().stats();
                 frames.push_back({std::move(f), stats.draw_calls, stats.triangles, stats.scene_width,
-                                  stats.scene_height, engine->render().scene().textures().gpuBytes()});
+                                  stats.scene_height, engine->render().scene().textures().gpuBytes(), stats.post,
+                                  engine->render().pipelineWarmup().last});
             }
             engine->device()->waitIdle();
             const double elapsed = Profile::elapsed(start);
@@ -1062,14 +1079,46 @@ namespace
                     {"update_ms", cpu[Profile::Update].ms}, {"render_ms", cpu[Profile::Render].ms},
                     {"gpu_ms", gpu && gpu->ms >= 0 ? Json(gpu->ms) : Json(nullptr)},
                     {"gpu_source", f.gpu_note}, {"draw_calls", s.draws}, {"triangles", s.triangles},
+                    {"pipeline_created", s.pipelines.created}, {"pipeline_hits", s.pipelines.hits},
+                    {"pipeline_failed", s.pipelines.failed}, {"pipeline_create_ms", s.pipelines.create_ms},
+                    {"post_draws", s.post.draws}, {"post_write_bytes", s.post.write_bytes},
+                    {"post_targets", s.post.targets}, {"post_target_bytes", s.post.target_bytes},
+                    {"capture_bytes", s.post.capture_bytes}, {"post_output", s.post.output},
                     {"scene_size", {s.width, s.height}}, {"gpu_texture_bytes", s.gpu_texture_bytes}});
             }
             const auto cpu_bytes = engine->hasAssets() ? engine->assets().cpuTextureCacheBytes() +
                 engine->assets().cpuModelCacheBytes() : 0;
             return {{"ok", true}, {"frames", std::move(rows)}, {"elapsed_ms", elapsed}, {"peak_rss_bytes", peak_rss},
                     {"device", engine->device()->info().device_name}, {"cpu_asset_bytes", cpu_bytes},
-                    {"pipeline", engine->render().stats().effective_pipeline},
+                    {"pipeline", engine->render().stats().effective_pipeline}, {"pipelines", pipelineReport()}, {"quality", qualityReport()},
                     {"dynamic_resolution", engine->render().settings().dynamic_resolution}};
+        }
+
+        Json qualityReport() const
+        {
+            const auto &rs = engine->render();
+            const auto &d = rs.qualityDevice();
+            const auto &s = rs.stats();
+            const auto &q = s.quality;
+            return {{"scene", Render::tierName(rs.settings().effect_tier)}, {"requested", Render::tierName(q.requested)},
+                    {"effective", Render::tierName(q.effective)}, {"reason", q.reason},
+                    {"ram_mib", d.ram_mib}, {"max_texture", d.max_texture}, {"compute", d.compute},
+                    {"shadow_atlas", s.shadow_atlas}, {"cascades", s.shadow_cascades},
+                    {"reflection_steps", s.reflection_steps}, {"volume_steps", s.volume_steps},
+                    {"probe_budget", std::min(rs.settings().probe_budget, q.limits.probes_per_frame)},
+                    {"probes_updated", s.atmosphere.updated}};
+        }
+
+        Json pipelineReport() const
+        {
+            const auto &w = engine->render().pipelineWarmup();
+            auto counts = [](const Render::PipelineCounts &c)
+            {
+                return Json{{"created", c.created}, {"hits", c.hits}, {"failed", c.failed}, {"create_ms", c.create_ms}};
+            };
+            return {{"requested", w.requested}, {"limited", w.limited}, {"elapsed_ms", w.elapsed_ms},
+                    {"warmup", counts(w.warm)}, {"first", w.first_ready ? counts(w.first) : Json(nullptr)},
+                    {"last", counts(w.last)}};
         }
 
         Json buildInspectJson()
@@ -1083,6 +1132,8 @@ namespace
             out["height"] = engine->render().height();
             out["logical_size"] = {engine->render().logicalWidth(), engine->render().logicalHeight()};
             out["entity_count"] = engine->world().entityCount();
+            out["pipelines"] = pipelineReport();
+            out["quality"] = qualityReport();
             const auto &net = engine->multiplayer().status();
             out["multiplayer"] = {{"role", Net::roleName(net.role)}, {"connected", net.connected},
                                   {"local_port", net.local_port}, {"objects", net.objects}, {"age_ms", net.age_ms},
@@ -1405,7 +1456,7 @@ namespace
         }
     };
 
-    int runPlaytestIpc(RHI::BackendType default_be, const NetOptions &network)
+    int runPlaytestIpc(RHI::BackendType default_be, const NetOptions &network, const Json &defaults)
     {
         Logger::instance().setForceStderr(true);
         Logger::instance().setColorOutput(false);
@@ -1439,7 +1490,9 @@ namespace
             {
                 std::string err;
                 Json scene_ui = Json::array();
-                if (session.open(params, err, &scene_ui))
+                Json open = params;
+                if (defaults.contains("tier") && !open.contains("tier")) open["tier"] = defaults["tier"];
+                if (session.open(open, err, &scene_ui))
                 {
                     resp = session.buildInspectJson();
                     resp["scene_ui"] = std::move(scene_ui);
@@ -1542,6 +1595,7 @@ namespace
                      "  --scene <file.scene.json>            Load standalone Schema v2 scene\n"
                      "  --package <file.gpkg>                Load packed Genesis game package\n"
                      "  --assets <dir>                       Override asset_root directory\n"
+                     "  --tier <scene|auto|low|medium|high>    Default effect budget for inheriting scenes\n"
                      "  --backend <metal|gl|vulkan|webgpu>   Select rendering backend\n"
                      "  --net-host <IPv4:port>               Host one client on this interface (0 picks a port)\n"
                      "  --net-join <IPv4:port>               Join a trusted host on macOS/Linux desktop\n"
@@ -1740,6 +1794,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE int genesis_web_load_package(const char *vfs_pat
 int main(int argc, char **argv)
 {
 #if defined(GENESIS_MOBILE)
+#if GENESIS_MOBILE_PROFILE
+    const auto boot_start = Profile::Clock::now();
+#endif
     std::string root;
 #if defined(__ANDROID__)
     Logger::instance().setCallback([](LogLevel level, const char *message) {
@@ -1764,6 +1821,7 @@ int main(int argc, char **argv)
     SDL_Log("Genesis ready: %s %ux%u", RHI::backendTypeName(session.backend),
             session.engine->render().width(), session.engine->render().height());
 #if GENESIS_MOBILE_PROFILE
+    Mobile::PlayerProfile::startup(*session.engine, boot_start);
     Mobile::PlayerProfile profiler;
     while (profiler.tick(*session.engine, [&] { return session.tickOnce(); })) {}
 #else
@@ -1804,6 +1862,7 @@ int main(int argc, char **argv)
         else if (a == "--project") open_params["project"] = next();
         else if (a == "--scene") open_params["scene"] = next();
         else if (a == "--package") open_params["package"] = next();
+        else if (a == "--tier") open_params["tier"] = next();
         else if (a == "--assets") open_params["asset_root"] = next();
         else if (a == "--backend")
         {
@@ -1858,7 +1917,7 @@ int main(int argc, char **argv)
 #endif
 
     if (playtest_ipc)
-        return runPlaytestIpc(backend, network);
+        return runPlaytestIpc(backend, network, open_params);
 
     PlayerSession session;
     session.backend = backend;

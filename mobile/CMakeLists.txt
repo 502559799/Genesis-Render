@@ -2,6 +2,10 @@ target_compile_definitions(GenesisEngine PUBLIC GENESIS_MOBILE=1)
 set(GENESIS_MOBILE_PACKAGE "" CACHE FILEPATH "Genesis game package for native Player")
 set(GENESIS_MOBILE_ID "org.genesis.player" CACHE STRING "Mobile application identifier")
 set(GENESIS_MOBILE_QUALITY "adaptive" CACHE STRING "Scene resolution defaults for the mobile Player")
+set(GENESIS_MOBILE_TIER "scene" CACHE STRING "Default effect budget for scenes without quality_tier")
+if(NOT GENESIS_MOBILE_TIER MATCHES "^(scene|auto|low|medium|high)$")
+    message(FATAL_ERROR "Unknown mobile effect tier: ${GENESIS_MOBILE_TIER}")
+endif()
 option(GENESIS_MOBILE_PROFILE "Log sampled Player CPU and GPU times" OFF)
 if(NOT GENESIS_MOBILE_QUALITY MATCHES "^(scene|adaptive|quality|performance)$")
     message(FATAL_ERROR "Unknown mobile quality setting: ${GENESIS_MOBILE_QUALITY}")
@@ -21,7 +25,8 @@ if(IOS)
     target_link_libraries(GenesisEngine PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Accelerate" "-framework UIKit")
     set(resources "${payload}/boot.gpkg" "${payload}/DejaVuSans.ttf")
     set_source_files_properties(${resources} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    add_executable(GenesisMobile MACOSX_BUNDLE ${player_sources} ${resources})
+    add_executable(GenesisMobile MACOSX_BUNDLE ${player_sources} ${resources} scene_ios.mm)
+    set_source_files_properties(scene_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(GenesisMobile PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
         MACOSX_BUNDLE_GUI_IDENTIFIER "${GENESIS_MOBILE_ID}"
@@ -37,5 +42,6 @@ else()
 endif()
 target_link_libraries(GenesisMobile PRIVATE GenesisEngine)
 target_compile_definitions(GenesisMobile PRIVATE GENESIS_MOBILE_QUALITY="${GENESIS_MOBILE_QUALITY}"
+    GENESIS_MOBILE_TIER="${GENESIS_MOBILE_TIER}"
     GENESIS_MOBILE_PROFILE=$<BOOL:${GENESIS_MOBILE_PROFILE}>)
 target_include_directories(GenesisMobile PRIVATE ../demo .)

@@ -203,6 +203,36 @@ namespace Genesis
         return cached_placed_meshes_;
     }
 
+    void MeshData::morphVertices(const std::vector<float> &weights, std::vector<Vertex> &out, Math::AABB &box) const
+    {
+        out = vertices;
+        box = {};
+        auto add = [](float *v, const Math::Vec3 &d, float w) {
+            v[0] += d.x * w; v[1] += d.y * w; v[2] += d.z * w;
+        };
+        for (size_t k = 0; k < std::min(weights.size(), morph_targets.size()); ++k)
+        {
+            const float w = weights[k];
+            if (w == 0 || !std::isfinite(w)) continue;
+            const MorphTarget &target = morph_targets[k];
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                if (i < target.positions.size()) add(out[i].position, target.positions[i], w);
+                if (i < target.normals.size()) add(out[i].normal, target.normals[i], w);
+                if (i < target.tangents.size()) add(out[i].tangent, target.tangents[i], w);
+            }
+        }
+        for (Vertex &v : out)
+        {
+            box.expand(Math::Vec3(v.position));
+            for (float *dir : {v.normal, v.tangent})
+            {
+                const auto n = Math::normalize(Math::Vec3(dir));
+                dir[0] = n.x; dir[1] = n.y; dir[2] = n.z;
+            }
+        }
+    }
+
     void ModelData::computeBounds()
     {
         invalidateNodeCache();
@@ -214,7 +244,16 @@ namespace Genesis
             bounds = Math::AABB();
             for (const auto &p : placed)
                 if (p.mesh_index >= 0 && (size_t)p.mesh_index < meshes.size())
-                    bounds.expand(meshes[p.mesh_index].bounds.transformed(p.transform));
+                {
+                    const auto &mesh = meshes[p.mesh_index];
+                    Math::AABB box = mesh.bounds;
+                    if (!mesh.morph_targets.empty() && size_t(p.node_index) < nodes.size())
+                    {
+                        std::vector<Vertex> scratch;
+                        mesh.morphVertices(nodes[p.node_index].morph_weights, scratch, box);
+                    }
+                    bounds.expand(box.transformed(p.transform));
+                }
         }
     }
 

@@ -245,6 +245,7 @@ namespace Genesis
             inspector_.onUnpackPrefab = [this](ECS::Entity e) { unpackPrefabInstance(e); };
             inspector_.onSaveAsVfx = [this](ECS::Entity e) { saveEntityAsVfx(e); };
             inspector_.onSaveAnimGraph = [this](ECS::Entity e) { saveEntityAnimGraph(e); };
+            inspector_.onFocusMaterialGraph = []() { ImGui::SetWindowFocus("Material Graph"); };
             inspector_.onFocusAnimationEditor = []() { ImGui::SetWindowFocus("Animation Editor"); };
             inspector_.onSaveBehaviorTree = [this](ECS::Entity e) { saveEntityBehaviorTree(e); };
             inspector_.onFocusNavBtEditor = []() { ImGui::SetWindowFocus("AI & Nav Editor"); };
@@ -425,9 +426,9 @@ namespace Genesis
         void EditorApp::applyCameraPersistState(const EditorCameraPersistState &st)
         {
             pg_before_edit_.reset();
-            pg_pan_ = ImVec2(30.f, 30.f);
-            pg_selected_node_ = pg_output_node_ = 0;
-            pg_selected_preview_ = pg_drag_node_id_ = pg_link_from_node_ = -1;
+            pg_canvas_ = PipelineCanvas{};
+            pg_output_node_ = 0;
+            pg_selected_preview_ = -1;
             pg_error_.clear();
             viewport_3d_.camera().target = st.orbit_target;
             viewport_3d_.camera().distance = st.orbit_distance;
@@ -1024,6 +1025,7 @@ namespace Genesis
             scene_tree_.draw();
             fs_dock_.drawFileSystemDock();
             inspector_.draw(bottom_panels_.audioMixer());
+            material_graph_.draw(engine_, selection_, undo_redo_);
             bottom_panels_.draw(preview_playback_.vfx_playing, [this]() {
                 engine_.world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &) {
                     engine_.particles().restart(engine_.world(), e);
@@ -1051,7 +1053,9 @@ namespace Genesis
                 ImGui::SetWindowFocus("Scene");
                 if (has_reverb_zone && selection_.empty() && selection_.inspectedAudioBus().empty())
                     bottom_panels_.audioMixer().inspectBus("Master");
-                ImGui::SetWindowFocus(has_reverb_zone ? "Audio Mixer"
+                const auto selected = selection_.primaryEntity(engine_.world());
+                const auto material = selected.valid() ? activeEntityMaterial(engine_, selected) : nullptr;
+                ImGui::SetWindowFocus(material && material->graph() ? "Material Graph" : has_reverb_zone ? "Audio Mixer"
                                       : (has_bt ? "AI & Nav Editor"
                                          : (has_anim_tree ? "Animation Editor" : "VFX Timeline")));
                 ImGui::SetWindowFocus("Viewport");
@@ -1077,7 +1081,15 @@ namespace Genesis
             ImGuiID dock_main = dockspace_id;
             ImGuiID dock_left = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Left, 0.20f, nullptr, &dock_main);
             ImGuiID dock_right = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Right, 0.27f, nullptr, &dock_main);
-            ImGuiID dock_bottom = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Down, 0.25f, nullptr, &dock_main);
+            bool graph_scene = false;
+            engine_.world().each<ECS::MeshComponent>([&](ECS::Entity entity, ECS::MeshComponent &) {
+                if (graph_scene) return;
+                const auto mat = activeEntityMaterial(engine_, entity);
+                if (!mat || !mat->graph()) return;
+                graph_scene = true;
+                if (selection_.empty() && selection_.inspectedAudioBus().empty()) selection_.selectEntity(engine_.world(), entity);
+            });
+            ImGuiID dock_bottom = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Down, graph_scene ? 0.36f : 0.25f, nullptr, &dock_main);
             ImGuiID dock_left_bottom = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Down, 0.46f, nullptr, &dock_left);
 
             ImGui::DockBuilderDockWindow("Scene", dock_left);
@@ -1086,6 +1098,7 @@ namespace Genesis
             ImGui::DockBuilderDockWindow("Inspector", dock_right);
             ImGui::DockBuilderDockWindow("Viewport", dock_main);
             ImGui::DockBuilderDockWindow("VFX Timeline", dock_bottom);
+            ImGui::DockBuilderDockWindow("Material Graph", dock_bottom);
             ImGui::DockBuilderDockWindow("Animation Editor", dock_bottom);
             ImGui::DockBuilderDockWindow("AI & Nav Editor", dock_bottom);
             ImGui::DockBuilderDockWindow("Audio Mixer", dock_bottom);
@@ -1701,7 +1714,9 @@ namespace Genesis
             else if (workspace_ != WorkspaceTab::GamePreview &&
                      (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)))
             {
-                scene_tree_.deleteSelection();
+                if (!ImGui::GetCurrentContext()->NavWindow ||
+                    std::string(ImGui::GetCurrentContext()->NavWindow->Name) != "Material Graph")
+                    scene_tree_.deleteSelection();
             }
             else if (workspace_ != WorkspaceTab::GamePreview && ImGui::IsKeyPressed(ImGuiKey_Space))
             {

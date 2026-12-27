@@ -453,16 +453,17 @@ namespace Genesis
             WebGPUTexture *t = static_cast<WebGPUTexture *>(dst);
             if (!s || !t || !encoder) return;
 
-            const uint32_t bpp = pixelFormatBytesPerPixel(t->format());
-            uint32_t tight_row = std::max(1u, r.width) * bpp;
-            if (r.buffer_row_length > 0) tight_row = r.buffer_row_length * bpp;
+            const auto side = pixelBlock(t->format()).side;
+            const uint32_t tight_row = uint32_t(textureLevelBytes(t->format(), r.buffer_row_length ? r.buffer_row_length : r.width, 1));
+            const auto rows = (r.height + side - 1) / side;
+            const auto rows_per_image = r.buffer_image_height ? (r.buffer_image_height + side - 1) / side : rows;
             uint32_t bpr = (uint32_t)wgAlignUp(tight_row, ROW_ALIGNMENT);
 
             WGPUTexelCopyBufferInfo source{};
             source.buffer = s->buffer;
             source.layout.offset = r.buffer_offset;
             source.layout.bytesPerRow = bpr;
-            source.layout.rowsPerImage = r.buffer_image_height ? r.buffer_image_height : r.height;
+            source.layout.rowsPerImage = rows_per_image;
 
             // WebGPU requires a 256-byte row pitch while the common RHI accepts
             // tightly packed GPU storage buffers. Repack on the GPU instead of
@@ -474,7 +475,6 @@ namespace Genesis
                     GEN_LOG_ERROR("[WebGPU] copyBufferToImage repack requires 4-byte aligned rows/offset");
                     return;
                 }
-                const uint32_t rows_per_image = r.buffer_image_height ? r.buffer_image_height : r.height;
                 const uint32_t image_count = std::max(1u, r.layer_count);
                 BufferDesc staging_desc;
                 staging_desc.size = (uint64_t)bpr * rows_per_image * image_count;
@@ -490,7 +490,7 @@ namespace Genesis
                 }
                 for (uint32_t image = 0; image < image_count; ++image)
                 {
-                    for (uint32_t row = 0; row < r.height; ++row)
+                    for (uint32_t row = 0; row < rows; ++row)
                     {
                         const uint64_t linear_row = (uint64_t)image * rows_per_image + row;
                         const uint64_t src_offset = r.buffer_offset + linear_row * tight_row;
@@ -513,7 +513,7 @@ namespace Genesis
             dest.origin = WGPUOrigin3D{(uint32_t)r.offset_x, (uint32_t)r.offset_y, r.base_layer};
             dest.aspect = pixelFormatIsDepth(t->format()) ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All;
 
-            WGPUExtent3D extent{r.width, r.height, std::max(1u, r.layer_count)};
+            WGPUExtent3D extent{(r.width + side - 1) / side * side, rows * side, std::max(1u, r.layer_count)};
             wgpuCommandEncoderCopyBufferToTexture(encoder, &source, &dest, &extent);
         }
 
@@ -524,8 +524,9 @@ namespace Genesis
             WebGPUBuffer *b = static_cast<WebGPUBuffer *>(dst);
             if (!t || !b || !encoder) return;
 
-            const uint32_t bpp = pixelFormatBytesPerPixel(t->format());
-            uint32_t tight_row = std::max(1u, r.width) * bpp;
+            const auto side = pixelBlock(t->format()).side;
+            const uint32_t tight_row = uint32_t(textureLevelBytes(t->format(), r.buffer_row_length ? r.buffer_row_length : r.width, 1));
+            const auto rows = (r.height + side - 1) / side;
             uint32_t bpr = (uint32_t)wgAlignUp(tight_row, ROW_ALIGNMENT);
 
             WGPUTexelCopyTextureInfo source{};
@@ -538,9 +539,9 @@ namespace Genesis
             dest.buffer = b->buffer;
             dest.layout.offset = r.buffer_offset;
             dest.layout.bytesPerRow = bpr;
-            dest.layout.rowsPerImage = r.height;
+            dest.layout.rowsPerImage = r.buffer_image_height ? (r.buffer_image_height + side - 1) / side : rows;
 
-            WGPUExtent3D extent{r.width, r.height, std::max(1u, r.layer_count)};
+            WGPUExtent3D extent{(r.width + side - 1) / side * side, rows * side, std::max(1u, r.layer_count)};
             wgpuCommandEncoderCopyTextureToBuffer(encoder, &source, &dest, &extent);
         }
 
@@ -583,7 +584,7 @@ namespace Genesis
         {
             GS_PROFILE_SCOPE(Readback);
             WebGPUTexture *t = static_cast<WebGPUTexture *>(src);
-            if (!t || !dst || !device || !device->wgDevice()) return false;
+            if (!t || pixelFormatIsCompressed(t->format()) || !dst || !device || !device->wgDevice()) return false;
             if (inside_render_pass || compute_pass)
             {
                 GEN_LOG_ERROR("[WebGPU] readImagePixels called while a pass is open");

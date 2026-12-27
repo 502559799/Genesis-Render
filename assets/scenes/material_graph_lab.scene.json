@@ -1,0 +1,281 @@
+{
+  "version": 2,
+  "name": "M1-4 / Material Graph Lab",
+  "render": {"pipeline": "forward", "framegraph": false, "tonemap": "aces", "exposure": 1.1, "gamma": 2.2, "saturation": 1.0, "vignette": 0.0, "ambient": [0.0, 0.0, 0.0, 1.0], "ambient_intensity": 0.0, "shading": "cook_torrance", "shadows": false, "taa": false, "bloom": false, "ssao": false, "dynamic_resolution": false, "render_scale": 1.0},
+  "environment": {"hdr": "textures/small_equirect.hdr", "intensity": 0.78, "rotation": 0.0, "skybox": false, "ibl": true},
+  "entities": [
+    {"name": "Reference Camera", "transform": {"position": [0, 0, 6.45]}, "components": {"camera": {"active": true, "fov": 32.0, "near": 0.1, "far": 50.0}}},
+    {"name": "Key", "transform": {"euler": [-27, -26, 0]}, "components": {"light": {"type": "directional", "color": [1, 0.94, 0.86, 1], "intensity": 2.25}}},
+    {"name": "Rim", "transform": {"euler": [-18, 72, 0]}, "components": {"light": {"type": "directional", "color": [0.55, 0.74, 1, 1], "intensity": 2.7}}},
+    {"name": "01 / Polar rim", "material": "01 / Polar rim", "mesh": {"kind": "sphere", "detail": 96}, "transform": {"position": [-1.86, 0.12, 0], "scale": [1.52, 1.52, 1.52]}},
+    {"name": "02 / Tidal opal", "material": "02 / Tidal opal", "mesh": {"kind": "sphere", "detail": 96}, "transform": {"position": [0, 0.12, 0], "scale": [1.52, 1.52, 1.52]}},
+    {"name": "03 / Circuit", "material": "03 / Circuit", "mesh": {"kind": "sphere", "detail": 96}, "transform": {"position": [1.86, 0.12, 0], "scale": [1.52, 1.52, 1.52]}},
+    {"name": "Accent 1 / Base", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [-1.86, -0.964, 0], "scale": [1.52, 0.18, 1.52]}},
+    {"name": "Accent 1 / Trim", "material": "Accent 1", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [-1.86, -0.866, 0], "scale": [1.53, 0.026, 1.53]}},
+    {"name": "Accent 1 / Cap", "material": "Brushed dark nickel", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [-1.86, -0.798, 0], "scale": [1.56, 0.114, 1.56]}},
+    {"name": "Accent 1 / Disk", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [-1.86, -0.735, 0], "scale": [1.43, 0.013, 1.43]}},
+    {"name": "Accent 1 / Panel", "material": "Slate", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [-2.232, 0.1, -1.27], "scale": [2.13, 3.0, 0.06]}},
+    {"name": "Accent 1 / Index 1", "material": "Accent 1", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [-2.232, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Accent 2 / Base", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [0, -0.964, 0], "scale": [1.52, 0.18, 1.52]}},
+    {"name": "Accent 2 / Trim", "material": "Accent 2", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [0, -0.866, 0], "scale": [1.53, 0.026, 1.53]}},
+    {"name": "Accent 2 / Cap", "material": "Brushed dark nickel", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [0, -0.798, 0], "scale": [1.56, 0.114, 1.56]}},
+    {"name": "Accent 2 / Disk", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [0, -0.735, 0], "scale": [1.43, 0.013, 1.43]}},
+    {"name": "Accent 2 / Panel", "material": "Slate", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [0.0, 0.1, -1.27], "scale": [2.13, 3.0, 0.06]}},
+    {"name": "Accent 2 / Index 1", "material": "Accent 2", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [-0.075, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Accent 2 / Index 2", "material": "Accent 2", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [0.075, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Accent 3 / Base", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [1.86, -0.964, 0], "scale": [1.52, 0.18, 1.52]}},
+    {"name": "Accent 3 / Trim", "material": "Accent 3", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [1.86, -0.866, 0], "scale": [1.53, 0.026, 1.53]}},
+    {"name": "Accent 3 / Cap", "material": "Brushed dark nickel", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [1.86, -0.798, 0], "scale": [1.56, 0.114, 1.56]}},
+    {"name": "Accent 3 / Disk", "material": "Onyx", "mesh": {"kind": "cylinder", "detail": 64}, "transform": {"position": [1.86, -0.735, 0], "scale": [1.43, 0.013, 1.43]}},
+    {"name": "Accent 3 / Panel", "material": "Slate", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [2.232, 0.1, -1.27], "scale": [2.13, 3.0, 0.06]}},
+    {"name": "Accent 3 / Index 1", "material": "Accent 3", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [2.0820000000000003, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Accent 3 / Index 2", "material": "Accent 3", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [2.232, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Accent 3 / Index 3", "material": "Accent 3", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [2.382, 1.35, -1.23], "scale": [0.104, 0.032, 0.04]}},
+    {"name": "Backdrop", "material": "Stage", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [0, 0, -1.55], "scale": [12, 8, 0.025]}},
+    {"name": "Floor", "material": "Stage", "mesh": {"kind": "box", "detail": 64}, "transform": {"position": [0, -1.075, 0], "scale": [12, 0.03, 8]}}
+  ],
+  "materials": [
+    {
+      "name": "01 / Polar rim",
+      "base_color": [
+        0.008,
+        0.044,
+        0.085,
+        1
+      ],
+      "metallic": 0.58,
+      "roughness": 0.21,
+      "clearcoat": 0.45,
+      "graph": {
+        "version": 1,
+        "nodes": [
+          {
+            "id": 1,
+            "op": "rim",
+            "position": [
+              0,
+              8
+            ]
+          },
+          {
+            "id": 2,
+            "op": "expression",
+            "position": [
+              185,
+              8
+            ],
+            "inputs": [
+              1,
+              0
+            ],
+            "expression": "a * a * 2.5"
+          },
+          {
+            "id": 3,
+            "op": "color",
+            "position": [
+              185,
+              100
+            ],
+            "value": [
+              0.035,
+              0.92,
+              1
+            ]
+          },
+          {
+            "id": 4,
+            "op": "mul",
+            "position": [
+              378,
+              45
+            ],
+            "inputs": [
+              2,
+              3
+            ]
+          }
+        ],
+        "outputs": {
+          "emissive": 4
+        },
+        "output_position": [
+          570,
+          28
+        ]
+      }
+    },
+    {
+      "name": "02 / Tidal opal",
+      "base_color": [
+        0.08,
+        0.022,
+        0.15,
+        1
+      ],
+      "metallic": 0.3,
+      "roughness": 0.22,
+      "clearcoat": 0.68,
+      "graph": {
+        "version": 1,
+        "nodes": [
+          {
+            "id": 1,
+            "op": "color",
+            "position": [
+              0,
+              0
+            ],
+            "value": [
+              0.14,
+              0.008,
+              0.32
+            ]
+          },
+          {
+            "id": 2,
+            "op": "color",
+            "position": [
+              0,
+              85
+            ],
+            "value": [
+              1,
+              0.36,
+              0.12
+            ]
+          },
+          {
+            "id": 3,
+            "op": "expression",
+            "position": [
+              180,
+              120
+            ],
+            "expression": "0.5 + 0.5 * sin(v * 32 + 3 * sin(u * 18.84956 + time) + time)"
+          },
+          {
+            "id": 4,
+            "op": "mix",
+            "position": [
+              377,
+              12
+            ],
+            "inputs": [
+              1,
+              2,
+              3
+            ]
+          },
+          {
+            "id": 5,
+            "op": "expression",
+            "position": [
+              377,
+              128
+            ],
+            "inputs": [
+              3,
+              0
+            ],
+            "expression": "0.12 + 0.5 * a"
+          }
+        ],
+        "outputs": {
+          "base_color": 4,
+          "roughness": 5
+        },
+        "output_position": [
+          570,
+          28
+        ]
+      }
+    },
+    {
+      "name": "03 / Circuit",
+      "base_color": [
+        0.008,
+        0.065,
+        0.051,
+        1
+      ],
+      "metallic": 0.72,
+      "roughness": 0.23,
+      "graph": {
+        "version": 1,
+        "nodes": [
+          {
+            "id": 1,
+            "op": "expression",
+            "position": [
+              0,
+              0
+            ],
+            "expression": "saturate((abs(sin(v * 42)) - 0.94) * 30)"
+          },
+          {
+            "id": 2,
+            "op": "expression",
+            "position": [
+              0,
+              92
+            ],
+            "expression": "0.12 + saturate(sin(v * 7 - time * 2))"
+          },
+          {
+            "id": 3,
+            "op": "mul",
+            "position": [
+              184,
+              0
+            ],
+            "inputs": [
+              1,
+              2
+            ]
+          },
+          {
+            "id": 4,
+            "op": "color",
+            "position": [
+              184,
+              110
+            ],
+            "value": [
+              0.14,
+              1,
+              0.44
+            ]
+          },
+          {
+            "id": 5,
+            "op": "mul",
+            "position": [
+              376,
+              20
+            ],
+            "inputs": [
+              3,
+              4
+            ]
+          }
+        ],
+        "outputs": {
+          "emissive": 5,
+          "metallic": 1
+        },
+        "output_position": [
+          570,
+          28
+        ]
+      }
+    },
+    {"name": "Stage", "base_color": [0.018, 0.027, 0.058, 1], "shading": "unlit"},
+    {"name": "Brushed dark nickel", "base_color": [0.065, 0.087, 0.112, 1], "roughness": 0.29, "metallic": 0.82},
+    {"name": "Onyx", "base_color": [0.008, 0.012, 0.024, 1], "roughness": 0.25, "metallic": 0.38},
+    {"name": "Slate", "base_color": [0.025, 0.046, 0.082, 1], "shading": "unlit"},
+    {"name": "Accent 1", "base_color": [0.07, 0.82, 1, 1], "shading": "unlit"},
+    {"name": "Accent 2", "base_color": [1, 0.29, 0.15, 1], "shading": "unlit"},
+    {"name": "Accent 3", "base_color": [0.15, 1, 0.5, 1], "shading": "unlit"}
+  ]
+}

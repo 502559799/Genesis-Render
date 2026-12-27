@@ -111,7 +111,15 @@ def summarize(profile, samples):
             p50, p95 = np.percentile(values, [50, 95])
             numbers[label + "_p50_ms"] = float(p50)
             numbers[label + "_p95_ms"] = float(p95)
-    return dict(metrics=numbers, gpu_samples=len(gpu), gpu_source=sorted(sources) if gpu else [rows[0]["gpu_source"]],
+    extra = {}
+    if "post_output" in rows[0]:
+        extra["post"] = dict(draws=max(r["post_draws"] for r in rows),
+                             targets=max(r["post_targets"] for r in rows),
+                             target_bytes=max(r["post_target_bytes"] for r in rows),
+                             write_bytes=max(r["post_write_bytes"] for r in rows),
+                             capture_bytes=max(r["capture_bytes"] for r in rows),
+                             outputs=sorted({r["post_output"] for r in rows}))
+    return dict(**extra, metrics=numbers, gpu_samples=len(gpu), gpu_source=sorted(sources) if gpu else [rows[0]["gpu_source"]],
                 pipeline=profile["pipeline"], scene_sizes=sorted({f'{r["scene_size"][0]}x{r["scene_size"][1]}' for r in rows}),
                 dynamic_resolution=profile["dynamic_resolution"], device=profile["device"])
 

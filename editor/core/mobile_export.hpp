@@ -9,7 +9,7 @@ namespace Genesis::Editor
 {
     struct GameExportOptions
     {
-        std::string platform = "android", output, app_id, app_name, icon, quality, device, build_dir;
+        std::string platform = "android", output, app_id, app_name, icon, quality, tier, device, build_dir;
         std::string signing_config, version;
         int build_number = 0;
         bool signing_confirmed = false;

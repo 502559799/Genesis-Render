@@ -41,6 +41,16 @@ namespace Genesis
             case PixelFormat::RG8_UNORM: return VK_FORMAT_R8G8_UNORM;
             case PixelFormat::RGB8_UNORM: return VK_FORMAT_R8G8B8_UNORM;
             case PixelFormat::RGBA8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+            case PixelFormat::ETC2_RGB8_UNORM: return VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+            case PixelFormat::ETC2_RGB8_SRGB: return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
+            case PixelFormat::ETC2_RGBA8_UNORM: return VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+            case PixelFormat::ETC2_RGBA8_SRGB: return VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
+            case PixelFormat::ASTC_4x4_UNORM: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+            case PixelFormat::ASTC_4x4_SRGB: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+            case PixelFormat::ASTC_6x6_UNORM: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+            case PixelFormat::ASTC_6x6_SRGB: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+            case PixelFormat::ASTC_8x8_UNORM: return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+            case PixelFormat::ASTC_8x8_SRGB: return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
             case PixelFormat::RGBA8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
             case PixelFormat::BGRA8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
             case PixelFormat::R16_SFLOAT: return VK_FORMAT_R16_SFLOAT;
@@ -744,6 +754,10 @@ namespace Genesis
             features.largePoints = device_feats.largePoints;
             features.multiViewport = device_feats.multiViewport;
             features.multiDrawIndirect = device_feats.multiDrawIndirect;
+            features.textureCompressionETC2 = device_feats.textureCompressionETC2;
+            features.textureCompressionASTC_LDR = device_feats.textureCompressionASTC_LDR;
+            info_.supports_etc2 = features.textureCompressionETC2;
+            info_.supports_astc_ldr = features.textureCompressionASTC_LDR;
             features.textureCompressionBC = VK_FALSE;
 
             // Record the feature mask so callers can query capabilities.
@@ -1620,6 +1634,7 @@ namespace Genesis
 
         RHITexture *VkDeviceRHI::createTexture(const TextureDesc &desc)
         {
+            if (pixelFormatIsCompressed(desc.format) && !info_.supportsCompressedTexture(desc)) return nullptr;
             VkImageUsageFlags usage = 0;
             if (desc.usage & (uint32_t)TextureUsageFlagBits::Sampled) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             if (desc.usage & (uint32_t)TextureUsageFlagBits::RenderTarget)

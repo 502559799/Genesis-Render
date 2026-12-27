@@ -181,7 +181,7 @@ def export(args):
         if not title or title.startswith(("@", "?")) or not title.isprintable():
             raise ValueError("Invalid application name")
         result = {"ok": True, "platform": args.platform, "app_id": app_id, "app_name": title,
-                  "quality": args.quality, "profile": args.profile, "migrations": changes,
+                  "quality": args.quality, "tier": args.tier, "profile": args.profile, "migrations": changes,
                   "source_package_bytes": package.stat().st_size, "mobile_package_bytes": gpkg.stat().st_size}
         if release:
             result.update(format=args.format, version=args.version, build_number=args.build_number,
@@ -221,7 +221,8 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
     if staged.resolve() != gpkg:
         shutil.copyfile(gpkg, staged)
     options = ["-DCMAKE_BUILD_TYPE=Release", f"-DGENESIS_SDL_SOURCE={sdl}",
-               f"-DGENESIS_MOBILE_QUALITY={args.quality}", f"-DGENESIS_MOBILE_PROFILE={'ON' if args.profile else 'OFF'}",
+               f"-DGENESIS_MOBILE_QUALITY={args.quality}", f"-DGENESIS_MOBILE_TIER={args.tier}",
+               f"-DGENESIS_MOBILE_PROFILE={'ON' if args.profile else 'OFF'}",
                f"-DGENESIS_MOBILE_PACKAGE={staged}", f"-DGENESIS_MOBILE_ID={app_id}"]
     if platform == "android":
         studio_jdk = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")

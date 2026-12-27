@@ -88,9 +88,9 @@ namespace Genesis
                                 skin = &output;
                                 break;
                             }
-                        if (!skin || !skin->skinned || skin->vertices.size() != mc.model->meshes[i].vertices.size())
+                        if (!skin || skin->vertices.size() != mc.model->meshes[i].vertices.size())
                             skin = nullptr;
-                        transform = skin ? root : root * skeleton->global_poses[placed.node_index];
+                        transform = skin && skin->skinned ? root : root * skeleton->global_poses[placed.node_index];
                     }
                     surfaces.push_back({mc.model, placed.mesh_index, transform, mat->base_color,
                                         mat->metallic, mat->roughness, skin, skin ? skeleton->pose_revision : 0});

@@ -14,6 +14,8 @@
 #include "editor/core/studio_agent.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/bottom_panels.hpp"
+#include "editor/ui/material_graph_panel.hpp"
+#include "editor/ui/pipeline_canvas.hpp"
 #include "editor/ui/filesystem_import_dock.hpp"
 #include "editor/ui/game_center.hpp"
 #include "editor/ui/regression_panel.hpp"
@@ -111,6 +113,7 @@ namespace Genesis
             void bindStudioProject(bool keep_game_scene = false);
             void requestPackageExport();
             void drawPipelineGraphCanvas(ImVec2 avail_size);
+            void drawPipelineSettings();
             void drawRhiDiagnostics();
             void drawFrameProfiler();
             void drawDialogs();
@@ -155,6 +158,7 @@ namespace Genesis
             InspectorDock inspector_;
             FileSystemImportDock fs_dock_;
             BottomPanels bottom_panels_;
+            MaterialGraphPanel material_graph_;
 
             std::string asset_root_ = "assets";
             std::string current_scene_name_ = "Aurora Ember Studio";
@@ -222,8 +226,7 @@ namespace Genesis
             char export_staging_buf_[512] = {};
 
             // PipelineGraph canvas state
-            ImVec2 pg_pan_{30.0f, 30.0f};
-            uint32_t pg_selected_node_ = 0;
+            PipelineCanvas pg_canvas_;
             int pg_selected_preview_ = -1;
             uint32_t pg_output_node_ = 0;
             bool pg_output_depth_ = false;
@@ -240,9 +243,6 @@ namespace Genesis
             std::string pg_error_;
             char pg_asset_path_[512] = "pipeline.graph.json";
             std::optional<Render::PipelineGraph> pg_before_edit_;
-            int pg_drag_node_id_ = -1;
-            int pg_link_from_node_ = -1;
-            int pg_link_from_slot_ = -1;
         };
 
     } // namespace Editor

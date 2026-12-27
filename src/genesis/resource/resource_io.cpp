@@ -1,6 +1,7 @@
 /*
  * Genesis Render - resource IO: files, images, model format dispatch, OBJ
  */
+#include "resource/ktx2.hpp"
 #include "resource/resource_types.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -309,6 +310,14 @@ namespace Genesis
         std::shared_ptr<ImageData> loadImageSource(const std::string &path, bool force_rgba)
         {
             std::string ext = pathExtension(path);
+            if (ext == "ktx2")
+            {
+                Ktx2::Bytes file;
+                if (!readFileDirect(path, file)) return nullptr;
+                auto preview = Ktx2::preview(file, pathFilename(path));
+                if (preview) preview->source_path = path;
+                return preview;
+            }
             std::shared_ptr<ImageData> image = std::make_shared<ImageData>();
             image->source_path = path;
             image->name = pathFilename(path);
@@ -371,6 +380,7 @@ namespace Genesis
         // Decodes an image that is embedded in a container (glTF/FBX).
         std::shared_ptr<ImageData> loadImageFromMemory(const uint8_t *data, size_t size, const std::string &name)
         {
+            if (Ktx2::isContainer(data, size)) return Ktx2::preview({data, data + size}, name);
             std::shared_ptr<ImageData> image = std::make_shared<ImageData>();
             image->name = name;
 

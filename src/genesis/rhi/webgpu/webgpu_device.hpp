@@ -35,7 +35,6 @@
 #include <map>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace Genesis
@@ -547,8 +546,6 @@ namespace Genesis
             // Texture dimension/sample-type semantics learned from shader
             // reflection and actual descriptor writes.
             std::map<std::string, TexKind> tex_kind_named_;
-            std::map<uint64_t, TexKind> tex_kind_global_;
-            std::unordered_set<uint64_t> tex_kind_ambiguous_;
 
             WGPUSampler default_sampler_ = nullptr;
             WGPUTexture default_tex_2d_ = nullptr;

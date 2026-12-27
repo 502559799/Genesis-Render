@@ -7,9 +7,18 @@
 #  ON is strict for every enabled backend that consumes generated variants.
 # ============================================================================
 
+option(GENESIS_STRIP_UNUSED_SHADER_VARIANTS "Exclude shader payloads for disabled RHI backends" ON)
+
 function(genesis_configure_shaders)
     set(GENESIS_SHADER_DIR ${CMAKE_SOURCE_DIR}/src/genesis/renderer/shaders)
     set(GENESIS_SHADER_GEN_DIR ${GENESIS_SHADER_DIR}/generated)
+
+    # Keep the committed sources portable across build trees. Only the
+    # registry translation unit needs to be recompiled when toggling this.
+    if(GENESIS_STRIP_UNUSED_SHADER_VARIANTS)
+        set_property(SOURCE "${GENESIS_SHADER_GEN_DIR}/genesis_shaders_generated.cpp"
+                     APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_STRIP_UNUSED_SHADER_VARIANTS=1)
+    endif()
 
     add_library(GenesisShaderHeaders INTERFACE)
     target_include_directories(GenesisShaderHeaders INTERFACE
@@ -49,7 +58,7 @@ function(genesis_configure_shaders)
     endif()
 
     set(_need_wgsl OFF)
-    if(GENESIS_BACKEND_WEBGPU AND (EMSCRIPTEN OR GENESIS_WEBGPU_DAWN))
+    if(GENESIS_BACKEND_WEBGPU)
         set(_need_wgsl ON)
     endif()
 
@@ -110,10 +119,10 @@ function(genesis_configure_shaders)
             message(FATAL_ERROR "GENESIS_REBUILD_SHADERS=ON with Metal requires spirv-cross")
         endif()
         if(_require_wgsl AND NOT _naga_executable)
-            message(FATAL_ERROR "GENESIS_REBUILD_SHADERS=ON with browser/Dawn WebGPU requires naga-cli")
+            message(FATAL_ERROR "GENESIS_REBUILD_SHADERS=ON with WebGPU requires naga-cli")
         endif()
         if(_require_wgsl AND NOT _shader_host_cxx)
-            message(FATAL_ERROR "GENESIS_REBUILD_SHADERS=ON with browser/Dawn WebGPU requires a native host C++ compiler")
+            message(FATAL_ERROR "GENESIS_REBUILD_SHADERS=ON with WebGPU requires a native host C++ compiler")
         endif()
 
         set(_shader_tool_args "")

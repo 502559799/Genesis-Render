@@ -28,6 +28,64 @@ class MobileProfileTests(unittest.TestCase):
         self.assertEqual(rows[1]["gpu_ms"], -1)
         self.assertIsNone(summary["pss_peak_kib"])
 
+    def test_post_processing_samples(self):
+        sample = ("Genesis profile post_draws=7 post_write_bytes=14745600 post_targets=3 "
+                  "post_target_bytes=5529600 capture_bytes=0 post_output=composite")
+        rows = profile.parse_log([window(), sample, sample.replace("composite", "resample")])
+        post = profile.summarize(rows, [])["post"]
+        self.assertEqual(post["outputs"], ["composite", "resample"])
+        self.assertEqual(post["max_sampled"]["capture_bytes"], 0)
+        self.assertEqual(post["max_sampled"]["post_write_bytes"], 14745600)
+        with self.assertRaises(ValueError):
+            profile.summarize(profile.parse_log([window(), sample.replace("post_targets=3", "")]), [])
+
+    def test_startup_and_texture_telemetry(self):
+        lines = [
+            "Genesis ktx2 prepare_ms=32.046 ok=1 first_mip=0 bytes=174776",
+            "Genesis ktx2 prepare_ms=1.543 ok=1 first_mip=1 bytes=16",
+            "Genesis ktx2 prepare_ms=0.001 ok=0 first_mip=0 bytes=0",
+            "Genesis startup boot_ms=1401.220 astc=1 etc2=1 gpu_texture_bytes=175072 "
+            "tier_request=auto tier=medium tier_reason=unknown_capacity shadow_atlas=1024 "
+            "prewarm=1 warm_ms=9.275 warm_created=12 first_ready=1 first_created=0 first_create_ms=0.000",
+            "Genesis texture codec=Basis ETC1S format=ETC2_RGB8_SRGB width=512 height=512 levels=10 bytes=174776",
+            "Genesis texture codec=ETC2 RGB format=ETC2_RGB8_SRGB width=4 height=4 levels=2 bytes=16",
+            window(),
+        ]
+        rows = profile.parse_log(lines)
+        self.assertEqual(rows[4]["codec"], "Basis ETC1S")
+        stats = profile.summarize(rows, [])
+        self.assertEqual(stats["startup"]["boot_ms"], 1401.22)
+        self.assertEqual(stats["startup"]["tier_request"], "auto")
+        self.assertEqual(stats["startup"]["tier"], "medium")
+        self.assertEqual(stats["startup"]["tier_reason"], "unknown_capacity")
+        self.assertEqual(stats["startup"]["shadow_atlas"], 1024)
+        self.assertEqual(stats["startup"]["warm_created"], 12)
+        self.assertEqual(stats["startup"]["first_created"], 0)
+        self.assertEqual(stats["ktx2"], dict(loads=3, failed=1, reduced=1, prepare_ms=33.59))
+        self.assertEqual(stats["texture_bytes_by_format"], {"ETC2_RGB8_SRGB": 174792})
+        with self.assertRaises(ValueError):
+            profile.summarize(rows + [rows[3]], [])
+
+    def test_calibrated_tier_is_distinct_from_startup(self):
+        lines = ["Genesis startup tier_request=auto tier=medium tier_reason=moderate_memory",
+                 window().strip() + " tier=medium",
+                 window(241).strip() + " tier=low tier_reason=sustained_gpu_load compact=1 shadow_atlas=512"]
+        stats = profile.summarize(profile.parse_log(lines), [])
+        self.assertEqual(stats["startup"]["tier"], "medium")
+        self.assertEqual(stats["last_quality"], dict(tier="low", tier_reason="sustained_gpu_load",
+                                                    compact=1, scale=.75, shadow_atlas=512))
+        self.assertNotIn("last_quality", profile.summarize(profile.parse_log([window()]), []))
+
+    def test_ios_footprint_separate_from_android_pss(self):
+        rows = profile.parse_log([window(), "Genesis memory footprint_bytes=4096",
+                                  window(241), "Genesis memory footprint_bytes=3072"])
+        stats = profile.summarize(rows, [])
+        self.assertEqual(stats["ios_footprint_bytes"], dict(samples=2, last=3072, max_sampled=4096))
+        self.assertIsNone(stats["pss_peak_kib"])
+        self.assertNotIn("ios_footprint_bytes", profile.summarize(rows[:1], []))
+        with self.assertRaises(ValueError):
+            profile.summarize(profile.parse_log([window(), "Genesis memory footprint_bytes=-1"]), [])
+
     def test_reject_incomplete_or_restarted_runs(self):
         with self.assertRaises(ValueError):
             profile.parse_log(["Genesis pacing frame=100"])

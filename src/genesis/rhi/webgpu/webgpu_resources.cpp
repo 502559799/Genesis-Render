@@ -109,34 +109,17 @@ namespace Genesis
         void WebGPUDevice::rememberTexKind(const std::string &name, uint32_t set, uint32_t binding,
                                            const TexKind &k)
         {
-            if (!k.known) return;
-            tex_kind_named_[namedTexKey(name, set, binding)] = k;
-            const uint64_t gk = bindingKey(set, binding);
-            auto it = tex_kind_global_.find(gk);
-            if (it == tex_kind_global_.end())
-            {
-                tex_kind_global_[gk] = k;
-            }
-            else if (!tex_kind_ambiguous_.count(gk))
-            {
-                if (it->second.dim != k.dim || it->second.sample != k.sample)
-                    tex_kind_ambiguous_.insert(gk);
-            }
+            // Binding numbers are local to a layout. A missing reflection entry
+            // in one pass must never inherit the type of an unrelated pass
+            // compiled earlier (e.g. IBL cube vs. post-process history at 0/2).
+            if (k.known && !name.empty()) tex_kind_named_[namedTexKey(name, set, binding)] = k;
         }
 
         WebGPUDevice::TexKind WebGPUDevice::resolveTexKind(const std::string &name, uint32_t set,
                                                            uint32_t binding) const
         {
-            TexKind out; // unknown default (2D/Float)
-            auto nit = tex_kind_named_.find(namedTexKey(name, set, binding));
-            if (nit != tex_kind_named_.end()) return nit->second;
-            const uint64_t gk = bindingKey(set, binding);
-            if (!tex_kind_ambiguous_.count(gk))
-            {
-                auto git = tex_kind_global_.find(gk);
-                if (git != tex_kind_global_.end()) return git->second;
-            }
-            return out;
+            auto it = tex_kind_named_.find(namedTexKey(name, set, binding));
+            return it != tex_kind_named_.end() ? it->second : TexKind{};
         }
 
         //==================================================================
@@ -990,6 +973,7 @@ namespace Genesis
 
         RHITexture *WebGPUDevice::createTexture(const TextureDesc &desc)
         {
+            if (pixelFormatIsCompressed(desc.format) && !info_.supportsCompressedTexture(desc)) return nullptr;
             PixelFormat native_fmt = wgResolveDepthFormat(desc.format, has_d32s8_);
             WGPUTextureFormat fmt = wgTextureFormat(native_fmt);
             if (fmt == WGPUTextureFormat_Undefined)
@@ -1013,7 +997,7 @@ namespace Genesis
             // Our mipmap downsample renders into lower mip levels via a
             // fullscreen pass, so auto-mipmapped sampled textures need the
             // render-attachment usage at creation time.
-            if (desc.generate_mipmaps || desc.mip_levels > 1)
+            if (!pixelFormatIsCompressed(desc.format) && (desc.generate_mipmaps || desc.mip_levels > 1))
                 usage |= WGPUTextureUsage_RenderAttachment;
 
             WGPUExtent3D extent{std::max(1u, desc.width), std::max(1u, desc.height), 1};

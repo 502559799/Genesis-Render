@@ -42,6 +42,8 @@ namespace Genesis
             std::vector<Vertex> vertices;
             Math::AABB bounds;
             bool skinned = false;
+            std::vector<float> morph_weights, cached_weights;
+            bool hasMorph() const { return !morph_weights.empty(); }
             std::vector<Math::Mat4> palette;
             std::vector<Math::AABB> joint_bounds;
             Math::AABB unweighted;

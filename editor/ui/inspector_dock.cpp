@@ -3,6 +3,7 @@
  */
 #include "editor/ui/inspector_dock.hpp"
 #include "editor/ui/audio_mixer_panel.hpp"
+#include "editor/ui/material_pass_info.hpp"
 #include "editor/core/editor_commands.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "editor/ui/vfx_editor_widgets.hpp"
@@ -30,6 +31,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 
 namespace Genesis
 {
@@ -1647,7 +1649,28 @@ namespace Genesis
             };
 
             auto *sk = world.getComponent<ECS::SkeletonComponent>(entity);
-            if (sk && sk->initialized && sk->model == mc->model && !sk->skinned_meshes.empty() &&
+            const bool has_pose = sk && sk->initialized && sk->model && sk->model == mc->model;
+            if (has_pose && sk->model->has_morph_targets &&
+                ImGui::TreeNodeEx("Morph Targets", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::TextDisabled("Live weights from the current pose");
+                int32_t previous_node = -1;
+                for (const auto &stream : sk->skinned_meshes)
+                {
+                    if (!stream.hasMorph() || previous_node == stream.node_index) continue;
+                    previous_node = stream.node_index;
+                    const auto &targets = sk->model->meshes[stream.mesh_index].morph_targets;
+                    ImGui::TextUnformatted(sk->model->nodes[stream.node_index].name.c_str());
+                    for (size_t i = 0; i < targets.size() && i < stream.morph_weights.size(); ++i)
+                    {
+                        char label[128];
+                        std::snprintf(label, sizeof(label), "%s   %.3f", targets[i].name.c_str(), stream.morph_weights[i]);
+                        ImGui::ProgressBar(stream.morph_weights[i], ImVec2(-1.f, 0.f), label);
+                    }
+                }
+                ImGui::TreePop();
+            }
+            if (has_pose && !sk->model->skins.empty() && !sk->skinned_meshes.empty() &&
                 ImGui::TreeNodeEx("Skeleton / IK / LOD", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 // Snapshot settings only. Undoing a target drag must not reload
@@ -1768,6 +1791,15 @@ namespace Genesis
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Clone an isolated material instance so edits never bleed onto other meshes");
 
+            if (ImGui::Button("Open Material Graph") && onFocusMaterialGraph) onFocusMaterialGraph();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Connect shader nodes and edit surface expressions. Shared materials affect every user.");
+            if (mat->graph())
+            {
+                if (ImGui::GetContentRegionAvail().x >= 380.f) ImGui::SameLine();
+                drawMaterialPassInfo(*mat, engine_->render());
+            }
+
             auto trackMat = [&](const char *lbl = "Edit Material") {
                 beginCompEditIfActivated(*mesh_desc, entity);
                 commitCompEditIfDeactivated(*mesh_desc, entity, lbl);
@@ -1789,6 +1821,43 @@ namespace Genesis
             trackMat("Edit Metallic");
             if (ImGui::SliderFloat("Roughness", &mat->roughness, 0.0f, 1.0f)) mat->touch();
             trackMat("Edit Roughness");
+            if (mat->isLit() && ImGui::TreeNodeEx("Advanced PBR", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                const float label = ImGui::CalcTextSize("Glass Thickness").x + ImGui::GetStyle().ItemInnerSpacing.x;
+                ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - label));
+                auto slider = [&](const char *name, float &value, float lo, float hi, const char *help) {
+                    // Snapshot before applying the first click, even if it jumps the slider.
+                    float next = value;
+                    const bool changed = ImGui::SliderFloat(name, &next, lo, hi, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    beginCompEditIfActivated(*mesh_desc, entity);
+                    if (changed) { value = next; mat->touch(); }
+                    commitCompEditIfDeactivated(*mesh_desc, entity, name);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+                };
+                slider("Clearcoat", mat->clearcoat, 0, 1, "Adds a protective dielectric layer above the base material.");
+                slider("Coat Roughness", mat->clearcoat_roughness, 0, 1, "Higher values spread the coat highlight.");
+                slider("Transmission", mat->transmission, 0, 1, "Pass background light through non-metals. Keep Blend Mode Opaque for glass.");
+                slider("IOR", mat->ior, 1, 3, "Index of refraction. Water 1.33, glass 1.5, diamond 2.42.");
+                slider("Glass Thickness", mat->transmission_thickness, 0, 2, "World units. Zero is a thin sheet. Increase to bend the background.");
+                slider("Anisotropy", mat->anisotropy, 0, 1, "Stretches specular highlights along the tangent for brushed surfaces.");
+                slider("Sheen", mat->sheen, 0, 1, "Adds a soft fabric reflection at grazing angles.");
+                if (mat->sheen > 0.f)
+                {
+                    slider("Sheen Roughness", mat->sheen_roughness, .04f, 1, "Controls how widely the fabric scatters light.");
+                    if (ImGui::ColorEdit3("Sheen Color", &mat->sheen_color.r)) mat->touch();
+                    trackMat("Edit Sheen Color");
+                }
+                float angle = mat->anisotropy_rotation;
+                const bool rotated = ImGui::SliderAngle("Brush Angle", &angle, -180, 180, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+                beginCompEditIfActivated(*mesh_desc, entity);
+                if (rotated) { mat->anisotropy_rotation = angle; mat->touch(); }
+                commitCompEditIfDeactivated(*mesh_desc, entity, "Anisotropy Rotation");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rotate the brush direction in the tangent plane.");
+                ImGui::PopItemWidth();
+                if (mat->transmission > 0 && !mat->transmits())
+                    ImGui::TextWrapped("Transmission needs a non-metallic surface and a non-additive blend mode.");
+                ImGui::TreePop();
+            }
             if (ImGui::ColorEdit3("Emissive", &mat->emissive.r)) mat->touch();
             trackMat("Edit Emissive");
             if (ImGui::DragFloat("Emissive Strength", &mat->emissive_strength, 0.05f, 0.0f, 50.0f)) mat->touch();
@@ -1815,14 +1884,23 @@ namespace Genesis
                 if (ImGui::SliderFloat("Sheen Roughness", &mat->sheen_roughness, 0.04f, 1.0f)) mat->touch();
             }
 
-            // ---- 5 PBR Texture Slots (Dropdown + Drag-Drop + Clear + Undo) --
-            if (ImGui::TreeNodeEx("Material Texture Maps (5 Slots)", ImGuiTreeNodeFlags_DefaultOpen))
+            // Base textures and optional packed maps.
+            if (ImGui::TreeNodeEx("Material Texture Maps", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 drawMaterialTextureSlot("Albedo / BaseColor", entity, Render::TextureSlot::BaseColor);
                 drawMaterialTextureSlot("Metallic-Roughness", entity, Render::TextureSlot::MetallicRoughness);
                 drawMaterialTextureSlot("Normal Map", entity, Render::TextureSlot::Normal);
                 drawMaterialTextureSlot("Occlusion (AO)", entity, Render::TextureSlot::Occlusion);
                 drawMaterialTextureSlot("Emissive Map", entity, Render::TextureSlot::Emissive);
+                if (mat->isLit() && ImGui::TreeNode("Physical Maps"))
+                {
+                    ImGui::TextWrapped("Surface RGBA stores coat strength, coat roughness, transmission and thickness.");
+                    drawMaterialTextureSlot("Surface RGBA", entity, Render::TextureSlot::Surface);
+                    drawMaterialTextureSlot("Coat Normal", entity, Render::TextureSlot::CoatNormal);
+                    drawMaterialTextureSlot("Anisotropy", entity, Render::TextureSlot::Anisotropy);
+                    drawMaterialTextureSlot("Sheen RGBA", entity, Render::TextureSlot::Sheen);
+                    ImGui::TreePop();
+                }
                 ImGui::TreePop();
             }
         }
@@ -1848,7 +1926,8 @@ namespace Genesis
                 else
                 {
                     const std::string rel = stripResPrefix(vpath_or_rel);
-                    if (bridge_ && ResourceIO::pathExtension(rel) == "gvt")
+                    const auto ext = ResourceIO::pathExtension(rel);
+                    if (bridge_ && (ext == "gvt" || ext == "ktx2"))
                         u_mat->setTexture(slot_kind, bridge_->toPhysical(vpath_or_rel));
                     else if (!u_mat->setTexture(slot_kind, rel) && bridge_)
                         u_mat->setTexture(slot_kind, bridge_->toPhysical(vpath_or_rel));
@@ -1888,6 +1967,18 @@ namespace Genesis
             if (ImGui::Button("X##clr_tex", ImVec2(24.0f, 22.0f)))
                 assignSlotTexture("");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear texture slot");
+
+            const auto &gpu = mat->slots[(size_t)slot_kind].texture;
+            if (gpu.texture && !gpu.pages && !src.empty() && src == gpu.key)
+            {
+                const auto format = gpu.texture->format();
+                const auto levels = gpu.texture->mipLevels();
+                const auto bytes = RHI::textureMipBytes(format, gpu.width, gpu.height, levels);
+                ImGui::TextWrapped("%s -> %s", gpu.ktx_codec ? gpu.ktx_codec : "Image", RHI::pixelFormatName(format));
+                ImGui::TextDisabled("%u x %u, %u levels, %.1f KiB", gpu.width, gpu.height, levels, bytes / 1024.0);
+                if (gpu.ktx_codec && !RHI::pixelFormatIsCompressed(format) && std::string_view(gpu.ktx_codec) != "RGBA8")
+                    ImGui::TextWrapped("RGBA fallback: compressed format or extent unavailable on this device.");
+            }
 
             if (ImGui::BeginPopup("##tex_slot_popup"))
             {

@@ -90,6 +90,7 @@ def package_manifest(src: Path, files: list[Path]) -> dict:
 
 
 BUILTIN_GAME_FORMAT = "genesis.builtin_game"
+EDITOR_SCENE_FORMAT = "genesis.editor_scene"
 BUILTIN_GAMES = {
     "flappy_bird": {"gravity", "flap_velocity", "max_fall_speed", "pipe_speed", "pipe_width",
                     "pipe_spacing", "gap_height", "ground_height", "fixed_step", "random_seed"},
@@ -144,6 +145,40 @@ def validate_builtin_game(meta: dict, entries: dict[str, bytes]) -> list[str]:
     return problems
 
 
+def validate_editor_scene(meta: dict, entries: dict[str, bytes | Path]) -> list[str]:
+    """Editor scenes use baked Player shaders and only ship referenced assets."""
+    scene = meta.get("entry_scene")
+    if not isinstance(scene, str) or scene != meta.get("scene") or scene not in entries or not scene.endswith(".scene.json"):
+        return [f"invalid Editor scene entry: {scene}"]
+    docs = {}
+    for name, data in entries.items():
+        if name.endswith(".json"):
+            try:
+                docs[name] = json.loads(data.read_bytes() if isinstance(data, Path) else data)
+            except (ValueError, OSError) as exc:
+                return [f"{name}: invalid JSON ({exc})"]
+    for name in ("package.json", "config/package_info.json", scene):
+        if not isinstance(docs.get(name), dict):
+            return [f"missing or invalid {name}"]
+    for field in ("format", "entry_scene", "scene", "required_assets"):
+        if docs["package.json"].get(field) != meta.get(field):
+            return [f"package.json and manifest disagree on {field}"]
+    entities = docs[scene].get("entities")
+    if not isinstance(entities, list) or len(entities) != docs["config/package_info.json"].get("entities"):
+        return ["invalid Editor entity list or count"]
+    materials = docs[scene].get("material_files", [])
+    assets = meta.get("required_assets")
+    if not isinstance(materials, list) or not isinstance(assets, list):
+        return ["invalid Editor material or asset inventory"]
+    for path in materials + assets:
+        if not isinstance(path, str) or path not in entries:
+            return [f"missing Editor dependency: {path}"]
+    for path in materials:
+        if not isinstance(docs.get(path), dict) or not isinstance(docs[path].get("materials"), list):
+            return [f"invalid Editor materials: {path}"]
+    return []
+
+
 def validate_source(src: Path, verbose: bool = True) -> list[str]:
     problems: list[str] = []
     files = [p.relative_to(src).as_posix() for p in collect_files(src)]
@@ -153,6 +188,8 @@ def validate_source(src: Path, verbose: bool = True) -> list[str]:
     if package_json.is_file():
         try:
             meta = json.loads(package_json.read_text(encoding="utf-8"))
+            if meta.get("format") == EDITOR_SCENE_FORMAT:
+                return validate_editor_scene(meta, {name: src / name for name in files})
             if meta.get("format") == BUILTIN_GAME_FORMAT:
                 entries = {path.relative_to(src).as_posix(): path.read_bytes() for path in collect_files(src)}
                 problems = validate_builtin_game(meta, entries)
@@ -356,6 +393,8 @@ def cmd_validate(arg: Path) -> int:
             meta = json.loads(manifest.decode("utf-8"))
             if meta.get("format") == BUILTIN_GAME_FORMAT:
                 problems.extend(validate_builtin_game(meta, blobs))
+            elif meta.get("format") == EDITOR_SCENE_FORMAT:
+                problems.extend(validate_editor_scene(meta, blobs))
             else:
                 for prefix, label in (("scenes/", "scene"), ("materials/", "materials"), ("shaders/", "shaders"),
                                       ("textures/", "textures"), ("scripts/", "scripts"), ("config/", "config")):

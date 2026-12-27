@@ -1737,6 +1737,9 @@ namespace Genesis
                 binding.entity = entity;
                 binding.mesh_indices = gpu_meshes;
                 ctx->render->bindEntityMeshes(binding);
+                if (model->has_morph_targets)
+                    if (auto *engine = Reflect::context().engine; engine && engine->hasAnimation())
+                        engine->animation().setupModel(*ctx->world, entity);
 
                 lua_pushinteger(L, (lua_Integer)entity.id);
                 lua_pushinteger(L, (lua_Integer)model->meshes.size());

@@ -23,6 +23,7 @@ struct ShaderBinary
 
 // Number of shaders baked into the binary.
 size_t shaderCount();
+const ShaderBinary *shaderAt(size_t index);
 // Lookup by relative source path, e.g. "pbr/mesh.vert". Returns nullptr when missing.
 const ShaderBinary *findShader(const char *name);
 

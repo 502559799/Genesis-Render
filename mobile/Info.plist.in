@@ -11,6 +11,20 @@
     <key>MinimumOSVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
     <key>UIApplicationSupportsIndirectInputEvents</key><true/>
     <key>LSRequiresIPhoneOS</key><true/>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key><string>Genesis Player</string>
+                    <key>UISceneDelegateClassName</key><string>GenesisSceneDelegate</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UILaunchScreen</key><dict/>
     <key>UIStatusBarHidden</key><true/>
     <key>UIRequiresFullScreen</key><true/>

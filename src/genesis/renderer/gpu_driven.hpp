@@ -115,6 +115,8 @@ namespace Genesis
                 fallback_items.clear();
             }
 
+            static bool eligible(const RenderItem &item);
+
             // Groups eligible opaque RenderItems by (GpuMesh*, Material*).
             // Groups with size >= min_batch_size enter GPU Driven indirect batches;
             // smaller groups, skinned/override meshes, or skipped materials stay in
@@ -202,6 +204,10 @@ namespace Genesis
             // one or more cullView() dispatches and before entering render passes.
             void insertPostCullBarriers(RHI::RHICommandBuffer *cmd);
 
+            PipelineKey opaqueKey(const Material &material, bool wireframe, RHI::PixelFormat color_format,
+                                  RHI::PixelFormat depth_format, bool compact = false) const;
+            PipelineKey shadowKey(RHI::PixelFormat color_format, RHI::PixelFormat depth_format) const;
+
             // Draws all opaque batches for a culled view inside an active render pass.
             // Returns the number of indirect draw calls issued.
             uint32_t drawOpaqueBatches(RHI::RHICommandBuffer *cmd, const GpuDrivenPlan &plan,
@@ -210,7 +216,7 @@ namespace Genesis
                                        uint32_t view_offset, uint32_t lights_offset, uint32_t env_offset,
                                        const std::function<uint32_t(Material &)> &material_offset_fn,
                                        RHI::PixelFormat color_format, RHI::PixelFormat depth_format,
-                                       bool wireframe, uint32_t &triangles_out);
+                                       bool wireframe, uint32_t &triangles_out, bool compact = false);
 
             // Draws all batches into a shadow cascade target inside an active render pass.
             // Returns the number of indirect draw calls issued.

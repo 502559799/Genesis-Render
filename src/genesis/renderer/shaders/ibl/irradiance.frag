@@ -17,7 +17,7 @@
 GS_UBO(0, 0, IBLParams)
 {
     vec4 u_ibl_a; // (face index, roughness, mip level, sample count)
-    vec4 u_ibl_b; // (cos(env rotation), sin(env rotation), unused, unused)
+    vec4 u_ibl_b; // (cos(env rotation), sin(env rotation), source face size, unused)
 };
 GS_TEXCUBE(0, 2, u_src_cube);
 
@@ -35,6 +35,27 @@ void main()
     vec3 tangent_up = cross(N, right);
 
     vec3 irradiance = vec3(0.0);
+    // Cosine-weighted disk quadrature. The PDF cancels N.L / pi. Filter
+    // each direction over its solid angle to avoid missing small HDR lights.
+    // Explicit LOD also avoids implicit derivatives inside nested float loops.
+    int count = int(u_ibl_a.w);
+    if (count > 0)
+    {
+        float area = 1.5 * u_ibl_b.z * u_ibl_b.z / float(count);
+        vec2 dir = vec2(1.0, 0.0);
+        const mat2 turn = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
+        for (int i = 0; i < count; ++i)
+        {
+            float r2 = (float(i) + 0.5) / float(count);
+            float z = sqrt(1.0 - r2);
+            vec3 L = z * N + sqrt(r2) * (dir.x * right + dir.y * tangent_up);
+            float lod = max(0.0, 0.5 * log2(area / z));
+            irradiance += textureLod(u_src_cube, L, lod).rgb;
+            dir = turn * dir;
+        }
+        out_color = vec4(max(irradiance / float(count), vec3(0.0)), 1.0);
+        return;
+    }
     float sample_count = 0.0;
 
     const float delta_phi = 2.0 * GS_PI / 120.0;

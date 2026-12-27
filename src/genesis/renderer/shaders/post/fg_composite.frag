@@ -12,6 +12,7 @@
  */
 #include "common/genesis_shader.h"
 #include "common/fg_params.h"
+#include "common/post_output.h"
 
 GS_IN(0, vec2, v_uv);
 GS_OUT(0, vec4, out_color);
@@ -73,6 +74,11 @@ void main()
 
     // Gamma / display encoding (the engine works in linear and does not use
     // an sRGB swapchain format, matching the legacy present pass).
+    if (u_fg5.x > 0.5)
+    {
+        out_color = gsPostOutput(vec4(color, 1.0));
+        return;
+    }
     float gamma = max(u_fg2.w, 0.1);
     color = pow(max(color, vec3(0.0)), vec3(1.0 / gamma));
 

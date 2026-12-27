@@ -39,6 +39,10 @@
    - 底部 **`+ Add Component...`** 分类搜索弹窗动态挂载任意缺失组件；
    - **每个非 `Transform` 组件折叠栏最右侧均提供红色 `[X]` 直接移除按钮**，移除与新增均通过单组件 JSON 快照推入 `UndoRedoManager`，`Cmd+Z` / `Cmd+Y` 100% 无损恢复；
    - **独立材质与 5 槽贴图编辑**：新建或复制几何体自动创建专属材质实例（杜绝共享默认材质连带污染），支持 `Lit / Subsurface / Cloth / Unlit` 着色模型及 **BaseColor / MetallicRoughness / Normal / Occlusion / Emissive** 5 大纹理槽位的下拉选择、从 `FileSystem` 拖拽赋图与 `[X]` 清空；
+   - 将 .ktx2 拖到 **Material Texture Maps** 的纹理槽，可查看实际 GPU 格式、mip 层数和纹理数据量。**Pipeline → RHI** 显示设备可用的 ASTC、ETC2 或 RGBA8 回退路径。参见 [Texture Lab 画质与内存对照](M21_COMPRESSED_TEXTURES.md)。
+   - 在 **MeshInstance3D → Material → Advanced PBR** 调节清漆、透射、折射率、厚度与拉丝方向。参见[材质对照场景和验收步骤](M12_MATERIALS.md)。
+   - 将含形变动画的 GLB 拖到 **Model Asset**。在 **MeshInstance3D → Morph Targets** 观察实时权重，在 **AnimationPlayer → Clip** 切换动画。原始模型材质默认保留，点 **Override all slots** 才会用首个子网格的材质副本覆盖全部子网格。Lit 材质的 **Material Texture Maps → Physical Maps** 提供四个扩展贴图槽。参见 [Iris 形变和压缩对照](M13_GLTF.md)。
+   - 编辑表面效果时，在 **MeshInstance3D → Open Material Graph** 打开底部材质节点面板。选 **Rim glow** 可从边缘发光开始，取消 **Enabled** 对比原材质。点击节点后勾选 **Preview node**，在模型表面查看它的 RGB 输出。点 **Pass details** 查看着色模式来源、每个通道的使用情况和 Bloom 连接。共享材质会同步改变所有引用它的网格，单独修改前点 **Make Unique**。参见 [材质节点、公式和示例](M14_MATERIAL_GRAPH.md)。
    - **6 种程序化基础几何体**：完整支持 `Box / Sphere / Cylinder / Capsule / Plane / Torus` 创建、实时切换、序列化与 `.gpkg` 导出。
 3. **中央六工作区（`3D | 2D | Pipeline | Game | AI Game Studio | Game Center`）**：
    - **`3D`**：独立 `EditorCamera3D`（绝不覆盖场景内 `Camera3D` 实体位姿），离屏 `RGBA16F HDR -> ACES Tonemap -> RGBA8 LDR` 双缓冲渲染，94px 屏幕恒定像素尺寸平移/旋转/缩放 Gizmo（含双轴平面柄、Ctrl 步进吸附、Esc 取消回滚），相机视锥/点光球/聚光锥/粒子发射器形状辅助线框，右上角可点击 XYZ 方向标；
@@ -65,13 +69,25 @@
 | Visual graph | 从 `Preset` 载入图，或用 `+ Pass` 搭建节点和分支 | `Thumbnails` 显示节点缩略图，`Pass inspector` 展开实际执行的 Pass |
 | Custom buffers | 运行游戏注册的自定义 CommandBuffer | 按缓冲区名称检查绘制后的附件 |
 
-在 Visual graph 中，从输出端口拖到输入端口建立连接，右键输入端口断线。点击节点标题可编辑参数或启用 `Solo`。右键输出端口可直接查看对应的颜色或深度。预览在 Pass 完成时采集，Bloom 与 SSAO 横纵模糊的中间结果分别保留。相机深度按近、远裁剪面线性化，法线的 XYZ 映射为 RGB。已裁剪的节点本帧没有输出。列表显示附件原始尺寸，缩略图最长边为 224 像素，放大时最长边为 768 像素。
+在 **Pipeline → Effect quality** 中切换场景效果档位，查看自动判档原因、上限和上一帧实际参数。选择 **Inherit Player** 可继承移动导出的 **Effect tier**。选择 **Scene (original)** 可保留原始效果设置。**Resolution** 独立管理场景分辨率。详见[设备能力与画质分级](M24_EFFECT_QUALITY.md)。
+
+展开 **Pipeline → Shader pipelines**。**Warm now** 一次性准备当前场景的图形管线。**Prewarm on scene load** 保存到场景，默认关闭，适合有加载画面且首帧创建管线耗时明显的项目。查看 **Last warmup** 的新增数、已缓存数和总耗时，以及 **First frame** 和 **Last frame** 的实际新增数。Editor 还会绘制面板和预览，首帧可能有额外创建。详见[裁剪规则、计时口径和独立 Player 对照](M23_SHADER_PIPELINES.md)。
+
+在 **Visual graph** 中勾选 **Fuse output**，可在最后一次 HDR 合成或线性 FXAA 绘制时完成显示编码。关闭 **Thumbnails**、**Pass inspector** 和 **Solo**，保持场景缩放为 1，观察开关旁的实际路径及下方的后处理绘制次数和纹理开销。详见[输出融合验收](M22_MOBILE_POST.md)。
+
+在 **Visual graph → Preset → Camera effects** 中可以添加水平地面反射、景深、LUT、FXAA 和 sRGB 输出。打开 [Camera Lab 验收示例](M15_CAMERA_EFFECTS.md) 可直接对比默认参数、三档反射步数和两张调色表。
+
+在 **Visual graph → Preset → Material glow** 中可以看到模型、泛光、合成和显示四个环节。材质图在 **Scene Geometry** 绘制每个网格时计算。此处的 Shading 只影响选择 **Renderer Default** 的材质。修改材质的 Emission 后可在 **Game** 查看光晕，见[联合验收](M14_MATERIAL_GRAPH.md#联合验收)。
+
+两张图都支持从任一端口开始拖线。拖动连线中段或已连接的输入端口，可更换来源或去向。右键连线或输入端口可断开，空白处松手或按 Esc 可取消。空白处拖动平移、滚轮缩放，点击 **Fit** 让节点居中。管线图会拒绝类型不兼容和形成环路的连线，保留原连接。
+
+在 Visual graph 中，点击节点标题可编辑参数或启用 `Solo`。右键输出端口可直接查看对应的颜色或深度。预览在 Pass 完成时采集，Bloom 与 SSAO 横纵模糊的中间结果分别保留。相机深度按近、远裁剪面线性化，法线的 XYZ 映射为 RGB。已裁剪的节点本帧没有输出。列表显示附件原始尺寸，缩略图最长边为 224 像素，放大时最长边为 768 像素。
 
 `Scene Geometry` 支持 PBR、Blinn-Phong、Unlit 及场景图层选择。`Post Effect` 可选引擎内置全屏效果。`Camera Event`、`Custom Buffers` 和 `Screen Text` 可编排脚本绘制与 HUD。`Gaussian Splats` 读取 PLY 资产。`Ray Tracing` 使用 RayTracingAPI 管理的球体场景；`Hybrid Ray Query` 使用当前场景可见的索引三角网格及基础颜色、金属度和粗糙度，可查看 GBuffer、光线查询和降噪结果。接入新的自定义 GPU 算法时，需要为其注册节点并提供可显示的输出附件。
 
-顶部折叠栏 **TAA / CSM Shadows / Forward+** 在各渲染路径下提供实时开关、调试视图和统计：可配置 CSM 级联数（1..4）、最大阴影距离与级联染色，控制 Forward+ 分块剔除、瓦片尺寸（8/16/32/64px）与瓦片密度热力图（实时显示光源数、网格尺寸与每瓦片最大/平均光数），以及开关 TAA、调整历史混合/方差裁剪/锐化与重置历史；Visual graph 还支持 `+ Pass` 添加 `Temporal AA (TAA)` 节点并在 `Directional Shadow` 节点覆写级联数。详见 [TAA、级联阴影与 Forward+ 验收说明](P13_RENDERING.md)。
+展开顶部 **Renderer settings**，可在独立的滚动区域中调整全局设置。**TAA / CSM Shadows / Forward+** 在各渲染路径下提供实时开关、调试视图和统计：可配置 CSM 级联数（1..4）、最大阴影距离与级联染色，控制 Forward+ 分块剔除、瓦片尺寸（8/16/32/64px）与瓦片密度热力图（实时显示光源数、网格尺寸与每瓦片最大/平均光数），以及开关 TAA、调整历史混合/方差裁剪/锐化与重置历史；Visual graph 还支持 `+ Pass` 添加 `Temporal AA (TAA)` 节点并在 `Directional Shadow` 节点覆写级联数。详见 [TAA、级联阴影与 Forward+ 验收说明](P13_RENDERING.md)。
 
-顶部折叠栏 **GPU Driven / Indirect Culling** 在各渲染路径及 3D 视口下提供实时开关与统计：可开关 `GPU Driven` 间接合批、`GPU Frustum Cull` 视锥剔除、`Freeze Cull Frustum`（锁定剔除视锥并绘制亮绿色 3D 视锥线框用于直观检视剔除效果）、`Max Dist` 距离裁剪与 `Min Batch` 合批阈值，并实时显示当前执行路径（`gpu_compute_indirect` / `cpu_cull_indirect`）、批次数、提交/可见/剔除实例数与主/阴影间接绘制数。详见 [GPU Driven、间接绘制与 GPU 剔除验收说明](P15_GPU_DRIVEN.md)。
+**Renderer settings → GPU Driven / Indirect Culling** 在各渲染路径及 3D 视口下提供实时开关与统计：可开关 `GPU Driven` 间接合批、`GPU Frustum Cull` 视锥剔除、`Freeze Cull Frustum`（锁定剔除视锥并绘制亮绿色 3D 视锥线框用于直观检视剔除效果）、`Max Dist` 距离裁剪与 `Min Batch` 合批阈值，并实时显示当前执行路径（`gpu_compute_indirect` / `cpu_cull_indirect`）、批次数、提交/可见/剔除实例数与主/阴影间接绘制数。详见 [GPU Driven、间接绘制与 GPU 剔除验收说明](P15_GPU_DRIVEN.md)。
 
 同一栏中的 **Async Compute** 请求把 GPU Driven 剔除交给第二条队列。可在 [巨柱方阵](../assets/scenes/p15_gpu_driven_showcase.scene.json) 的 Game HUD 中直接切换。观察 `Cull queue` 和 `Async dispatches`，固定镜头时柱体和阴影应保持一致。在 `--rhi-report` 中，`hybrid_queues` 表示设备能力，`frame.cull_queue` 记录当帧实际路径及回退原因。详见[异步计算与多队列验收说明](P17_ASYNC_COMPUTE.md)。
 

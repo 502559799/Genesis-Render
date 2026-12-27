@@ -336,6 +336,28 @@ namespace Genesis
             WebGPUTexture *tex = static_cast<WebGPUTexture *>(texture);
             if (!tex || !tex->texture || !data || size == 0 || width == 0 || height == 0) return;
 
+            if (pixelFormatIsCompressed(tex->format()))
+            {
+                // Queue writes take tightly packed block rows. WebGPU's copy
+                // extent uses physical texels, including partial final blocks.
+                const auto b = pixelBlock(tex->format());
+                const uint32_t cols = (width + b.side - 1) / b.side;
+                const uint32_t rows = (height + b.side - 1) / b.side;
+                if (size != uint64_t(cols) * b.bytes * rows * layer_count) return;
+                WGPUTexelCopyTextureInfo dest{};
+                dest.texture = tex->texture;
+                dest.mipLevel = mip;
+                dest.origin = WGPUOrigin3D{0, 0, base_layer};
+                dest.aspect = WGPUTextureAspect_All;
+                WGPUTexelCopyBufferLayout layout{};
+                layout.bytesPerRow = cols * b.bytes;
+                layout.rowsPerImage = rows;
+                WGPUExtent3D extent{cols * b.side, rows * b.side, layer_count};
+                wgpuQueueWriteTexture(queue_, &dest, data, size, &layout, &extent);
+                tex->setCurrentLayout(TextureLayout::ShaderReadOnlyOptimal);
+                return;
+            }
+
             const uint32_t bpp = pixelFormatBytesPerPixel(tex->format());
             const uint32_t src_row = width * bpp;
             const uint32_t dst_row = (uint32_t)wgAlignUp(src_row, TEX_ROW_ALIGNMENT);

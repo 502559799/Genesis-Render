@@ -1,0 +1,315 @@
+{
+  "version": 2,
+  "name": "M2-1 / Texture Lab",
+  "render": {
+    "pipeline": "forward",
+    "framegraph": true,
+    "tonemap": "none",
+    "gamma": 2.2,
+    "exposure": 1.0,
+    "skybox": false,
+    "ibl": false,
+    "shadows": false,
+    "bloom": false,
+    "ssao": false,
+    "taa": false,
+    "frustum_culling": true,
+    "dynamic_resolution": false
+  },
+  "environment": {
+    "skybox": false,
+    "ibl": false
+  },
+  "materials": [
+    {
+      "name": "PNG Gradient",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/uv_gradient.png"
+      }
+    },
+    {
+      "name": "PNG Ridge",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/valley/ridge.png"
+      }
+    },
+    {
+      "name": "ETC1S Gradient",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/uv_gradient.etc1s.ktx2"
+      }
+    },
+    {
+      "name": "ETC1S Ridge",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/valley/ridge.etc1s.ktx2"
+      }
+    },
+    {
+      "name": "UASTC Gradient",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/uv_gradient.uastc.ktx2"
+      }
+    },
+    {
+      "name": "UASTC Ridge",
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "shading": "unlit",
+      "double_sided": true,
+      "textures": {
+        "base_color": "textures/valley/ridge.uastc.ktx2"
+      }
+    },
+    {
+      "name": "Backdrop",
+      "base_color": [
+        0.003,
+        0.007,
+        0.014,
+        1
+      ],
+      "shading": "unlit"
+    }
+  ],
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": {
+        "position": [
+          0,
+          0,
+          6.72
+        ]
+      },
+      "components": {
+        "camera": {
+          "fov": 54,
+          "near": 0.2,
+          "far": 180.0,
+          "primary": true
+        }
+      }
+    },
+    {
+      "name": "01 PNG Gradient",
+      "transform": {
+        "position": [
+          -3.06,
+          2.13,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          2,
+          1,
+          2
+        ]
+      },
+      "material": "PNG Gradient",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "01 PNG Ridge",
+      "transform": {
+        "position": [
+          1.04,
+          2.13,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          6,
+          1,
+          2
+        ]
+      },
+      "material": "PNG Ridge",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "02 ETC1S Gradient",
+      "transform": {
+        "position": [
+          -3.06,
+          0.0,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          2,
+          1,
+          2
+        ]
+      },
+      "material": "ETC1S Gradient",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "02 ETC1S Ridge",
+      "transform": {
+        "position": [
+          1.04,
+          0.0,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          6,
+          1,
+          2
+        ]
+      },
+      "material": "ETC1S Ridge",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "03 UASTC Gradient",
+      "transform": {
+        "position": [
+          -3.06,
+          -2.13,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          2,
+          1,
+          2
+        ]
+      },
+      "material": "UASTC Gradient",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "03 UASTC Ridge",
+      "transform": {
+        "position": [
+          1.04,
+          -2.13,
+          0
+        ],
+        "euler": [
+          90,
+          0,
+          0
+        ],
+        "scale": [
+          6,
+          1,
+          2
+        ]
+      },
+      "material": "UASTC Ridge",
+      "mesh": {
+        "kind": "plane",
+        "size": 1,
+        "detail": 1
+      }
+    },
+    {
+      "name": "Backdrop",
+      "transform": {
+        "position": [
+          0,
+          0,
+          -0.12
+        ],
+        "scale": [
+          24,
+          14,
+          0.1
+        ]
+      },
+      "material": "Backdrop",
+      "mesh": {
+        "kind": "box",
+        "detail": 1
+      }
+    }
+  ]
+}

@@ -51,9 +51,26 @@ namespace Genesis
             D24_UNORM_S8_UINT,
             D32_SFLOAT,
             D32_SFLOAT_S8_UINT,
+            ETC2_RGB8_UNORM,
+            ETC2_RGB8_SRGB,
+            ETC2_RGBA8_UNORM,
+            ETC2_RGBA8_SRGB,
+            ASTC_4x4_UNORM,
+            ASTC_4x4_SRGB,
+            ASTC_6x6_UNORM,
+            ASTC_6x6_SRGB,
+            ASTC_8x8_UNORM,
+            ASTC_8x8_SRGB,
             Count
         };
 
+        // Bytes per pixel is zero for block formats. Count whole blocks even
+        // for the final 2x2 and 1x1 levels of a mip chain.
+        struct PixelBlock { uint32_t side, bytes; };
+        PixelBlock pixelBlock(PixelFormat format);
+        uint64_t textureLevelBytes(PixelFormat format, uint32_t width, uint32_t height);
+        uint64_t textureMipBytes(PixelFormat format, uint32_t width, uint32_t height, uint32_t levels);
+        bool pixelFormatIsCompressed(PixelFormat format);
         uint32_t pixelFormatBytesPerPixel(PixelFormat format);
         uint32_t pixelFormatComponentCount(PixelFormat format);
         bool pixelFormatIsDepth(PixelFormat format);
@@ -339,9 +356,17 @@ namespace Genesis
         {
             return set * GL_BINDING_STRIDE + binding;
         }
+        // Extended mesh materials have 15 sampled textures. Scene bindings
+        // 0..2 are buffers, leaving texture units 0..2 free on Metal and GL.
+        // Keep in sync with GS_MATERIAL_TEX in physical_maps.h.
+        inline uint32_t flatTextureUnit(uint32_t set, uint32_t binding)
+        {
+            if (set == 1 && binding >= 8 && binding <= 10) return binding - 8;
+            return set * GL_BINDING_STRIDE + binding;
+        }
         inline uint32_t glTextureUnit(uint32_t set, uint32_t binding)
         {
-            return set * GL_BINDING_STRIDE + binding;
+            return flatTextureUnit(set, binding);
         }
 
     } // namespace RHI

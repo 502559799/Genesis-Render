@@ -28,6 +28,9 @@ GS_IN(1, vec3, v_normal);
 GS_IN(2, vec4, v_tangent);
 GS_IN(3, vec2, v_uv0);
 GS_IN(4, vec2, v_uv1);
+#ifdef GS_MESHLET
+GS_IN(5, vec4, v_meshlet_info);
+#endif
 
 GS_OUT(0, vec4, out_color);
 
@@ -42,6 +45,10 @@ GS_TEX2D(1, 3, u_normal);
 GS_TEX2D(1, 4, u_occlusion);
 GS_TEX2D(1, 5, u_emissive);
 
+#ifdef GS_MATERIAL_GRAPH
+#include "common/material_graph.h"
+#endif
+
 vec3 gsProceduralSky(vec3 dir)
 {
     float t = gsSaturate(dir.y * 0.5 + 0.5);
@@ -50,6 +57,13 @@ vec3 gsProceduralSky(vec3 dir)
     float sun = pow(gsSaturate(dot(normalize(dir), normalize(vec3(0.4, 0.6, 0.3)))), 256.0);
     return sky * u_env_params.x + vec3(sun * 8.0);
 }
+
+#ifdef GS_ADVANCED
+#include "common/advanced_pbr.h"
+#define GS_LIGHT_EVAL gsLayeredLight
+#else
+#define GS_LIGHT_EVAL gsEvaluateDirectLight
+#endif
 
 //----------------------------------------------------------------------
 // Cascaded directional shadows (CSM, 1..4 cascades packed in a 2x2 atlas).
@@ -119,22 +133,27 @@ float gsSampleCascadeShadow(int c, int cascade_count, vec3 world_pos, vec3 N, ve
     vec2 uv_min = tile_origin + vec2(atlas_texel * 1.5);
     vec2 uv_max = tile_origin + vec2(tile_scale) - vec2(atlas_texel * 1.5);
 
-    // 16-tap rotated Vogel Disk PCF (Interleaved Gradient Noise per screen pixel).
+    // Constant loop bounds let mobile drivers unroll the disk on both paths.
+#ifdef GS_COMPACT_PCF
+    const int taps = 4;
+#else
+    const int taps = 16;
+#endif
     float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float angle0 = ign * 6.28318530718;
     float radius = max(u_shadow_options.x, 0.0) * atlas_texel;
 
     float lit_sum = 0.0;
-    for (int tap = 0; tap < 16; ++tap)
+    for (int tap = 0; tap < taps; ++tap)
     {
-        float r = sqrt((float(tap) + 0.5) / 16.0);
+        float r = sqrt((float(tap) + 0.5) / float(taps));
         float theta = float(tap) * 2.3999632297 + angle0;
         vec2 offset = vec2(cos(theta), sin(theta)) * (r * radius);
         vec2 sample_uv = clamp(atlas_uv + offset, uv_min, uv_max);
         float map_depth = textureLod(u_shadow_map, sample_uv, 0.0).r;
         lit_sum += (current_depth - slope_bias <= map_depth) ? 1.0 : 0.0;
     }
-    return lit_sum * (1.0 / 16.0);
+    return lit_sum * (1.0 / float(taps));
 }
 
 float gsShadowFactor(vec3 world_pos, vec3 N, vec3 L, out int out_cascade)
@@ -201,7 +220,7 @@ vec3 gsEvaluateLocalLight(int idx, PbrSurface surface, vec3 world_pos)
                                          light.type_params.y, light.type_params.z);
     }
     vec3 radiance = light.color_intensity.rgb * light.color_intensity.a * attenuation;
-    return gsEvaluateDirectLight(surface, L, radiance, u_material_extra, u_material_color2);
+    return GS_LIGHT_EVAL(surface, L, radiance, u_material_extra, u_material_color2);
 }
 
 vec3 gsHeatmapColor(float t)
@@ -217,6 +236,22 @@ vec3 gsHeatmapColor(float t)
     return mix(c3, c4, clamp((t - 0.75) * 4.0, 0.0, 1.0));
 }
 
+#ifdef GS_MESHLET
+vec3 gsMeshletClusterColor(float id)
+{
+    uint h = uint(max(id, 0.0) + 0.5) * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    float r = float(h & 255u) / 255.0;
+    float g = float((h >> 8u) & 255u) / 255.0;
+    float b = float((h >> 16u) & 255u) / 255.0;
+    // Lift saturation and avoid dark/muddy clusters so every 64v/124t patch pops clearly
+    vec3 c = vec3(r, g, b) * 0.72 + vec3(0.22);
+    return c * c; // approximate sRGB -> linear
+}
+
+#endif
+
 void main()
 {
     //------------------------------------------------------------------
@@ -224,28 +259,37 @@ void main()
     //------------------------------------------------------------------
     vec4 base_color = u_base_color_factor;
     if (u_texture_mask.x > 0.5)
-#ifdef GS_VIRTUAL
     {
-        // Page table shares the atlas binding. Fetch its bytes at the texel centre.
-        vec2 sizePx = vec2(textureSize(u_base_color, 0));
-        vec2 uv = fract(v_uv0);
-        vec2 indexUV = (floor(uv * 64.0) + 0.5) / sizePx;
-        vec4 page = floor(textureLod(u_base_color, indexUV, 0.0) * 255.0 + 0.5);
-        vec2 localUV = fract(uv * page.z);
-        vec2 pixel = page.xy * 128.0 + vec2(1.0, 65.0) + localUV * 126.0;
-        vec4 albedo = textureLod(u_base_color, pixel / sizePx, 0.0);
-        albedo.rgb = mix(albedo.rgb / 12.92, pow((albedo.rgb + 0.055) / 1.055, vec3(2.4)),
-                         step(vec3(0.04045), albedo.rgb));
-        if (page.w > 0.5) {
-            vec2 border = min(localUV, 1.0 - localUV);
-            float line = 1.0 - smoothstep(0.003, 0.012, min(border.x, border.y));
-            albedo.rgb = mix(albedo.rgb, vec3(1.0, 0.31, 0.02), line);
+#if defined(GS_VIRTUAL) || (defined(GS_ADVANCED) && !defined(GS_MESHLET))
+#ifdef GS_ADVANCED
+        if (u_texture_mask.x > 1.5)
+#endif
+        {
+            // Page table shares the atlas binding. Fetch its bytes at the texel centre.
+            vec2 sizePx = vec2(textureSize(u_base_color, 0));
+            vec2 uv = fract(v_uv0);
+            vec2 indexUV = (floor(uv * 64.0) + 0.5) / sizePx;
+            vec4 page = floor(textureLod(u_base_color, indexUV, 0.0) * 255.0 + 0.5);
+            vec2 localUV = fract(uv * page.z);
+            vec2 pixel = page.xy * 128.0 + vec2(1.0, 65.0) + localUV * 126.0;
+            vec4 albedo = textureLod(u_base_color, pixel / sizePx, 0.0);
+            albedo.rgb = mix(albedo.rgb / 12.92, pow((albedo.rgb + 0.055) / 1.055, vec3(2.4)),
+                             step(vec3(0.04045), albedo.rgb));
+            if (page.w > 0.5) {
+                vec2 border = min(localUV, 1.0 - localUV);
+                float line = 1.0 - smoothstep(0.003, 0.012, min(border.x, border.y));
+                albedo.rgb = mix(albedo.rgb, vec3(1.0, 0.31, 0.02), line);
+            }
+            base_color *= albedo;
         }
-        base_color *= albedo;
-    }
+#ifdef GS_ADVANCED
+        else
+            base_color *= texture(u_base_color, v_uv0);
+#endif
 #else
         base_color *= texture(u_base_color, v_uv0);
 #endif
+    }
 
     float metallic = u_material_params0.x;
     float roughness = u_material_params0.y;
@@ -291,6 +335,9 @@ void main()
     if (u_material_params1.z > 0.5 && dot(N, V) < 0.0)
         N = -N;
 
+#ifdef GS_MATERIAL_GRAPH
+    gsApplyGraph(N, V, base_color.rgb, emissive, roughness, metallic);
+#endif
     int shading_model = int(u_material_params1.w + 0.5);
     if (shading_model == GS_SHADING_UNLIT)
     {
@@ -302,6 +349,30 @@ void main()
     PbrSurface surface = gsMakeSurface(N, V, base_color.rgb, metallic, roughness,
                                        occlusion, emissive, shading_model);
 
+#ifdef GS_ADVANCED
+#ifdef GS_PHYSICAL_MAPS
+    gsGatherPhysical(N, V);
+    vec4 optical = gsOptical;
+    vec4 lobes = gsExt;
+    vec3 coatN = gsCoatN;
+#else
+    vec4 optical = u_material_color2;
+    vec4 lobes = u_material_extra;
+    vec3 coatN = N;
+#endif
+    bool lit = shading_model == GS_SHADING_COOK_TORRANCE || shading_model == GS_SHADING_BLINN_PHONG;
+    float transmission = lit ? lobes.w : 0.0;
+    float coat = lit ? lobes.y : 0.0;
+    float eta = lit ? optical.x : 1.5;
+    if (lit)
+    {
+        float f = (eta - 1.0) / (eta + 1.0);
+        surface.F0 = mix(vec3(f * f), surface.albedo, surface.metallic);
+        surface.albedo *= 1.0 - transmission;
+        if (optical.y > 0.0)
+            gsBrushT = gsTangent(N, v_tangent, optical.z);
+    }
+#endif
     vec3 color = vec3(0.0);
     int debug_cascade = -1;
     int tile_local_count = 0;
@@ -334,7 +405,7 @@ void main()
             shadow_factor = gsShadowFactor(v_world_position, N, L, cascade_idx);
             debug_cascade = cascade_idx;
         }
-        color += gsEvaluateDirectLight(surface, L, radiance * shadow_factor, u_material_extra, u_material_color2);
+        color += GS_LIGHT_EVAL(surface, L, radiance * shadow_factor, u_material_extra, u_material_color2);
     }
 
     //------------------------------------------------------------------
@@ -398,12 +469,28 @@ void main()
     //------------------------------------------------------------------
     // Ambient term (flat, non IBL)
     //------------------------------------------------------------------
+#ifdef GS_ADVANCED
+    vec3 direct = color;
+    color = vec3(0.0);
+#endif
     color += u_ambient_color.rgb * u_ambient_color.w * surface.albedo * surface.ao;
 
     //------------------------------------------------------------------
     // Indirect light (IBL, split sum)
     //------------------------------------------------------------------
     vec3 R = reflect(-V, N);
+#ifdef GS_ADVANCED
+    if (lit && optical.y > 0.0)
+    {
+        // Bend the reflection towards the normal of a cylinder aligned with the brush.
+        vec3 bent = V - gsBrushT * dot(gsBrushT, V);
+        float weight = optical.y * (1.0 - surface.roughness);
+        if (dot(bent, bent) > 1e-6)
+            R = reflect(-V, normalize(mix(N, normalize(bent), weight)));
+    }
+    float coatF = coat * gsFresnelSchlick(max(dot(coatN, V), 0.0), vec3(0.04)).r;
+    bool indexMatched = eta == 1.0 && surface.metallic == 0.0;
+#endif
     vec3 irradiance;
     vec3 prefiltered;
     vec2 brdf;
@@ -429,13 +516,69 @@ void main()
             prefiltered = gsProceduralSky(R);
             brdf = gsEnvBRDFApprox(NoV, surface.roughness);
         }
-        color += gsEvaluateIBL(surface, irradiance, prefiltered, brdf) * u_env_params.x;
+#ifdef GS_ADVANCED
+        if (indexMatched)
+            color += irradiance * surface.albedo * surface.ao * u_env_params.x;
+        else
+#endif
+            color += gsEvaluateIBL(surface, irradiance, prefiltered, brdf) * u_env_params.x;
+#ifdef GS_PHYSICAL_MAPS
+        float rim = pow(1.0 - min(NoV, 1.0), 3.0);
+        color += gsSheen.rgb * irradiance * rim * (0.25 + 0.5 * gsSheen.a) * surface.ao * u_env_params.x;
+#endif
     }
 
     //------------------------------------------------------------------
-    // Emissive
+    // Transmission, emissive and coat environment reflection
     //------------------------------------------------------------------
+#ifdef GS_ADVANCED
+    if (transmission > 0.0)
+    {
+        vec3 fresnel = indexMatched ? vec3(0.0) : gsFresnelSchlick(NoV, surface.F0);
+        vec3 through = (vec3(1.0) - fresnel)
+                     * (1.0 - surface.metallic) * transmission * base_color.rgb;
+#ifdef GS_PHYSICAL_MAPS
+        if (u_attenuation.w > 0.0 && optical.w > 0.0)
+            through *= pow(clamp(u_attenuation.rgb, vec3(1e-6), vec3(1.0)), vec3(optical.w / u_attenuation.w));
+        if (u_map_params.w > 0.5)
+#endif
+#ifdef GS_TRANSMISSION
+        {
+            color += through * gsRefractedColor(v_world_position, N, V, eta, surface.roughness, optical.w);
+            if (alpha_mode != GS_ALPHA_BLEND) alpha = 1.0;
+        }
+#endif
+#ifdef GS_PHYSICAL_MAPS
+        else
+#endif
+#if !defined(GS_TRANSMISSION) || defined(GS_PHYSICAL_MAPS)
+        {
+        // A swapchain without a sampleable attachment still supports a thin
+        // dielectric via premultiplied, scalar throughput.
+        float coverage = alpha_mode == GS_ALPHA_BLEND ? alpha : 1.0;
+        alpha = coverage * (1.0 - gsSaturate(gsLuminance(through)) * (1.0 - coatF));
+        }
+#endif
+    }
+    color = direct + (color + surface.emissive) * (1.0 - coatF);
+    if (coat > 0.0 && u_ibl_params.x > 0.5)
+    {
+        float r = max(lobes.z, GS_MIN_ROUGHNESS);
+        vec3 coatR = reflect(-V, coatN);
+        vec3 env = u_ibl_params.z > 1.5
+                 ? textureLod(u_prefilter_map, coatR, r * max(u_ibl_params.y - 1.0, 0.0)).rgb
+                 : gsProceduralSky(coatR);
+        vec2 ab = gsEnvBRDFApprox(max(dot(coatN, V), 1e-5), r);
+        color += coat * env * (0.04 * ab.x + ab.y) * surface.ao * u_env_params.x;
+    }
+#ifdef GS_PHYSICAL_MAPS
+    if (u_map_params.w < 0.5 && transmission > 0.0 && alpha_mode == GS_ALPHA_BLEND) color *= base_color.a;
+#elif !defined(GS_TRANSMISSION)
+    if (transmission > 0.0 && alpha_mode == GS_ALPHA_BLEND) color *= base_color.a;
+#endif
+#else
     color += surface.emissive;
+#endif
 
     //------------------------------------------------------------------
     // Optional debug visualizations (CSM cascades / Forward+ tile heatmap)
@@ -458,5 +601,49 @@ void main()
         color = mix(color, heat_col * 1.15 + vec3(edge), 0.58);
     }
 
+#ifdef GS_MESHLET
+    int meshlet_debug = int(v_meshlet_info.z + 0.5);
+    if (meshlet_debug == 1)
+    {
+        vec3 cluster = gsMeshletClusterColor(v_meshlet_info.x);
+        float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float shade = 0.32 + 0.68 * (0.55 * ndv + 0.45 * max(dot(N, normalize(vec3(0.45, 0.8, 0.35))), 0.0));
+        color = cluster * shade * 1.15;
+    }
+    else if (meshlet_debug == 2)
+    {
+        // Exact per-meshlet normal-cone backface culling heatmap (ACES/linear calibrated):
+        //   slate blue : cone culling disabled (wide cone / double-sided / mirrored scale)
+        //   green      : safe front-facing (cone_ratio ~ 0)
+        //   yellow     : approaching silhouette / grazing (cone_ratio ~ 0.55)
+        //   orange     : near culling cliff, barely surviving (cone_ratio -> 1.0)
+        //   vivid red  : cone_ratio >= 1.0 (exact culled set: dot(v, axis) >= cutoff*dist + radius)
+        float cone_valid = v_meshlet_info.y;
+        float cone_ratio = v_meshlet_info.w;
+        vec3 heat;
+        if (cone_valid < 0.5)
+        {
+            heat = gsSrgbToLinear(vec3(0.34, 0.56, 0.84));
+        }
+        else if (cone_ratio >= 1.0)
+        {
+            heat = gsSrgbToLinear(vec3(0.98, 0.08, 0.10)) * 1.2;
+        }
+        else
+        {
+            float r = clamp(cone_ratio, 0.0, 1.0);
+            vec3 c_front = vec3(0.08, 0.76, 0.22);
+            vec3 c_mid   = vec3(0.98, 0.80, 0.08);
+            vec3 c_edge  = vec3(0.98, 0.36, 0.05);
+            vec3 srgb_heat = (r < 0.55)
+                ? mix(c_front, c_mid, r / 0.55)
+                : mix(c_mid, c_edge, (r - 0.55) / 0.45);
+            heat = gsSrgbToLinear(srgb_heat);
+        }
+        float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float shade = 0.48 + 0.52 * (0.55 * ndv + 0.45 * max(dot(N, normalize(vec3(0.45, 0.8, 0.35))), 0.0));
+        color = heat * shade;
+    }
+#endif
     out_color = vec4(max(color, vec3(0.0)), alpha);
 }

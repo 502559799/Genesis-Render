@@ -80,7 +80,7 @@ namespace Genesis
                 if (endsWith(lo, ".gvid.json")) return "Video";
                 if (endsWith(lo, ".graph.json")) return "PipelineGraph";
                 if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" ||
-                    ext == "hdr" || ext == "gtex" || ext == "gvt")
+                    ext == "hdr" || ext == "ktx2" || ext == "gtex" || ext == "gvt")
                     return "Texture";
                 if (ext == "glb" || ext == "gltf" || ext == "fbx" || ext == "obj") return "Model";
                 if (ext == "bin") return "Buffer";
@@ -107,7 +107,7 @@ namespace Genesis
                     return true;
                 const std::string ext = ResourceIO::pathExtension(lo);
                 static const std::unordered_set<std::string> kExts = {
-                    "png", "jpg", "jpeg", "tga", "bmp", "hdr", "gtex", "gvt",
+                    "png", "jpg", "jpeg", "tga", "bmp", "hdr", "gtex", "gvt", "ktx2",
                     "glb", "gltf", "fbx", "obj", "bin", "mtl",
                     "wav", "mp3", "ogg",
                     "mp4", "mov", "webm", "mkv", "avi",
@@ -460,7 +460,7 @@ namespace Genesis
 
         const char *closureCategoryForType(ImportResourceType type)
         {
-            if (isImageImportType(type) || type == ImportResourceType::SpriteSequence) return "Textures";
+            if (isImageImportType(type) || type == ImportResourceType::Ktx2 || type == ImportResourceType::SpriteSequence) return "Textures";
             if (isModelImportType(type)) return "Models";
             switch (type)
             {

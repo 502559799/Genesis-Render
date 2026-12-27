@@ -74,8 +74,8 @@ float3 bounce(thread const float3& world, thread const float3& n, constant Atmos
         float3 delta = p - q;
         float dist = fast::max(length(delta), 9.9999997473787516355514526367188e-05);
         float3 dir = delta / float3(dist);
-        float3 w = mix(float3(1.0) - f, f, side);
         float facing = fast::clamp(0.5 - (0.5 * dot(n, dir)), 0.0, 1.0);
+        float3 w = mix(float3(1.0) - f, f, side);
         float weight = ((w.x * w.y) * w.z) * (0.039999999105930328369140625 + (facing * facing));
         float3 a = abs(dir);
         if (a.x > a.y)

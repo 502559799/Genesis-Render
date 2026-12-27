@@ -2,7 +2,8 @@
 
 Genesis Render v4 can ship a complete effect or game as a **single file** and
 mount it while the engine is running.  The package contains everything the
-scene needs, including source and compiled shaders for all three backends.
+scene needs. A standalone effect package can include source and compiled
+shaders. Editor scenes use the shaders baked into the Player.
 
 ## 1. Source layout
 
@@ -24,7 +25,13 @@ my_effect_src/
   config/*.json                 gameplay / render configuration
 ```
 
-The offline tool validates that **all** of these categories are present:
+The offline tool requires **all** of these categories for the full effect
+profile. New Editor exports identify themselves with `format` set to
+`genesis.editor_scene` in the existing GENPKG01 manifest. For that profile,
+the tool checks the entry scene, entity count, material documents and
+`required_assets` inventory. A [material graph](M14_MATERIAL_GRAPH.md) can
+run with no scripts or separate shader files. The engine validates graph
+semantics when loading the scene. Built-in games retain their own checks.
 
 ```bash
 python3 tools/genesis_pack.py validate assets/packages/cascade_src
@@ -97,7 +104,8 @@ Scene::LoadResult result = Scene::loadFromFile(
     "exposure": 1.15, "gamma": 2.2,
     "ambient": [0.03, 0.035, 0.05], "ambient_intensity": 1.0,
     "skybox": true, "ibl": true, "shading": "cook_torrance",
-    "pipeline": "forward"        // forward | custom
+    "prewarm_pipelines": false,  // optional, prepare graphics pipelines synchronously at scene load
+    "pipeline": "forward"        // forward | graph | custom
   },
   "environment": {
     "hdr": "textures/sky.hdr", "intensity": 1.1,

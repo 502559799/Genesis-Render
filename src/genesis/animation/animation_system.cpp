@@ -2,6 +2,7 @@
  * Genesis Render - animation system implementation
  */
 #include "animation/animation_system.hpp"
+#include <charconv>
 
 #include "animation/ragdoll.hpp"
 #include "animation/skeleton.hpp"
@@ -141,7 +142,7 @@ namespace Genesis
             ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
             ECS::MeshComponent *mesh = world.getComponent<ECS::MeshComponent>(entity);
             if (!mesh || !mesh->model) return false;
-            if (!skeleton && (!mesh->model->skins.empty() || !mesh->model->animations.empty()))
+            if (!skeleton && mesh->model->needsPose())
             {
                 SkeletonSystem::initializeSkeleton(world, entity);
                 skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
@@ -169,6 +170,9 @@ namespace Genesis
                     node.scale = skeleton->rest_poses[i].scale;
                     node.mask = NodePose::PositionMask | NodePose::RotationMask | NodePose::ScaleMask;
                     rest.nodes[(int32_t)i] = node;
+                    const auto &weights = skeleton->model->nodes[i].morph_weights;
+                    for (size_t k = 0; k < weights.size(); ++k)
+                        rest.setProperty(int32_t(i), morphProperty(k), weights[k]);
                 }
                 component.player.setRestPose(rest);
             }
@@ -336,6 +340,9 @@ namespace Genesis
                     {
                         ++skeleton->sampled_frames;
                         skeleton->local_poses = skeleton->rest_poses;
+                        if (skeleton->model->has_morph_targets)
+                            for (auto &out : skeleton->skinned_meshes)
+                                if (out.hasMorph()) out.morph_weights = skeleton->model->nodes[out.node_index].morph_weights;
                     }
                     else ++skeleton->held_frames;
                 }
@@ -379,7 +386,23 @@ namespace Genesis
                         }
                     }
                 }
-                for (const PropertyPose &property : pose.properties) applyProperty(world, entity, property);
+                for (const auto &property : pose.properties)
+                {
+                    const auto &name = property.property;
+                    if (skeleton && name.size() > 9 && name.compare(0, 8, "weights[") == 0 && name.back() == ']')
+                    {
+                        if (!sample) continue;
+                        const auto *value = std::get_if<float>(&property.value);
+                        size_t index = 0;
+                        const char *end = name.data() + name.size() - 1;
+                        const auto parsed = std::from_chars(name.data() + 8, end, index);
+                        if (!value || !std::isfinite(*value) || parsed.ec != std::errc{} || parsed.ptr != end) continue;
+                        for (auto &out : skeleton->skinned_meshes)
+                            if (out.node_index == property.node_index && index < out.morph_weights.size())
+                                out.morph_weights[index] = *value;
+                    }
+                    else applyProperty(world, entity, property);
+                }
                 for (const AnimationEvent &event : pose.events)
                 {
                     component.fired_events.push_back(event);

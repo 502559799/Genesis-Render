@@ -26,7 +26,8 @@ build/bin/genesis_editor --backend metal --workspace game \
 - [Metal](../src/genesis/rhi/metal/metal_rate_map.hpp) 用单层 `MTLRasterizationRateMap` 在场景中心保留 1:1 采样。片元着色器使用原生坐标解码器还原 HDR 颜色和深度，供透明物体、TAA 和 SSAO 使用。物理尺寸表示光栅存储范围。额外附件和还原 pass 有内存和执行开销，实际收益取决于着色负载。
 - [Vulkan](../src/genesis/rhi/vulkan/vk_backend.cpp) 要求 Vulkan 1.2 以上、`VK_KHR_fragment_shading_rate`、pipeline 特性、单采样 2×2 速率和动态命令入口。使用整个指定 pass 的 2×2 粗着色，附件尺寸不变，其他 pass 恢复 1×1。本机 MoltenVK 未暴露该扩展，只验证了回退。支持该扩展的独立 Vulkan 设备仍需原生实测。
 - OpenGL 和 WebGPU 当前没有接入原生 VRS。设备不支持时按常规速率绘制，保留单独设置的分辨率比例。`unsupported` 表示无可用路径，`no_scene_pass` 表示没有合格的场景绘制，`rate_setup_failed` 表示当次原生资源或格式条件未满足。
-- [分辨率控制器](../src/genesis/renderer/resolution.hpp) 每四个提交帧取一次现有 Profiler 异步 GPU 样本。连续 5 个高负载样本且平滑耗时超过预算 110% 时降档，连续 10 个低负载样本且平滑耗时低于预算 72% 时升档。步长为 6.25 个百分点，每次调整后冷却 5 个有效样本。连续 8 次未取到有效结果显示 `no_gpu_timing`。WebGPU 原生端使用光栅时间跨度，浏览器构建缺少 GPU 计时提供方时仅使用固定比例。
+- [分辨率控制器](../src/genesis/renderer/resolution.hpp) 通常每四个提交帧取一次 Profiler 异步 GPU 样本。[移动自动档校准](M24_EFFECT_QUALITY.md)期间共用逐帧采样。连续 5 个高负载样本且平滑耗时超过预算 110% 时降档，连续 10 个低负载样本且平滑耗时低于预算 72% 时升档。步长为 6.25 个百分点，每次调整后冷却 5 个有效样本。
+- 冷却期外连续 3 次 GPU 耗时超过 250 ms 时直接降到当前策略下限。孤立的超长帧不进入平滑均值。非正数、非有限值和超过 4 秒的计时丢弃。连续 8 次未取到有效结果显示 `no_gpu_timing`。WebGPU 原生端使用光栅时间跨度，浏览器构建缺少 GPU 计时提供方时仅使用固定比例。
 - 主场景和依赖它的中间目标随比例调整，重置 TAA 历史，旧资源按帧延后释放。阴影图、用户自建 RT、最终输出、HUD 和输入坐标不跟随缩放。GPU 计时包含该后端能采到的其他工作，CPU、阴影或提交受限的场景可能降到下限仍无法达到预算。
 
 ## 配置和观测

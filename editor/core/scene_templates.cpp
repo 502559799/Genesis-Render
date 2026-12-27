@@ -64,6 +64,7 @@ namespace Genesis
             focus_lost.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
             engine.input().processEvent(focus_lost);
             engine.render().pipelineGraph() = Render::PipelineGraph{};
+            engine.render().settings().effect_tier = Render::EffectTier::Inherit;
             engine.render().settings().use_pipeline_graph = false;
             engine.render().settings().pipeline_mode = Render::PipelineMode::Forward;
             engine.render().clearDebugLines();
