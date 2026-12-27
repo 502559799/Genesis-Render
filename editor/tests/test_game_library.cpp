@@ -141,13 +141,14 @@ static void testMobileOptions(const fs::path &home, const GameLibrary::Game &gam
     opts.tier = "adaptive";
     CHECK(opts.arguments(package).empty());
     opts.tier = "auto";
+    opts.trim_modules = true;
     opts.profile = true;
     opts.build_dir = "/tmp/my cache";
     opts.install_confirmed = true;
     const auto args = opts.arguments(package);
     const std::vector<std::string> expected = {"export-mobile", package.path, "--platform", opts.platform,
         "-o", opts.output, "--app-id", opts.app_id, "--app-name", opts.app_name, "--icon", opts.icon,
-        "--quality", opts.quality, "--tier", opts.tier, "--profile", "--install", "--device", opts.device, "--build-dir", opts.build_dir};
+        "--quality", opts.quality, "--tier", opts.tier, "--modules", "auto", "--profile", "--install", "--device", opts.device, "--build-dir", opts.build_dir};
     CHECK(args.size() == expected.size() + 3 && std::equal(expected.begin(), expected.end(), args.begin() + 3));
     opts.platform = "ios";
     CHECK(opts.arguments(package).empty());

@@ -24,7 +24,9 @@
 #include "game/game_ui.hpp"
 #include "game/ui_layout.hpp"
 #include "game/project_manifest.hpp"
+#ifndef GENESIS_SKIP_BUILTIN
 #include "builtin_game_runtime.hpp"
+#endif
 #include "reflection/engine_bindings.hpp"
 #include "resource/asset_package.hpp"
 #include "resource/builtin_game_package.hpp"
@@ -486,6 +488,9 @@ namespace
     struct PlayerSession
     {
         NetOptions network;
+#if GENESIS_MOBILE_PROFILE
+        double package_ms = 0, first_tick_ms = 0;
+#endif
 
         bool startNetwork(std::string &error_out)
         {
@@ -496,6 +501,8 @@ namespace
             return false;
         }
 
+        std::unique_ptr<Engine> engine;
+#ifndef GENESIS_SKIP_BUILTIN
         enum class BuiltinMode
         {
             None = 0,
@@ -503,12 +510,12 @@ namespace
             Gomoku,
         };
 
-        std::unique_ptr<Engine> engine;
         BuiltinMode builtin_mode = BuiltinMode::None;
         Demo::FlappyBirdGame flappy;
         Demo::GomokuGame gomoku;
         Render::CommandBufferPtr builtin_cb;
         Platform::Timer builtin_timer;
+#endif
         std::string project_path;
         std::string scene_path;
         std::string package_path;
@@ -525,8 +532,10 @@ namespace
 
         void close()
         {
+#ifndef GENESIS_SKIP_BUILTIN
             builtin_mode = BuiltinMode::None;
             builtin_cb.reset();
+#endif
             if (engine)
             {
                 engine->shutdown();
@@ -563,6 +572,7 @@ namespace
             rs.settings().hdr_height = keep_h;
         }
 
+#ifndef GENESIS_SKIP_BUILTIN
         void stepBuiltinGame(float dt)
         {
             if (!engine || builtin_mode == BuiltinMode::None || !builtin_cb) return;
@@ -613,9 +623,11 @@ namespace
             }
         }
 
+#endif
         bool tickOnce()
         {
             if (!engine) return false;
+#ifndef GENESIS_SKIP_BUILTIN
 #if defined(GENESIS_MOBILE)
             if (engine->inBackground())
             {
@@ -629,6 +641,7 @@ namespace
             const float dt = fixed_dt > 0.0f ? fixed_dt : std::clamp((float)builtin_timer.tick(), 0.001f, 0.05f);
             if (builtin_mode != BuiltinMode::None)
                 stepBuiltinGame(dt);
+#endif
             return engine->tick();
         }
 
@@ -755,12 +768,18 @@ namespace
                                          {"layout", world.hasComponent<ECS::UILayoutComponent>(e)}});
                 });
             }
+#if GENESIS_MOBILE_PROFILE
+            const auto tick_start = Profile::Clock::now();
+#endif
             // Run 1 boot frame so scripts execute start() and physics syncs initial bodies
             if (!tickOnce() && engine->device() && engine->device()->deviceLost())
             {
                 error_out = "Rendering device lost during boot frame";
                 return false;
             }
+#if GENESIS_MOBILE_PROFILE
+            first_tick_ms = Profile::elapsed(tick_start);
+#endif
             Json dummy;
             std::string bridge_err;
             invokePlaytestBridge(*engine, "setSeed", Json(seed), dummy, bridge_err);
@@ -770,15 +789,24 @@ namespace
         bool loadInitialContent(std::string &error_out)
         {
             if (!engine) return false;
+#ifndef GENESIS_SKIP_BUILTIN
             builtin_mode = BuiltinMode::None;
             builtin_cb.reset();
+#endif
             resetRenderStateForScene();
 
             if (!package_path.empty())
             {
+#if GENESIS_MOBILE_PROFILE
+                const auto package_start = Profile::Clock::now();
+#endif
                 AssetPackagePtr pkg = engine->loadAssetPackage(package_path, &error_out);
+#if GENESIS_MOBILE_PROFILE
+                package_ms = Profile::elapsed(package_start);
+#endif
                 if (!pkg) return false;
 
+#ifndef GENESIS_SKIP_BUILTIN
                 // Support genesis.builtin_game descriptor packages (Flappy Bird / Gomoku)
                 GamePackage::Descriptor game_desc;
                 std::string game_err;
@@ -815,6 +843,7 @@ namespace
                     return true;
                 }
 
+#endif
                 std::string entry;
                 try
                 {
@@ -861,7 +890,7 @@ namespace
 #if defined(__EMSCRIPTEN__)
                             engine->storage().configure("/saves", ns);
 #elif defined(GENESIS_MOBILE)
-                            // The extraction cache is replaced at every launch.
+                            // Saves outlive a cache rebuild or package update.
                             engine->storage().configure(asset_root, ns);
 #else
                             engine->storage().configure(root, ns);
@@ -1797,23 +1826,28 @@ int main(int argc, char **argv)
 #if GENESIS_MOBILE_PROFILE
     const auto boot_start = Profile::Clock::now();
 #endif
-    std::string root;
+    std::string root, package;
 #if defined(__ANDROID__)
     Logger::instance().setCallback([](LogLevel level, const char *message) {
         if (level >= LogLevel::Warn)
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", message);
     });
 #endif
-    if (!Mobile::prepare(root))
+    if (!Mobile::prepare(root, package))
     {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Cannot stage game package: %s", SDL_GetError());
         return 1;
     }
+#if GENESIS_MOBILE_PROFILE
+    const double stage_ms = Profile::elapsed(boot_start);
+#endif
     PlayerSession session;
     session.backend = defaultBackend();
     std::string error;
-    if (!session.open(Json{{"asset_root", root}, {"package", root + "/boot.gpkg"},
-                           {"headless", false}, {"fixed_dt", 0.f}}, error))
+    if (!Mobile::runStep([&] {
+        return session.open(Json{{"asset_root", root}, {"package", package},
+                                 {"headless", false}, {"fixed_dt", 0.f}}, error);
+    }))
     {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Genesis startup failed: %s", error.c_str());
         return 1;
@@ -1821,12 +1855,13 @@ int main(int argc, char **argv)
     SDL_Log("Genesis ready: %s %ux%u", RHI::backendTypeName(session.backend),
             session.engine->render().width(), session.engine->render().height());
 #if GENESIS_MOBILE_PROFILE
-    Mobile::PlayerProfile::startup(*session.engine, boot_start);
+    Mobile::PlayerProfile::startup(*session.engine, boot_start, stage_ms, session.package_ms, session.first_tick_ms);
     Mobile::PlayerProfile profiler;
-    while (profiler.tick(*session.engine, [&] { return session.tickOnce(); })) {}
+    auto step = [&] { return profiler.tick(*session.engine, [&] { return session.tickOnce(); }); };
 #else
-    while (session.tickOnce()) {}
+    auto step = [&] { return session.tickOnce(); };
 #endif
+    while (Mobile::runStep(step)) {}
     session.close();
     return 0;
 #else

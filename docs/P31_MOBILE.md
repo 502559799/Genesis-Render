@@ -14,6 +14,8 @@ C++ 均为 Release 构建。APK 名称中的 debug 指签名用途。默认命�
 
 ## 在 Game Center 导出
 
+默认保留全部可选模块。仅使用固定游戏包时，可以勾选 **Auto trim unused modules**。导出结果中会显示成品大小和省略的模块。详见 [M2-5 的选择与验收](M25_MOBILE_MODULES.md)。
+
 1. `cmake --build build --target GenesisEditor -j 6`，重启 `./build/bin/genesis_editor --workspace center`。保存修改后选中游戏卡片，点 `Export mobile...`。`Projects` 读取磁盘工程；`Packages` 使用包内快照。二者不会自动同步。
 2. 选择平台、输出目录（默认 `~/GenesisExports/` 下按来源和平台隔离）、画质及是否记录性能。可选填 App ID、App name、Icon（方形 PNG，最大 4096×4096）和 Build dir。`Build only` 后台构建，不操作设备。不要把输出目录放在源工程内。
 3. Android 或 iOS 模拟器可选 `Build and install...`，核对设备、应用 ID 后再点 `Confirm build and install`。编译前检查在线设备；多台在线必须填写 Android 序列号或已启动的模拟器 UDID。CLI 等价参数是 `--install [--device 标识]`。只安装可信游戏；同 ID 会尝试覆盖，安装失败不会卸载旧包。iOS 真机仅构建。部署成功表示启动请求已发出，仍须检查 `Genesis ready` 和游戏画面。
@@ -189,7 +191,7 @@ end
 
 ## 实现边界与验证范围
 
-- [原生入口](../tools/genesis_player.cpp) 复用 PlayerSession、场景加载、Lua、Jolt、渲染和存档。[移动端启动](../mobile/mobile_boot.cpp) 每次把包和默认字体拷到应用私有目录，再由引擎解包。Android 使用独立的 `assets/genesis/` 路径避免旧文件遮蔽更新。存档在可写目录下的 `.genesis_save`，独立于 `.package_cache`。运行时关闭自动重导入，进入后台时暂停模拟和音频并刷写脏存档。Android 恢复时重建 Vulkan 交换链，收到低内存事件时收缩 CPU 缓存。
+- [原生入口](../tools/genesis_player.cpp) 复用 PlayerSession、场景加载、Lua、Jolt、渲染和存档。[移动端启动](../mobile/mobile_boot.cpp) 直接读取应用中的游戏包，Android 无法直接读取时回退到复制。默认字体仍复制到私有目录。再次启动会验证已有提取缓存，失效时重建。存档在可写目录下的 `.genesis_save`，独立于 `.package_cache`。运行时关闭自动重导入，进入后台时暂停模拟和音频并刷写脏存档。Android 恢复时重建 Vulkan 交换链，收到低内存事件时收缩 CPU 缓存。
 - [坐标映射](../src/genesis/platform_layer/mobile_viewport.hpp) 按屏幕比例扩展 960×540 逻辑画布。脚本、最终 2D 绘制和触摸共用坐标。3D 与离屏纹理仍按渲染目标的像素尺寸工作。当前只提供横屏。键盘专用游戏需要自行补触控按钮。Android 尝试系统 Noto CJK 和 DroidSansFallback，具体字形覆盖取决于设备安装的字体。
 - 当前不含 V8、FFmpeg 视频解码、外部 AI CLI 或 Lua 的系统命令执行。仅含 JS 脚本或声明 JS 的包会在构建前报错。混合包中依赖 JS 的逻辑仍不可用。
 - 本轮跑过 Pixel 3a API 35 arm64 模拟器的 Vulkan 和 iPhone 16 iOS 18.1 模拟器的 Metal。两端都检查了 Ion 标题、Prism 渲染和前后台恢复。Android 还用系统点按验证了重试、暂停、覆盖安装保留最高分及 Prism 的按钮。iOS 的 Prism 按钮通过独立测试包在 SDL 触摸入口回放，正式包无回放代码。XCTest 未能完成系统级点按。iOS 启动时可见 SDL UIKit 的 `Unbalanced calls to begin/end appearance transitions` 警告，实测能显示并恢复画面。iOS 真机仅完成交叉编译，签名与安装待验证。两平台的真机性能与功耗还需专项测试。

@@ -55,3 +55,43 @@ TEST(p35_package, large_entry_crc_size_and_overwrite)
     }
     fs::remove_all(root);
 }
+
+TEST(m25_mobile, verified_extraction_rejects_incomplete_stale_and_linked_files)
+{
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("genesis_m25_" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(dir)) { CHECK(false); return; }
+    const auto root = dir / "cache";
+    Genesis::AssetPackage package;
+    CHECK(package.loadFromFile(std::string(GENESIS_ASSET_DIR) + "/packages/gomoku.gpkg"));
+    CHECK(!package.matchesExtraction(root.string()));
+    CHECK(package.extractAll(root.string()));
+    CHECK(package.matchesExtraction(root.string()));
+    if (!package.entries().empty())
+    {
+        const auto file = root / package.entries().front().path;
+        const auto moved = dir / "same-data";
+        fs::rename(file, moved);
+        CHECK(!package.matchesExtraction(root.string()));
+        std::error_code ec;
+        fs::create_symlink(moved, file, ec);
+        if (!ec)
+        {
+            CHECK(!package.matchesExtraction(root.string()));
+            fs::remove(file);
+        }
+        fs::rename(moved, file);
+        std::ofstream(root / "obsolete.lua") << "return true";
+        CHECK(!package.matchesExtraction(root.string()));
+        fs::remove(root / "obsolete.lua");
+        CHECK(package.matchesExtraction(root.string()));
+        std::fstream stream(file, std::ios::in | std::ios::out | std::ios::binary);
+        const auto byte = stream.get();
+        stream.seekp(0);
+        stream.put(static_cast<char>(byte ^ 1));
+        stream.close();
+        CHECK(!package.matchesExtraction(root.string()));
+    }
+    fs::remove_all(dir);
+}

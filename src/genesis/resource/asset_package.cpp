@@ -14,6 +14,10 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
+#if defined(__ANDROID__) && defined(GENESIS_MOBILE)
+#include "platform_layer/android_asset.hpp"
+#endif
 #if defined(GENESIS_MOBILE)
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -55,6 +59,15 @@ namespace Genesis
         std::shared_ptr<const uint8_t> packageBytes(const std::string &path, size_t &size)
         {
 #if defined(GENESIS_MOBILE)
+#if defined(__ANDROID__)
+            if (path == "apk://genesis/boot.gpkg")
+            {
+                std::string staged;
+                auto mapped = Platform::openAndroidBootAsset(size, staged);
+                if (mapped || staged.empty()) return mapped;
+                return packageBytes(staged, size);
+            }
+#endif
             if (std::filesystem::path(path).filename() == "boot.gpkg")
             {
                 const int fd = ::open(path.c_str(), O_RDONLY);
@@ -305,6 +318,42 @@ namespace Genesis
         if (!read(path, data)) return false;
         out.assign(reinterpret_cast<const char *>(data.data()), data.size());
         return true;
+    }
+
+    bool AssetPackage::matchesExtraction(const std::string &dir) const
+    {
+        namespace fs = std::filesystem;
+        const fs::path root(dir);
+        std::error_code ec;
+        if (!loaded_ || !fs::is_directory(fs::symlink_status(root, ec))) return false;
+        // Never trust a stamp alone. Reject extra files (including stale scripts),
+        // links, partial writes and equal-size changes after an app update.
+        std::unordered_map<std::string, const PackageEntry *> pending;
+        for (const auto &e : entries_)
+            if (!pending.emplace(e.path, &e).second) return false;
+        std::vector<uint8_t> chunk(64 * 1024);
+        for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        {
+            const auto status = it->symlink_status(ec);
+            if (ec) return false;
+            if (fs::is_directory(status)) continue;
+            if (!fs::is_regular_file(status)) return false;
+            const auto found = pending.find(it->path().lexically_relative(root).generic_string());
+            if (found == pending.end() || it->file_size(ec) != found->second->raw_size || ec) return false;
+            std::ifstream file(it->path(), std::ios::binary);
+            if (!file) return false;
+            uLong crc = crc32(0, Z_NULL, 0);
+            for (size_t left = found->second->raw_size; left; )
+            {
+                const size_t n = std::min(left, chunk.size());
+                if (!file.read(reinterpret_cast<char *>(chunk.data()), n)) return false;
+                crc = crc32(crc, chunk.data(), static_cast<uInt>(n));
+                left -= n;
+            }
+            if (crc != found->second->crc32) return false;
+            pending.erase(found);
+        }
+        return !ec && pending.empty();
     }
 
     bool AssetPackage::extractAll(const std::string &dir, std::string *error) const

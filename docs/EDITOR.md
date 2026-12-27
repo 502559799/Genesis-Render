@@ -58,6 +58,10 @@
    - 点击右上角 **`Export .gpkg`** 即可将 3D + 2D 混合场景（自动将 2D 画布元素烘焙为运行时 `screen_space` 组件、将参数化运动烘焙为 `scripts/editor_motion.lua`、收集全部纹理/HDR/模型/音频并计算 CRC32 + zlib 压缩）导出为标准 `GENPKG01` 单文件包。
    - 原生媒体组件直接导出，避免旧画布再生成一层静态图片。包携带图集、描述符、原视频和可用海报。详见 [Mac 验收](MEDIA_MAC_ACCEPTANCE.md) 与 [编辑器渲染优化](MEDIA_PERFORMANCE.md)。
 
+### 移动端导出
+
+在 **Game Center → Export mobile...** 中，固定内容可以勾选 **Auto trim unused modules**。需要包外素材时保持关闭。构建结果会显示成品体积、原生代码体积和省略的模块。详见 [M2-5](M25_MOBILE_MODULES.md)。
+
 ### Pipeline 工作区
 
 在顶部勾选 **Regression**，可在独立 Player 中对已保存场景录制性能和画面基线。点 **Compare** 复测，查看帧耗时、内存变化和差异热力图。也可以直接选择 **Relay Arena** 球场或 **PBR Reference** 标准头盔。详见[自动性能与画面回归](P61_REGRESSION.md)。如需和 Three.js、Filament 对照，请用[跨引擎基准工具](M11_REFERENCE.md)生成浏览器报告。

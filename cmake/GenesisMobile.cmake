@@ -9,6 +9,24 @@ foreach(flag ENABLE_JS ENABLE_TRACY ENABLE_FFMPEG BUILD_DEMO BUILD_EDITOR BUILD_
     set(GENESIS_${flag} OFF)
 endforeach()
 
+# Only the fixed-package CLI supplies a trim plan. Refuse to reuse a plan
+# after a package change, including an incremental Ninja reconfiguration.
+set(GENESIS_MOBILE_TRIM "" CACHE STRING "Optional modules omitted by export-mobile")
+set(GENESIS_MOBILE_TRIM_SHA256 "" CACHE STRING "Package used to select mobile modules")
+if(GENESIS_MOBILE_TRIM)
+    file(SHA256 "${GENESIS_MOBILE_PACKAGE}" package_hash)
+    if(NOT package_hash STREQUAL GENESIS_MOBILE_TRIM_SHA256)
+        message(FATAL_ERROR "Package changed. Run export-mobile again to refresh the module plan.")
+    endif()
+    foreach(module IN LISTS GENESIS_MOBILE_TRIM)
+        if(NOT module MATCHES "^(builtin|draco|meshopt|ktx2)$")
+            message(FATAL_ERROR "Invalid mobile module: ${module}")
+        endif()
+        string(TOUPPER "${module}" module)
+        set(GENESIS_SKIP_${module} ON)
+    endforeach()
+endif()
+
 set(GENESIS_SDL_SOURCE "" CACHE PATH "SDL 2.32.10 source tree")
 if(NOT EXISTS "${GENESIS_SDL_SOURCE}/include/SDL.h")
     message(FATAL_ERROR "Specify the SDL2 sources with -DGENESIS_SDL_SOURCE")

@@ -199,7 +199,7 @@ namespace Genesis::Editor
             int build_number = 1;
             int platform = 0, quality = 0, tier = 0;
             bool open = false, profile = false, confirm = false, custom_output = false;
-            bool web = false, preview = false;
+            bool web = false, preview = false, trim_modules = false;
 
             static constexpr const char *platforms[] = {"android", "ios-simulator", "ios", "aab", "ipa"};
             bool release() const { return platform == 3 || platform == 4; }
@@ -284,6 +284,11 @@ namespace Genesis::Editor
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip(
                         "Applies to scenes set to Inherit Player. Caps shadow, reflection, cloud, fog and DDGI work.");
                     ImGui::Combo("Resolution", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
+                    ImGui::Checkbox("Auto trim unused modules", &trim_modules);
+                    ImGui::TextWrapped(trim_modules ?
+                        "Fixed package only. Checks all bundled assets for built-in games, Draco, Meshopt and KTX2. "
+                        "Rebuild when content changes." :
+                        "All modules included. Keep this setting for external or downloaded assets.");
                     ImGui::TextWrapped("Short clips (up to 120 s) are converted locally with FFmpeg. "
                                        "The mobile copy can be larger. Source files stay unchanged.");
                     ImGui::InputTextWithHint("Build dir", "Default platform cache", build, sizeof(build));
@@ -334,6 +339,7 @@ namespace Genesis::Editor
                     options.icon = icon;
                     options.quality = qualities[quality];
                     options.tier = tiers[tier];
+                    options.trim_modules = trim_modules;
                     options.profile = profile;
                     options.build_dir = build;
                     options.install_confirmed = confirm && !release();

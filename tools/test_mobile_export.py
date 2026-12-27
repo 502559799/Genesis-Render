@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -51,6 +52,55 @@ class MobileExportTest(unittest.TestCase):
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0 if success else 1, result.stderr)
         return json.loads(result.stdout) if success else result.stderr
+
+    def test_module_selection_scans_the_whole_fixed_package(self):
+        self.make({})
+        original = self.package.read_bytes()
+        self.assertEqual(self.cli()["modules"]["removed"], [])
+        self.assertEqual(self.cli("--modules", "auto")["modules"]["kept"], [])
+        self.assertEqual(self.package.read_bytes(), original)
+        scene = "scenes/main.scene.json"
+        files = {scene: b'{"entities":[]}', "scripts/load.lua": b"-- load other scenes later"}
+        for codec in ("raw", "draco", "meshopt"):
+            name = f"models/iris_{codec}.glb"
+            files[name] = (mobile.ROOT / "assets" / name).read_bytes()
+            with contextlib.redirect_stdout(io.StringIO()):
+                write_package(self.package, {"scene": scene}, files.items())
+            plan = self.cli("--modules", "auto")["modules"]
+            if codec == "raw":
+                self.assertEqual(plan["kept"], [])
+            else:
+                self.assertEqual(plan["required_by"][codec], name)
+        self.assertEqual(plan["kept"], ["draco", "meshopt", "ktx2"])
+        self.assertEqual(plan["removed"], ["builtin"])
+        self.package = mobile.ROOT / "assets/packages/gomoku.gpkg"
+        self.assertIn("builtin", self.cli("--modules", "auto")["modules"]["kept"])
+
+    def test_uncertain_models_keep_decoders_and_ktx2_is_not_extension_only(self):
+        for name, data in (("damaged.glb", b"glTF"), ("bad.gltf", b"{}")):
+            plan = mobile.ModulePlan("auto")
+            plan.observe(name, data)
+            self.assertEqual(plan.report()["removed"], ["builtin"])
+        for name, data in (("later.KTX2", b""), ("image.bin", b"123" + bytes.fromhex("ab4b5458203230bb0d0a1a0a")),
+                           ("asset.gltf", b'{"asset":{},"buffers":[{"uri":"data:application/octet-stream;base64,AA=="}]}')):
+            plan = mobile.ModulePlan("auto")
+            plan.observe(name, data)
+            self.assertEqual(plan.report()["kept"], ["ktx2"])
+
+    def test_product_size_is_distinct_from_archive_entry_sizes(self):
+        for suffix, base in ((".apk", ""), (".aab", "base/"), (".ipa", "Payload/GenesisMobile.app/")):
+            product = self.root / ("export" + suffix)
+            with zipfile.ZipFile(product, "w", zipfile.ZIP_DEFLATED) as z:
+                if suffix == ".ipa":
+                    z.writestr(base + "GenesisMobile", b"x" * 4096)
+                else:
+                    for lib in ("libmain.so", "libSDL2.so"):
+                        z.writestr(base + "lib/arm64-v8a/" + lib, b"x" * 2048)
+                    base += "assets/genesis/"
+                z.writestr(base + "boot.gpkg", b"abc")
+                z.writestr(base + "DejaVuSans.ttf", b"font")
+            self.assertEqual(mobile.product_sizes(product),
+                             dict(product=product.stat().st_size, native=4096, package=3, font=4))
 
     def test_effect_tier_is_independent_of_resolution(self):
         self.make({})

@@ -46,7 +46,8 @@ class MobileProfileTests(unittest.TestCase):
             "Genesis ktx2 prepare_ms=0.001 ok=0 first_mip=0 bytes=0",
             "Genesis startup boot_ms=1401.220 astc=1 etc2=1 gpu_texture_bytes=175072 "
             "tier_request=auto tier=medium tier_reason=unknown_capacity shadow_atlas=1024 "
-            "prewarm=1 warm_ms=9.275 warm_created=12 first_ready=1 first_created=0 first_create_ms=0.000",
+            "prewarm=1 warm_ms=9.275 warm_created=12 first_ready=1 first_created=0 first_create_ms=0.000 "
+            "stage_ms=1.000 package_ms=5.013 first_tick_ms=24.200 cache_hit=1",
             "Genesis texture codec=Basis ETC1S format=ETC2_RGB8_SRGB width=512 height=512 levels=10 bytes=174776",
             "Genesis texture codec=ETC2 RGB format=ETC2_RGB8_SRGB width=4 height=4 levels=2 bytes=16",
             window(),
@@ -55,6 +56,9 @@ class MobileProfileTests(unittest.TestCase):
         self.assertEqual(rows[4]["codec"], "Basis ETC1S")
         stats = profile.summarize(rows, [])
         self.assertEqual(stats["startup"]["boot_ms"], 1401.22)
+        self.assertEqual(stats["startup"]["cache_hit"], 1)
+        self.assertEqual(stats["startup"]["package_ms"], 5.013)
+        self.assertEqual(stats["startup"]["first_tick_ms"], 24.2)
         self.assertEqual(stats["startup"]["tier_request"], "auto")
         self.assertEqual(stats["startup"]["tier"], "medium")
         self.assertEqual(stats["startup"]["tier_reason"], "unknown_capacity")

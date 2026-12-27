@@ -74,6 +74,7 @@ namespace Genesis::Editor
         add("--icon", icon);
         add("--quality", quality);
         add("--tier", tier);
+        if (trim_modules) add("--modules", "auto");
         if (profile) args.emplace_back("--profile");
         if (install_confirmed)
         {
@@ -111,6 +112,25 @@ namespace Genesis::Editor
         std::string message = "Built";
         if (doc.contains("app_id") && doc["app_id"].is_string()) message += " " + doc["app_id"].get<std::string>();
         message += ": " + doc["product"].get<std::string>();
+        if (doc.contains("size_bytes") && doc["size_bytes"].is_object())
+        {
+            const auto &sizes = doc["size_bytes"];
+            auto mib = [&](const char *key) {
+                const auto tenths = sizes[key].get<uint64_t>() * 10 / (1024 * 1024);
+                return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+            };
+            if (sizes.contains("product") && sizes["product"].is_number_unsigned() &&
+                sizes.contains("native") && sizes["native"].is_number_unsigned())
+                message += "\nProduct " + mib("product") + " MiB, uncompressed native code " + mib("native") + " MiB.";
+        }
+        if (doc.contains("modules") && doc["modules"].is_object() &&
+            doc["modules"].contains("removed") && doc["modules"]["removed"].is_array())
+        {
+            std::string removed;
+            for (const auto &item : doc["modules"]["removed"])
+                if (item.is_string()) removed += (removed.empty() ? "" : ", ") + item.get<std::string>();
+            message += removed.empty() ? "\nAll optional modules included." : "\nOmitted modules: " + removed;
+        }
         if (doc.contains("migrations") && doc["migrations"].is_array() && !doc["migrations"].empty() &&
             doc.contains("source_package_bytes") && doc["source_package_bytes"].is_number_unsigned() &&
             doc.contains("mobile_package_bytes") && doc["mobile_package_bytes"].is_number_unsigned())

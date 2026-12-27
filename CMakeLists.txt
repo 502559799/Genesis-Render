@@ -439,26 +439,39 @@ endif()
 # Keep the glTF codecs in the same archive as the engine for mobile and Web.
 # Draco only contains its glTF decoder subset. Meshoptimizer v1.0 is required
 # for KHR_meshopt_compression (vertex stream v1 and the COLOR filter).
-file(GLOB_RECURSE GENESIS_DRACO_SOURCES CONFIGURE_DEPENDS ${GENESIS_EXTERNAL_DIR}/draco/*.cc)
-list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_DRACO_SOURCES}
-    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/indexcodec.cpp
-    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexcodec.cpp
-    ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexfilter.cpp)
-# KTX2 runtime only. No encoder, network fetch or host-specific codec dependency.
-set(GENESIS_KTX_SOURCES
-    ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
-    ${GENESIS_EXTERNAL_DIR}/basisu/zstd/zstddeclib.c
-    ${GENESIS_EXTERNAL_DIR}/detex/clamp.c
-    ${GENESIS_EXTERNAL_DIR}/detex/decompress-etc.c
-    ${GENESIS_EXTERNAL_DIR}/detex/decompress-eac.c)
-list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_KTX_SOURCES})
-set_source_files_properties(${GENESIS_KTX_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
-set_property(SOURCE ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    BASISD_SUPPORT_DXT1=0 BASISD_SUPPORT_DXT5A=0 BASISD_SUPPORT_BC7=0
-    BASISD_SUPPORT_ATC=0 BASISD_SUPPORT_PVRTC1=0 BASISD_SUPPORT_PVRTC2=0
-    BASISD_SUPPORT_FXT1=0 BASISD_SUPPORT_ETC2_EAC_RG11=0
-    BASISD_SUPPORT_ASTC_HIGHER_OPAQUE_QUALITY=1 BASISD_USE_UNALIGNED_WORD_READS=0)
+if(GENESIS_SKIP_DRACO)
+    set_property(SOURCE src/genesis/resource/gltf_compression.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_SKIP_DRACO=1)
+else()
+    file(GLOB_RECURSE GENESIS_DRACO_SOURCES CONFIGURE_DEPENDS ${GENESIS_EXTERNAL_DIR}/draco/*.cc)
+    list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_DRACO_SOURCES})
+endif()
+if(GENESIS_SKIP_MESHOPT)
+    set_property(SOURCE src/genesis/resource/gltf_compression.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_SKIP_MESHOPT=1)
+else()
+    list(APPEND GENESIS_ENGINE_ALL_SOURCES
+        ${GENESIS_EXTERNAL_DIR}/meshoptimizer/indexcodec.cpp
+        ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexcodec.cpp
+        ${GENESIS_EXTERNAL_DIR}/meshoptimizer/vertexfilter.cpp)
+endif()
+if(GENESIS_SKIP_KTX2)
+    set_property(SOURCE src/genesis/resource/ktx2.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_SKIP_KTX2=1)
+else()
+    # KTX2 runtime only. No encoder, network fetch or host-specific codec dependency.
+    set(GENESIS_KTX_SOURCES
+        ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
+        ${GENESIS_EXTERNAL_DIR}/basisu/zstd/zstddeclib.c
+        ${GENESIS_EXTERNAL_DIR}/detex/clamp.c
+        ${GENESIS_EXTERNAL_DIR}/detex/decompress-etc.c
+        ${GENESIS_EXTERNAL_DIR}/detex/decompress-eac.c)
+    list(APPEND GENESIS_ENGINE_ALL_SOURCES ${GENESIS_KTX_SOURCES})
+    set_source_files_properties(${GENESIS_KTX_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
+    set_property(SOURCE ${GENESIS_EXTERNAL_DIR}/basisu/transcoder/basisu_transcoder.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS
+        BASISD_SUPPORT_DXT1=0 BASISD_SUPPORT_DXT5A=0 BASISD_SUPPORT_BC7=0
+        BASISD_SUPPORT_ATC=0 BASISD_SUPPORT_PVRTC1=0 BASISD_SUPPORT_PVRTC2=0
+        BASISD_SUPPORT_FXT1=0 BASISD_SUPPORT_ETC2_EAC_RG11=0
+        BASISD_SUPPORT_ASTC_HIGHER_OPAQUE_QUALITY=1 BASISD_USE_UNALIGNED_WORD_READS=0)
+endif()
 add_subdirectory(src/external/JoltPhysics)
 add_library(GenesisEngine STATIC ${GENESIS_ENGINE_ALL_SOURCES} ${IMGUI_SOURCES} ${LUA_SOURCES} ${GENESIS_TRACY_SOURCES})
 

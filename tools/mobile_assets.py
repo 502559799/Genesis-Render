@@ -80,7 +80,7 @@ def _migrate_scene(scene, path, read, changes, videos):
             changes.append(f"{where}: {size} -> {size[0]}")
 
 
-def inspect_lua_package(source: Path, player: str, visit_scene):
+def inspect_lua_package(source: Path, player: str, visit_scene, modules=None):
     """Read and validate the actual payload once, without extracting paths."""
     try:
         manifest, entries, payload = read_package(source)
@@ -123,7 +123,12 @@ def inspect_lua_package(source: Path, player: str, visit_scene):
 
     scene_name = ""
     if meta.get("format") == BUILTIN_GAME_FORMAT:
-        errors = validate_builtin_game(meta, {name: read(name) for name in index})
+        assets = {name: read(name) for name in index}
+        if modules and modules.mode == "auto":
+            modules.required["builtin"] = "genesis.builtin_game"
+            for name, data in assets.items():
+                modules.observe(name, data)
+        errors = validate_builtin_game(meta, assets)
         if errors:
             raise ValueError("; ".join(errors))
     else:
@@ -136,6 +141,8 @@ def inspect_lua_package(source: Path, player: str, visit_scene):
             raise ValueError(f"Missing package entry scene: {entry}")
         for name in index:
             data = read(name)
+            if modules and modules.mode == "auto":
+                modules.observe(name, data)
             if name != entry and not name.endswith(".scene.json"):
                 continue
             scene = _object(data, name)
@@ -145,7 +152,7 @@ def inspect_lua_package(source: Path, player: str, visit_scene):
     return meta, project, scene_name, index, read
 
 
-def prepare_package(source: Path, destination: Path):
+def prepare_package(source: Path, destination: Path, modules=None):
     """Write only a migrated, private copy if needed."""
     changes, updated, videos = [], {}, {}
 
@@ -155,7 +162,7 @@ def prepare_package(source: Path, destination: Path):
         if count != len(changes):
             updated[name] = json.dumps(scene, ensure_ascii=False, allow_nan=False).encode()
 
-    meta, project, scene_name, index, read = inspect_lua_package(source, "native mobile", migrate)
+    meta, project, scene_name, index, read = inspect_lua_package(source, "native mobile", migrate, modules)
     if meta.get("format") != BUILTIN_GAME_FORMAT:
         adapt_videos(index, read, videos, updated, changes)
         adapt_formats(index, read, updated, changes)

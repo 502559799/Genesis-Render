@@ -712,6 +712,7 @@ namespace Genesis
         const auto cache = ResourceIO::joinPath(config_.asset_dir, ".package_cache");
         std::string root;
         std::error_code ec;
+        bool reuse = false;
         if (config_.isolate_package_cache)
         {
             // Claim a new directory atomically. No process may clear another player's
@@ -732,9 +733,20 @@ namespace Genesis
         else
         {
             root = ResourceIO::joinPath(cache, safe_name.empty() ? "unnamed" : safe_name);
-            std::filesystem::remove_all(root, ec);
+#if defined(GENESIS_MOBILE)
+            reuse = package->matchesExtraction(root);
+#endif
+            if (!reuse)
+            {
+                std::filesystem::remove_all(root, ec);
+                if (ec)
+                {
+                    if (error) *error = "Cannot replace package cache: " + ec.message();
+                    return nullptr;
+                }
+            }
         }
-        if (!package->extractAll(root, error))
+        if (!reuse && !package->extractAll(root, error))
         {
             if (config_.isolate_package_cache) std::filesystem::remove_all(root, ec);
             GEN_LOG_ERROR("[Package] extraction failed for %s", path.c_str());
@@ -742,6 +754,7 @@ namespace Genesis
         }
         unloadAssetPackage();
         active_package_ = package;
+        package_cache_hit_ = reuse;
         package_root_ = root;
         GEN_LOG_INFO("[Package] '%s' ready at %s", package->name().c_str(), root.c_str());
         return package;
@@ -750,6 +763,7 @@ namespace Genesis
     void Engine::unloadAssetPackage()
     {
         active_package_.reset();
+        package_cache_hit_ = false;
         if (config_.isolate_package_cache && !package_root_.empty())
         {
             std::error_code ec;

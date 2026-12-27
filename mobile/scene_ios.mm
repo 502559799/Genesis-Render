@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#include "mobile_boot.hpp"
 #include <SDL2/SDL_syswm.h>
 
 // SDL 2 owns the UIWindow and the Metal view. UIKit can connect its single
@@ -50,5 +51,18 @@ namespace Genesis::Platform
         playerWindow = info.info.uikit.window;
         attachWindow();
         return true;
+    }
+}
+
+namespace Genesis::Mobile
+{
+    // SDL_main owns a long-running loop. Drain UIKit and Metal temporaries
+    // after startup and each tick, including ticks while suspended.
+    bool inAutoreleasePool(void *context, bool (*run)(void *))
+    {
+        @autoreleasepool
+        {
+            return run(context);
+        }
     }
 }

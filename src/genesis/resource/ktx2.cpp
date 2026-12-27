@@ -1,9 +1,11 @@
 #include "resource/ktx2.hpp"
 #include "resource/resource_types.hpp"
+#ifndef GENESIS_SKIP_KTX2
 #include "external/basisu/transcoder/basisu_transcoder.h"
 #include "external/basisu/transcoder/basisu_astc_helpers.h"
 #include "external/basisu/zstd/zstd.h"
 #include "external/detex/detex.h"
+#endif
 #include "foundation_layer/genesis_log.hpp"
 #if GENESIS_MOBILE_PROFILE
 #include <SDL2/SDL.h>
@@ -17,10 +19,33 @@ namespace Genesis::Ktx2
 {
     namespace
     {
+        constexpr uint8_t magic[] = {0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 13, 10, 26, 10};
+    }
+
+    bool isContainer(const uint8_t *data, size_t count)
+    {
+        return data && count >= sizeof(magic) && !std::memcmp(data, magic, sizeof(magic));
+    }
+
+#ifdef GENESIS_SKIP_KTX2
+    bool inspect(const Bytes &, Info &out, std::string &error)
+    {
+        out = {};
+        error = "KTX2 decoder omitted from this fixed mobile package";
+        return false;
+    }
+    bool prepare(const Bytes &file, const RHI::DeviceInfo &, int, Texture &out, std::string &error, uint64_t)
+    {
+        out = {};
+        return inspect(file, out, error);
+    }
+    std::shared_ptr<ImageData> preview(const Bytes &, const std::string &) { return {}; }
+#else
+    namespace
+    {
         using F = RHI::PixelFormat;
         using Target = basist::transcoder_texture_format;
         constexpr uint64_t maxBytes = 256ull << 20;
-        constexpr uint8_t magic[] = {0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 13, 10, 26, 10};
 
         uint32_t u32(const uint8_t *p)
         {
@@ -79,11 +104,6 @@ namespace Genesis::Ktx2
             return true;
         }
 
-    }
-
-    bool isContainer(const uint8_t *data, size_t count)
-    {
-        return data && count >= sizeof(magic) && !std::memcmp(data, magic, sizeof(magic));
     }
 
     bool inspect(const Bytes &file, Info &out, std::string &error)
@@ -286,6 +306,8 @@ namespace Genesis::Ktx2
         image->pixels = std::move(tex.data);
         return image;
     }
+
+#endif
 
     RHI::RHITexture *upload(RHI::RHIDevice &device, const Texture &tex, const std::string &name)
     {

@@ -217,6 +217,7 @@ namespace Genesis
         // unloadAssetPackage().
         AssetPackagePtr loadAssetPackage(const std::string &path, std::string *error = nullptr);
         void unloadAssetPackage();
+        bool packageCacheHit() const { return package_cache_hit_; }
         const AssetPackagePtr &activePackage() const { return active_package_; }
         const std::string &packageRoot() const { return package_root_; }
 
@@ -279,6 +280,7 @@ namespace Genesis
         ECS::CameraControllerSystem *camera_controller_system_ = nullptr;
 
         AssetPackagePtr active_package_;
+        bool package_cache_hit_ = false;
         std::string package_root_;
 
         struct PendingSceneLoad

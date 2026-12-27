@@ -1,4 +1,5 @@
 """Native Genesis Player packaging for arm64 Android, iOS and iOS Simulator."""
+import hashlib
 import json
 import os
 import plistlib
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from mobile_assets import prepare_package
 import mobile_release
+from mobile_modules import ModulePlan, product_sizes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -173,7 +175,14 @@ def export(args):
         if source.is_dir():
             package = Path(work) / "game.gpkg"
             run(sys.executable, ROOT / "tools/genesis_cli.py", "pack", source, "-o", package)
-        gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg")
+        elif args.modules == "auto" and not args.check_only:
+            # Scan a private snapshot. A simultaneous Editor save must not mix the
+            # previous package's decoder selection with a newly written payload.
+            package = Path(work) / "input" / source.name
+            package.parent.mkdir()
+            shutil.copyfile(source, package)
+        plan = ModulePlan(args.modules)
+        gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg", plan)
         app_id = args.app_id if args.app_id is not None else app_id
         title = (args.app_name if args.app_name is not None else title).strip()
         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+", app_id) or len(app_id) > 155:
@@ -182,6 +191,7 @@ def export(args):
             raise ValueError("Invalid application name")
         result = {"ok": True, "platform": args.platform, "app_id": app_id, "app_name": title,
                   "quality": args.quality, "tier": args.tier, "profile": args.profile, "migrations": changes,
+                  "modules": plan.report(),
                   "source_package_bytes": package.stat().st_size, "mobile_package_bytes": gpkg.stat().st_size}
         if release:
             result.update(format=args.format, version=args.version, build_number=args.build_number,
@@ -220,7 +230,17 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
     staged = build / "game.gpkg"
     if staged.resolve() != gpkg:
         shutil.copyfile(gpkg, staged)
-    options = ["-DCMAKE_BUILD_TYPE=Release", f"-DGENESIS_SDL_SOURCE={sdl}",
+    removed = result["modules"]["removed"]
+    digest = ""
+    if removed:
+        with gpkg.open("rb") as stream:
+            checksum = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(block)
+            digest = checksum.hexdigest()
+    # Always reset both cache entries, even on a full export after an auto build.
+    options = ["-DCMAKE_BUILD_TYPE=Release", f"-DGENESIS_MOBILE_TRIM={';'.join(removed)}",
+               f"-DGENESIS_MOBILE_TRIM_SHA256={digest}", f"-DGENESIS_SDL_SOURCE={sdl}",
                f"-DGENESIS_MOBILE_QUALITY={args.quality}", f"-DGENESIS_MOBILE_TIER={args.tier}",
                f"-DGENESIS_MOBILE_PROFILE={'ON' if args.profile else 'OFF'}",
                f"-DGENESIS_MOBILE_PACKAGE={staged}", f"-DGENESIS_MOBILE_ID={app_id}"]
@@ -268,6 +288,7 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
             signing = "simulator" if platform == "ios-simulator" else "requires_provisioning"
     if release:
         result["signature_verified"] = True
+    result["size_bytes"] = product_sizes(product)
     if device:
         install(platform, sdk, device, product, app_id)
     return dict(result, product=str(product), signing=signing, installed_device=device)

@@ -1260,6 +1260,8 @@ def main() -> int:
                         help="Default 3D resolution policy for scenes without explicit scaling settings")
     mobile.add_argument("--tier", choices=("scene", "auto", "low", "medium", "high"), default="scene",
                         help="Effect budget for scenes without render.quality_tier (default: preserve authored effects)")
+    mobile.add_argument("--modules", choices=("full", "auto"), default="full",
+                        help="Keep all modules (default), or omit unused built-in games and decoders for a fixed package")
     mobile.add_argument("--profile", action="store_true", help="Log frame pacing, thermal, memory and CPU/GPU samples")
     mobile.add_argument("--sdl-source", help="SDL2 2.32.10 source directory")
     mobile.add_argument("--build-dir", help="Per-platform CMake build cache")

@@ -66,6 +66,8 @@ namespace Genesis
         bool readText(const std::string &path, std::string &out) const;
         bool exists(const std::string &path) const { return find(path) != nullptr; }
 
+        bool matchesExtraction(const std::string &dir) const;
+
         // Writes every entry below `dir` (which must be a safe, relative-only
         // path inside the cache), creating parent directories.
         bool extractAll(const std::string &dir, std::string *error = nullptr) const;
@@ -80,7 +82,7 @@ namespace Genesis
         std::string source_path_;
         std::string name_;
         std::string manifest_json_;
-        // Entries reference the package. On mobile the staged boot file is immutable
+        // Entries reference the package. On mobile the bundled boot file is immutable
         // until exit, so its pages can be reclaimed by the OS after extraction.
         std::shared_ptr<const uint8_t> blob_;
         std::vector<PackageEntry> entries_;

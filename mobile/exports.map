@@ -1,0 +1,5 @@
+/* The standalone Android Activity loads this entry point through SDL's dlsym. */
+{
+    global: SDL_main;
+    local: *;
+};

@@ -18,7 +18,8 @@ namespace Genesis::Mobile
     public:
         // session.open() has submitted its boot tick. This excludes platform
         // startup before SDL main and does not wait for display presentation.
-        static void startup(Engine &engine, Profile::Clock::time_point start)
+        static void startup(Engine &engine, Profile::Clock::time_point start,
+                            double stage_ms, double package_ms, double first_tick_ms)
         {
             const auto elapsed = std::chrono::duration<double, std::milli>(Profile::Clock::now() - start);
             const auto &caps = engine.render().device()->info();
@@ -31,14 +32,16 @@ namespace Genesis::Mobile
                     "prewarm=%d warm_ms=%.3f warm_created=%u warm_hits=%u warm_failed=%u warm_limited=%d "
                     "first_ready=%d first_created=%u first_failed=%u first_create_ms=%.3f "
                     "tier_request=%s tier=%s tier_reason=%s ram_mib=%u max_texture=%u compute=%d "
-                    "shadow_atlas=%u cascades=%u reflection_steps=%u volume_steps=%u probes_updated=%u",
+                    "shadow_atlas=%u cascades=%u reflection_steps=%u volume_steps=%u probes_updated=%u "
+                    "stage_ms=%.3f package_ms=%.3f first_tick_ms=%.3f cache_hit=%d",
                     elapsed.count(), int(caps.supports_astc_ldr), int(caps.supports_etc2),
                     (unsigned long long)cache.gpuBytes(), int(w.requested), w.elapsed_ms,
                     unsigned(w.warm.created), unsigned(w.warm.hits), unsigned(w.warm.failed), int(w.limited),
                     int(w.first_ready), unsigned(w.first.created), unsigned(w.first.failed), w.first.create_ms,
                     Render::tierName(q.requested), Render::tierName(q.effective), q.reason,
                     d.ram_mib, d.max_texture, int(d.compute), frame.shadow_atlas, frame.shadow_cascades,
-                    frame.reflection_steps, frame.volume_steps, frame.atmosphere.updated);
+                    frame.reflection_steps, frame.volume_steps, frame.atmosphere.updated,
+                    stage_ms, package_ms, first_tick_ms, int(engine.packageCacheHit()));
             for (const auto &item : cache.list())
             {
                 if (!item.texture || item.pages) continue;

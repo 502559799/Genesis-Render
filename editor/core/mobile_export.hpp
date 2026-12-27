@@ -14,6 +14,7 @@ namespace Genesis::Editor
         int build_number = 0;
         bool signing_confirmed = false;
         bool release() const { return platform == "aab" || platform == "ipa"; }
+        bool trim_modules = false;
         bool profile = false;
         bool preview_web = false;
         // Only set by the final confirmation action, never by selecting a platform.

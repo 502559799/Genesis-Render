@@ -13,9 +13,16 @@ endif()
 if(NOT EXISTS "${GENESIS_MOBILE_PACKAGE}")
     message(FATAL_ERROR "Select a .gpkg with -DGENESIS_MOBILE_PACKAGE")
 endif()
-set(player_sources
-    ../tools/genesis_player.cpp ../demo/flappy_bird.cpp ../demo/gomoku.cpp
-    ../demo/builtin_game_runtime.cpp mobile_boot.cpp)
+set(player_sources ../tools/genesis_player.cpp)
+if(ANDROID)
+    # AssetPackage also uses the Android bundle adapter when linked without the Player.
+    target_sources(GenesisEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/mobile_boot.cpp")
+else()
+    list(APPEND player_sources mobile_boot.cpp)
+endif()
+if(NOT GENESIS_SKIP_BUILTIN)
+    list(APPEND player_sources ../demo/flappy_bird.cpp ../demo/gomoku.cpp ../demo/builtin_game_runtime.cpp)
+endif()
 set(payload "${CMAKE_CURRENT_BINARY_DIR}/payload")
 configure_file("${GENESIS_MOBILE_PACKAGE}" "${payload}/boot.gpkg" COPYONLY)
 configure_file(../assets/fonts/DejaVuSans.ttf "${payload}/DejaVuSans.ttf" COPYONLY)
@@ -33,14 +40,22 @@ if(IOS)
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${GENESIS_MOBILE_ID}"
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
     target_link_libraries(GenesisMobile PRIVATE SDL2::SDL2main)
+    target_link_options(GenesisMobile PRIVATE "$<$<CONFIG:Release>:-Wl,-dead_strip,-x>")
 else()
     target_sources(GenesisEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/safe_area_android.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/thermal_android.cpp")
     add_library(GenesisMobile SHARED ${player_sources})
     set_target_properties(GenesisMobile PROPERTIES OUTPUT_NAME main)
-    target_link_libraries(GenesisMobile PRIVATE android log)
+    target_link_libraries(GenesisEngine PUBLIC android log)
+    # Keep the Activity entry point, allow --gc-sections to drop unreachable engine code.
+    set(exports "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    target_link_options(GenesisMobile PRIVATE "$<$<CONFIG:Release>:-Wl,--version-script=${exports},--gc-sections>")
+    set_property(TARGET GenesisMobile APPEND PROPERTY LINK_DEPENDS "${exports}")
 endif()
 target_link_libraries(GenesisMobile PRIVATE GenesisEngine)
+if(GENESIS_SKIP_BUILTIN)
+    target_compile_definitions(GenesisMobile PRIVATE GENESIS_SKIP_BUILTIN=1)
+endif()
 target_compile_definitions(GenesisMobile PRIVATE GENESIS_MOBILE_QUALITY="${GENESIS_MOBILE_QUALITY}"
     GENESIS_MOBILE_TIER="${GENESIS_MOBILE_TIER}"
     GENESIS_MOBILE_PROFILE=$<BOOL:${GENESIS_MOBILE_PROFILE}>)

@@ -1,7 +1,9 @@
 #include "resource/gltf_compression.hpp"
 #include "resource/resource_types.hpp"
 #include "external/cgltf/cgltf.h"
+#ifndef GENESIS_SKIP_DRACO
 #include "draco/compression/decode.h"
+#endif
 #include "meshoptimizer/meshoptimizer.h"
 
 #include <algorithm>
@@ -18,6 +20,9 @@ namespace Genesis::ResourceIO
             return offset <= capacity && length <= capacity - offset;
         }
 
+#ifdef GENESIS_SKIP_MESHOPT
+        bool decodeView(cgltf_data &, cgltf_buffer_view &) { return false; }
+#else
         bool decodeView(cgltf_data &data, cgltf_buffer_view &view)
         {
             const auto &m = view.meshopt_compression;
@@ -72,6 +77,7 @@ namespace Genesis::ResourceIO
             }
             return true;
         }
+#endif
     }
 
     bool prepareGltfBuffers(cgltf_data &data)
@@ -109,6 +115,9 @@ namespace Genesis::ResourceIO
         return true;
     }
 
+#ifdef GENESIS_SKIP_DRACO
+    bool decodeDracoPrimitive(const cgltf_primitive &, MeshData &) { return false; }
+#else
     bool decodeDracoPrimitive(const cgltf_primitive &prim, MeshData &out)
     {
         const auto &compressed = prim.draco_mesh_compression;
@@ -176,4 +185,5 @@ namespace Genesis::ResourceIO
         }
         return true;
     }
+#endif
 }
