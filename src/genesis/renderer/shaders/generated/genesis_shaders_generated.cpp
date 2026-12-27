@@ -28675,6 +28675,1988 @@ static const size_t scene_debug_line_vert_wgsl_size = 1481;
 #endif
 
 #if GS_KEEP_GLSL
+// ---- scene/particle_billboard.vert (OpenGL 4.10 variant) ----
+static const char scene_particle_billboard_vert_glsl[] =
+    "#version 410\n"
+    "#define GENESIS_GLSL 1\n"
+    "// Instance attributes reference the compute output without CPU expansion.\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)\n"
+    " *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceID)\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 128\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "GS_UBO(0, 0, BatchParams)\n"
+    "{\n"
+    "    mat4 u_batch_view_proj;\n"
+    "    vec4 u_batch_params; // projected camera right.xy and up.xy\n"
+    "};\n"
+    "GS_IN(0, vec4, a_position_size);\n"
+    "GS_IN(1, vec4, a_color);\n"
+    "GS_IN(2, vec4, a_spin);\n"
+    "GS_OUT(0, vec2, v_uv);\n"
+    "GS_OUT(1, vec4, v_color);\n"
+    "GS_OUT(2, vec4, v_params);\n"
+    "GS_OUT(3, vec4, v_outline);\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "#if defined(GENESIS_GLSL)\n"
+    "    int i = gl_VertexID;\n"
+    "#else\n"
+    "    int i = gl_VertexIndex;\n"
+    "#endif\n"
+    "    vec2 uv = vec2((i == 1 || i == 2 || i == 4) ? 1.0 : 0.0,\n"
+    "                   (i == 2 || i >= 4) ? 1.0 : 0.0);\n"
+    "    vec2 p = (uv - 0.5) * vec2(1,-1) * a_position_size.w;\n"
+    "    float c = cos(a_spin.x), s = sin(a_spin.x);\n"
+    "    vec2 offset = mat2(c,s,-s,c) * p;\n"
+    "    // The WebGPU translator flips Y when writing the position built-in.\n"
+    "    // Complete the offset before that single write on every backend.\n"
+    "    vec4 clip = u_batch_view_proj * vec4(a_position_size.xyz, 1.0);\n"
+    "    clip.xy += u_batch_params.xy * offset.x + u_batch_params.zw * offset.y;\n"
+    "    gl_Position = clip;\n"
+    "    v_color = a_color;\n"
+    "    v_uv = uv;\n"
+    "    v_params = vec4(0);\n"
+    "    v_outline = vec4(0);\n"
+    "}\n"
+    "";
+static const size_t scene_particle_billboard_vert_glsl_size = 11073;
+#endif
+
+#if GS_KEEP_SPIRV
+// ---- scene/particle_billboard.vert (SPIR-V, Vulkan 1.1) ----
+static const uint32_t scene_particle_billboard_vert_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x00000086u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x000e000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000000au, 0x00000030u, 0x00000039u,
+    0x00000079u, 0x0000007du, 0x0000007eu, 0x00000081u, 0x00000083u, 0x00000085u, 0x00030003u, 0x00000002u,
+    0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00030005u, 0x00000008u, 0x00000069u,
+    0x00060005u, 0x0000000au, 0x565f6c67u, 0x65747265u, 0x646e4978u, 0x00007865u, 0x00030005u, 0x0000000fu,
+    0x00007675u, 0x00030005u, 0x00000026u, 0x00000070u, 0x00060005u, 0x00000030u, 0x6f705f61u, 0x69746973u,
+    0x735f6e6fu, 0x00657a69u, 0x00030005u, 0x00000038u, 0x00000063u, 0x00040005u, 0x00000039u, 0x70735f61u,
+    0x00006e69u, 0x00030005u, 0x0000003eu, 0x00000073u, 0x00040005u, 0x00000042u, 0x7366666fu, 0x00007465u,
+    0x00040005u, 0x0000004fu, 0x70696c63u, 0x00000000u, 0x00050005u, 0x00000051u, 0x63746142u, 0x72615068u,
+    0x00736d61u, 0x00080006u, 0x00000051u, 0x00000000u, 0x61625f75u, 0x5f686374u, 0x77656976u, 0x6f72705fu,
+    0x0000006au, 0x00070006u, 0x00000051u, 0x00000001u, 0x61625f75u, 0x5f686374u, 0x61726170u, 0x0000736du,
+    0x00030005u, 0x00000053u, 0x00000000u, 0x00060005u, 0x00000077u, 0x505f6c67u, 0x65567265u, 0x78657472u,
+    0x00000000u, 0x00060006u, 0x00000077u, 0x00000000u, 0x505f6c67u, 0x7469736fu, 0x006e6f69u, 0x00070006u,
+    0x00000077u, 0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u, 0x00070006u, 0x00000077u,
+    0x00000002u, 0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u, 0x00000077u, 0x00000003u,
+    0x435f6c67u, 0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x00000079u, 0x00000000u, 0x00040005u,
+    0x0000007du, 0x6f635f76u, 0x00726f6cu, 0x00040005u, 0x0000007eu, 0x6f635f61u, 0x00726f6cu, 0x00040005u,
+    0x00000081u, 0x76755f76u, 0x00000000u, 0x00050005u, 0x00000083u, 0x61705f76u, 0x736d6172u, 0x00000000u,
+    0x00050005u, 0x00000085u, 0x756f5f76u, 0x6e696c74u, 0x00000065u, 0x00040047u, 0x0000000au, 0x0000000bu,
+    0x0000002au, 0x00040047u, 0x00000030u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000039u, 0x0000001eu,
+    0x00000002u, 0x00040048u, 0x00000051u, 0x00000000u, 0x00000005u, 0x00050048u, 0x00000051u, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00050048u, 0x00000051u, 0x00000000u, 0x00000007u, 0x00000010u, 0x00050048u,
+    0x00000051u, 0x00000001u, 0x00000023u, 0x00000040u, 0x00030047u, 0x00000051u, 0x00000002u, 0x00040047u,
+    0x00000053u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000053u, 0x00000021u, 0x00000000u, 0x00050048u,
+    0x00000077u, 0x00000000u, 0x0000000bu, 0x00000000u, 0x00050048u, 0x00000077u, 0x00000001u, 0x0000000bu,
+    0x00000001u, 0x00050048u, 0x00000077u, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u, 0x00000077u,
+    0x00000003u, 0x0000000bu, 0x00000004u, 0x00030047u, 0x00000077u, 0x00000002u, 0x00040047u, 0x0000007du,
+    0x0000001eu, 0x00000001u, 0x00040047u, 0x0000007eu, 0x0000001eu, 0x00000001u, 0x00040047u, 0x00000081u,
+    0x0000001eu, 0x00000000u, 0x00040047u, 0x00000083u, 0x0000001eu, 0x00000002u, 0x00040047u, 0x00000085u,
+    0x0000001eu, 0x00000003u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00040015u,
+    0x00000006u, 0x00000020u, 0x00000001u, 0x00040020u, 0x00000007u, 0x00000007u, 0x00000006u, 0x00040020u,
+    0x00000009u, 0x00000001u, 0x00000006u, 0x0004003bu, 0x00000009u, 0x0000000au, 0x00000001u, 0x00030016u,
+    0x0000000cu, 0x00000020u, 0x00040017u, 0x0000000du, 0x0000000cu, 0x00000002u, 0x00040020u, 0x0000000eu,
+    0x00000007u, 0x0000000du, 0x0004002bu, 0x00000006u, 0x00000011u, 0x00000001u, 0x00020014u, 0x00000012u,
+    0x0004002bu, 0x00000006u, 0x00000015u, 0x00000002u, 0x0004002bu, 0x00000006u, 0x00000019u, 0x00000004u,
+    0x0004002bu, 0x0000000cu, 0x0000001cu, 0x3f800000u, 0x0004002bu, 0x0000000cu, 0x0000001du, 0x00000000u,
+    0x0004002bu, 0x0000000cu, 0x00000028u, 0x3f000000u, 0x0004002bu, 0x0000000cu, 0x0000002bu, 0xbf800000u,
+    0x0005002cu, 0x0000000du, 0x0000002cu, 0x0000001cu, 0x0000002bu, 0x00040017u, 0x0000002eu, 0x0000000cu,
+    0x00000004u, 0x00040020u, 0x0000002fu, 0x00000001u, 0x0000002eu, 0x0004003bu, 0x0000002fu, 0x00000030u,
+    0x00000001u, 0x00040015u, 0x00000031u, 0x00000020u, 0x00000000u, 0x0004002bu, 0x00000031u, 0x00000032u,
+    0x00000003u, 0x00040020u, 0x00000033u, 0x00000001u, 0x0000000cu, 0x00040020u, 0x00000037u, 0x00000007u,
+    0x0000000cu, 0x0004003bu, 0x0000002fu, 0x00000039u, 0x00000001u, 0x0004002bu, 0x00000031u, 0x0000003au,
+    0x00000000u, 0x00040018u, 0x00000048u, 0x0000000du, 0x00000002u, 0x00040020u, 0x0000004eu, 0x00000007u,
+    0x0000002eu, 0x00040018u, 0x00000050u, 0x0000002eu, 0x00000004u, 0x0004001eu, 0x00000051u, 0x00000050u,
+    0x0000002eu, 0x00040020u, 0x00000052u, 0x00000002u, 0x00000051u, 0x0004003bu, 0x00000052u, 0x00000053u,
+    0x00000002u, 0x0004002bu, 0x00000006u, 0x00000054u, 0x00000000u, 0x00040020u, 0x00000055u, 0x00000002u,
+    0x00000050u, 0x00040017u, 0x00000058u, 0x0000000cu, 0x00000003u, 0x00040020u, 0x00000060u, 0x00000002u,
+    0x0000002eu, 0x0004002bu, 0x00000031u, 0x0000006au, 0x00000001u, 0x0004001cu, 0x00000076u, 0x0000000cu,
+    0x0000006au, 0x0006001eu, 0x00000077u, 0x0000002eu, 0x0000000cu, 0x00000076u, 0x00000076u, 0x00040020u,
+    0x00000078u, 0x00000003u, 0x00000077u, 0x0004003bu, 0x00000078u, 0x00000079u, 0x00000003u, 0x00040020u,
+    0x0000007bu, 0x00000003u, 0x0000002eu, 0x0004003bu, 0x0000007bu, 0x0000007du, 0x00000003u, 0x0004003bu,
+    0x0000002fu, 0x0000007eu, 0x00000001u, 0x00040020u, 0x00000080u, 0x00000003u, 0x0000000du, 0x0004003bu,
+    0x00000080u, 0x00000081u, 0x00000003u, 0x0004003bu, 0x0000007bu, 0x00000083u, 0x00000003u, 0x0007002cu,
+    0x0000002eu, 0x00000084u, 0x0000001du, 0x0000001du, 0x0000001du, 0x0000001du, 0x0004003bu, 0x0000007bu,
+    0x00000085u, 0x00000003u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u,
+    0x00000005u, 0x0004003bu, 0x00000007u, 0x00000008u, 0x00000007u, 0x0004003bu, 0x0000000eu, 0x0000000fu,
+    0x00000007u, 0x0004003bu, 0x0000000eu, 0x00000026u, 0x00000007u, 0x0004003bu, 0x00000037u, 0x00000038u,
+    0x00000007u, 0x0004003bu, 0x00000037u, 0x0000003eu, 0x00000007u, 0x0004003bu, 0x0000000eu, 0x00000042u,
+    0x00000007u, 0x0004003bu, 0x0000004eu, 0x0000004fu, 0x00000007u, 0x0004003du, 0x00000006u, 0x0000000bu,
+    0x0000000au, 0x0003003eu, 0x00000008u, 0x0000000bu, 0x0004003du, 0x00000006u, 0x00000010u, 0x00000008u,
+    0x000500aau, 0x00000012u, 0x00000013u, 0x00000010u, 0x00000011u, 0x0004003du, 0x00000006u, 0x00000014u,
+    0x00000008u, 0x000500aau, 0x00000012u, 0x00000016u, 0x00000014u, 0x00000015u, 0x000500a6u, 0x00000012u,
+    0x00000017u, 0x00000013u, 0x00000016u, 0x0004003du, 0x00000006u, 0x00000018u, 0x00000008u, 0x000500aau,
+    0x00000012u, 0x0000001au, 0x00000018u, 0x00000019u, 0x000500a6u, 0x00000012u, 0x0000001bu, 0x00000017u,
+    0x0000001au, 0x000600a9u, 0x0000000cu, 0x0000001eu, 0x0000001bu, 0x0000001cu, 0x0000001du, 0x0004003du,
+    0x00000006u, 0x0000001fu, 0x00000008u, 0x000500aau, 0x00000012u, 0x00000020u, 0x0000001fu, 0x00000015u,
+    0x0004003du, 0x00000006u, 0x00000021u, 0x00000008u, 0x000500afu, 0x00000012u, 0x00000022u, 0x00000021u,
+    0x00000019u, 0x000500a6u, 0x00000012u, 0x00000023u, 0x00000020u, 0x00000022u, 0x000600a9u, 0x0000000cu,
+    0x00000024u, 0x00000023u, 0x0000001cu, 0x0000001du, 0x00050050u, 0x0000000du, 0x00000025u, 0x0000001eu,
+    0x00000024u, 0x0003003eu, 0x0000000fu, 0x00000025u, 0x0004003du, 0x0000000du, 0x00000027u, 0x0000000fu,
+    0x00050050u, 0x0000000du, 0x00000029u, 0x00000028u, 0x00000028u, 0x00050083u, 0x0000000du, 0x0000002au,
+    0x00000027u, 0x00000029u, 0x00050085u, 0x0000000du, 0x0000002du, 0x0000002au, 0x0000002cu, 0x00050041u,
+    0x00000033u, 0x00000034u, 0x00000030u, 0x00000032u, 0x0004003du, 0x0000000cu, 0x00000035u, 0x00000034u,
+    0x0005008eu, 0x0000000du, 0x00000036u, 0x0000002du, 0x00000035u, 0x0003003eu, 0x00000026u, 0x00000036u,
+    0x00050041u, 0x00000033u, 0x0000003bu, 0x00000039u, 0x0000003au, 0x0004003du, 0x0000000cu, 0x0000003cu,
+    0x0000003bu, 0x0006000cu, 0x0000000cu, 0x0000003du, 0x00000001u, 0x0000000eu, 0x0000003cu, 0x0003003eu,
+    0x00000038u, 0x0000003du, 0x00050041u, 0x00000033u, 0x0000003fu, 0x00000039u, 0x0000003au, 0x0004003du,
+    0x0000000cu, 0x00000040u, 0x0000003fu, 0x0006000cu, 0x0000000cu, 0x00000041u, 0x00000001u, 0x0000000du,
+    0x00000040u, 0x0003003eu, 0x0000003eu, 0x00000041u, 0x0004003du, 0x0000000cu, 0x00000043u, 0x00000038u,
+    0x0004003du, 0x0000000cu, 0x00000044u, 0x0000003eu, 0x0004003du, 0x0000000cu, 0x00000045u, 0x0000003eu,
+    0x0004007fu, 0x0000000cu, 0x00000046u, 0x00000045u, 0x0004003du, 0x0000000cu, 0x00000047u, 0x00000038u,
+    0x00050050u, 0x0000000du, 0x00000049u, 0x00000043u, 0x00000044u, 0x00050050u, 0x0000000du, 0x0000004au,
+    0x00000046u, 0x00000047u, 0x00050050u, 0x00000048u, 0x0000004bu, 0x00000049u, 0x0000004au, 0x0004003du,
+    0x0000000du, 0x0000004cu, 0x00000026u, 0x00050091u, 0x0000000du, 0x0000004du, 0x0000004bu, 0x0000004cu,
+    0x0003003eu, 0x00000042u, 0x0000004du, 0x00050041u, 0x00000055u, 0x00000056u, 0x00000053u, 0x00000054u,
+    0x0004003du, 0x00000050u, 0x00000057u, 0x00000056u, 0x0004003du, 0x0000002eu, 0x00000059u, 0x00000030u,
+    0x0008004fu, 0x00000058u, 0x0000005au, 0x00000059u, 0x00000059u, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x00050051u, 0x0000000cu, 0x0000005bu, 0x0000005au, 0x00000000u, 0x00050051u, 0x0000000cu, 0x0000005cu,
+    0x0000005au, 0x00000001u, 0x00050051u, 0x0000000cu, 0x0000005du, 0x0000005au, 0x00000002u, 0x00070050u,
+    0x0000002eu, 0x0000005eu, 0x0000005bu, 0x0000005cu, 0x0000005du, 0x0000001cu, 0x00050091u, 0x0000002eu,
+    0x0000005fu, 0x00000057u, 0x0000005eu, 0x0003003eu, 0x0000004fu, 0x0000005fu, 0x00050041u, 0x00000060u,
+    0x00000061u, 0x00000053u, 0x00000011u, 0x0004003du, 0x0000002eu, 0x00000062u, 0x00000061u, 0x0007004fu,
+    0x0000000du, 0x00000063u, 0x00000062u, 0x00000062u, 0x00000000u, 0x00000001u, 0x00050041u, 0x00000037u,
+    0x00000064u, 0x00000042u, 0x0000003au, 0x0004003du, 0x0000000cu, 0x00000065u, 0x00000064u, 0x0005008eu,
+    0x0000000du, 0x00000066u, 0x00000063u, 0x00000065u, 0x00050041u, 0x00000060u, 0x00000067u, 0x00000053u,
+    0x00000011u, 0x0004003du, 0x0000002eu, 0x00000068u, 0x00000067u, 0x0007004fu, 0x0000000du, 0x00000069u,
+    0x00000068u, 0x00000068u, 0x00000002u, 0x00000003u, 0x00050041u, 0x00000037u, 0x0000006bu, 0x00000042u,
+    0x0000006au, 0x0004003du, 0x0000000cu, 0x0000006cu, 0x0000006bu, 0x0005008eu, 0x0000000du, 0x0000006du,
+    0x00000069u, 0x0000006cu, 0x00050081u, 0x0000000du, 0x0000006eu, 0x00000066u, 0x0000006du, 0x0004003du,
+    0x0000002eu, 0x0000006fu, 0x0000004fu, 0x0007004fu, 0x0000000du, 0x00000070u, 0x0000006fu, 0x0000006fu,
+    0x00000000u, 0x00000001u, 0x00050081u, 0x0000000du, 0x00000071u, 0x00000070u, 0x0000006eu, 0x00050041u,
+    0x00000037u, 0x00000072u, 0x0000004fu, 0x0000003au, 0x00050051u, 0x0000000cu, 0x00000073u, 0x00000071u,
+    0x00000000u, 0x0003003eu, 0x00000072u, 0x00000073u, 0x00050041u, 0x00000037u, 0x00000074u, 0x0000004fu,
+    0x0000006au, 0x00050051u, 0x0000000cu, 0x00000075u, 0x00000071u, 0x00000001u, 0x0003003eu, 0x00000074u,
+    0x00000075u, 0x0004003du, 0x0000002eu, 0x0000007au, 0x0000004fu, 0x00050041u, 0x0000007bu, 0x0000007cu,
+    0x00000079u, 0x00000054u, 0x0003003eu, 0x0000007cu, 0x0000007au, 0x0004003du, 0x0000002eu, 0x0000007fu,
+    0x0000007eu, 0x0003003eu, 0x0000007du, 0x0000007fu, 0x0004003du, 0x0000000du, 0x00000082u, 0x0000000fu,
+    0x0003003eu, 0x00000081u, 0x00000082u, 0x0003003eu, 0x00000083u, 0x00000084u, 0x0003003eu, 0x00000085u,
+    0x00000084u, 0x000100fdu, 0x00010038u,
+};
+static const size_t scene_particle_billboard_vert_spirv_words = 875;
+#endif
+
+#if GS_KEEP_MSL
+// ---- scene/particle_billboard.vert (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char scene_particle_billboard_vert_msl[] =
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct BatchParams\n"
+    "{\n"
+    "    float4x4 u_batch_view_proj;\n"
+    "    float4 u_batch_params;\n"
+    "};\n"
+    "\n"
+    "struct main0_out\n"
+    "{\n"
+    "    float2 v_uv [[user(locn0)]];\n"
+    "    float4 v_color [[user(locn1)]];\n"
+    "    float4 v_params [[user(locn2)]];\n"
+    "    float4 v_outline [[user(locn3)]];\n"
+    "    float4 gl_Position [[position]];\n"
+    "};\n"
+    "\n"
+    "struct main0_in\n"
+    "{\n"
+    "    float4 a_position_size [[attribute(0)]];\n"
+    "    float4 a_color [[attribute(1)]];\n"
+    "    float4 a_spin [[attribute(2)]];\n"
+    "};\n"
+    "\n"
+    "vertex main0_out main0(main0_in in [[stage_in]], constant BatchParams& _83 [[buffer(0)]], uint gl_VertexIndex [[vertex_id]])\n"
+    "{\n"
+    "    main0_out out = {};\n"
+    "    int i = int(gl_VertexIndex);\n"
+    "    float2 uv = float2(float(((i == 1) || (i == 2)) || (i == 4)), float((i == 2) || (i >= 4)));\n"
+    "    float2 p = ((uv - float2(0.5)) * float2(1.0, -1.0)) * in.a_position_size.w;\n"
+    "    float c = cos(in.a_spin.x);\n"
+    "    float s = sin(in.a_spin.x);\n"
+    "    float2 offset = float2x2(float2(c, s), float2(-s, c)) * p;\n"
+    "    float4 clip = _83.u_batch_view_proj * float4(in.a_position_size.xyz, 1.0);\n"
+    "    float4 _111 = clip;\n"
+    "    float2 _113 = _111.xy + ((_83.u_batch_params.xy * offset.x) + (_83.u_batch_params.zw * offset.y));\n"
+    "    clip.x = _113.x;\n"
+    "    clip.y = _113.y;\n"
+    "    out.gl_Position = clip;\n"
+    "    out.v_color = in.a_color;\n"
+    "    out.v_uv = uv;\n"
+    "    out.v_params = float4(0.0);\n"
+    "    out.v_outline = float4(0.0);\n"
+    "    out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t scene_particle_billboard_vert_msl_size = 1472;
+#endif
+
+#if GS_KEEP_WGSL
+// ---- scene/particle_billboard.vert (WGSL, Dawn / Emscripten via naga) ----
+static const char scene_particle_billboard_vert_wgsl[] =
+    "struct BatchParams {\n"
+    "    u_batch_view_proj: mat4x4<f32>,\n"
+    "    u_batch_params: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "struct gl_PerVertex {\n"
+    "    @builtin(position) gl_Position: vec4<f32>,\n"
+    "    gl_PointSize: f32,\n"
+    "    gl_ClipDistance: array<f32, 1>,\n"
+    "    gl_CullDistance: array<f32, 1>,\n"
+    "}\n"
+    "\n"
+    "struct VertexOutput {\n"
+    "    @builtin(position) gl_Position: vec4<f32>,\n"
+    "    @location(1) member: vec4<f32>,\n"
+    "    @location(0) member_1: vec2<f32>,\n"
+    "    @location(2) member_2: vec4<f32>,\n"
+    "    @location(3) member_3: vec4<f32>,\n"
+    "}\n"
+    "\n"
+    "var<private> gl_VertexIndex_1: i32;\n"
+    "var<private> a_position_size_1: vec4<f32>;\n"
+    "var<private> a_spin_1: vec4<f32>;\n"
+    "@group(0) @binding(0) \n"
+    "var<uniform> unnamed: BatchParams;\n"
+    "var<private> unnamed_1: gl_PerVertex = gl_PerVertex(vec4<f32>(0f, 0f, 0f, 1f), 1f, array<f32, 1>(), array<f32, 1>());\n"
+    "var<private> v_color: vec4<f32>;\n"
+    "var<private> a_color_1: vec4<f32>;\n"
+    "var<private> v_uv: vec2<f32>;\n"
+    "var<private> v_params: vec4<f32>;\n"
+    "var<private> v_outline: vec4<f32>;\n"
+    "\n"
+    "fn main_1() {\n"
+    "    var i: i32;\n"
+    "    var uv: vec2<f32>;\n"
+    "    var p: vec2<f32>;\n"
+    "    var c: f32;\n"
+    "    var s: f32;\n"
+    "    var offset: vec2<f32>;\n"
+    "    var clip: vec4<f32>;\n"
+    "\n"
+    "    let _e30 = gl_VertexIndex_1;\n"
+    "    i = _e30;\n"
+    "    let _e31 = i;\n"
+    "    let _e33 = i;\n"
+    "    let _e36 = i;\n"
+    "    let _e40 = i;\n"
+    "    let _e42 = i;\n"
+    "    uv = vec2<f32>(select(0f, 1f, (((_e31 == 1i) || (_e33 == 2i)) || (_e36 == 4i))), select(0f, 1f, ((_e40 == 2i) || (_e42 >= 4i))));\n"
+    "    let _e47 = uv;\n"
+    "    let _e52 = a_position_size_1[3u];\n"
+    "    p = (((_e47 - vec2(0.5f)) * vec2<f32>(1f, -1f)) * _e52);\n"
+    "    let _e55 = a_spin_1[0u];\n"
+    "    c = cos(_e55);\n"
+    "    let _e58 = a_spin_1[0u];\n"
+    "    s = sin(_e58);\n"
+    "    let _e60 = c;\n"
+    "    let _e61 = s;\n"
+    "    let _e62 = s;\n"
+    "    let _e64 = c;\n"
+    "    let _e68 = p;\n"
+    "    offset = (mat2x2<f32>(vec2<f32>(_e60, _e61), vec2<f32>(-(_e62), _e64)) * _e68);\n"
+    "    let _e71 = unnamed.u_batch_view_proj;\n"
+    "    let _e72 = a_position_size_1;\n"
+    "    let _e73 = _e72.xyz;\n"
+    "    clip = (_e71 * vec4<f32>(_e73.x, _e73.y, _e73.z, 1f));\n"
+    "    let _e80 = unnamed.u_batch_params;\n"
+    "    let _e83 = offset[0u];\n"
+    "    let _e86 = unnamed.u_batch_params;\n"
+    "    let _e89 = offset[1u];\n"
+    "    let _e92 = clip;\n"
+    "    let _e94 = (_e92.xy + ((_e80.xy * _e83) + (_e86.zw * _e89)));\n"
+    "    clip[0u] = _e94.x;\n"
+    "    clip[1u] = _e94.y;\n"
+    "    let _e99 = clip;\n"
+    "    unnamed_1.gl_Position = vec4<f32>(_e99.x, -(_e99.y), _e99.z, _e99.w);\n"
+    "    let _e107 = a_color_1;\n"
+    "    v_color = _e107;\n"
+    "    let _e108 = uv;\n"
+    "    v_uv = _e108;\n"
+    "    v_params = vec4<f32>(0f, 0f, 0f, 0f);\n"
+    "    v_outline = vec4<f32>(0f, 0f, 0f, 0f);\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@vertex \n"
+    "fn main(@builtin(vertex_index) gl_VertexIndex: u32, @location(0) a_position_size: vec4<f32>, @location(2) a_spin: vec4<f32>, @location(1) a_color: vec4<f32>) -> VertexOutput {\n"
+    "    gl_VertexIndex_1 = i32(gl_VertexIndex);\n"
+    "    a_position_size_1 = a_position_size;\n"
+    "    a_spin_1 = a_spin;\n"
+    "    a_color_1 = a_color;\n"
+    "    main_1();\n"
+    "    let _e15 = unnamed_1.gl_Position;\n"
+    "    let _e16 = v_color;\n"
+    "    let _e17 = v_uv;\n"
+    "    let _e18 = v_params;\n"
+    "    let _e19 = v_outline;\n"
+    "    return VertexOutput(_e15, _e16, _e17, _e18, _e19);\n"
+    "}\n"
+    "";
+static const size_t scene_particle_billboard_vert_wgsl_size = 2985;
+#endif
+
+#if GS_KEEP_GLSL
+// ---- scene/particle_sim.comp (OpenGL 4.10 variant) ----
+static const char scene_particle_sim_comp_glsl[] =
+    "#version 430\n"
+    "#define GENESIS_GLSL 1\n"
+    "// Append new births to the previous live stream. Only a step with deaths\n"
+    "// needs compaction. Counts and birth/expiry ticks are shared with the ECS.\n"
+    "// ---- begin common/genesis_shader.h ----\n"
+    "/*\n"
+    " * Genesis Render - GLSL dialect header\n"
+    " *\n"
+    " * One GLSL source is authored for all three backends.  scripts/build_shaders.py\n"
+    " * prepends `#version` and defines exactly one of GENESIS_VK / GENESIS_MSL /\n"
+    " * GENESIS_GLSL before inlining this header.\n"
+    " *\n"
+    " *   Vulkan : GLSL 450, explicit set/binding qualifiers, push constants.\n"
+    " *   Metal  : GLSL 450 compiled to SPIR-V, then translated to MSL by\n"
+    " *            SPIRV-Cross (--msl-decoration-binding).  Every descriptor is\n"
+    " *            flattened into set 0 with binding = set * 8 + binding, which\n"
+    " *            becomes the Metal [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]]\n"
+    " *            slot.  Push constants become a uniform block at buffer 24 and\n"
+    " *            vertex streams live at buffer 30 (see metal_backend.mm).\n"
+    " *            Samplers must therefore only be declared in sets 0 and 1\n"
+    " *            (Metal exposes 16 sampler slots per stage).\n"
+    " *   OpenGL : GLSL 410 (the macOS ceiling), no binding qualifiers.  The GL RHI\n"
+    " *            backend binds uniform blocks by NAME to the deterministic index\n"
+    " *            glUniformBlockIndex(set, binding) and assigns sampler units with\n"
+    " *            glTextureUnit(set, binding) via glUniform1i at pipeline build time.\n"
+    " *            Push constants are emulated by a std140 block named exactly\n"
+    " *            `PushConstants` bound to uniform block index 0.\n"
+    " *\n"
+    " * Binding budget (kept inside the GL 4.1 minimum limits:\n"
+    " * GL_MAX_UNIFORM_BUFFER_BINDINGS >= 36, GL_MAX_TEXTURE_IMAGE_UNITS >= 16):\n"
+    " *\n"
+    " *   set 0 (scene, bound once per frame)\n"
+    " *     binding 0 : UBO   PerFrame          -> GL block 1\n"
+    " *     binding 1 : UBO   Lights            -> GL block 2\n"
+    " *     binding 2 : UBO   Environment       -> GL block 3\n"
+    " *     binding 3 : cube  u_irradiance_map  -> GL unit 3\n"
+    " *     binding 4 : cube  u_prefilter_map   -> GL unit 4\n"
+    " *     binding 5 : 2D    u_brdf_lut        -> GL unit 5\n"
+    " *     binding 6 : 2D    u_light_grid      -> GL unit 6 (Forward+ tile index table)\n"
+    " *     binding 7 : 2D    u_shadow_map      -> GL unit 7 (CSM 2x2 shadow atlas)\n"
+    " *   set 1 (material, bound per draw)\n"
+    " *     binding 0 : UBO   Material          -> GL block 9\n"
+    " *     binding 1 : 2D    u_base_color      -> GL unit 9\n"
+    " *     binding 2 : 2D    u_metallic_roughness -> GL unit 10\n"
+    " *     binding 3 : 2D    u_normal          -> GL unit 11\n"
+    " *     binding 4 : 2D    u_occlusion       -> GL unit 12\n"
+    " *     binding 5 : 2D    u_emissive        -> GL unit 13\n"
+    " *   set 2 (per draw, dynamic offset)\n"
+    " *     binding 0 : UBO   PerDraw           -> GL block 17\n"
+    " */\n"
+    "#ifndef GENESIS_SHADER_COMMON_H\n"
+    "#define GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// NOTE: macro parameter names must NOT collide with GLSL layout qualifier\n"
+    "// keywords (`set`, `binding`, `location`), otherwise the preprocessor replaces\n"
+    "// the keyword too and produces `layout(location = 0)` -> `layout(0 = 0)`.\n"
+    "#if defined(GENESIS_MSL)\n"
+    "#define GS_MSL_SLOT(gs_set, gs_binding) ((gs_set) * 8 + (gs_binding))\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding)) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(set = 0, binding = 24, std140) uniform gs_block\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = 0, binding = GS_MSL_SLOT(gs_set, gs_binding), std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#elif defined(GENESIS_VK) || defined(GENESIS_WGSL)\n"
+    "// GENESIS_WGSL is the dialect fed to the offline SPIR-V -> WGSL (naga) path\n"
+    "// used by Dawn / Emscripten.  Resource bindings are identical to Vulkan so\n"
+    "// the engine's set/binding table (and the combined-sampler split shift) carries\n"
+    "// through unchanged; only push constants differ: portable WebGPU has no\n"
+    "// push-constant / `var<immediate>` address space, so the block is emitted as a\n"
+    "// normal std140 UBO at the reserved group 3 / binding 0, backed at runtime by a\n"
+    "// dynamic-offset ring buffer (see webgpu_device.*).\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) layout(set = gs_set, binding = gs_binding) uniform sampler2DArray gs_name\n"
+    "#if defined(GENESIS_WGSL)\n"
+    "#define GS_PUSH(gs_block) layout(set = 3, binding = 0, std140) uniform gs_block\n"
+    "#else\n"
+    "#define GS_PUSH(gs_block) layout(push_constant) uniform gs_block\n"
+    "#endif\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(set = gs_set, binding = gs_binding, std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceIndex)\n"
+    "#else\n"
+    "#define GS_UBO(gs_set, gs_binding, gs_block) layout(std140) uniform gs_block\n"
+    "#define GS_TEX2D(gs_set, gs_binding, gs_name) uniform sampler2D gs_name\n"
+    "#define GS_TEXCUBE(gs_set, gs_binding, gs_name) uniform samplerCube gs_name\n"
+    "#define GS_TEX2D_ARRAY(gs_set, gs_binding, gs_name) uniform sampler2DArray gs_name\n"
+    "#define GS_PUSH(gs_block) layout(std140) uniform gs_block\n"
+    "// GLSL 4.30 wants an integer literal for the binding qualifier; the GL\n"
+    "// backend maps the named blocks at pipeline build time instead.\n"
+    "#define GS_SSBO(gs_set, gs_binding, gs_block) layout(std430) buffer gs_block\n"
+    "#define GS_SSBO_RO(gs_set, gs_binding, gs_block) layout(std430) readonly buffer gs_block\n"
+    "#define GS_SSBO_WO(gs_set, gs_binding, gs_block) layout(std430) writeonly buffer gs_block\n"
+    "#define GS_IN(gs_loc, gs_type, gs_name) layout(location = gs_loc) in gs_type gs_name\n"
+    "#define GS_OUT(gs_loc, gs_type, gs_name) layout(location = gs_loc) out gs_type gs_name\n"
+    "#define GS_INSTANCE_ID uint(gl_InstanceID)\n"
+    "#endif\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Shared constants (mirrored in C++: renderer/render_ubo.hpp)\n"
+    "//----------------------------------------------------------------------\n"
+    "#define GS_MAX_LIGHTS 128\n"
+    "#define GS_LIGHT_DIRECTIONAL 0\n"
+    "#define GS_LIGHT_POINT 1\n"
+    "#define GS_LIGHT_SPOT 2\n"
+    "\n"
+    "#define GS_ALPHA_OPAQUE 0\n"
+    "#define GS_ALPHA_MASK 1\n"
+    "#define GS_ALPHA_BLEND 2\n"
+    "\n"
+    "// Material \"texture present\" bitmask (MaterialUBO.texture_mask.x)\n"
+    "#define GS_TEX_BASE_COLOR 1\n"
+    "#define GS_TEX_METAL_ROUGH 2\n"
+    "#define GS_TEX_NORMAL 4\n"
+    "#define GS_TEX_OCCLUSION 8\n"
+    "#define GS_TEX_EMISSIVE 16\n"
+    "\n"
+    "//----------------------------------------------------------------------\n"
+    "// Small helpers used by several shaders\n"
+    "//----------------------------------------------------------------------\n"
+    "float gsSaturate(float v) { return clamp(v, 0.0, 1.0); }\n"
+    "vec2 gsSaturate(vec2 v) { return clamp(v, vec2(0.0), vec2(1.0)); }\n"
+    "vec3 gsSaturate(vec3 v) { return clamp(v, vec3(0.0), vec3(1.0)); }\n"
+    "\n"
+    "float gsLuminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "\n"
+    "// sRGB -> linear (exact piecewise curve)\n"
+    "vec3 gsSrgbToLinear(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c / 12.92;\n"
+    "    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));\n"
+    "}\n"
+    "\n"
+    "// linear -> sRGB\n"
+    "vec3 gsLinearToSrgb(vec3 c)\n"
+    "{\n"
+    "    vec3 lo = c * 12.92;\n"
+    "    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;\n"
+    "    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));\n"
+    "}\n"
+    "\n"
+    "// Equirectangular UV <-> direction.\n"
+    "// Convention (matches scripts/gen_assets.py):\n"
+    "//   u = atan2(dir.z, dir.x) / (2*PI) + 0.5\n"
+    "//   v = acos(dir.y) / PI\n"
+    "vec2 gsDirectionToEquirectUV(vec3 dir)\n"
+    "{\n"
+    "    vec3 d = normalize(dir);\n"
+    "    float u = atan(d.z, d.x) / (2.0 * 3.14159265358979323846) + 0.5;\n"
+    "    float v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265358979323846;\n"
+    "    return vec2(u, v);\n"
+    "}\n"
+    "\n"
+    "vec3 gsEquirectUVToDirection(vec2 uv)\n"
+    "{\n"
+    "    float phi = (uv.x - 0.5) * 2.0 * 3.14159265358979323846;\n"
+    "    float theta = uv.y * 3.14159265358979323846;\n"
+    "    return vec3(cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));\n"
+    "}\n"
+    "\n"
+    "// Cubemap face directions used by the IBL baker.  Order matches the engine's\n"
+    "// layer order: +X, -X, +Y, -Y, +Z, -Z.\n"
+    "vec3 gsCubeFaceDirection(int face, vec2 uv)\n"
+    "{\n"
+    "    // uv in [0,1]^2 with (0,0) at the top-left of the rendered quad.\n"
+    "    vec2 t = uv * 2.0 - 1.0; // -> [-1,1], y up after the flip below\n"
+    "    t.y = -t.y;\n"
+    "    if (face == 0) return normalize(vec3(1.0, t.y, -t.x));   // +X\n"
+    "    if (face == 1) return normalize(vec3(-1.0, t.y, t.x));   // -X\n"
+    "    if (face == 2) return normalize(vec3(t.x, 1.0, t.y));    // +Y\n"
+    "    if (face == 3) return normalize(vec3(t.x, -1.0, -t.y));  // -Y\n"
+    "    if (face == 4) return normalize(vec3(t.x, t.y, 1.0));    // +Z\n"
+    "    return normalize(vec3(-t.x, t.y, -1.0));                 // -Z\n"
+    "}\n"
+    "\n"
+    "#endif // GENESIS_SHADER_COMMON_H\n"
+    "\n"
+    "// ---- end #include \"common/genesis_shader.h\" ----\n"
+    "layout(local_size_x = 64) in;\n"
+    "\n"
+    "struct LiveParticle\n"
+    "{\n"
+    "    vec4 position_size;\n"
+    "    vec4 velocity_life;\n"
+    "    vec4 color;\n"
+    "    vec4 spin;\n"
+    "    uvec4 ticks; // age in fixed steps, lifetime in steps, seed, unused\n"
+    "};\n"
+    "\n"
+    "GS_SSBO_RO(0, 0, ParticleCommands)\n"
+    "{\n"
+    "    uvec4 counts; // previous, newborn, fixed steps, expected survivors\n"
+    "    uvec4 lengths;\n"
+    "    vec4 settings;\n"
+    "    vec4 colors[8];\n"
+    "    vec4 curves[8]; // color time, size time, size, unused\n"
+    "    vec4 speeds[8];\n"
+    "    uvec4 data[]; // 4 words each per step, then 4 per birth\n"
+    "} sim;\n"
+    "GS_SSBO_RO(0, 1, ParticleInput) { LiveParticle data[]; } src;\n"
+    "GS_SSBO_WO(0, 2, ParticleOutput) { LiveParticle data[]; } dst;\n"
+    "GS_SSBO(0, 3, ParticleCounter) { uint next_slot; } counter;\n"
+    "\n"
+    "float factor(float t, float left, float right)\n"
+    "{\n"
+    "    return clamp((t - left) / max(1e-6, right - left), 0.0, 1.0);\n"
+    "}\n"
+    "\n"
+    "vec4 gradient(float t)\n"
+    "{\n"
+    "    if (sim.lengths.x == 0u) return vec4(1);\n"
+    "    if (t <= sim.curves[0].x) return sim.colors[0];\n"
+    "    for (uint i = 1u; i < sim.lengths.x; ++i)\n"
+    "        if (t <= sim.curves[i].x)\n"
+    "            return mix(sim.colors[i-1u], sim.colors[i], factor(t, sim.curves[i-1u].x, sim.curves[i].x));\n"
+    "    return sim.colors[sim.lengths.x-1u];\n"
+    "}\n"
+    "\n"
+    "float curve(float t, bool velocity)\n"
+    "{\n"
+    "    uint n = velocity ? sim.lengths.z : sim.lengths.y;\n"
+    "    if (n == 0u) return 1.0;\n"
+    "    vec2 a = velocity ? sim.speeds[0].xy : sim.curves[0].yz;\n"
+    "    if (t <= a.x) return a.y;\n"
+    "    for (uint i = 1u; i < n; ++i)\n"
+    "    {\n"
+    "        vec2 b = velocity ? sim.speeds[i].xy : sim.curves[i].yz;\n"
+    "        if (t <= b.x) return mix(a.y, b.y, factor(t, a.x, b.x));\n"
+    "        a = b;\n"
+    "    }\n"
+    "    return a.y;\n"
+    "}\n"
+    "\n"
+    "void main()\n"
+    "{\n"
+    "    uint i = gl_GlobalInvocationID.x;\n"
+    "    uint count = sim.counts.x + sim.counts.y;\n"
+    "    if (i >= count) return;\n"
+    "    LiveParticle p;\n"
+    "    uint first = 0u;\n"
+    "    if (i < sim.counts.x) p = src.data[i];\n"
+    "    else\n"
+    "    {\n"
+    "        uint b = (sim.counts.z + i - sim.counts.x) * 4u;\n"
+    "        p.position_size = uintBitsToFloat(sim.data[b]);\n"
+    "        p.velocity_life = uintBitsToFloat(sim.data[b+1u]);\n"
+    "        p.spin = uintBitsToFloat(sim.data[b+2u]);\n"
+    "        p.ticks = sim.data[b+3u];\n"
+    "        first = p.ticks.x;\n"
+    "        p.ticks.x = 0u;\n"
+    "    }\n"
+    "    if (p.ticks.x + (sim.counts.z - first) >= p.ticks.y) return;\n"
+    "    vec3 pos = p.position_size.xyz;\n"
+    "    vec3 v = p.velocity_life.xyz;\n"
+    "    float t = p.spin.z;\n"
+    "    for (uint k = first; k < sim.counts.z; ++k)\n"
+    "    {\n"
+    "        vec4 gravity = uintBitsToFloat(sim.data[4u*k]);\n"
+    "        vec4 origin = uintBitsToFloat(sim.data[4u*k+1u]);\n"
+    "        vec4 axis = uintBitsToFloat(sim.data[4u*k+2u]);\n"
+    "        vec4 noise_params = uintBitsToFloat(sim.data[4u*k+3u]);\n"
+    "        float dt = noise_params.y;\n"
+    "        v += gravity.xyz * dt;\n"
+    "        vec3 d = pos - origin.xyz;\n"
+    "        if (origin.w != 0.0 && dot(d,d) > 1e-8) v += normalize(d) * (origin.w * dt);\n"
+    "        vec3 tangent = cross(axis.xyz, d);\n"
+    "        if (axis.w != 0.0 && dot(tangent,tangent) > 1e-8) v += normalize(tangent) * (axis.w * dt);\n"
+    "        if (noise_params.z > 0.0)\n"
+    "        {\n"
+    "            float phase = noise_params.x * noise_params.w + float(p.ticks.z) * 0.0061359;\n"
+    "            vec3 q = pos * noise_params.w;\n"
+    "            vec3 curl = sin(q.yzx + phase * vec3(1.13, 0.97, -0.83)) -\n"
+    "                        cos(q.zxy + phase * vec3(-0.79, 1.21, 1.07));\n"
+    "            v += curl * (noise_params.z * 0.5 * dt);\n"
+    "        }\n"
+    "        v *= gravity.w;\n"
+    "        p.ticks.x++;\n"
+    "        t = clamp(float(p.ticks.x) * dt / p.velocity_life.w, 0.0, 1.0);\n"
+    "        pos += v * (max(0.0, curve(t, true)) * dt);\n"
+    "        p.spin.x += p.spin.y * dt;\n"
+    "    }\n"
+    "    p.spin.z = t;\n"
+    "    p.color = gradient(t);\n"
+    "    float size = max(0.0, sim.settings.x * curve(t, false));\n"
+    "    p.position_size = vec4(pos, p.color.a > 0.001 ? size : 0.0);\n"
+    "    p.velocity_life.xyz = v;\n"
+    "    uint slot = i;\n"
+    "    if (count != sim.counts.w) slot = atomicAdd(counter.next_slot, 1u);\n"
+    "    if (slot < sim.counts.w) dst.data[slot] = p;\n"
+    "}\n"
+    "";
+static const size_t scene_particle_sim_comp_glsl_size = 13921;
+#endif
+
+#if GS_KEEP_SPIRV
+// ---- scene/particle_sim.comp (SPIR-V, Vulkan 1.1) ----
+static const uint32_t scene_particle_sim_comp_spirv[] = {
+    0x07230203u, 0x00010300u, 0x0008000bu, 0x00000258u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0006000fu, 0x00000005u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x000000deu, 0x00060010u, 0x00000004u,
+    0x00000011u, 0x00000040u, 0x00000001u, 0x00000001u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u,
+    0x00000004u, 0x6e69616du, 0x00000000u, 0x00070005u, 0x0000000cu, 0x74636166u, 0x6628726fu, 0x31663b31u,
+    0x3b31663bu, 0x00000000u, 0x00030005u, 0x00000009u, 0x00000074u, 0x00040005u, 0x0000000au, 0x7466656cu,
+    0x00000000u, 0x00040005u, 0x0000000bu, 0x68676972u, 0x00000074u, 0x00060005u, 0x00000011u, 0x64617267u,
+    0x746e6569u, 0x3b316628u, 0x00000000u, 0x00030005u, 0x00000010u, 0x00000074u, 0x00060005u, 0x00000018u,
+    0x76727563u, 0x31662865u, 0x3b31623bu, 0x00000000u, 0x00030005u, 0x00000016u, 0x00000074u, 0x00050005u,
+    0x00000017u, 0x6f6c6576u, 0x79746963u, 0x00000000u, 0x00070005u, 0x0000002fu, 0x74726150u, 0x656c6369u,
+    0x6d6d6f43u, 0x73646e61u, 0x00000000u, 0x00050006u, 0x0000002fu, 0x00000000u, 0x6e756f63u, 0x00007374u,
+    0x00050006u, 0x0000002fu, 0x00000001u, 0x676e656cu, 0x00736874u, 0x00060006u, 0x0000002fu, 0x00000002u,
+    0x74746573u, 0x73676e69u, 0x00000000u, 0x00050006u, 0x0000002fu, 0x00000003u, 0x6f6c6f63u, 0x00007372u,
+    0x00050006u, 0x0000002fu, 0x00000004u, 0x76727563u, 0x00007365u, 0x00050006u, 0x0000002fu, 0x00000005u,
+    0x65657073u, 0x00007364u, 0x00050006u, 0x0000002fu, 0x00000006u, 0x61746164u, 0x00000000u, 0x00030005u,
+    0x00000031u, 0x006d6973u, 0x00030005u, 0x0000004cu, 0x00000069u, 0x00040005u, 0x00000068u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x0000006au, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000006du, 0x61726170u,
+    0x0000006du, 0x00030005u, 0x0000007du, 0x0000006eu, 0x00030005u, 0x00000090u, 0x00000061u, 0x00030005u,
+    0x000000a7u, 0x00000069u, 0x00030005u, 0x000000b0u, 0x00000062u, 0x00040005u, 0x000000c9u, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x000000cbu, 0x61726170u, 0x0000006du, 0x00040005u, 0x000000ceu, 0x61726170u,
+    0x0000006du, 0x00030005u, 0x000000dbu, 0x00000069u, 0x00080005u, 0x000000deu, 0x475f6c67u, 0x61626f6cu,
+    0x766e496cu, 0x7461636fu, 0x496e6f69u, 0x00000044u, 0x00040005u, 0x000000e2u, 0x6e756f63u, 0x00000074u,
+    0x00040005u, 0x000000eeu, 0x73726966u, 0x00000074u, 0x00060005u, 0x000000f5u, 0x6576694cu, 0x74726150u,
+    0x656c6369u, 0x00000000u, 0x00070006u, 0x000000f5u, 0x00000000u, 0x69736f70u, 0x6e6f6974u, 0x7a69735fu,
+    0x00000065u, 0x00070006u, 0x000000f5u, 0x00000001u, 0x6f6c6576u, 0x79746963u, 0x66696c5fu, 0x00000065u,
+    0x00050006u, 0x000000f5u, 0x00000002u, 0x6f6c6f63u, 0x00000072u, 0x00050006u, 0x000000f5u, 0x00000003u,
+    0x6e697073u, 0x00000000u, 0x00050006u, 0x000000f5u, 0x00000004u, 0x6b636974u, 0x00000073u, 0x00030005u,
+    0x000000f7u, 0x00000070u, 0x00060005u, 0x000000f8u, 0x6576694cu, 0x74726150u, 0x656c6369u, 0x00000000u,
+    0x00070006u, 0x000000f8u, 0x00000000u, 0x69736f70u, 0x6e6f6974u, 0x7a69735fu, 0x00000065u, 0x00070006u,
+    0x000000f8u, 0x00000001u, 0x6f6c6576u, 0x79746963u, 0x66696c5fu, 0x00000065u, 0x00050006u, 0x000000f8u,
+    0x00000002u, 0x6f6c6f63u, 0x00000072u, 0x00050006u, 0x000000f8u, 0x00000003u, 0x6e697073u, 0x00000000u,
+    0x00050006u, 0x000000f8u, 0x00000004u, 0x6b636974u, 0x00000073u, 0x00060005u, 0x000000fau, 0x74726150u,
+    0x656c6369u, 0x75706e49u, 0x00000074u, 0x00050006u, 0x000000fau, 0x00000000u, 0x61746164u, 0x00000000u,
+    0x00030005u, 0x000000fcu, 0x00637273u, 0x00030005u, 0x0000010fu, 0x00000062u, 0x00030005u, 0x00000144u,
+    0x00736f70u, 0x00030005u, 0x00000148u, 0x00000076u, 0x00030005u, 0x0000014cu, 0x00000074u, 0x00030005u,
+    0x0000014fu, 0x0000006bu, 0x00040005u, 0x0000015au, 0x76617267u, 0x00797469u, 0x00040005u, 0x00000160u,
+    0x6769726fu, 0x00006e69u, 0x00040005u, 0x00000167u, 0x73697861u, 0x00000000u, 0x00060005u, 0x0000016eu,
+    0x73696f6eu, 0x61705f65u, 0x736d6172u, 0x00000000u, 0x00030005u, 0x00000175u, 0x00007464u, 0x00030005u,
+    0x0000017eu, 0x00000064u, 0x00040005u, 0x00000199u, 0x676e6174u, 0x00746e65u, 0x00040005u, 0x000001b8u,
+    0x73616870u, 0x00000065u, 0x00030005u, 0x000001c4u, 0x00000071u, 0x00040005u, 0x000001c9u, 0x6c727563u,
+    0x00000000u, 0x00040005u, 0x000001fbu, 0x61726170u, 0x0000006du, 0x00040005u, 0x000001fdu, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000211u, 0x61726170u, 0x0000006du, 0x00040005u, 0x00000215u, 0x657a6973u,
+    0x00000000u, 0x00040005u, 0x00000219u, 0x61726170u, 0x0000006du, 0x00040005u, 0x0000021bu, 0x61726170u,
+    0x0000006du, 0x00040005u, 0x00000232u, 0x746f6c73u, 0x00000000u, 0x00060005u, 0x0000023au, 0x74726150u,
+    0x656c6369u, 0x6e756f43u, 0x00726574u, 0x00060006u, 0x0000023au, 0x00000000u, 0x7478656eu, 0x6f6c735fu,
+    0x00000074u, 0x00040005u, 0x0000023cu, 0x6e756f63u, 0x00726574u, 0x00060005u, 0x00000246u, 0x74726150u,
+    0x656c6369u, 0x7074754fu, 0x00007475u, 0x00050006u, 0x00000246u, 0x00000000u, 0x61746164u, 0x00000000u,
+    0x00030005u, 0x00000248u, 0x00747364u, 0x00040047u, 0x0000002bu, 0x00000006u, 0x00000010u, 0x00040047u,
+    0x0000002cu, 0x00000006u, 0x00000010u, 0x00040047u, 0x0000002du, 0x00000006u, 0x00000010u, 0x00040047u,
+    0x0000002eu, 0x00000006u, 0x00000010u, 0x00040048u, 0x0000002fu, 0x00000000u, 0x00000018u, 0x00050048u,
+    0x0000002fu, 0x00000000u, 0x00000023u, 0x00000000u, 0x00040048u, 0x0000002fu, 0x00000001u, 0x00000018u,
+    0x00050048u, 0x0000002fu, 0x00000001u, 0x00000023u, 0x00000010u, 0x00040048u, 0x0000002fu, 0x00000002u,
+    0x00000018u, 0x00050048u, 0x0000002fu, 0x00000002u, 0x00000023u, 0x00000020u, 0x00040048u, 0x0000002fu,
+    0x00000003u, 0x00000018u, 0x00050048u, 0x0000002fu, 0x00000003u, 0x00000023u, 0x00000030u, 0x00040048u,
+    0x0000002fu, 0x00000004u, 0x00000018u, 0x00050048u, 0x0000002fu, 0x00000004u, 0x00000023u, 0x000000b0u,
+    0x00040048u, 0x0000002fu, 0x00000005u, 0x00000018u, 0x00050048u, 0x0000002fu, 0x00000005u, 0x00000023u,
+    0x00000130u, 0x00040048u, 0x0000002fu, 0x00000006u, 0x00000018u, 0x00050048u, 0x0000002fu, 0x00000006u,
+    0x00000023u, 0x000001b0u, 0x00030047u, 0x0000002fu, 0x00000002u, 0x00040047u, 0x00000031u, 0x00000022u,
+    0x00000000u, 0x00040047u, 0x00000031u, 0x00000021u, 0x00000000u, 0x00040047u, 0x000000deu, 0x0000000bu,
+    0x0000001cu, 0x00050048u, 0x000000f8u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x000000f8u,
+    0x00000001u, 0x00000023u, 0x00000010u, 0x00050048u, 0x000000f8u, 0x00000002u, 0x00000023u, 0x00000020u,
+    0x00050048u, 0x000000f8u, 0x00000003u, 0x00000023u, 0x00000030u, 0x00050048u, 0x000000f8u, 0x00000004u,
+    0x00000023u, 0x00000040u, 0x00040047u, 0x000000f9u, 0x00000006u, 0x00000050u, 0x00040048u, 0x000000fau,
+    0x00000000u, 0x00000018u, 0x00050048u, 0x000000fau, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u,
+    0x000000fau, 0x00000002u, 0x00040047u, 0x000000fcu, 0x00000022u, 0x00000000u, 0x00040047u, 0x000000fcu,
+    0x00000021u, 0x00000001u, 0x00050048u, 0x0000023au, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u,
+    0x0000023au, 0x00000002u, 0x00040047u, 0x0000023cu, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000023cu,
+    0x00000021u, 0x00000003u, 0x00040047u, 0x00000245u, 0x00000006u, 0x00000050u, 0x00040048u, 0x00000246u,
+    0x00000000u, 0x00000019u, 0x00050048u, 0x00000246u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00030047u,
+    0x00000246u, 0x00000002u, 0x00040047u, 0x00000248u, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000248u,
+    0x00000021u, 0x00000002u, 0x00040047u, 0x00000257u, 0x0000000bu, 0x00000019u, 0x00020013u, 0x00000002u,
+    0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040020u, 0x00000007u,
+    0x00000007u, 0x00000006u, 0x00060021u, 0x00000008u, 0x00000006u, 0x00000007u, 0x00000007u, 0x00000007u,
+    0x00040017u, 0x0000000eu, 0x00000006u, 0x00000004u, 0x00040021u, 0x0000000fu, 0x0000000eu, 0x00000007u,
+    0x00020014u, 0x00000013u, 0x00040020u, 0x00000014u, 0x00000007u, 0x00000013u, 0x00050021u, 0x00000015u,
+    0x00000006u, 0x00000007u, 0x00000014u, 0x0004002bu, 0x00000006u, 0x0000001du, 0x358637bdu, 0x0004002bu,
+    0x00000006u, 0x00000023u, 0x00000000u, 0x0004002bu, 0x00000006u, 0x00000024u, 0x3f800000u, 0x00040015u,
+    0x00000028u, 0x00000020u, 0x00000000u, 0x00040017u, 0x00000029u, 0x00000028u, 0x00000004u, 0x0004002bu,
+    0x00000028u, 0x0000002au, 0x00000008u, 0x0004001cu, 0x0000002bu, 0x0000000eu, 0x0000002au, 0x0004001cu,
+    0x0000002cu, 0x0000000eu, 0x0000002au, 0x0004001cu, 0x0000002du, 0x0000000eu, 0x0000002au, 0x0003001du,
+    0x0000002eu, 0x00000029u, 0x0009001eu, 0x0000002fu, 0x00000029u, 0x00000029u, 0x0000000eu, 0x0000002bu,
+    0x0000002cu, 0x0000002du, 0x0000002eu, 0x00040020u, 0x00000030u, 0x0000000cu, 0x0000002fu, 0x0004003bu,
+    0x00000030u, 0x00000031u, 0x0000000cu, 0x00040015u, 0x00000032u, 0x00000020u, 0x00000001u, 0x0004002bu,
+    0x00000032u, 0x00000033u, 0x00000001u, 0x0004002bu, 0x00000028u, 0x00000034u, 0x00000000u, 0x00040020u,
+    0x00000035u, 0x0000000cu, 0x00000028u, 0x0007002cu, 0x0000000eu, 0x0000003bu, 0x00000024u, 0x00000024u,
+    0x00000024u, 0x00000024u, 0x0004002bu, 0x00000032u, 0x0000003eu, 0x00000004u, 0x0004002bu, 0x00000032u,
+    0x0000003fu, 0x00000000u, 0x00040020u, 0x00000040u, 0x0000000cu, 0x00000006u, 0x0004002bu, 0x00000032u,
+    0x00000046u, 0x00000003u, 0x00040020u, 0x00000047u, 0x0000000cu, 0x0000000eu, 0x00040020u, 0x0000004bu,
+    0x00000007u, 0x00000028u, 0x0004002bu, 0x00000028u, 0x0000004du, 0x00000001u, 0x0004002bu, 0x00000028u,
+    0x00000082u, 0x00000002u, 0x00040017u, 0x0000008eu, 0x00000006u, 0x00000002u, 0x00040020u, 0x0000008fu,
+    0x00000007u, 0x0000008eu, 0x0004002bu, 0x00000032u, 0x00000095u, 0x00000005u, 0x00040017u, 0x000000dcu,
+    0x00000028u, 0x00000003u, 0x00040020u, 0x000000ddu, 0x00000001u, 0x000000dcu, 0x0004003bu, 0x000000ddu,
+    0x000000deu, 0x00000001u, 0x00040020u, 0x000000dfu, 0x00000001u, 0x00000028u, 0x0007001eu, 0x000000f5u,
+    0x0000000eu, 0x0000000eu, 0x0000000eu, 0x0000000eu, 0x00000029u, 0x00040020u, 0x000000f6u, 0x00000007u,
+    0x000000f5u, 0x0007001eu, 0x000000f8u, 0x0000000eu, 0x0000000eu, 0x0000000eu, 0x0000000eu, 0x00000029u,
+    0x0003001du, 0x000000f9u, 0x000000f8u, 0x0003001eu, 0x000000fau, 0x000000f9u, 0x00040020u, 0x000000fbu,
+    0x0000000cu, 0x000000fau, 0x0004003bu, 0x000000fbu, 0x000000fcu, 0x0000000cu, 0x00040020u, 0x000000feu,
+    0x0000000cu, 0x000000f8u, 0x00040020u, 0x00000102u, 0x00000007u, 0x0000000eu, 0x0004002bu, 0x00000032u,
+    0x00000107u, 0x00000002u, 0x00040020u, 0x0000010cu, 0x00000007u, 0x00000029u, 0x0004002bu, 0x00000028u,
+    0x00000117u, 0x00000004u, 0x0004002bu, 0x00000032u, 0x00000119u, 0x00000006u, 0x00040020u, 0x0000011bu,
+    0x0000000cu, 0x00000029u, 0x0004002bu, 0x00000028u, 0x0000012du, 0x00000003u, 0x00040017u, 0x00000142u,
+    0x00000006u, 0x00000003u, 0x00040020u, 0x00000143u, 0x00000007u, 0x00000142u, 0x0004002bu, 0x00000006u,
+    0x0000018bu, 0x322bcc77u, 0x0004002bu, 0x00000006u, 0x000001c1u, 0x3bc90fa9u, 0x0004002bu, 0x00000006u,
+    0x000001cdu, 0x3f90a3d7u, 0x0004002bu, 0x00000006u, 0x000001ceu, 0x3f7851ecu, 0x0004002bu, 0x00000006u,
+    0x000001cfu, 0xbf547ae1u, 0x0006002cu, 0x00000142u, 0x000001d0u, 0x000001cdu, 0x000001ceu, 0x000001cfu,
+    0x0004002bu, 0x00000006u, 0x000001d7u, 0xbf4a3d71u, 0x0004002bu, 0x00000006u, 0x000001d8u, 0x3f9ae148u,
+    0x0004002bu, 0x00000006u, 0x000001d9u, 0x3f88f5c3u, 0x0006002cu, 0x00000142u, 0x000001dau, 0x000001d7u,
+    0x000001d8u, 0x000001d9u, 0x0004002bu, 0x00000006u, 0x000001e2u, 0x3f000000u, 0x00030029u, 0x00000013u,
+    0x000001fau, 0x0003002au, 0x00000013u, 0x00000218u, 0x0004002bu, 0x00000006u, 0x00000222u, 0x3a83126fu,
+    0x0003001eu, 0x0000023au, 0x00000028u, 0x00040020u, 0x0000023bu, 0x0000000cu, 0x0000023au, 0x0004003bu,
+    0x0000023bu, 0x0000023cu, 0x0000000cu, 0x0003001du, 0x00000245u, 0x000000f8u, 0x0003001eu, 0x00000246u,
+    0x00000245u, 0x00040020u, 0x00000247u, 0x0000000cu, 0x00000246u, 0x0004003bu, 0x00000247u, 0x00000248u,
+    0x0000000cu, 0x0004002bu, 0x00000028u, 0x00000256u, 0x00000040u, 0x0006002cu, 0x000000dcu, 0x00000257u,
+    0x00000256u, 0x0000004du, 0x0000004du, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u,
+    0x000200f8u, 0x00000005u, 0x0004003bu, 0x0000004bu, 0x000000dbu, 0x00000007u, 0x0004003bu, 0x0000004bu,
+    0x000000e2u, 0x00000007u, 0x0004003bu, 0x0000004bu, 0x000000eeu, 0x00000007u, 0x0004003bu, 0x000000f6u,
+    0x000000f7u, 0x00000007u, 0x0004003bu, 0x0000004bu, 0x0000010fu, 0x00000007u, 0x0004003bu, 0x00000143u,
+    0x00000144u, 0x00000007u, 0x0004003bu, 0x00000143u, 0x00000148u, 0x00000007u, 0x0004003bu, 0x00000007u,
+    0x0000014cu, 0x00000007u, 0x0004003bu, 0x0000004bu, 0x0000014fu, 0x00000007u, 0x0004003bu, 0x00000102u,
+    0x0000015au, 0x00000007u, 0x0004003bu, 0x00000102u, 0x00000160u, 0x00000007u, 0x0004003bu, 0x00000102u,
+    0x00000167u, 0x00000007u, 0x0004003bu, 0x00000102u, 0x0000016eu, 0x00000007u, 0x0004003bu, 0x00000007u,
+    0x00000175u, 0x00000007u, 0x0004003bu, 0x00000143u, 0x0000017eu, 0x00000007u, 0x0004003bu, 0x00000143u,
+    0x00000199u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000001b8u, 0x00000007u, 0x0004003bu, 0x00000143u,
+    0x000001c4u, 0x00000007u, 0x0004003bu, 0x00000143u, 0x000001c9u, 0x00000007u, 0x0004003bu, 0x00000007u,
+    0x000001fbu, 0x00000007u, 0x0004003bu, 0x00000014u, 0x000001fdu, 0x00000007u, 0x0004003bu, 0x00000007u,
+    0x00000211u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x00000215u, 0x00000007u, 0x0004003bu, 0x00000007u,
+    0x00000219u, 0x00000007u, 0x0004003bu, 0x00000014u, 0x0000021bu, 0x00000007u, 0x0004003bu, 0x0000004bu,
+    0x00000232u, 0x00000007u, 0x00050041u, 0x000000dfu, 0x000000e0u, 0x000000deu, 0x00000034u, 0x0004003du,
+    0x00000028u, 0x000000e1u, 0x000000e0u, 0x0003003eu, 0x000000dbu, 0x000000e1u, 0x00060041u, 0x00000035u,
+    0x000000e3u, 0x00000031u, 0x0000003fu, 0x00000034u, 0x0004003du, 0x00000028u, 0x000000e4u, 0x000000e3u,
+    0x00060041u, 0x00000035u, 0x000000e5u, 0x00000031u, 0x0000003fu, 0x0000004du, 0x0004003du, 0x00000028u,
+    0x000000e6u, 0x000000e5u, 0x00050080u, 0x00000028u, 0x000000e7u, 0x000000e4u, 0x000000e6u, 0x0003003eu,
+    0x000000e2u, 0x000000e7u, 0x0004003du, 0x00000028u, 0x000000e8u, 0x000000dbu, 0x0004003du, 0x00000028u,
+    0x000000e9u, 0x000000e2u, 0x000500aeu, 0x00000013u, 0x000000eau, 0x000000e8u, 0x000000e9u, 0x000300f7u,
+    0x000000ecu, 0x00000000u, 0x000400fau, 0x000000eau, 0x000000ebu, 0x000000ecu, 0x000200f8u, 0x000000ebu,
+    0x000100fdu, 0x000200f8u, 0x000000ecu, 0x0003003eu, 0x000000eeu, 0x00000034u, 0x0004003du, 0x00000028u,
+    0x000000efu, 0x000000dbu, 0x00060041u, 0x00000035u, 0x000000f0u, 0x00000031u, 0x0000003fu, 0x00000034u,
+    0x0004003du, 0x00000028u, 0x000000f1u, 0x000000f0u, 0x000500b0u, 0x00000013u, 0x000000f2u, 0x000000efu,
+    0x000000f1u, 0x000300f7u, 0x000000f4u, 0x00000000u, 0x000400fau, 0x000000f2u, 0x000000f3u, 0x0000010eu,
+    0x000200f8u, 0x000000f3u, 0x0004003du, 0x00000028u, 0x000000fdu, 0x000000dbu, 0x00060041u, 0x000000feu,
+    0x000000ffu, 0x000000fcu, 0x0000003fu, 0x000000fdu, 0x0004003du, 0x000000f8u, 0x00000100u, 0x000000ffu,
+    0x00050051u, 0x0000000eu, 0x00000101u, 0x00000100u, 0x00000000u, 0x00050041u, 0x00000102u, 0x00000103u,
+    0x000000f7u, 0x0000003fu, 0x0003003eu, 0x00000103u, 0x00000101u, 0x00050051u, 0x0000000eu, 0x00000104u,
+    0x00000100u, 0x00000001u, 0x00050041u, 0x00000102u, 0x00000105u, 0x000000f7u, 0x00000033u, 0x0003003eu,
+    0x00000105u, 0x00000104u, 0x00050051u, 0x0000000eu, 0x00000106u, 0x00000100u, 0x00000002u, 0x00050041u,
+    0x00000102u, 0x00000108u, 0x000000f7u, 0x00000107u, 0x0003003eu, 0x00000108u, 0x00000106u, 0x00050051u,
+    0x0000000eu, 0x00000109u, 0x00000100u, 0x00000003u, 0x00050041u, 0x00000102u, 0x0000010au, 0x000000f7u,
+    0x00000046u, 0x0003003eu, 0x0000010au, 0x00000109u, 0x00050051u, 0x00000029u, 0x0000010bu, 0x00000100u,
+    0x00000004u, 0x00050041u, 0x0000010cu, 0x0000010du, 0x000000f7u, 0x0000003eu, 0x0003003eu, 0x0000010du,
+    0x0000010bu, 0x000200f9u, 0x000000f4u, 0x000200f8u, 0x0000010eu, 0x00060041u, 0x00000035u, 0x00000110u,
+    0x00000031u, 0x0000003fu, 0x00000082u, 0x0004003du, 0x00000028u, 0x00000111u, 0x00000110u, 0x0004003du,
+    0x00000028u, 0x00000112u, 0x000000dbu, 0x00050080u, 0x00000028u, 0x00000113u, 0x00000111u, 0x00000112u,
+    0x00060041u, 0x00000035u, 0x00000114u, 0x00000031u, 0x0000003fu, 0x00000034u, 0x0004003du, 0x00000028u,
+    0x00000115u, 0x00000114u, 0x00050082u, 0x00000028u, 0x00000116u, 0x00000113u, 0x00000115u, 0x00050084u,
+    0x00000028u, 0x00000118u, 0x00000116u, 0x00000117u, 0x0003003eu, 0x0000010fu, 0x00000118u, 0x0004003du,
+    0x00000028u, 0x0000011au, 0x0000010fu, 0x00060041u, 0x0000011bu, 0x0000011cu, 0x00000031u, 0x00000119u,
+    0x0000011au, 0x0004003du, 0x00000029u, 0x0000011du, 0x0000011cu, 0x0004007cu, 0x0000000eu, 0x0000011eu,
+    0x0000011du, 0x00050041u, 0x00000102u, 0x0000011fu, 0x000000f7u, 0x0000003fu, 0x0003003eu, 0x0000011fu,
+    0x0000011eu, 0x0004003du, 0x00000028u, 0x00000120u, 0x0000010fu, 0x00050080u, 0x00000028u, 0x00000121u,
+    0x00000120u, 0x0000004du, 0x00060041u, 0x0000011bu, 0x00000122u, 0x00000031u, 0x00000119u, 0x00000121u,
+    0x0004003du, 0x00000029u, 0x00000123u, 0x00000122u, 0x0004007cu, 0x0000000eu, 0x00000124u, 0x00000123u,
+    0x00050041u, 0x00000102u, 0x00000125u, 0x000000f7u, 0x00000033u, 0x0003003eu, 0x00000125u, 0x00000124u,
+    0x0004003du, 0x00000028u, 0x00000126u, 0x0000010fu, 0x00050080u, 0x00000028u, 0x00000127u, 0x00000126u,
+    0x00000082u, 0x00060041u, 0x0000011bu, 0x00000128u, 0x00000031u, 0x00000119u, 0x00000127u, 0x0004003du,
+    0x00000029u, 0x00000129u, 0x00000128u, 0x0004007cu, 0x0000000eu, 0x0000012au, 0x00000129u, 0x00050041u,
+    0x00000102u, 0x0000012bu, 0x000000f7u, 0x00000046u, 0x0003003eu, 0x0000012bu, 0x0000012au, 0x0004003du,
+    0x00000028u, 0x0000012cu, 0x0000010fu, 0x00050080u, 0x00000028u, 0x0000012eu, 0x0000012cu, 0x0000012du,
+    0x00060041u, 0x0000011bu, 0x0000012fu, 0x00000031u, 0x00000119u, 0x0000012eu, 0x0004003du, 0x00000029u,
+    0x00000130u, 0x0000012fu, 0x00050041u, 0x0000010cu, 0x00000131u, 0x000000f7u, 0x0000003eu, 0x0003003eu,
+    0x00000131u, 0x00000130u, 0x00060041u, 0x0000004bu, 0x00000132u, 0x000000f7u, 0x0000003eu, 0x00000034u,
+    0x0004003du, 0x00000028u, 0x00000133u, 0x00000132u, 0x0003003eu, 0x000000eeu, 0x00000133u, 0x00060041u,
+    0x0000004bu, 0x00000134u, 0x000000f7u, 0x0000003eu, 0x00000034u, 0x0003003eu, 0x00000134u, 0x00000034u,
+    0x000200f9u, 0x000000f4u, 0x000200f8u, 0x000000f4u, 0x00060041u, 0x0000004bu, 0x00000135u, 0x000000f7u,
+    0x0000003eu, 0x00000034u, 0x0004003du, 0x00000028u, 0x00000136u, 0x00000135u, 0x00060041u, 0x00000035u,
+    0x00000137u, 0x00000031u, 0x0000003fu, 0x00000082u, 0x0004003du, 0x00000028u, 0x00000138u, 0x00000137u,
+    0x0004003du, 0x00000028u, 0x00000139u, 0x000000eeu, 0x00050082u, 0x00000028u, 0x0000013au, 0x00000138u,
+    0x00000139u, 0x00050080u, 0x00000028u, 0x0000013bu, 0x00000136u, 0x0000013au, 0x00060041u, 0x0000004bu,
+    0x0000013cu, 0x000000f7u, 0x0000003eu, 0x0000004du, 0x0004003du, 0x00000028u, 0x0000013du, 0x0000013cu,
+    0x000500aeu, 0x00000013u, 0x0000013eu, 0x0000013bu, 0x0000013du, 0x000300f7u, 0x00000140u, 0x00000000u,
+    0x000400fau, 0x0000013eu, 0x0000013fu, 0x00000140u, 0x000200f8u, 0x0000013fu, 0x000100fdu, 0x000200f8u,
+    0x00000140u, 0x00050041u, 0x00000102u, 0x00000145u, 0x000000f7u, 0x0000003fu, 0x0004003du, 0x0000000eu,
+    0x00000146u, 0x00000145u, 0x0008004fu, 0x00000142u, 0x00000147u, 0x00000146u, 0x00000146u, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x0003003eu, 0x00000144u, 0x00000147u, 0x00050041u, 0x00000102u, 0x00000149u,
+    0x000000f7u, 0x00000033u, 0x0004003du, 0x0000000eu, 0x0000014au, 0x00000149u, 0x0008004fu, 0x00000142u,
+    0x0000014bu, 0x0000014au, 0x0000014au, 0x00000000u, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000148u,
+    0x0000014bu, 0x00060041u, 0x00000007u, 0x0000014du, 0x000000f7u, 0x00000046u, 0x00000082u, 0x0004003du,
+    0x00000006u, 0x0000014eu, 0x0000014du, 0x0003003eu, 0x0000014cu, 0x0000014eu, 0x0004003du, 0x00000028u,
+    0x00000150u, 0x000000eeu, 0x0003003eu, 0x0000014fu, 0x00000150u, 0x000200f9u, 0x00000151u, 0x000200f8u,
+    0x00000151u, 0x000400f6u, 0x00000153u, 0x00000154u, 0x00000000u, 0x000200f9u, 0x00000155u, 0x000200f8u,
+    0x00000155u, 0x0004003du, 0x00000028u, 0x00000156u, 0x0000014fu, 0x00060041u, 0x00000035u, 0x00000157u,
+    0x00000031u, 0x0000003fu, 0x00000082u, 0x0004003du, 0x00000028u, 0x00000158u, 0x00000157u, 0x000500b0u,
+    0x00000013u, 0x00000159u, 0x00000156u, 0x00000158u, 0x000400fau, 0x00000159u, 0x00000152u, 0x00000153u,
+    0x000200f8u, 0x00000152u, 0x0004003du, 0x00000028u, 0x0000015bu, 0x0000014fu, 0x00050084u, 0x00000028u,
+    0x0000015cu, 0x00000117u, 0x0000015bu, 0x00060041u, 0x0000011bu, 0x0000015du, 0x00000031u, 0x00000119u,
+    0x0000015cu, 0x0004003du, 0x00000029u, 0x0000015eu, 0x0000015du, 0x0004007cu, 0x0000000eu, 0x0000015fu,
+    0x0000015eu, 0x0003003eu, 0x0000015au, 0x0000015fu, 0x0004003du, 0x00000028u, 0x00000161u, 0x0000014fu,
+    0x00050084u, 0x00000028u, 0x00000162u, 0x00000117u, 0x00000161u, 0x00050080u, 0x00000028u, 0x00000163u,
+    0x00000162u, 0x0000004du, 0x00060041u, 0x0000011bu, 0x00000164u, 0x00000031u, 0x00000119u, 0x00000163u,
+    0x0004003du, 0x00000029u, 0x00000165u, 0x00000164u, 0x0004007cu, 0x0000000eu, 0x00000166u, 0x00000165u,
+    0x0003003eu, 0x00000160u, 0x00000166u, 0x0004003du, 0x00000028u, 0x00000168u, 0x0000014fu, 0x00050084u,
+    0x00000028u, 0x00000169u, 0x00000117u, 0x00000168u, 0x00050080u, 0x00000028u, 0x0000016au, 0x00000169u,
+    0x00000082u, 0x00060041u, 0x0000011bu, 0x0000016bu, 0x00000031u, 0x00000119u, 0x0000016au, 0x0004003du,
+    0x00000029u, 0x0000016cu, 0x0000016bu, 0x0004007cu, 0x0000000eu, 0x0000016du, 0x0000016cu, 0x0003003eu,
+    0x00000167u, 0x0000016du, 0x0004003du, 0x00000028u, 0x0000016fu, 0x0000014fu, 0x00050084u, 0x00000028u,
+    0x00000170u, 0x00000117u, 0x0000016fu, 0x00050080u, 0x00000028u, 0x00000171u, 0x00000170u, 0x0000012du,
+    0x00060041u, 0x0000011bu, 0x00000172u, 0x00000031u, 0x00000119u, 0x00000171u, 0x0004003du, 0x00000029u,
+    0x00000173u, 0x00000172u, 0x0004007cu, 0x0000000eu, 0x00000174u, 0x00000173u, 0x0003003eu, 0x0000016eu,
+    0x00000174u, 0x00050041u, 0x00000007u, 0x00000176u, 0x0000016eu, 0x0000004du, 0x0004003du, 0x00000006u,
+    0x00000177u, 0x00000176u, 0x0003003eu, 0x00000175u, 0x00000177u, 0x0004003du, 0x0000000eu, 0x00000178u,
+    0x0000015au, 0x0008004fu, 0x00000142u, 0x00000179u, 0x00000178u, 0x00000178u, 0x00000000u, 0x00000001u,
+    0x00000002u, 0x0004003du, 0x00000006u, 0x0000017au, 0x00000175u, 0x0005008eu, 0x00000142u, 0x0000017bu,
+    0x00000179u, 0x0000017au, 0x0004003du, 0x00000142u, 0x0000017cu, 0x00000148u, 0x00050081u, 0x00000142u,
+    0x0000017du, 0x0000017cu, 0x0000017bu, 0x0003003eu, 0x00000148u, 0x0000017du, 0x0004003du, 0x00000142u,
+    0x0000017fu, 0x00000144u, 0x0004003du, 0x0000000eu, 0x00000180u, 0x00000160u, 0x0008004fu, 0x00000142u,
+    0x00000181u, 0x00000180u, 0x00000180u, 0x00000000u, 0x00000001u, 0x00000002u, 0x00050083u, 0x00000142u,
+    0x00000182u, 0x0000017fu, 0x00000181u, 0x0003003eu, 0x0000017eu, 0x00000182u, 0x00050041u, 0x00000007u,
+    0x00000183u, 0x00000160u, 0x0000012du, 0x0004003du, 0x00000006u, 0x00000184u, 0x00000183u, 0x000500b7u,
+    0x00000013u, 0x00000185u, 0x00000184u, 0x00000023u, 0x000300f7u, 0x00000187u, 0x00000000u, 0x000400fau,
+    0x00000185u, 0x00000186u, 0x00000187u, 0x000200f8u, 0x00000186u, 0x0004003du, 0x00000142u, 0x00000188u,
+    0x0000017eu, 0x0004003du, 0x00000142u, 0x00000189u, 0x0000017eu, 0x00050094u, 0x00000006u, 0x0000018au,
+    0x00000188u, 0x00000189u, 0x000500bau, 0x00000013u, 0x0000018cu, 0x0000018au, 0x0000018bu, 0x000200f9u,
+    0x00000187u, 0x000200f8u, 0x00000187u, 0x000700f5u, 0x00000013u, 0x0000018du, 0x00000185u, 0x00000152u,
+    0x0000018cu, 0x00000186u, 0x000300f7u, 0x0000018fu, 0x00000000u, 0x000400fau, 0x0000018du, 0x0000018eu,
+    0x0000018fu, 0x000200f8u, 0x0000018eu, 0x0004003du, 0x00000142u, 0x00000190u, 0x0000017eu, 0x0006000cu,
+    0x00000142u, 0x00000191u, 0x00000001u, 0x00000045u, 0x00000190u, 0x00050041u, 0x00000007u, 0x00000192u,
+    0x00000160u, 0x0000012du, 0x0004003du, 0x00000006u, 0x00000193u, 0x00000192u, 0x0004003du, 0x00000006u,
+    0x00000194u, 0x00000175u, 0x00050085u, 0x00000006u, 0x00000195u, 0x00000193u, 0x00000194u, 0x0005008eu,
+    0x00000142u, 0x00000196u, 0x00000191u, 0x00000195u, 0x0004003du, 0x00000142u, 0x00000197u, 0x00000148u,
+    0x00050081u, 0x00000142u, 0x00000198u, 0x00000197u, 0x00000196u, 0x0003003eu, 0x00000148u, 0x00000198u,
+    0x000200f9u, 0x0000018fu, 0x000200f8u, 0x0000018fu, 0x0004003du, 0x0000000eu, 0x0000019au, 0x00000167u,
+    0x0008004fu, 0x00000142u, 0x0000019bu, 0x0000019au, 0x0000019au, 0x00000000u, 0x00000001u, 0x00000002u,
+    0x0004003du, 0x00000142u, 0x0000019cu, 0x0000017eu, 0x0007000cu, 0x00000142u, 0x0000019du, 0x00000001u,
+    0x00000044u, 0x0000019bu, 0x0000019cu, 0x0003003eu, 0x00000199u, 0x0000019du, 0x00050041u, 0x00000007u,
+    0x0000019eu, 0x00000167u, 0x0000012du, 0x0004003du, 0x00000006u, 0x0000019fu, 0x0000019eu, 0x000500b7u,
+    0x00000013u, 0x000001a0u, 0x0000019fu, 0x00000023u, 0x000300f7u, 0x000001a2u, 0x00000000u, 0x000400fau,
+    0x000001a0u, 0x000001a1u, 0x000001a2u, 0x000200f8u, 0x000001a1u, 0x0004003du, 0x00000142u, 0x000001a3u,
+    0x00000199u, 0x0004003du, 0x00000142u, 0x000001a4u, 0x00000199u, 0x00050094u, 0x00000006u, 0x000001a5u,
+    0x000001a3u, 0x000001a4u, 0x000500bau, 0x00000013u, 0x000001a6u, 0x000001a5u, 0x0000018bu, 0x000200f9u,
+    0x000001a2u, 0x000200f8u, 0x000001a2u, 0x000700f5u, 0x00000013u, 0x000001a7u, 0x000001a0u, 0x0000018fu,
+    0x000001a6u, 0x000001a1u, 0x000300f7u, 0x000001a9u, 0x00000000u, 0x000400fau, 0x000001a7u, 0x000001a8u,
+    0x000001a9u, 0x000200f8u, 0x000001a8u, 0x0004003du, 0x00000142u, 0x000001aau, 0x00000199u, 0x0006000cu,
+    0x00000142u, 0x000001abu, 0x00000001u, 0x00000045u, 0x000001aau, 0x00050041u, 0x00000007u, 0x000001acu,
+    0x00000167u, 0x0000012du, 0x0004003du, 0x00000006u, 0x000001adu, 0x000001acu, 0x0004003du, 0x00000006u,
+    0x000001aeu, 0x00000175u, 0x00050085u, 0x00000006u, 0x000001afu, 0x000001adu, 0x000001aeu, 0x0005008eu,
+    0x00000142u, 0x000001b0u, 0x000001abu, 0x000001afu, 0x0004003du, 0x00000142u, 0x000001b1u, 0x00000148u,
+    0x00050081u, 0x00000142u, 0x000001b2u, 0x000001b1u, 0x000001b0u, 0x0003003eu, 0x00000148u, 0x000001b2u,
+    0x000200f9u, 0x000001a9u, 0x000200f8u, 0x000001a9u, 0x00050041u, 0x00000007u, 0x000001b3u, 0x0000016eu,
+    0x00000082u, 0x0004003du, 0x00000006u, 0x000001b4u, 0x000001b3u, 0x000500bau, 0x00000013u, 0x000001b5u,
+    0x000001b4u, 0x00000023u, 0x000300f7u, 0x000001b7u, 0x00000000u, 0x000400fau, 0x000001b5u, 0x000001b6u,
+    0x000001b7u, 0x000200f8u, 0x000001b6u, 0x00050041u, 0x00000007u, 0x000001b9u, 0x0000016eu, 0x00000034u,
+    0x0004003du, 0x00000006u, 0x000001bau, 0x000001b9u, 0x00050041u, 0x00000007u, 0x000001bbu, 0x0000016eu,
+    0x0000012du, 0x0004003du, 0x00000006u, 0x000001bcu, 0x000001bbu, 0x00050085u, 0x00000006u, 0x000001bdu,
+    0x000001bau, 0x000001bcu, 0x00060041u, 0x0000004bu, 0x000001beu, 0x000000f7u, 0x0000003eu, 0x00000082u,
+    0x0004003du, 0x00000028u, 0x000001bfu, 0x000001beu, 0x00040070u, 0x00000006u, 0x000001c0u, 0x000001bfu,
+    0x00050085u, 0x00000006u, 0x000001c2u, 0x000001c0u, 0x000001c1u, 0x00050081u, 0x00000006u, 0x000001c3u,
+    0x000001bdu, 0x000001c2u, 0x0003003eu, 0x000001b8u, 0x000001c3u, 0x0004003du, 0x00000142u, 0x000001c5u,
+    0x00000144u, 0x00050041u, 0x00000007u, 0x000001c6u, 0x0000016eu, 0x0000012du, 0x0004003du, 0x00000006u,
+    0x000001c7u, 0x000001c6u, 0x0005008eu, 0x00000142u, 0x000001c8u, 0x000001c5u, 0x000001c7u, 0x0003003eu,
+    0x000001c4u, 0x000001c8u, 0x0004003du, 0x00000142u, 0x000001cau, 0x000001c4u, 0x0008004fu, 0x00000142u,
+    0x000001cbu, 0x000001cau, 0x000001cau, 0x00000001u, 0x00000002u, 0x00000000u, 0x0004003du, 0x00000006u,
+    0x000001ccu, 0x000001b8u, 0x0005008eu, 0x00000142u, 0x000001d1u, 0x000001d0u, 0x000001ccu, 0x00050081u,
+    0x00000142u, 0x000001d2u, 0x000001cbu, 0x000001d1u, 0x0006000cu, 0x00000142u, 0x000001d3u, 0x00000001u,
+    0x0000000du, 0x000001d2u, 0x0004003du, 0x00000142u, 0x000001d4u, 0x000001c4u, 0x0008004fu, 0x00000142u,
+    0x000001d5u, 0x000001d4u, 0x000001d4u, 0x00000002u, 0x00000000u, 0x00000001u, 0x0004003du, 0x00000006u,
+    0x000001d6u, 0x000001b8u, 0x0005008eu, 0x00000142u, 0x000001dbu, 0x000001dau, 0x000001d6u, 0x00050081u,
+    0x00000142u, 0x000001dcu, 0x000001d5u, 0x000001dbu, 0x0006000cu, 0x00000142u, 0x000001ddu, 0x00000001u,
+    0x0000000eu, 0x000001dcu, 0x00050083u, 0x00000142u, 0x000001deu, 0x000001d3u, 0x000001ddu, 0x0003003eu,
+    0x000001c9u, 0x000001deu, 0x0004003du, 0x00000142u, 0x000001dfu, 0x000001c9u, 0x00050041u, 0x00000007u,
+    0x000001e0u, 0x0000016eu, 0x00000082u, 0x0004003du, 0x00000006u, 0x000001e1u, 0x000001e0u, 0x00050085u,
+    0x00000006u, 0x000001e3u, 0x000001e1u, 0x000001e2u, 0x0004003du, 0x00000006u, 0x000001e4u, 0x00000175u,
+    0x00050085u, 0x00000006u, 0x000001e5u, 0x000001e3u, 0x000001e4u, 0x0005008eu, 0x00000142u, 0x000001e6u,
+    0x000001dfu, 0x000001e5u, 0x0004003du, 0x00000142u, 0x000001e7u, 0x00000148u, 0x00050081u, 0x00000142u,
+    0x000001e8u, 0x000001e7u, 0x000001e6u, 0x0003003eu, 0x00000148u, 0x000001e8u, 0x000200f9u, 0x000001b7u,
+    0x000200f8u, 0x000001b7u, 0x00050041u, 0x00000007u, 0x000001e9u, 0x0000015au, 0x0000012du, 0x0004003du,
+    0x00000006u, 0x000001eau, 0x000001e9u, 0x0004003du, 0x00000142u, 0x000001ebu, 0x00000148u, 0x0005008eu,
+    0x00000142u, 0x000001ecu, 0x000001ebu, 0x000001eau, 0x0003003eu, 0x00000148u, 0x000001ecu, 0x00060041u,
+    0x0000004bu, 0x000001edu, 0x000000f7u, 0x0000003eu, 0x00000034u, 0x0004003du, 0x00000028u, 0x000001eeu,
+    0x000001edu, 0x00050080u, 0x00000028u, 0x000001efu, 0x000001eeu, 0x00000033u, 0x0003003eu, 0x000001edu,
+    0x000001efu, 0x00060041u, 0x0000004bu, 0x000001f0u, 0x000000f7u, 0x0000003eu, 0x00000034u, 0x0004003du,
+    0x00000028u, 0x000001f1u, 0x000001f0u, 0x00040070u, 0x00000006u, 0x000001f2u, 0x000001f1u, 0x0004003du,
+    0x00000006u, 0x000001f3u, 0x00000175u, 0x00050085u, 0x00000006u, 0x000001f4u, 0x000001f2u, 0x000001f3u,
+    0x00060041u, 0x00000007u, 0x000001f5u, 0x000000f7u, 0x00000033u, 0x0000012du, 0x0004003du, 0x00000006u,
+    0x000001f6u, 0x000001f5u, 0x00050088u, 0x00000006u, 0x000001f7u, 0x000001f4u, 0x000001f6u, 0x0008000cu,
+    0x00000006u, 0x000001f8u, 0x00000001u, 0x0000002bu, 0x000001f7u, 0x00000023u, 0x00000024u, 0x0003003eu,
+    0x0000014cu, 0x000001f8u, 0x0004003du, 0x00000142u, 0x000001f9u, 0x00000148u, 0x0004003du, 0x00000006u,
+    0x000001fcu, 0x0000014cu, 0x0003003eu, 0x000001fbu, 0x000001fcu, 0x0003003eu, 0x000001fdu, 0x000001fau,
+    0x00060039u, 0x00000006u, 0x000001feu, 0x00000018u, 0x000001fbu, 0x000001fdu, 0x0007000cu, 0x00000006u,
+    0x000001ffu, 0x00000001u, 0x00000028u, 0x00000023u, 0x000001feu, 0x0004003du, 0x00000006u, 0x00000200u,
+    0x00000175u, 0x00050085u, 0x00000006u, 0x00000201u, 0x000001ffu, 0x00000200u, 0x0005008eu, 0x00000142u,
+    0x00000202u, 0x000001f9u, 0x00000201u, 0x0004003du, 0x00000142u, 0x00000203u, 0x00000144u, 0x00050081u,
+    0x00000142u, 0x00000204u, 0x00000203u, 0x00000202u, 0x0003003eu, 0x00000144u, 0x00000204u, 0x00060041u,
+    0x00000007u, 0x00000205u, 0x000000f7u, 0x00000046u, 0x0000004du, 0x0004003du, 0x00000006u, 0x00000206u,
+    0x00000205u, 0x0004003du, 0x00000006u, 0x00000207u, 0x00000175u, 0x00050085u, 0x00000006u, 0x00000208u,
+    0x00000206u, 0x00000207u, 0x00060041u, 0x00000007u, 0x00000209u, 0x000000f7u, 0x00000046u, 0x00000034u,
+    0x0004003du, 0x00000006u, 0x0000020au, 0x00000209u, 0x00050081u, 0x00000006u, 0x0000020bu, 0x0000020au,
+    0x00000208u, 0x00060041u, 0x00000007u, 0x0000020cu, 0x000000f7u, 0x00000046u, 0x00000034u, 0x0003003eu,
+    0x0000020cu, 0x0000020bu, 0x000200f9u, 0x00000154u, 0x000200f8u, 0x00000154u, 0x0004003du, 0x00000028u,
+    0x0000020du, 0x0000014fu, 0x00050080u, 0x00000028u, 0x0000020eu, 0x0000020du, 0x00000033u, 0x0003003eu,
+    0x0000014fu, 0x0000020eu, 0x000200f9u, 0x00000151u, 0x000200f8u, 0x00000153u, 0x0004003du, 0x00000006u,
+    0x0000020fu, 0x0000014cu, 0x00060041u, 0x00000007u, 0x00000210u, 0x000000f7u, 0x00000046u, 0x00000082u,
+    0x0003003eu, 0x00000210u, 0x0000020fu, 0x0004003du, 0x00000006u, 0x00000212u, 0x0000014cu, 0x0003003eu,
+    0x00000211u, 0x00000212u, 0x00050039u, 0x0000000eu, 0x00000213u, 0x00000011u, 0x00000211u, 0x00050041u,
+    0x00000102u, 0x00000214u, 0x000000f7u, 0x00000107u, 0x0003003eu, 0x00000214u, 0x00000213u, 0x00060041u,
+    0x00000040u, 0x00000216u, 0x00000031u, 0x00000107u, 0x00000034u, 0x0004003du, 0x00000006u, 0x00000217u,
+    0x00000216u, 0x0004003du, 0x00000006u, 0x0000021au, 0x0000014cu, 0x0003003eu, 0x00000219u, 0x0000021au,
+    0x0003003eu, 0x0000021bu, 0x00000218u, 0x00060039u, 0x00000006u, 0x0000021cu, 0x00000018u, 0x00000219u,
+    0x0000021bu, 0x00050085u, 0x00000006u, 0x0000021du, 0x00000217u, 0x0000021cu, 0x0007000cu, 0x00000006u,
+    0x0000021eu, 0x00000001u, 0x00000028u, 0x00000023u, 0x0000021du, 0x0003003eu, 0x00000215u, 0x0000021eu,
+    0x0004003du, 0x00000142u, 0x0000021fu, 0x00000144u, 0x00060041u, 0x00000007u, 0x00000220u, 0x000000f7u,
+    0x00000107u, 0x0000012du, 0x0004003du, 0x00000006u, 0x00000221u, 0x00000220u, 0x000500bau, 0x00000013u,
+    0x00000223u, 0x00000221u, 0x00000222u, 0x0004003du, 0x00000006u, 0x00000224u, 0x00000215u, 0x000600a9u,
+    0x00000006u, 0x00000225u, 0x00000223u, 0x00000224u, 0x00000023u, 0x00050051u, 0x00000006u, 0x00000226u,
+    0x0000021fu, 0x00000000u, 0x00050051u, 0x00000006u, 0x00000227u, 0x0000021fu, 0x00000001u, 0x00050051u,
+    0x00000006u, 0x00000228u, 0x0000021fu, 0x00000002u, 0x00070050u, 0x0000000eu, 0x00000229u, 0x00000226u,
+    0x00000227u, 0x00000228u, 0x00000225u, 0x00050041u, 0x00000102u, 0x0000022au, 0x000000f7u, 0x0000003fu,
+    0x0003003eu, 0x0000022au, 0x00000229u, 0x0004003du, 0x00000142u, 0x0000022bu, 0x00000148u, 0x00060041u,
+    0x00000007u, 0x0000022cu, 0x000000f7u, 0x00000033u, 0x00000034u, 0x00050051u, 0x00000006u, 0x0000022du,
+    0x0000022bu, 0x00000000u, 0x0003003eu, 0x0000022cu, 0x0000022du, 0x00060041u, 0x00000007u, 0x0000022eu,
+    0x000000f7u, 0x00000033u, 0x0000004du, 0x00050051u, 0x00000006u, 0x0000022fu, 0x0000022bu, 0x00000001u,
+    0x0003003eu, 0x0000022eu, 0x0000022fu, 0x00060041u, 0x00000007u, 0x00000230u, 0x000000f7u, 0x00000033u,
+    0x00000082u, 0x00050051u, 0x00000006u, 0x00000231u, 0x0000022bu, 0x00000002u, 0x0003003eu, 0x00000230u,
+    0x00000231u, 0x0004003du, 0x00000028u, 0x00000233u, 0x000000dbu, 0x0003003eu, 0x00000232u, 0x00000233u,
+    0x0004003du, 0x00000028u, 0x00000234u, 0x000000e2u, 0x00060041u, 0x00000035u, 0x00000235u, 0x00000031u,
+    0x0000003fu, 0x0000012du, 0x0004003du, 0x00000028u, 0x00000236u, 0x00000235u, 0x000500abu, 0x00000013u,
+    0x00000237u, 0x00000234u, 0x00000236u, 0x000300f7u, 0x00000239u, 0x00000000u, 0x000400fau, 0x00000237u,
+    0x00000238u, 0x00000239u, 0x000200f8u, 0x00000238u, 0x00050041u, 0x00000035u, 0x0000023du, 0x0000023cu,
+    0x0000003fu, 0x000700eau, 0x00000028u, 0x0000023eu, 0x0000023du, 0x0000004du, 0x00000034u, 0x0000004du,
+    0x0003003eu, 0x00000232u, 0x0000023eu, 0x000200f9u, 0x00000239u, 0x000200f8u, 0x00000239u, 0x0004003du,
+    0x00000028u, 0x0000023fu, 0x00000232u, 0x00060041u, 0x00000035u, 0x00000240u, 0x00000031u, 0x0000003fu,
+    0x0000012du, 0x0004003du, 0x00000028u, 0x00000241u, 0x00000240u, 0x000500b0u, 0x00000013u, 0x00000242u,
+    0x0000023fu, 0x00000241u, 0x000300f7u, 0x00000244u, 0x00000000u, 0x000400fau, 0x00000242u, 0x00000243u,
+    0x00000244u, 0x000200f8u, 0x00000243u, 0x0004003du, 0x00000028u, 0x00000249u, 0x00000232u, 0x0004003du,
+    0x000000f5u, 0x0000024au, 0x000000f7u, 0x00060041u, 0x000000feu, 0x0000024bu, 0x00000248u, 0x0000003fu,
+    0x00000249u, 0x00050051u, 0x0000000eu, 0x0000024cu, 0x0000024au, 0x00000000u, 0x00050041u, 0x00000047u,
+    0x0000024du, 0x0000024bu, 0x0000003fu, 0x0003003eu, 0x0000024du, 0x0000024cu, 0x00050051u, 0x0000000eu,
+    0x0000024eu, 0x0000024au, 0x00000001u, 0x00050041u, 0x00000047u, 0x0000024fu, 0x0000024bu, 0x00000033u,
+    0x0003003eu, 0x0000024fu, 0x0000024eu, 0x00050051u, 0x0000000eu, 0x00000250u, 0x0000024au, 0x00000002u,
+    0x00050041u, 0x00000047u, 0x00000251u, 0x0000024bu, 0x00000107u, 0x0003003eu, 0x00000251u, 0x00000250u,
+    0x00050051u, 0x0000000eu, 0x00000252u, 0x0000024au, 0x00000003u, 0x00050041u, 0x00000047u, 0x00000253u,
+    0x0000024bu, 0x00000046u, 0x0003003eu, 0x00000253u, 0x00000252u, 0x00050051u, 0x00000029u, 0x00000254u,
+    0x0000024au, 0x00000004u, 0x00050041u, 0x0000011bu, 0x00000255u, 0x0000024bu, 0x0000003eu, 0x0003003eu,
+    0x00000255u, 0x00000254u, 0x000200f9u, 0x00000244u, 0x000200f8u, 0x00000244u, 0x000100fdu, 0x00010038u,
+    0x00050036u, 0x00000006u, 0x0000000cu, 0x00000000u, 0x00000008u, 0x00030037u, 0x00000007u, 0x00000009u,
+    0x00030037u, 0x00000007u, 0x0000000au, 0x00030037u, 0x00000007u, 0x0000000bu, 0x000200f8u, 0x0000000du,
+    0x0004003du, 0x00000006u, 0x0000001au, 0x00000009u, 0x0004003du, 0x00000006u, 0x0000001bu, 0x0000000au,
+    0x00050083u, 0x00000006u, 0x0000001cu, 0x0000001au, 0x0000001bu, 0x0004003du, 0x00000006u, 0x0000001eu,
+    0x0000000bu, 0x0004003du, 0x00000006u, 0x0000001fu, 0x0000000au, 0x00050083u, 0x00000006u, 0x00000020u,
+    0x0000001eu, 0x0000001fu, 0x0007000cu, 0x00000006u, 0x00000021u, 0x00000001u, 0x00000028u, 0x0000001du,
+    0x00000020u, 0x00050088u, 0x00000006u, 0x00000022u, 0x0000001cu, 0x00000021u, 0x0008000cu, 0x00000006u,
+    0x00000025u, 0x00000001u, 0x0000002bu, 0x00000022u, 0x00000023u, 0x00000024u, 0x000200feu, 0x00000025u,
+    0x00010038u, 0x00050036u, 0x0000000eu, 0x00000011u, 0x00000000u, 0x0000000fu, 0x00030037u, 0x00000007u,
+    0x00000010u, 0x000200f8u, 0x00000012u, 0x0004003bu, 0x0000004bu, 0x0000004cu, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x00000068u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x0000006au, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x0000006du, 0x00000007u, 0x00060041u, 0x00000035u, 0x00000036u, 0x00000031u, 0x00000033u,
+    0x00000034u, 0x0004003du, 0x00000028u, 0x00000037u, 0x00000036u, 0x000500aau, 0x00000013u, 0x00000038u,
+    0x00000037u, 0x00000034u, 0x000300f7u, 0x0000003au, 0x00000000u, 0x000400fau, 0x00000038u, 0x00000039u,
+    0x0000003au, 0x000200f8u, 0x00000039u, 0x000200feu, 0x0000003bu, 0x000200f8u, 0x0000003au, 0x0004003du,
+    0x00000006u, 0x0000003du, 0x00000010u, 0x00070041u, 0x00000040u, 0x00000041u, 0x00000031u, 0x0000003eu,
+    0x0000003fu, 0x00000034u, 0x0004003du, 0x00000006u, 0x00000042u, 0x00000041u, 0x000500bcu, 0x00000013u,
+    0x00000043u, 0x0000003du, 0x00000042u, 0x000300f7u, 0x00000045u, 0x00000000u, 0x000400fau, 0x00000043u,
+    0x00000044u, 0x00000045u, 0x000200f8u, 0x00000044u, 0x00060041u, 0x00000047u, 0x00000048u, 0x00000031u,
+    0x00000046u, 0x0000003fu, 0x0004003du, 0x0000000eu, 0x00000049u, 0x00000048u, 0x000200feu, 0x00000049u,
+    0x000200f8u, 0x00000045u, 0x0003003eu, 0x0000004cu, 0x0000004du, 0x000200f9u, 0x0000004eu, 0x000200f8u,
+    0x0000004eu, 0x000400f6u, 0x00000050u, 0x00000051u, 0x00000000u, 0x000200f9u, 0x00000052u, 0x000200f8u,
+    0x00000052u, 0x0004003du, 0x00000028u, 0x00000053u, 0x0000004cu, 0x00060041u, 0x00000035u, 0x00000054u,
+    0x00000031u, 0x00000033u, 0x00000034u, 0x0004003du, 0x00000028u, 0x00000055u, 0x00000054u, 0x000500b0u,
+    0x00000013u, 0x00000056u, 0x00000053u, 0x00000055u, 0x000400fau, 0x00000056u, 0x0000004fu, 0x00000050u,
+    0x000200f8u, 0x0000004fu, 0x0004003du, 0x00000006u, 0x00000057u, 0x00000010u, 0x0004003du, 0x00000028u,
+    0x00000058u, 0x0000004cu, 0x00070041u, 0x00000040u, 0x00000059u, 0x00000031u, 0x0000003eu, 0x00000058u,
+    0x00000034u, 0x0004003du, 0x00000006u, 0x0000005au, 0x00000059u, 0x000500bcu, 0x00000013u, 0x0000005bu,
+    0x00000057u, 0x0000005au, 0x000300f7u, 0x0000005du, 0x00000000u, 0x000400fau, 0x0000005bu, 0x0000005cu,
+    0x0000005du, 0x000200f8u, 0x0000005cu, 0x0004003du, 0x00000028u, 0x0000005eu, 0x0000004cu, 0x00050082u,
+    0x00000028u, 0x0000005fu, 0x0000005eu, 0x0000004du, 0x00060041u, 0x00000047u, 0x00000060u, 0x00000031u,
+    0x00000046u, 0x0000005fu, 0x0004003du, 0x0000000eu, 0x00000061u, 0x00000060u, 0x0004003du, 0x00000028u,
+    0x00000062u, 0x0000004cu, 0x00060041u, 0x00000047u, 0x00000063u, 0x00000031u, 0x00000046u, 0x00000062u,
+    0x0004003du, 0x0000000eu, 0x00000064u, 0x00000063u, 0x0004003du, 0x00000028u, 0x00000065u, 0x0000004cu,
+    0x00050082u, 0x00000028u, 0x00000066u, 0x00000065u, 0x0000004du, 0x0004003du, 0x00000028u, 0x00000067u,
+    0x0000004cu, 0x0004003du, 0x00000006u, 0x00000069u, 0x00000010u, 0x0003003eu, 0x00000068u, 0x00000069u,
+    0x00070041u, 0x00000040u, 0x0000006bu, 0x00000031u, 0x0000003eu, 0x00000066u, 0x00000034u, 0x0004003du,
+    0x00000006u, 0x0000006cu, 0x0000006bu, 0x0003003eu, 0x0000006au, 0x0000006cu, 0x00070041u, 0x00000040u,
+    0x0000006eu, 0x00000031u, 0x0000003eu, 0x00000067u, 0x00000034u, 0x0004003du, 0x00000006u, 0x0000006fu,
+    0x0000006eu, 0x0003003eu, 0x0000006du, 0x0000006fu, 0x00070039u, 0x00000006u, 0x00000070u, 0x0000000cu,
+    0x00000068u, 0x0000006au, 0x0000006du, 0x00070050u, 0x0000000eu, 0x00000071u, 0x00000070u, 0x00000070u,
+    0x00000070u, 0x00000070u, 0x0008000cu, 0x0000000eu, 0x00000072u, 0x00000001u, 0x0000002eu, 0x00000061u,
+    0x00000064u, 0x00000071u, 0x000200feu, 0x00000072u, 0x000200f8u, 0x0000005du, 0x000200f9u, 0x00000051u,
+    0x000200f8u, 0x00000051u, 0x0004003du, 0x00000028u, 0x00000074u, 0x0000004cu, 0x00050080u, 0x00000028u,
+    0x00000075u, 0x00000074u, 0x00000033u, 0x0003003eu, 0x0000004cu, 0x00000075u, 0x000200f9u, 0x0000004eu,
+    0x000200f8u, 0x00000050u, 0x00060041u, 0x00000035u, 0x00000076u, 0x00000031u, 0x00000033u, 0x00000034u,
+    0x0004003du, 0x00000028u, 0x00000077u, 0x00000076u, 0x00050082u, 0x00000028u, 0x00000078u, 0x00000077u,
+    0x0000004du, 0x00060041u, 0x00000047u, 0x00000079u, 0x00000031u, 0x00000046u, 0x00000078u, 0x0004003du,
+    0x0000000eu, 0x0000007au, 0x00000079u, 0x000200feu, 0x0000007au, 0x00010038u, 0x00050036u, 0x00000006u,
+    0x00000018u, 0x00000000u, 0x00000015u, 0x00030037u, 0x00000007u, 0x00000016u, 0x00030037u, 0x00000014u,
+    0x00000017u, 0x000200f8u, 0x00000019u, 0x0004003bu, 0x0000004bu, 0x0000007du, 0x00000007u, 0x0004003bu,
+    0x0000004bu, 0x0000007fu, 0x00000007u, 0x0004003bu, 0x0000008fu, 0x00000090u, 0x00000007u, 0x0004003bu,
+    0x0000008fu, 0x00000092u, 0x00000007u, 0x0004003bu, 0x0000004bu, 0x000000a7u, 0x00000007u, 0x0004003bu,
+    0x0000008fu, 0x000000b0u, 0x00000007u, 0x0004003bu, 0x0000008fu, 0x000000b2u, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x000000c9u, 0x00000007u, 0x0004003bu, 0x00000007u, 0x000000cbu, 0x00000007u, 0x0004003bu,
+    0x00000007u, 0x000000ceu, 0x00000007u, 0x0004003du, 0x00000013u, 0x0000007eu, 0x00000017u, 0x000300f7u,
+    0x00000081u, 0x00000000u, 0x000400fau, 0x0000007eu, 0x00000080u, 0x00000085u, 0x000200f8u, 0x00000080u,
+    0x00060041u, 0x00000035u, 0x00000083u, 0x00000031u, 0x00000033u, 0x00000082u, 0x0004003du, 0x00000028u,
+    0x00000084u, 0x00000083u, 0x0003003eu, 0x0000007fu, 0x00000084u, 0x000200f9u, 0x00000081u, 0x000200f8u,
+    0x00000085u, 0x00060041u, 0x00000035u, 0x00000086u, 0x00000031u, 0x00000033u, 0x0000004du, 0x0004003du,
+    0x00000028u, 0x00000087u, 0x00000086u, 0x0003003eu, 0x0000007fu, 0x00000087u, 0x000200f9u, 0x00000081u,
+    0x000200f8u, 0x00000081u, 0x0004003du, 0x00000028u, 0x00000088u, 0x0000007fu, 0x0003003eu, 0x0000007du,
+    0x00000088u, 0x0004003du, 0x00000028u, 0x00000089u, 0x0000007du, 0x000500aau, 0x00000013u, 0x0000008au,
+    0x00000089u, 0x00000034u, 0x000300f7u, 0x0000008cu, 0x00000000u, 0x000400fau, 0x0000008au, 0x0000008bu,
+    0x0000008cu, 0x000200f8u, 0x0000008bu, 0x000200feu, 0x00000024u, 0x000200f8u, 0x0000008cu, 0x0004003du,
+    0x00000013u, 0x00000091u, 0x00000017u, 0x000300f7u, 0x00000094u, 0x00000000u, 0x000400fau, 0x00000091u,
+    0x00000093u, 0x00000099u, 0x000200f8u, 0x00000093u, 0x00060041u, 0x00000047u, 0x00000096u, 0x00000031u,
+    0x00000095u, 0x0000003fu, 0x0004003du, 0x0000000eu, 0x00000097u, 0x00000096u, 0x0007004fu, 0x0000008eu,
+    0x00000098u, 0x00000097u, 0x00000097u, 0x00000000u, 0x00000001u, 0x0003003eu, 0x00000092u, 0x00000098u,
+    0x000200f9u, 0x00000094u, 0x000200f8u, 0x00000099u, 0x00060041u, 0x00000047u, 0x0000009au, 0x00000031u,
+    0x0000003eu, 0x0000003fu, 0x0004003du, 0x0000000eu, 0x0000009bu, 0x0000009au, 0x0007004fu, 0x0000008eu,
+    0x0000009cu, 0x0000009bu, 0x0000009bu, 0x00000001u, 0x00000002u, 0x0003003eu, 0x00000092u, 0x0000009cu,
+    0x000200f9u, 0x00000094u, 0x000200f8u, 0x00000094u, 0x0004003du, 0x0000008eu, 0x0000009du, 0x00000092u,
+    0x0003003eu, 0x00000090u, 0x0000009du, 0x0004003du, 0x00000006u, 0x0000009eu, 0x00000016u, 0x00050041u,
+    0x00000007u, 0x0000009fu, 0x00000090u, 0x00000034u, 0x0004003du, 0x00000006u, 0x000000a0u, 0x0000009fu,
+    0x000500bcu, 0x00000013u, 0x000000a1u, 0x0000009eu, 0x000000a0u, 0x000300f7u, 0x000000a3u, 0x00000000u,
+    0x000400fau, 0x000000a1u, 0x000000a2u, 0x000000a3u, 0x000200f8u, 0x000000a2u, 0x00050041u, 0x00000007u,
+    0x000000a4u, 0x00000090u, 0x0000004du, 0x0004003du, 0x00000006u, 0x000000a5u, 0x000000a4u, 0x000200feu,
+    0x000000a5u, 0x000200f8u, 0x000000a3u, 0x0003003eu, 0x000000a7u, 0x0000004du, 0x000200f9u, 0x000000a8u,
+    0x000200f8u, 0x000000a8u, 0x000400f6u, 0x000000aau, 0x000000abu, 0x00000000u, 0x000200f9u, 0x000000acu,
+    0x000200f8u, 0x000000acu, 0x0004003du, 0x00000028u, 0x000000adu, 0x000000a7u, 0x0004003du, 0x00000028u,
+    0x000000aeu, 0x0000007du, 0x000500b0u, 0x00000013u, 0x000000afu, 0x000000adu, 0x000000aeu, 0x000400fau,
+    0x000000afu, 0x000000a9u, 0x000000aau, 0x000200f8u, 0x000000a9u, 0x0004003du, 0x00000013u, 0x000000b1u,
+    0x00000017u, 0x000300f7u, 0x000000b4u, 0x00000000u, 0x000400fau, 0x000000b1u, 0x000000b3u, 0x000000b9u,
+    0x000200f8u, 0x000000b3u, 0x0004003du, 0x00000028u, 0x000000b5u, 0x000000a7u, 0x00060041u, 0x00000047u,
+    0x000000b6u, 0x00000031u, 0x00000095u, 0x000000b5u, 0x0004003du, 0x0000000eu, 0x000000b7u, 0x000000b6u,
+    0x0007004fu, 0x0000008eu, 0x000000b8u, 0x000000b7u, 0x000000b7u, 0x00000000u, 0x00000001u, 0x0003003eu,
+    0x000000b2u, 0x000000b8u, 0x000200f9u, 0x000000b4u, 0x000200f8u, 0x000000b9u, 0x0004003du, 0x00000028u,
+    0x000000bau, 0x000000a7u, 0x00060041u, 0x00000047u, 0x000000bbu, 0x00000031u, 0x0000003eu, 0x000000bau,
+    0x0004003du, 0x0000000eu, 0x000000bcu, 0x000000bbu, 0x0007004fu, 0x0000008eu, 0x000000bdu, 0x000000bcu,
+    0x000000bcu, 0x00000001u, 0x00000002u, 0x0003003eu, 0x000000b2u, 0x000000bdu, 0x000200f9u, 0x000000b4u,
+    0x000200f8u, 0x000000b4u, 0x0004003du, 0x0000008eu, 0x000000beu, 0x000000b2u, 0x0003003eu, 0x000000b0u,
+    0x000000beu, 0x0004003du, 0x00000006u, 0x000000bfu, 0x00000016u, 0x00050041u, 0x00000007u, 0x000000c0u,
+    0x000000b0u, 0x00000034u, 0x0004003du, 0x00000006u, 0x000000c1u, 0x000000c0u, 0x000500bcu, 0x00000013u,
+    0x000000c2u, 0x000000bfu, 0x000000c1u, 0x000300f7u, 0x000000c4u, 0x00000000u, 0x000400fau, 0x000000c2u,
+    0x000000c3u, 0x000000c4u, 0x000200f8u, 0x000000c3u, 0x00050041u, 0x00000007u, 0x000000c5u, 0x00000090u,
+    0x0000004du, 0x0004003du, 0x00000006u, 0x000000c6u, 0x000000c5u, 0x00050041u, 0x00000007u, 0x000000c7u,
+    0x000000b0u, 0x0000004du, 0x0004003du, 0x00000006u, 0x000000c8u, 0x000000c7u, 0x0004003du, 0x00000006u,
+    0x000000cau, 0x00000016u, 0x0003003eu, 0x000000c9u, 0x000000cau, 0x00050041u, 0x00000007u, 0x000000ccu,
+    0x00000090u, 0x00000034u, 0x0004003du, 0x00000006u, 0x000000cdu, 0x000000ccu, 0x0003003eu, 0x000000cbu,
+    0x000000cdu, 0x00050041u, 0x00000007u, 0x000000cfu, 0x000000b0u, 0x00000034u, 0x0004003du, 0x00000006u,
+    0x000000d0u, 0x000000cfu, 0x0003003eu, 0x000000ceu, 0x000000d0u, 0x00070039u, 0x00000006u, 0x000000d1u,
+    0x0000000cu, 0x000000c9u, 0x000000cbu, 0x000000ceu, 0x0008000cu, 0x00000006u, 0x000000d2u, 0x00000001u,
+    0x0000002eu, 0x000000c6u, 0x000000c8u, 0x000000d1u, 0x000200feu, 0x000000d2u, 0x000200f8u, 0x000000c4u,
+    0x0004003du, 0x0000008eu, 0x000000d4u, 0x000000b0u, 0x0003003eu, 0x00000090u, 0x000000d4u, 0x000200f9u,
+    0x000000abu, 0x000200f8u, 0x000000abu, 0x0004003du, 0x00000028u, 0x000000d5u, 0x000000a7u, 0x00050080u,
+    0x00000028u, 0x000000d6u, 0x000000d5u, 0x00000033u, 0x0003003eu, 0x000000a7u, 0x000000d6u, 0x000200f9u,
+    0x000000a8u, 0x000200f8u, 0x000000aau, 0x00050041u, 0x00000007u, 0x000000d7u, 0x00000090u, 0x0000004du,
+    0x0004003du, 0x00000006u, 0x000000d8u, 0x000000d7u, 0x000200feu, 0x000000d8u, 0x00010038u,
+};
+static const size_t scene_particle_sim_comp_spirv_words = 3607;
+#endif
+
+#if GS_KEEP_MSL
+// ---- scene/particle_sim.comp (Metal Shading Language 2.1, via SPIRV-Cross) ----
+static const char scene_particle_sim_comp_msl[] =
+    "#pragma clang diagnostic ignored \"-Wmissing-prototypes\"\n"
+    "#pragma clang diagnostic ignored \"-Wunused-variable\"\n"
+    "\n"
+    "#include <metal_stdlib>\n"
+    "#include <simd/simd.h>\n"
+    "#include <metal_atomic>\n"
+    "\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct ParticleCommands\n"
+    "{\n"
+    "    uint4 counts;\n"
+    "    uint4 lengths;\n"
+    "    float4 settings;\n"
+    "    float4 colors[8];\n"
+    "    float4 curves[8];\n"
+    "    float4 speeds[8];\n"
+    "    uint4 data[1];\n"
+    "};\n"
+    "\n"
+    "struct LiveParticle\n"
+    "{\n"
+    "    float4 position_size;\n"
+    "    float4 velocity_life;\n"
+    "    float4 color;\n"
+    "    float4 spin;\n"
+    "    uint4 ticks;\n"
+    "};\n"
+    "\n"
+    "struct LiveParticle_1\n"
+    "{\n"
+    "    float4 position_size;\n"
+    "    float4 velocity_life;\n"
+    "    float4 color;\n"
+    "    float4 spin;\n"
+    "    uint4 ticks;\n"
+    "};\n"
+    "\n"
+    "struct ParticleInput\n"
+    "{\n"
+    "    LiveParticle_1 data[1];\n"
+    "};\n"
+    "\n"
+    "struct ParticleCounter\n"
+    "{\n"
+    "    uint next_slot;\n"
+    "};\n"
+    "\n"
+    "struct ParticleOutput\n"
+    "{\n"
+    "    LiveParticle_1 data[1];\n"
+    "};\n"
+    "\n"
+    "constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(64u, 1u, 1u);\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float factor(thread const float& t, thread const float& left, thread const float& right)\n"
+    "{\n"
+    "    return fast::clamp((t - left) / fast::max(9.9999999747524270787835121154785e-07, right - left), 0.0, 1.0);\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float curve(thread const float& t, thread const bool& velocity, const device ParticleCommands& sim)\n"
+    "{\n"
+    "    uint _127;\n"
+    "    if (velocity)\n"
+    "    {\n"
+    "        _127 = ((device uint*)&sim.lengths)[2u];\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _127 = ((device uint*)&sim.lengths)[1u];\n"
+    "    }\n"
+    "    uint n = _127;\n"
+    "    if (n == 0u)\n"
+    "    {\n"
+    "        return 1.0;\n"
+    "    }\n"
+    "    float2 _146;\n"
+    "    if (velocity)\n"
+    "    {\n"
+    "        _146 = sim.speeds[0].xy;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        _146 = sim.curves[0].yz;\n"
+    "    }\n"
+    "    float2 a = _146;\n"
+    "    if (t <= a.x)\n"
+    "    {\n"
+    "        return a.y;\n"
+    "    }\n"
+    "    float2 _178;\n"
+    "    for (uint i = 1u; i < n; i++)\n"
+    "    {\n"
+    "        if (velocity)\n"
+    "        {\n"
+    "            _178 = sim.speeds[i].xy;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _178 = sim.curves[i].yz;\n"
+    "        }\n"
+    "        float2 b = _178;\n"
+    "        if (t <= b.x)\n"
+    "        {\n"
+    "            float param = t;\n"
+    "            float param_1 = a.x;\n"
+    "            float param_2 = b.x;\n"
+    "            return mix(a.y, b.y, factor(param, param_1, param_2));\n"
+    "        }\n"
+    "        a = b;\n"
+    "    }\n"
+    "    return a.y;\n"
+    "}\n"
+    "\n"
+    "static inline __attribute__((always_inline))\n"
+    "float4 gradient(thread const float& t, const device ParticleCommands& sim)\n"
+    "{\n"
+    "    if (((device uint*)&sim.lengths)[0u] == 0u)\n"
+    "    {\n"
+    "        return float4(1.0);\n"
+    "    }\n"
+    "    if (t <= ((device float*)&sim.curves[0])[0u])\n"
+    "    {\n"
+    "        return sim.colors[0];\n"
+    "    }\n"
+    "    for (uint i = 1u; i < ((device uint*)&sim.lengths)[0u]; i++)\n"
+    "    {\n"
+    "        if (t <= ((device float*)&sim.curves[i])[0u])\n"
+    "        {\n"
+    "            float param = t;\n"
+    "            float param_1 = ((device float*)&sim.curves[i - 1u])[0u];\n"
+    "            float param_2 = ((device float*)&sim.curves[i])[0u];\n"
+    "            return mix(sim.colors[i - 1u], sim.colors[i], float4(factor(param, param_1, param_2)));\n"
+    "        }\n"
+    "    }\n"
+    "    return sim.colors[((device uint*)&sim.lengths)[0u] - 1u];\n"
+    "}\n"
+    "\n"
+    "kernel void main0(const device ParticleCommands& sim [[buffer(0)]], const device ParticleInput& src [[buffer(1)]], device ParticleOutput& dst [[buffer(2)]], device ParticleCounter& counter [[buffer(3)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])\n"
+    "{\n"
+    "    uint i = gl_GlobalInvocationID.x;\n"
+    "    uint count = ((device uint*)&sim.counts)[0u] + ((device uint*)&sim.counts)[1u];\n"
+    "    if (i >= count)\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    uint first = 0u;\n"
+    "    LiveParticle p;\n"
+    "    if (i < ((device uint*)&sim.counts)[0u])\n"
+    "    {\n"
+    "        p.position_size = src.data[i].position_size;\n"
+    "        p.velocity_life = src.data[i].velocity_life;\n"
+    "        p.color = src.data[i].color;\n"
+    "        p.spin = src.data[i].spin;\n"
+    "        p.ticks = src.data[i].ticks;\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        uint b = ((((device uint*)&sim.counts)[2u] + i) - ((device uint*)&sim.counts)[0u]) * 4u;\n"
+    "        p.position_size = as_type<float4>(sim.data[b]);\n"
+    "        p.velocity_life = as_type<float4>(sim.data[b + 1u]);\n"
+    "        p.spin = as_type<float4>(sim.data[b + 2u]);\n"
+    "        p.ticks = sim.data[b + 3u];\n"
+    "        first = p.ticks.x;\n"
+    "        p.ticks.x = 0u;\n"
+    "    }\n"
+    "    if ((p.ticks.x + (((device uint*)&sim.counts)[2u] - first)) >= p.ticks.y)\n"
+    "    {\n"
+    "        return;\n"
+    "    }\n"
+    "    float3 pos = p.position_size.xyz;\n"
+    "    float3 v = p.velocity_life.xyz;\n"
+    "    float t = p.spin.z;\n"
+    "    for (uint k = first; k < ((device uint*)&sim.counts)[2u]; k++)\n"
+    "    {\n"
+    "        float4 gravity = as_type<float4>(sim.data[4u * k]);\n"
+    "        float4 origin = as_type<float4>(sim.data[(4u * k) + 1u]);\n"
+    "        float4 axis = as_type<float4>(sim.data[(4u * k) + 2u]);\n"
+    "        float4 noise_params = as_type<float4>(sim.data[(4u * k) + 3u]);\n"
+    "        float dt = noise_params.y;\n"
+    "        v += (gravity.xyz * dt);\n"
+    "        float3 d = pos - origin.xyz;\n"
+    "        bool _389 = origin.w != 0.0;\n"
+    "        bool _397;\n"
+    "        if (_389)\n"
+    "        {\n"
+    "            _397 = dot(d, d) > 9.9999999392252902907785028219223e-09;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _397 = _389;\n"
+    "        }\n"
+    "        if (_397)\n"
+    "        {\n"
+    "            v += (fast::normalize(d) * (origin.w * dt));\n"
+    "        }\n"
+    "        float3 tangent = cross(axis.xyz, d);\n"
+    "        bool _416 = axis.w != 0.0;\n"
+    "        bool _423;\n"
+    "        if (_416)\n"
+    "        {\n"
+    "            _423 = dot(tangent, tangent) > 9.9999999392252902907785028219223e-09;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            _423 = _416;\n"
+    "        }\n"
+    "        if (_423)\n"
+    "        {\n"
+    "            v += (fast::normalize(tangent) * (axis.w * dt));\n"
+    "        }\n"
+    "        if (noise_params.z > 0.0)\n"
+    "        {\n"
+    "            float phase = (noise_params.x * noise_params.w) + (float(p.ticks.z) * 0.0061359000392258167266845703125);\n"
+    "            float3 q = pos * noise_params.w;\n"
+    "            float3 curl = sin(q.yzx + (float3(1.12999999523162841796875, 0.9700000286102294921875, -0.829999983310699462890625) * phase)) - cos(q.zxy + (float3(-0.790000021457672119140625, 1.21000003814697265625, 1.07000005245208740234375) * phase));\n"
+    "            v += (curl * ((noise_params.z * 0.5) * dt));\n"
+    "        }\n"
+    "        v *= gravity.w;\n"
+    "        p.ticks.x++;\n"
+    "        t = fast::clamp((float(p.ticks.x) * dt) / p.velocity_life.w, 0.0, 1.0);\n"
+    "        float param = t;\n"
+    "        bool param_1 = true;\n"
+    "        pos += (v * (fast::max(0.0, curve(param, param_1, sim)) * dt));\n"
+    "        p.spin.x += (p.spin.y * dt);\n"
+    "    }\n"
+    "    p.spin.z = t;\n"
+    "    float param_2 = t;\n"
+    "    p.color = gradient(param_2, sim);\n"
+    "    float param_3 = t;\n"
+    "    bool param_4 = false;\n"
+    "    float size = fast::max(0.0, ((device float*)&sim.settings)[0u] * curve(param_3, param_4, sim));\n"
+    "    p.position_size = float4(pos, (p.color.w > 0.001000000047497451305389404296875) ? size : 0.0);\n"
+    "    p.velocity_life.x = v.x;\n"
+    "    p.velocity_life.y = v.y;\n"
+    "    p.velocity_life.z = v.z;\n"
+    "    uint slot = i;\n"
+    "    if (count != ((device uint*)&sim.counts)[3u])\n"
+    "    {\n"
+    "        uint _574 = atomic_fetch_add_explicit((device atomic_uint*)&counter.next_slot, 1u, memory_order_relaxed);\n"
+    "        slot = _574;\n"
+    "    }\n"
+    "    if (slot < ((device uint*)&sim.counts)[3u])\n"
+    "    {\n"
+    "        dst.data[slot].position_size = p.position_size;\n"
+    "        dst.data[slot].velocity_life = p.velocity_life;\n"
+    "        dst.data[slot].color = p.color;\n"
+    "        dst.data[slot].spin = p.spin;\n"
+    "        dst.data[slot].ticks = p.ticks;\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "";
+static const size_t scene_particle_sim_comp_msl_size = 7163;
+#endif
+
+#if GS_KEEP_WGSL
+// ---- scene/particle_sim.comp (WGSL, Dawn / Emscripten via naga) ----
+static const char scene_particle_sim_comp_wgsl[] =
+    "struct ParticleCommands {\n"
+    "    counts: vec4<u32>,\n"
+    "    lengths: vec4<u32>,\n"
+    "    settings: vec4<f32>,\n"
+    "    colors: array<vec4<f32>, 8>,\n"
+    "    curves: array<vec4<f32>, 8>,\n"
+    "    speeds: array<vec4<f32>, 8>,\n"
+    "    data: array<vec4<u32>>,\n"
+    "}\n"
+    "\n"
+    "struct LiveParticle {\n"
+    "    position_size: vec4<f32>,\n"
+    "    velocity_life: vec4<f32>,\n"
+    "    color: vec4<f32>,\n"
+    "    spin: vec4<f32>,\n"
+    "    ticks: vec4<u32>,\n"
+    "}\n"
+    "\n"
+    "struct ParticleInput {\n"
+    "    data: array<LiveParticle>,\n"
+    "}\n"
+    "\n"
+    "struct ParticleCounter {\n"
+    "    next_slot: u32,\n"
+    "}\n"
+    "\n"
+    "struct ParticleOutput {\n"
+    "    data: array<LiveParticle>,\n"
+    "}\n"
+    "\n"
+    "struct ParticleCounter_1 {\n"
+    "    next_slot: atomic<u32>,\n"
+    "}\n"
+    "\n"
+    "@group(0) @binding(0) \n"
+    "var<storage, read_write> sim: ParticleCommands;\n"
+    "var<private> gl_GlobalInvocationID_1: vec3<u32>;\n"
+    "@group(0) @binding(1) \n"
+    "var<storage, read_write> src: ParticleInput;\n"
+    "@group(0) @binding(3) \n"
+    "var<storage, read_write> counter: ParticleCounter_1;\n"
+    "@group(0) @binding(2) \n"
+    "var<storage, read_write> dst: ParticleOutput;\n"
+    "\n"
+    "fn factorf1f1f1_(t: ptr<function, f32>, left: ptr<function, f32>, right: ptr<function, f32>) -> f32 {\n"
+    "    let _e41 = (*t);\n"
+    "    let _e42 = (*left);\n"
+    "    let _e44 = (*right);\n"
+    "    let _e45 = (*left);\n"
+    "    return clamp(((_e41 - _e42) / max(0.000001f, (_e44 - _e45))), 0f, 1f);\n"
+    "}\n"
+    "\n"
+    "fn gradientf1_(t_1: ptr<function, f32>) -> vec4<f32> {\n"
+    "    var i: u32;\n"
+    "    var param: f32;\n"
+    "    var param_1: f32;\n"
+    "    var param_2: f32;\n"
+    "\n"
+    "    let _e45 = sim.lengths[0u];\n"
+    "    if (_e45 == 0u) {\n"
+    "        return vec4<f32>(1f, 1f, 1f, 1f);\n"
+    "    }\n"
+    "    let _e47 = (*t_1);\n"
+    "    let _e51 = sim.curves[0i][0u];\n"
+    "    if (_e47 <= _e51) {\n"
+    "        let _e55 = sim.colors[0i];\n"
+    "        return _e55;\n"
+    "    }\n"
+    "    i = 1u;\n"
+    "    loop {\n"
+    "        let _e56 = i;\n"
+    "        let _e59 = sim.lengths[0u];\n"
+    "        if (_e56 < _e59) {\n"
+    "            let _e61 = (*t_1);\n"
+    "            let _e62 = i;\n"
+    "            let _e66 = sim.curves[_e62][0u];\n"
+    "            if (_e61 <= _e66) {\n"
+    "                let _e68 = i;\n"
+    "                let _e72 = sim.colors[(_e68 - 1u)];\n"
+    "                let _e73 = i;\n"
+    "                let _e76 = sim.colors[_e73];\n"
+    "                let _e77 = i;\n"
+    "                let _e79 = i;\n"
+    "                let _e80 = (*t_1);\n"
+    "                param = _e80;\n"
+    "                let _e84 = sim.curves[(_e77 - 1u)][0u];\n"
+    "                param_1 = _e84;\n"
+    "                let _e88 = sim.curves[_e79][0u];\n"
+    "                param_2 = _e88;\n"
+    "                let _e89 = factorf1f1f1_((&param), (&param_1), (&param_2));\n"
+    "                return mix(_e72, _e76, vec4(_e89));\n"
+    "            }\n"
+    "            continue;\n"
+    "        } else {\n"
+    "            break;\n"
+    "        }\n"
+    "        continuing {\n"
+    "            let _e92 = i;\n"
+    "            i = (_e92 + bitcast<u32>(1i));\n"
+    "        }\n"
+    "    }\n"
+    "    let _e97 = sim.lengths[0u];\n"
+    "    let _e101 = sim.colors[(_e97 - 1u)];\n"
+    "    return _e101;\n"
+    "}\n"
+    "\n"
+    "fn curvef1b1_(t_2: ptr<function, f32>, velocity: ptr<function, bool>) -> f32 {\n"
+    "    var n: u32;\n"
+    "    var local: u32;\n"
+    "    var a: vec2<f32>;\n"
+    "    var local_1: vec2<f32>;\n"
+    "    var i_1: u32;\n"
+    "    var b: vec2<f32>;\n"
+    "    var local_2: vec2<f32>;\n"
+    "    var param_3: f32;\n"
+    "    var param_4: f32;\n"
+    "    var param_5: f32;\n"
+    "\n"
+    "    let _e50 = (*velocity);\n"
+    "    if _e50 {\n"
+    "        let _e53 = sim.lengths[2u];\n"
+    "        local = _e53;\n"
+    "    } else {\n"
+    "        let _e56 = sim.lengths[1u];\n"
+    "        local = _e56;\n"
+    "    }\n"
+    "    let _e57 = local;\n"
+    "    n = _e57;\n"
+    "    let _e58 = n;\n"
+    "    if (_e58 == 0u) {\n"
+    "        return 1f;\n"
+    "    }\n"
+    "    let _e60 = (*velocity);\n"
+    "    if _e60 {\n"
+    "        let _e63 = sim.speeds[0i];\n"
+    "        local_1 = _e63.xy;\n"
+    "    } else {\n"
+    "        let _e67 = sim.curves[0i];\n"
+    "        local_1 = _e67.yz;\n"
+    "    }\n"
+    "    let _e69 = local_1;\n"
+    "    a = _e69;\n"
+    "    let _e70 = (*t_2);\n"
+    "    let _e72 = a[0u];\n"
+    "    if (_e70 <= _e72) {\n"
+    "        let _e75 = a[1u];\n"
+    "        return _e75;\n"
+    "    }\n"
+    "    i_1 = 1u;\n"
+    "    loop {\n"
+    "        let _e76 = i_1;\n"
+    "        let _e77 = n;\n"
+    "        if (_e76 < _e77) {\n"
+    "            let _e79 = (*velocity);\n"
+    "            if _e79 {\n"
+    "                let _e80 = i_1;\n"
+    "                let _e83 = sim.speeds[_e80];\n"
+    "                local_2 = _e83.xy;\n"
+    "            } else {\n"
+    "                let _e85 = i_1;\n"
+    "                let _e88 = sim.curves[_e85];\n"
+    "                local_2 = _e88.yz;\n"
+    "            }\n"
+    "            let _e90 = local_2;\n"
+    "            b = _e90;\n"
+    "            let _e91 = (*t_2);\n"
+    "            let _e93 = b[0u];\n"
+    "            if (_e91 <= _e93) {\n"
+    "                let _e96 = a[1u];\n"
+    "                let _e98 = b[1u];\n"
+    "                let _e99 = (*t_2);\n"
+    "                param_3 = _e99;\n"
+    "                let _e101 = a[0u];\n"
+    "                param_4 = _e101;\n"
+    "                let _e103 = b[0u];\n"
+    "                param_5 = _e103;\n"
+    "                let _e104 = factorf1f1f1_((&param_3), (&param_4), (&param_5));\n"
+    "                return mix(_e96, _e98, _e104);\n"
+    "            }\n"
+    "            let _e106 = b;\n"
+    "            a = _e106;\n"
+    "            continue;\n"
+    "        } else {\n"
+    "            break;\n"
+    "        }\n"
+    "        continuing {\n"
+    "            let _e107 = i_1;\n"
+    "            i_1 = (_e107 + bitcast<u32>(1i));\n"
+    "        }\n"
+    "    }\n"
+    "    let _e111 = a[1u];\n"
+    "    return _e111;\n"
+    "}\n"
+    "\n"
+    "fn main_1() {\n"
+    "    var i_2: u32;\n"
+    "    var count: u32;\n"
+    "    var first: u32;\n"
+    "    var p: LiveParticle;\n"
+    "    var b_1: u32;\n"
+    "    var pos: vec3<f32>;\n"
+    "    var v: vec3<f32>;\n"
+    "    var t_3: f32;\n"
+    "    var k: u32;\n"
+    "    var gravity: vec4<f32>;\n"
+    "    var origin: vec4<f32>;\n"
+    "    var axis: vec4<f32>;\n"
+    "    var noise_params: vec4<f32>;\n"
+    "    var dt: f32;\n"
+    "    var d: vec3<f32>;\n"
+    "    var tangent: vec3<f32>;\n"
+    "    var phase: f32;\n"
+    "    var q: vec3<f32>;\n"
+    "    var curl: vec3<f32>;\n"
+    "    var param_6: f32;\n"
+    "    var param_7: bool;\n"
+    "    var param_8: f32;\n"
+    "    var size: f32;\n"
+    "    var param_9: f32;\n"
+    "    var param_10: bool;\n"
+    "    var slot: u32;\n"
+    "    var phi_397_: bool;\n"
+    "    var phi_423_: bool;\n"
+    "\n"
+    "    let _e65 = gl_GlobalInvocationID_1[0u];\n"
+    "    i_2 = _e65;\n"
+    "    let _e68 = sim.counts[0u];\n"
+    "    let _e71 = sim.counts[1u];\n"
+    "    count = (_e68 + _e71);\n"
+    "    let _e73 = i_2;\n"
+    "    let _e74 = count;\n"
+    "    if (_e73 >= _e74) {\n"
+    "        return;\n"
+    "    }\n"
+    "    first = 0u;\n"
+    "    let _e76 = i_2;\n"
+    "    let _e79 = sim.counts[0u];\n"
+    "    if (_e76 < _e79) {\n"
+    "        let _e81 = i_2;\n"
+    "        let _e84 = src.data[_e81];\n"
+    "        p.position_size = _e84.position_size;\n"
+    "        p.velocity_life = _e84.velocity_life;\n"
+    "        p.color = _e84.color;\n"
+    "        p.spin = _e84.spin;\n"
+    "        p.ticks = _e84.ticks;\n"
+    "    } else {\n"
+    "        let _e97 = sim.counts[2u];\n"
+    "        let _e98 = i_2;\n"
+    "        let _e102 = sim.counts[0u];\n"
+    "        b_1 = (((_e97 + _e98) - _e102) * 4u);\n"
+    "        let _e105 = b_1;\n"
+    "        let _e108 = sim.data[_e105];\n"
+    "        p.position_size = bitcast<vec4<f32>>(_e108);\n"
+    "        let _e111 = b_1;\n"
+    "        let _e115 = sim.data[(_e111 + 1u)];\n"
+    "        p.velocity_life = bitcast<vec4<f32>>(_e115);\n"
+    "        let _e118 = b_1;\n"
+    "        let _e122 = sim.data[(_e118 + 2u)];\n"
+    "        p.spin = bitcast<vec4<f32>>(_e122);\n"
+    "        let _e125 = b_1;\n"
+    "        let _e129 = sim.data[(_e125 + 3u)];\n"
+    "        p.ticks = _e129;\n"
+    "        let _e133 = p.ticks[0u];\n"
+    "        first = _e133;\n"
+    "        p.ticks[0u] = 0u;\n"
+    "    }\n"
+    "    let _e138 = p.ticks[0u];\n"
+    "    let _e141 = sim.counts[2u];\n"
+    "    let _e142 = first;\n"
+    "    let _e147 = p.ticks[1u];\n"
+    "    if ((_e138 + (_e141 - _e142)) >= _e147) {\n"
+    "        return;\n"
+    "    }\n"
+    "    let _e150 = p.position_size;\n"
+    "    pos = _e150.xyz;\n"
+    "    let _e153 = p.velocity_life;\n"
+    "    v = _e153.xyz;\n"
+    "    let _e157 = p.spin[2u];\n"
+    "    t_3 = _e157;\n"
+    "    let _e158 = first;\n"
+    "    k = _e158;\n"
+    "    loop {\n"
+    "        let _e159 = k;\n"
+    "        let _e162 = sim.counts[2u];\n"
+    "        if (_e159 < _e162) {\n"
+    "            let _e164 = k;\n"
+    "            let _e168 = sim.data[(4u * _e164)];\n"
+    "            gravity = bitcast<vec4<f32>>(_e168);\n"
+    "            let _e170 = k;\n"
+    "            let _e175 = sim.data[((4u * _e170) + 1u)];\n"
+    "            origin = bitcast<vec4<f32>>(_e175);\n"
+    "            let _e177 = k;\n"
+    "            let _e182 = sim.data[((4u * _e177) + 2u)];\n"
+    "            axis = bitcast<vec4<f32>>(_e182);\n"
+    "            let _e184 = k;\n"
+    "            let _e189 = sim.data[((4u * _e184) + 3u)];\n"
+    "            noise_params = bitcast<vec4<f32>>(_e189);\n"
+    "            let _e192 = noise_params[1u];\n"
+    "            dt = _e192;\n"
+    "            let _e193 = gravity;\n"
+    "            let _e195 = dt;\n"
+    "            let _e197 = v;\n"
+    "            v = (_e197 + (_e193.xyz * _e195));\n"
+    "            let _e199 = pos;\n"
+    "            let _e200 = origin;\n"
+    "            d = (_e199 - _e200.xyz);\n"
+    "            let _e204 = origin[3u];\n"
+    "            let _e205 = (_e204 != 0f);\n"
+    "            phi_397_ = _e205;\n"
+    "            if _e205 {\n"
+    "                let _e206 = d;\n"
+    "                let _e207 = d;\n"
+    "                phi_397_ = (dot(_e206, _e207) > 0.00000001f);\n"
+    "            }\n"
+    "            let _e211 = phi_397_;\n"
+    "            if _e211 {\n"
+    "                let _e212 = d;\n"
+    "                let _e215 = origin[3u];\n"
+    "                let _e216 = dt;\n"
+    "                let _e219 = v;\n"
+    "                v = (_e219 + (normalize(_e212) * (_e215 * _e216)));\n"
+    "            }\n"
+    "            let _e221 = axis;\n"
+    "            let _e223 = d;\n"
+    "            tangent = cross(_e221.xyz, _e223);\n"
+    "            let _e226 = axis[3u];\n"
+    "            let _e227 = (_e226 != 0f);\n"
+    "            phi_423_ = _e227;\n"
+    "            if _e227 {\n"
+    "                let _e228 = tangent;\n"
+    "                let _e229 = tangent;\n"
+    "                phi_423_ = (dot(_e228, _e229) > 0.00000001f);\n"
+    "            }\n"
+    "            let _e233 = phi_423_;\n"
+    "            if _e233 {\n"
+    "                let _e234 = tangent;\n"
+    "                let _e237 = axis[3u];\n"
+    "                let _e238 = dt;\n"
+    "                let _e241 = v;\n"
+    "                v = (_e241 + (normalize(_e234) * (_e237 * _e238)));\n"
+    "            }\n"
+    "            let _e244 = noise_params[2u];\n"
+    "            if (_e244 > 0f) {\n"
+    "                let _e247 = noise_params[0u];\n"
+    "                let _e249 = noise_params[3u];\n"
+    "                let _e253 = p.ticks[2u];\n"
+    "                phase = ((_e247 * _e249) + (f32(_e253) * 0.0061359f));\n"
+    "                let _e257 = pos;\n"
+    "                let _e259 = noise_params[3u];\n"
+    "                q = (_e257 * _e259);\n"
+    "                let _e261 = q;\n"
+    "                let _e263 = phase;\n"
+    "                let _e267 = q;\n"
+    "                let _e269 = phase;\n"
+    "                curl = (sin((_e261.yzx + (vec3<f32>(1.13f, 0.97f, -0.83f) * _e263))) - cos((_e267.zxy + (vec3<f32>(-0.79f, 1.21f, 1.07f) * _e269))));\n"
+    "                let _e274 = curl;\n"
+    "                let _e276 = noise_params[2u];\n"
+    "                let _e278 = dt;\n"
+    "                let _e281 = v;\n"
+    "                v = (_e281 + (_e274 * ((_e276 * 0.5f) * _e278)));\n"
+    "            }\n"
+    "            let _e284 = gravity[3u];\n"
+    "            let _e285 = v;\n"
+    "            v = (_e285 * _e284);\n"
+    "            let _e289 = p.ticks[0u];\n"
+    "            p.ticks[0u] = (_e289 + bitcast<u32>(1i));\n"
+    "            let _e294 = p.ticks[0u];\n"
+    "            let _e296 = dt;\n"
+    "            let _e300 = p.velocity_life[3u];\n"
+    "            t_3 = clamp(((f32(_e294) * _e296) / _e300), 0f, 1f);\n"
+    "            let _e303 = v;\n"
+    "            let _e304 = t_3;\n"
+    "            param_6 = _e304;\n"
+    "            param_7 = true;\n"
+    "            let _e305 = curvef1b1_((&param_6), (&param_7));\n"
+    "            let _e307 = dt;\n"
+    "            let _e310 = pos;\n"
+    "            pos = (_e310 + (_e303 * (max(0f, _e305) * _e307)));\n"
+    "            let _e314 = p.spin[1u];\n"
+    "            let _e315 = dt;\n"
+    "            let _e319 = p.spin[0u];\n"
+    "            p.spin[0u] = (_e319 + (_e314 * _e315));\n"
+    "            continue;\n"
+    "        } else {\n"
+    "            break;\n"
+    "        }\n"
+    "        continuing {\n"
+    "            let _e323 = k;\n"
+    "            k = (_e323 + bitcast<u32>(1i));\n"
+    "        }\n"
+    "    }\n"
+    "    let _e326 = t_3;\n"
+    "    p.spin[2u] = _e326;\n"
+    "    let _e329 = t_3;\n"
+    "    param_8 = _e329;\n"
+    "    let _e330 = gradientf1_((&param_8));\n"
+    "    p.color = _e330;\n"
+    "    let _e334 = sim.settings[0u];\n"
+    "    let _e335 = t_3;\n"
+    "    param_9 = _e335;\n"
+    "    param_10 = false;\n"
+    "    let _e336 = curvef1b1_((&param_9), (&param_10));\n"
+    "    size = max(0f, (_e334 * _e336));\n"
+    "    let _e339 = pos;\n"
+    "    let _e342 = p.color[3u];\n"
+    "    let _e344 = size;\n"
+    "    p.position_size = vec4<f32>(_e339.x, _e339.y, _e339.z, select(0f, _e344, (_e342 > 0.001f)));\n"
+    "    let _e351 = v;\n"
+    "    p.velocity_life[0u] = _e351.x;\n"
+    "    p.velocity_life[1u] = _e351.y;\n"
+    "    p.velocity_life[2u] = _e351.z;\n"
+    "    let _e361 = i_2;\n"
+    "    slot = _e361;\n"
+    "    let _e362 = count;\n"
+    "    let _e365 = sim.counts[3u];\n"
+    "    if (_e362 != _e365) {\n"
+    "        let _e368 = atomicAdd((&counter.next_slot), 1u);\n"
+    "        slot = _e368;\n"
+    "    }\n"
+    "    let _e369 = slot;\n"
+    "    let _e372 = sim.counts[3u];\n"
+    "    if (_e369 < _e372) {\n"
+    "        let _e374 = slot;\n"
+    "        let _e375 = p;\n"
+    "        dst.data[_e374].position_size = _e375.position_size;\n"
+    "        dst.data[_e374].velocity_life = _e375.velocity_life;\n"
+    "        dst.data[_e374].color = _e375.color;\n"
+    "        dst.data[_e374].spin = _e375.spin;\n"
+    "        dst.data[_e374].ticks = _e375.ticks;\n"
+    "    }\n"
+    "    return;\n"
+    "}\n"
+    "\n"
+    "@compute @workgroup_size(64, 1, 1) \n"
+    "fn main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3<u32>) {\n"
+    "    gl_GlobalInvocationID_1 = gl_GlobalInvocationID;\n"
+    "    main_1();\n"
+    "}\n"
+    "";
+static const size_t scene_particle_sim_comp_wgsl_size = 12539;
+#endif
+
+#if GS_KEEP_GLSL
 // ---- scene/pbr_advanced.frag (OpenGL 4.10 variant) ----
 static const char scene_pbr_advanced_frag_glsl[] =
     "#version 410\n"
@@ -101596,6 +103578,8 @@ static const ShaderBinary k_shaders[] = {
     ShaderBinary{"rt/raytrace.comp", GS_GLSL(rt_raytrace_comp_glsl, rt_raytrace_comp_glsl_size), GS_SPIRV(rt_raytrace_comp_spirv, rt_raytrace_comp_spirv_words), GS_MSL(rt_raytrace_comp_msl, rt_raytrace_comp_msl_size), GS_WGSL(rt_raytrace_comp_wgsl, rt_raytrace_comp_wgsl_size)},
     ShaderBinary{"scene/debug_line.frag", GS_GLSL(scene_debug_line_frag_glsl, scene_debug_line_frag_glsl_size), GS_SPIRV(scene_debug_line_frag_spirv, scene_debug_line_frag_spirv_words), GS_MSL(scene_debug_line_frag_msl, scene_debug_line_frag_msl_size), GS_WGSL(scene_debug_line_frag_wgsl, scene_debug_line_frag_wgsl_size)},
     ShaderBinary{"scene/debug_line.vert", GS_GLSL(scene_debug_line_vert_glsl, scene_debug_line_vert_glsl_size), GS_SPIRV(scene_debug_line_vert_spirv, scene_debug_line_vert_spirv_words), GS_MSL(scene_debug_line_vert_msl, scene_debug_line_vert_msl_size), GS_WGSL(scene_debug_line_vert_wgsl, scene_debug_line_vert_wgsl_size)},
+    ShaderBinary{"scene/particle_billboard.vert", GS_GLSL(scene_particle_billboard_vert_glsl, scene_particle_billboard_vert_glsl_size), GS_SPIRV(scene_particle_billboard_vert_spirv, scene_particle_billboard_vert_spirv_words), GS_MSL(scene_particle_billboard_vert_msl, scene_particle_billboard_vert_msl_size), GS_WGSL(scene_particle_billboard_vert_wgsl, scene_particle_billboard_vert_wgsl_size)},
+    ShaderBinary{"scene/particle_sim.comp", GS_GLSL(scene_particle_sim_comp_glsl, scene_particle_sim_comp_glsl_size), GS_SPIRV(scene_particle_sim_comp_spirv, scene_particle_sim_comp_spirv_words), GS_MSL(scene_particle_sim_comp_msl, scene_particle_sim_comp_msl_size), GS_WGSL(scene_particle_sim_comp_wgsl, scene_particle_sim_comp_wgsl_size)},
     ShaderBinary{"scene/pbr_advanced.frag", GS_GLSL(scene_pbr_advanced_frag_glsl, scene_pbr_advanced_frag_glsl_size), GS_SPIRV(scene_pbr_advanced_frag_spirv, scene_pbr_advanced_frag_spirv_words), GS_MSL(scene_pbr_advanced_frag_msl, scene_pbr_advanced_frag_msl_size), GS_WGSL(scene_pbr_advanced_frag_wgsl, scene_pbr_advanced_frag_wgsl_size)},
     ShaderBinary{"scene/pbr_graph.frag", GS_GLSL(scene_pbr_graph_frag_glsl, scene_pbr_graph_frag_glsl_size), GS_SPIRV(scene_pbr_graph_frag_spirv, scene_pbr_graph_frag_spirv_words), GS_MSL(scene_pbr_graph_frag_msl, scene_pbr_graph_frag_msl_size), GS_WGSL(scene_pbr_graph_frag_wgsl, scene_pbr_graph_frag_wgsl_size)},
     ShaderBinary{"scene/pbr_graph.vert", GS_GLSL(scene_pbr_graph_vert_glsl, scene_pbr_graph_vert_glsl_size), GS_SPIRV(scene_pbr_graph_vert_spirv, scene_pbr_graph_vert_spirv_words), GS_MSL(scene_pbr_graph_vert_msl, scene_pbr_graph_vert_msl_size), GS_WGSL(scene_pbr_graph_vert_wgsl, scene_pbr_graph_vert_wgsl_size)},

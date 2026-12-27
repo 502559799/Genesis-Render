@@ -220,7 +220,7 @@ namespace Genesis
         ragdoll_pose_system_ = world_->scheduler().addSystem<Animation::RagdollPoseSystem>();
         skeleton_system_ = world_->scheduler().addSystem<Animation::SkeletonSystem>();
         particles_ = world_->scheduler().addSystem<Particles::ParticleSystem>();
-        particles_->initialize(physics_);
+        particles_->initialize(physics_, device_->info().supports_compute);
         navigation_ = world_->scheduler().addSystem<Navigation::NavigationSystem>(render_);
         behavior_trees_ = world_->scheduler().addSystem<Navigation::BehaviorTreeSystem>(navigation_);
 

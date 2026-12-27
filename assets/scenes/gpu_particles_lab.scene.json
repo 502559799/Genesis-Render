@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "name": "M3-1 / Vortex - Particle Simulation Lab",
+  "render": {"pipeline": "forward", "framegraph": false, "tonemap": "aces", "exposure": 1.08, "gamma": 2.2, "ambient": [0.1, 0.15, 0.24, 1], "ambient_intensity": 0.7, "shading": "cook_torrance", "shadows": false, "taa": false, "bloom": false, "ssao": false, "dynamic_resolution": false, "render_scale": 1.0},
+  "environment": {"skybox": false, "ibl": false},
+  "entities": [
+    {"name": "Reference Camera", "transform": {"position": [0, 1.35, 7.6], "euler": [-9, 0, 0]}, "components": {"camera": {"active": true, "fov": 31, "near": 0.05, "far": 50, "clear_color": [0.002, 0.004, 0.013, 1]}}},
+    {"name": "Key", "transform": {"euler": [-32, -28, 0]}, "components": {"light": {"type": "directional", "color": [0.64, 0.81, 1, 1], "intensity": 2.4}}},
+    {"name": "Rim", "transform": {"euler": [-20, 68, 0]}, "components": {"light": {"type": "directional", "color": [1, 0.64, 0.37, 1], "intensity": 2.0}}},
+    {"name": "Cyclorama", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0, 0, -2], "scale": [24, 10, 0.04]}, "material": "Midnight"},
+    {"name": "Floor", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0, -1.46, 0], "scale": [24, 0.04, 10]}, "material": "Ink"},
+    {"name": "Divider", "mesh": {"kind": "box", "detail": 80}, "transform": {"position": [0, 0.25, -1.95], "scale": [0.008, 3.8, 0.01]}, "material": "Blue"},
+    {"name": "CPU / stage 1", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.38, 0], "scale": [2.28, 0.12, 2.28]}, "material": "Graphite"},
+    {"name": "CPU / stage 2", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.31, 0], "scale": [2.16, 0.026, 2.16]}, "material": "Brass"},
+    {"name": "CPU / stage 3", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.23, 0], "scale": [2.12, 0.14, 2.12]}, "material": "Graphite"},
+    {"name": "CPU / stage 4", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.15, 0], "scale": [1.93, 0.018, 1.93]}, "material": "Blue"},
+    {"name": "CPU / stage 5", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.14, 0], "scale": [1.86, 0.022, 1.86]}, "material": "Ink"},
+    {"name": "CPU / stage 6", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.13, 0], "scale": [1.38, 0.026, 1.38]}, "material": "Brass"},
+    {"name": "CPU / stage 7", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [-1.64, -1.12, 0], "scale": [1.34, 0.03, 1.34]}, "material": "Midnight"},
+    {"name": "CPU / Vortex", "transform": {"position": [-1.64, -1.1, 0]}, "components": {"particle_emitter": {"version": 1, "gpu_simulation": false, "capacity": 6144, "emission_rate": 2400, "lifetime_min": 1.6, "lifetime_max": 2.2, "seed": 385, "prewarm": 2.2, "shape": 5, "shape_radius": 0.68, "direction": [0, 1, 0], "speed_min": 1.72, "speed_max": 1.95, "spread": 11, "gravity": [0, 0.48, 0], "radial_acceleration": -1.47, "vortex_strength": 1.07, "turbulence": 0, "turbulence_frequency": 2.4, "damping": 0.26, "angular_velocity": 1.8, "base_size": 0.045, "texture": "builtin:soft", "blend_mode": 1, "additive": true, "color_gradient": [{"time": 0, "color": [0.12, 0.82, 1, 0.84]}, {"time": 0.25, "color": [0.07, 0.38, 1, 0.82]}, {"time": 0.52, "color": [0.48, 0.14, 1, 0.8]}, {"time": 0.76, "color": [1, 0.23, 0.12, 0.94]}, {"time": 0.91, "color": [1, 0.67, 0.22, 0.91]}, {"time": 1, "color": [1, 0.86, 0.45, 0]}], "size_curve": [{"time": 0, "size": 0.28}, {"time": 0.14, "size": 1}, {"time": 0.48, "size": 0.54}, {"time": 0.78, "size": 1.12}, {"time": 1, "size": 0.03}], "velocity_curve": [{"time": 0, "size": 1.05}, {"time": 0.55, "size": 1.22}, {"time": 1, "size": 0.92}]}}},
+    {"name": "CPU / label", "transform": {"position": [-1.64, 1.83, 0]}, "components": {"text": {"text": "CPU   /   REFERENCE", "size": 0.14, "screen_space": false, "billboard": true, "outline": 0.15, "color": [1, 0.69, 0.35, 1]}}},
+    {"name": "GPU / stage 1", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.38, 0], "scale": [2.28, 0.12, 2.28]}, "material": "Graphite"},
+    {"name": "GPU / stage 2", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.31, 0], "scale": [2.16, 0.026, 2.16]}, "material": "Ice"},
+    {"name": "GPU / stage 3", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.23, 0], "scale": [2.12, 0.14, 2.12]}, "material": "Graphite"},
+    {"name": "GPU / stage 4", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.15, 0], "scale": [1.93, 0.018, 1.93]}, "material": "Blue"},
+    {"name": "GPU / stage 5", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.14, 0], "scale": [1.86, 0.022, 1.86]}, "material": "Ink"},
+    {"name": "GPU / stage 6", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.13, 0], "scale": [1.38, 0.026, 1.38]}, "material": "Ice"},
+    {"name": "GPU / stage 7", "mesh": {"kind": "cylinder", "detail": 80}, "transform": {"position": [1.64, -1.12, 0], "scale": [1.34, 0.03, 1.34]}, "material": "Midnight"},
+    {"name": "GPU / Vortex", "transform": {"position": [1.64, -1.1, 0]}, "components": {"particle_emitter": {"version": 1, "gpu_simulation": true, "capacity": 6144, "emission_rate": 2400, "lifetime_min": 1.6, "lifetime_max": 2.2, "seed": 385, "prewarm": 2.2, "shape": 5, "shape_radius": 0.68, "direction": [0, 1, 0], "speed_min": 1.72, "speed_max": 1.95, "spread": 11, "gravity": [0, 0.48, 0], "radial_acceleration": -1.47, "vortex_strength": 1.07, "turbulence": 0, "turbulence_frequency": 2.4, "damping": 0.26, "angular_velocity": 1.8, "base_size": 0.045, "texture": "builtin:soft", "blend_mode": 1, "additive": true, "color_gradient": [{"time": 0, "color": [0.12, 0.82, 1, 0.84]}, {"time": 0.25, "color": [0.07, 0.38, 1, 0.82]}, {"time": 0.52, "color": [0.48, 0.14, 1, 0.8]}, {"time": 0.76, "color": [1, 0.23, 0.12, 0.94]}, {"time": 0.91, "color": [1, 0.67, 0.22, 0.91]}, {"time": 1, "color": [1, 0.86, 0.45, 0]}], "size_curve": [{"time": 0, "size": 0.28}, {"time": 0.14, "size": 1}, {"time": 0.48, "size": 0.54}, {"time": 0.78, "size": 1.12}, {"time": 1, "size": 0.03}], "velocity_curve": [{"time": 0, "size": 1.05}, {"time": 0.55, "size": 1.22}, {"time": 1, "size": 0.92}]}}},
+    {"name": "GPU / label", "transform": {"position": [1.64, 1.83, 0]}, "components": {"text": {"text": "GPU   /   REQUESTED", "size": 0.14, "screen_space": false, "billboard": true, "outline": 0.15, "color": [0.34, 0.86, 1, 1]}}}
+  ],
+  "materials": [
+    {"name": "Graphite", "base_color": [0.033, 0.05, 0.093, 1], "roughness": 0.32, "metallic": 0.54},
+    {"name": "Midnight", "base_color": [0.003, 0.006, 0.018, 1], "shading": "unlit"},
+    {"name": "Ink", "base_color": [0.006, 0.012, 0.032, 1], "shading": "unlit"},
+    {"name": "Blue", "base_color": [0.012, 0.046, 0.087, 1], "shading": "unlit"},
+    {"name": "Ice", "base_color": [0.065, 0.68, 1, 1], "shading": "unlit"},
+    {"name": "Brass", "base_color": [1, 0.5, 0.15, 1], "shading": "unlit"}
+  ]
+}

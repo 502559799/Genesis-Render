@@ -304,6 +304,7 @@ namespace Genesis
             font_.release();
             terrain_.shutdown(frames_);
             skinning_.shutdown(device_, frames_);
+            gpu_particles_.shutdown(device_, frames_);
             meshlet_.shutdown();
             gpu_driven_.shutdown();
             if (scene_) scene_->releaseAll();

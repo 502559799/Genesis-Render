@@ -107,6 +107,15 @@ namespace Genesis
             case VertexLayoutKind::Fullscreen: return detail::quadVertexLayout();
             case VertexLayoutKind::Line: return detail::lineVertexLayout();
             case VertexLayoutKind::Batch: return detail::batchVertexLayout();
+            case VertexLayoutKind::Particle:
+            {
+                RHI::VertexLayout layout;
+                layout.per_instance = true;
+                layout.stride = 80;
+                layout.attributes = {{0, RHI::VertexFormat::Float4, 0}, {1, RHI::VertexFormat::Float4, 32},
+                                     {2, RHI::VertexFormat::Float4, 48}};
+                return layout;
+            }
             case VertexLayoutKind::ImGui: return detail::imguiVertexLayout();
             case VertexLayoutKind::MeshPositionOnly: return detail::meshPositionVertexLayout();
             case VertexLayoutKind::MeshletEmu: return detail::meshletEmuVertexLayout();

@@ -1,4 +1,4 @@
-/* Genesis Render - deterministic backend-neutral CPU particle simulation. */
+/* Genesis Render - deterministic particle emission, CPU simulation and GPU command scheduling. */
 #ifndef __GENESIS_PARTICLE_SYSTEM_HPP__
 #define __GENESIS_PARTICLE_SYSTEM_HPP__
 
@@ -26,7 +26,9 @@ namespace Genesis
             int32_t order() const override { return 130; }
 
             // physics is optional. A null pointer gives collision-free motion.
-            bool initialize(Physics::PhysicsSystem *physics = nullptr);
+            bool initialize(Physics::PhysicsSystem *physics = nullptr, bool supports_compute = false);
+            // nullptr means that the GPU path can represent this configuration.
+            const char *gpuFallbackReason(const ECS::ParticleEmitterComponent &e) const;
             void shutdown();
             void update(ECS::World &world, float delta_time) override;
 
@@ -87,6 +89,7 @@ namespace Genesis
             void stepTrail(ECS::TrailRendererComponent &trail, const Math::Mat4 &previous_transform,
                            const Math::Mat4 &transform, float dt);
 
+            bool supports_compute_ = false;
             Physics::PhysicsSystem *physics_ = nullptr;
             ECS::World *world_ = nullptr; // last updated world, for finished(entity)
             std::vector<PendingSubSpawn> pending_sub_spawns_;

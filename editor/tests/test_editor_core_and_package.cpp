@@ -1537,6 +1537,7 @@ int main()
             {"version", ver},
             {"edits", {
                 {{"uid", exp_uid}, {"path", "particles.vortex_strength"}, {"value", 4.5}},
+                {{"uid", exp_uid}, {"path", "particles.gpu_simulation"}, {"value", true}},
                 {{"uid", comet_uid}, {"path", "trail_renderer.width_start"}, {"value", 0.44}},
             }},
         }, "", false, {});
@@ -1550,6 +1551,13 @@ int main()
         ED_CHECK(Particles::saveVfxToFile(w, exp_root, tmp_vfx.string(), asset_root, "SavedBoom", &verr));
         const auto spawned = Particles::instantiateVfxFromFile(w, tmp_vfx.string(), asset_root);
         ED_CHECK(spawned.ok && spawned.root.valid() && spawned.entities.size() == 4u);
+        const auto *copy = w.getComponent<ECS::ParticleEmitterComponent>(spawned.root);
+        ED_CHECK(copy && copy->gpu_simulation && !copy->gpu.id);
+        const auto *desc = findComponentDescriptor("particles");
+        const auto snapshot = desc->capture_json(engine, exp_root);
+        ED_CHECK(snapshot.value("gpu_simulation", false) && !snapshot.contains("gpu_active"));
+        desc->restore_json(engine, exp_root, snapshot);
+        ED_CHECK(w.getComponent<ECS::ParticleEmitterComponent>(exp_root)->gpu_simulation);
         std::error_code ec;
         fs::remove(tmp_vfx, ec);
 

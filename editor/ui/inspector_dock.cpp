@@ -2092,11 +2092,29 @@ namespace Genesis
             flags_changed |= ImGui::Checkbox("Looping", &pe.looping);
             if (flags_changed) pushSnap("Toggle Particle Flags", flags_before);
 
+            if (ImGui::Checkbox("GPU Simulation", &pe.gpu_simulation))
+            {
+                engine_->particles().restart(engine_->world(), entity);
+                pushSnap("Toggle GPU Particle Simulation", flags_before);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Simulate and draw additive camera billboards on the GPU.\n"
+                                  "Switching paths restarts this emitter. Unsupported features use the CPU.");
+            if (pe.gpu_simulation)
+            {
+                if (const char *reason = engine_->particles().gpuFallbackReason(pe))
+                    ImGui::TextWrapped("CPU fallback: %s", reason);
+                else if (pe.gpu.id)
+                    ImGui::TextColored(Theme::vec4(Theme::kNodeVfx), "GPU | Compute + instanced draw");
+                else ImGui::TextDisabled("GPU pending next simulation update");
+            }
+            else ImGui::TextDisabled("CPU simulation");
+
             int cap = (int)pe.capacity;
-            if (ImGui::DragInt("Capacity", &cap, 4, 1, 20000))
+            if (ImGui::DragInt("Capacity", &cap, 4, 1, 131072))
                 pe.capacity = (uint32_t)std::max(1, cap);
             track();
-            ImGui::DragFloat("Emission Rate (/s)", &pe.emission_rate, 0.5f, 0.0f, 5000.0f); track();
+            ImGui::DragFloat("Emission Rate (/s)", &pe.emission_rate, 0.5f, 0.0f, 131072.0f); track();
             ImGui::DragFloat("Start Delay (s)", &pe.start_delay, 0.02f, 0.0f, 30.0f); track();
             ImGui::DragFloat("Duration (s, 0=inf)", &pe.duration, 0.05f, 0.0f, 60.0f); track();
             ImGui::DragFloat("Prewarm (s)", &pe.prewarm, 0.05f, 0.0f, 10.0f); track();

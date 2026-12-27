@@ -5,8 +5,10 @@
 #include "physics/physics.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <unordered_set>
 
@@ -104,6 +106,30 @@ namespace Genesis
             {
                 std::stable_sort(stops.begin(), stops.end(),
                                  [](const auto &a, const auto &b) { return a.time < b.time; });
+            }
+
+            void pruneBirths(ECS::ParticleStream &g)
+            {
+                const auto step = uint32_t(g.steps.size());
+                g.births.erase(std::remove_if(g.births.begin(), g.births.end(), [step](const auto &b) {
+                    return b.first_step + b.life_steps <= step;
+                }), g.births.end());
+            }
+
+            // Timeline scrubbing may run hundreds of updates between renders.
+            // Once no previous GPU particle survives, only the forces since
+            // the oldest pending birth can influence the next frame.
+            bool trimHistory(ECS::ParticleEmitterComponent &e)
+            {
+                auto &g = e.gpu;
+                pruneBirths(g);
+                if (g.births.size() != e.alive_count) return false;
+                const uint32_t skip = g.births.empty() ? uint32_t(g.steps.size()) : g.births.front().first_step;
+                if (g.steps.size() - skip > 256) return false;
+                g.discard_previous = true;
+                g.steps.erase(g.steps.begin(), g.steps.begin() + skip);
+                for (auto &b : g.births) b.first_step -= skip;
+                return true;
             }
 
             void ensureTrailBuffers(ECS::ParticleEmitterComponent &e)
@@ -219,8 +245,31 @@ namespace Genesis
             return std::max(0.0f, Math::lerpf(trail.width_start, trail.width_end, t));
         }
 
-        bool ParticleSystem::initialize(Physics::PhysicsSystem *physics)
+        const char *ParticleSystem::gpuFallbackReason(const ECS::ParticleEmitterComponent &e) const
         {
+            if (!supports_compute_) return "Compute shaders unavailable on this device";
+            if (e.gpu_failed) return "GPU resources unavailable or simulation backlog exceeded. Restart to retry";
+            if (e.collision_enabled) return "Physics collisions require CPU simulation";
+            if (!e.sub_emitters.empty()) return "Sub-emitter events require CPU simulation";
+            if (e.trail_enabled) return "Particle trails require CPU history";
+            if (e.local_coords) return "Local space requires CPU simulation";
+            if (!e.additive && e.blend_mode != ECS::BlendMode::Additive) return "Alpha blend requires per-particle depth sorting";
+            if (e.render_mode != ECS::ParticleRenderMode::Billboard) return "Select Camera Billboard for GPU simulation";
+            if (e.sheet_columns > 1 || e.sheet_rows > 1) return "Sprite sheets require CPU simulation";
+            if (e.color_gradient.size() > 8 || e.size_curve.size() > 8 || e.velocity_curve.size() > 8)
+                return "GPU curves support up to eight stops each";
+            if (!e.capacity || e.capacity > 131072) return "GPU capacity is 1 to 131072 particles per emitter";
+            const float fps = Math::clampf(e.fixed_fps, 1.0f, 240.0f);
+            if (e.prewarm * fps > 180.0f) return "GPU prewarm supports up to 180 fixed steps";
+            if (!std::isfinite(e.lifetime_min) || !std::isfinite(e.lifetime_max) ||
+                std::max(e.lifetime_min, e.lifetime_max) * fps > 10000000.0f)
+                return "Particle lifetime exceeds the GPU step range";
+            return nullptr;
+        }
+
+        bool ParticleSystem::initialize(Physics::PhysicsSystem *physics, bool supports_compute)
+        {
+            supports_compute_ = supports_compute;
             physics_ = physics;
             pending_sub_spawns_.clear();
             return true;
@@ -235,7 +284,16 @@ namespace Genesis
 
         void ParticleSystem::resetRuntime(ECS::ParticleEmitterComponent &e, const Math::Mat4 &transform)
         {
-            e.particles.assign(std::max(1u, e.capacity), ECS::Particle{});
+            e.gpu = {};
+            if (e.gpu_simulation && !gpuFallbackReason(e))
+            {
+                static std::atomic<uint64_t> serial{1};
+                e.gpu.id = serial.fetch_add(1, std::memory_order_relaxed);
+                e.gpu.capacity = e.capacity;
+                e.gpu.fps = e.fixed_fps;
+                std::vector<ECS::Particle>().swap(e.particles);
+            }
+            else e.particles.assign(std::max(1u, e.capacity), ECS::Particle{});
             e.trail_stride = 0;
             e.trail_samples.clear();
             e.trail_counts.clear();
@@ -258,7 +316,12 @@ namespace Genesis
         void ParticleSystem::prepare(ECS::World &world, ECS::Entity entity, ECS::ParticleEmitterComponent &e,
                                      const Math::Mat4 &transform, bool allow_prewarm)
         {
-            if (!e.initialized || e.particles.size() != std::max(1u, e.capacity)) resetRuntime(e, transform);
+            if (!e.gpu_simulation) e.gpu_failed = false;
+            const bool gpu = e.gpu_simulation && !gpuFallbackReason(e);
+            if (!e.initialized || gpu != (e.gpu.id != 0) ||
+                (gpu ? (e.gpu.capacity != e.capacity || e.gpu.fps != e.fixed_fps)
+                     : e.particles.size() != std::max(1u, e.capacity)))
+                resetRuntime(e, transform);
             else ensureTrailBuffers(e);
             if (!allow_prewarm || e.prewarm_remaining <= 0.0f) return;
             const float seconds = std::min(e.prewarm_remaining, 60.0f);
@@ -331,7 +394,7 @@ namespace Genesis
             const uint32_t total_frames = std::max(1u, e.sheet_columns) * std::max(1u, e.sheet_rows);
             for (; created < requested; ++created)
             {
-                if (e.alive_count >= e.particles.size() || e.alive_count >= e.capacity)
+                if (e.alive_count >= e.capacity || (!e.gpu.id && e.alive_count >= e.particles.size()))
                 {
                     if (count_dropped) e.dropped += requested - created;
                     break;
@@ -372,8 +435,9 @@ namespace Genesis
                 const float speed = Math::lerpf(std::max(0.0f, e.speed_min), std::max(0.0f, e.speed_max), random01(e));
                 const Math::Vec3 world_direction = Math::normalize(transform.transformDirection(local_direction));
                 const uint32_t slot = e.alive_count++;
-                ECS::Particle &p = e.particles[slot];
-                p = ECS::Particle{};
+                ECS::Particle newborn;
+                ECS::Particle &p = e.gpu.id ? newborn : e.particles[slot];
+                if (!e.gpu.id) p = ECS::Particle{};
                 p.position = override_pos ? (*override_pos + transform.transformDirection(local_position))
                                           : transform.transformPoint(local_position);
                 p.previous_position = p.position;
@@ -382,8 +446,11 @@ namespace Genesis
                 p.lifetime = Math::lerpf(std::max(0.001f, e.lifetime_min),
                                          std::max(std::max(0.001f, e.lifetime_min), e.lifetime_max), random01(e));
                 p.age = 0.0f;
-                p.size = evaluateSize(e, 0.0f);
-                p.color = evaluateColor(e, 0.0f);
+                if (!e.gpu.id)
+                {
+                    p.size = evaluateSize(e, 0.0f);
+                    p.color = evaluateColor(e, 0.0f);
+                }
                 p.angular_velocity = e.angular_velocity * (random01(e) * 2.0f - 1.0f);
                 if (e.start_rotation_min == 0.0f && e.start_rotation_max == 360.0f)
                     p.rotation = random01(e) * Math::TWO_PI;
@@ -396,6 +463,21 @@ namespace Genesis
                 p.seed = (uint32_t)e.rng_state;
                 p.id = e.next_particle_id++;
                 ++e.emitted;
+                if (e.gpu.id)
+                {
+                    auto &g = e.gpu;
+                    const auto first = uint32_t(g.steps.size());
+                    // Reclaim pending births which died during prewarm/skipped frames.
+                    if (g.births.size() >= e.capacity) pruneBirths(g);
+                    const float dt = 1.f / Math::clampf(e.fixed_fps, 1.f, 240.f);
+                    const uint32_t life = std::max(1u, uint32_t(std::ceil(p.lifetime / dt)));
+                    g.births.push_back({{p.position.x, p.position.y, p.position.z, 0},
+                                        {p.velocity.x, p.velocity.y, p.velocity.z, p.lifetime},
+                                        {p.rotation, p.angular_velocity, 0, 0}, first, life, p.seed & 1023u, 0});
+                    g.deadlines.push_back(e.fixed_steps + life);
+                    std::push_heap(g.deadlines.begin(), g.deadlines.end(), std::greater<uint64_t>());
+                    continue;
+                }
                 initParticleTrail(e, slot, p);
                 queueSubEmitters(entity, e, ECS::SubEmitterTrigger::OnBirth, p, sub_depth);
             }
@@ -531,6 +613,25 @@ namespace Genesis
                 const Math::Vec3 y = transform.yAxis();
                 return Math::lengthSquared(y) > 1e-6f ? Math::normalize(y) : Math::Vec3(0.0f, 1.0f, 0.0f);
             }();
+
+            if (e.gpu.id)
+            {
+                auto &g = e.gpu;
+                g.steps.push_back({{e.gravity.x, e.gravity.y, e.gravity.z, std::max(0.f, 1.f - std::max(0.f, e.damping) * dt)},
+                                   {emitter_origin.x, emitter_origin.y, emitter_origin.z, e.radial_acceleration},
+                                   {emitter_up.x, emitter_up.y, emitter_up.z, e.vortex_strength},
+                                   {float(e.simulation_time), dt, std::max(0.f, e.turbulence), std::max(0.01f, e.turbulence_frequency)}});
+                e.simulation_time += dt;
+                ++e.fixed_steps;
+                while (!g.deadlines.empty() && g.deadlines.front() <= e.fixed_steps)
+                {
+                    std::pop_heap(g.deadlines.begin(), g.deadlines.end(), std::greater<uint64_t>());
+                    g.deadlines.pop_back();
+                    --e.alive_count;
+                    ++e.expired;
+                }
+                return;
+            }
 
             uint32_t i = 0;
             while (i < e.alive_count)
@@ -714,6 +815,12 @@ namespace Genesis
                     e.time_accumulator -= step_dt;
                     previous = transform;
                 }
+                if (e.gpu.id && e.gpu.steps.size() > 256 && !trimHistory(e))
+                {
+                    // A headless world without a renderer must not accumulate work indefinitely.
+                    e.gpu_failed = true;
+                    resetRuntime(e, transform);
+                }
                 if (steps >= 4096) e.time_accumulator = 0.0;
                 if (steps > 0) e.emitter_transform = transform;
             });
@@ -728,6 +835,7 @@ namespace Genesis
             const Math::Mat4 transform = t ? t->world_matrix : Math::Mat4::identity();
             if (e)
             {
+                e->gpu_failed = false;
                 resetRuntime(*e, transform);
                 prepare(world, entity, *e, transform, true);
             }
@@ -1004,8 +1112,10 @@ namespace Genesis
         {
             const std::string prev_texture = e.texture;
             const uint32_t prev_seed = e.seed;
+            const bool gpu = e.gpu_simulation;
             e = ECS::ParticleEmitterComponent();
             e.seed = prev_seed ? prev_seed : 1u;
+            e.gpu_simulation = gpu;
             e.texture = prev_texture.empty() ? std::string("builtin:soft") : prev_texture;
 
             switch (preset)
@@ -1171,6 +1281,7 @@ namespace Genesis
             nlohmann::json j;
             j["version"] = 1;
             j["enabled"] = e.enabled; j["emitting"] = e.emitting; j["capacity"] = e.capacity;
+            if (e.gpu_simulation) j["gpu_simulation"] = true;
             j["emission_rate"] = e.emission_rate; j["lifetime_min"] = e.lifetime_min; j["lifetime_max"] = e.lifetime_max;
             j["speed_min"] = e.speed_min; j["speed_max"] = e.speed_max;
             j["direction"] = {e.direction.x, e.direction.y, e.direction.z};
@@ -1223,6 +1334,9 @@ namespace Genesis
                     out = Math::Vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
                 };
                 e.enabled = j.value("enabled", true); e.emitting = j.value("emitting", true);
+                e.gpu_simulation = j.value("gpu_simulation", false);
+                e.gpu_failed = false;
+                e.gpu = {};
                 e.capacity = j.value("capacity", 1024u); e.emission_rate = j.value("emission_rate", 10.0f);
                 e.lifetime_min = j.value("lifetime_min", 1.0f); e.lifetime_max = j.value("lifetime_max", 1.0f);
                 e.speed_min = j.value("speed_min", 1.0f); e.speed_max = j.value("speed_max", 1.0f);

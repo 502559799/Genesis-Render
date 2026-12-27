@@ -129,12 +129,14 @@ namespace Genesis::Mobile
                 SDL_Log("Genesis profile fps=%.1f scene=%ux%u output=%ux%u source=%s "
                         "frame_ms=%.2f render_cpu_ms=%.2f upload_ms=%.3f gpu_ms=%.2f draws=%u "
                         "post_draws=%u post_write_bytes=%llu post_targets=%u post_target_bytes=%llu "
-                        "capture_bytes=%llu post_output=%s",
+                        "capture_bytes=%llu post_output=%s gpu_particles=%u particle_dispatches=%u "
+                        "particle_fallbacks=%u particle_upload_bytes=%llu",
                         engine.fps(), width_, height_, output_width_, output_height_, source_,
                         sample_->wall_ms, cpu[Profile::Render].ms, cpu[Profile::Upload].ms,
                         gpu ? gpu->ms : -1., draws_, post_.draws, (unsigned long long)post_.write_bytes,
                         post_.targets, (unsigned long long)post_.target_bytes,
-                        (unsigned long long)post_.capture_bytes, post_.output);
+                        (unsigned long long)post_.capture_bytes, post_.output, gpu_particles_, particle_dispatches_,
+                        particle_fallbacks_, (unsigned long long)particle_upload_bytes_);
                 sample_.reset();
             }
             if (sample_ || frame % 4 || SDL_GetTicks64() < next_ms_) return advance();
@@ -151,6 +153,10 @@ namespace Genesis::Mobile
                 output_height_ = stats.output_height;
                 source_ = stats.resolution_source;
                 draws_ = stats.draw_calls;
+                gpu_particles_ = stats.gpu_particles;
+                particle_dispatches_ = stats.particle_dispatches;
+                particle_fallbacks_ = stats.particle_fallbacks;
+                particle_upload_bytes_ = stats.particle_upload_bytes;
                 post_ = stats.post;
                 sample_ = std::move(sample);
                 sampled_at_ = frame;
@@ -164,6 +170,8 @@ namespace Genesis::Mobile
         uint64_t next_ms_ = 0, sampled_at_ = 0;
         uint32_t width_ = 0, height_ = 0, output_width_ = 0, output_height_ = 0, draws_ = 0;
         const char *source_ = "fixed";
+        uint32_t gpu_particles_ = 0, particle_dispatches_ = 0, particle_fallbacks_ = 0;
+        uint64_t particle_upload_bytes_ = 0;
         Render::PostStats post_;
     };
 }

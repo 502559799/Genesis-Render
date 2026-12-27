@@ -1136,11 +1136,13 @@ namespace Genesis
                 bindComponent<RD>();
 
                 using PE = ECS::ParticleEmitterComponent;
-                registerClass<PE>("Particles", "Deterministic 3D CPU particle emitter")
+                registerClass<PE>("Particles", "3D particle emitter with deterministic emission and optional GPU simulation")
                     .property("enabled", &PE::enabled)
                     .property("emitting", &PE::emitting)
+                    .property("gpu_simulation", &PE::gpu_simulation)
+                    .readonly("gpu_active", [](PE &p) { return p.gpu.id != 0 && !p.gpu_failed; })
                     .property("capacity", &PE::capacity)
-                    .property("emission_rate", &PE::emission_rate).range(0.0f, 5000.0f)
+                    .property("emission_rate", &PE::emission_rate).range(0.0f, 131072.0f)
                     .property("lifetime_min", &PE::lifetime_min).range(0.001f, 60.0f)
                     .property("lifetime_max", &PE::lifetime_max).range(0.001f, 60.0f)
                     .property("speed_min", &PE::speed_min).range(0.0f, 100.0f)

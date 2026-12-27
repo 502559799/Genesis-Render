@@ -1,0 +1,115 @@
+// Append new births to the previous live stream. Only a step with deaths
+// needs compaction. Counts and birth/expiry ticks are shared with the ECS.
+#include "common/genesis_shader.h"
+layout(local_size_x = 64) in;
+
+struct LiveParticle
+{
+    vec4 position_size;
+    vec4 velocity_life;
+    vec4 color;
+    vec4 spin;
+    uvec4 ticks; // age in fixed steps, lifetime in steps, seed, unused
+};
+
+GS_SSBO_RO(0, 0, ParticleCommands)
+{
+    uvec4 counts; // previous, newborn, fixed steps, expected survivors
+    uvec4 lengths;
+    vec4 settings;
+    vec4 colors[8];
+    vec4 curves[8]; // color time, size time, size, unused
+    vec4 speeds[8];
+    uvec4 data[]; // 4 words each per step, then 4 per birth
+} sim;
+GS_SSBO_RO(0, 1, ParticleInput) { LiveParticle data[]; } src;
+GS_SSBO_WO(0, 2, ParticleOutput) { LiveParticle data[]; } dst;
+GS_SSBO(0, 3, ParticleCounter) { uint next_slot; } counter;
+
+float factor(float t, float left, float right)
+{
+    return clamp((t - left) / max(1e-6, right - left), 0.0, 1.0);
+}
+
+vec4 gradient(float t)
+{
+    if (sim.lengths.x == 0u) return vec4(1);
+    if (t <= sim.curves[0].x) return sim.colors[0];
+    for (uint i = 1u; i < sim.lengths.x; ++i)
+        if (t <= sim.curves[i].x)
+            return mix(sim.colors[i-1u], sim.colors[i], factor(t, sim.curves[i-1u].x, sim.curves[i].x));
+    return sim.colors[sim.lengths.x-1u];
+}
+
+float curve(float t, bool velocity)
+{
+    uint n = velocity ? sim.lengths.z : sim.lengths.y;
+    if (n == 0u) return 1.0;
+    vec2 a = velocity ? sim.speeds[0].xy : sim.curves[0].yz;
+    if (t <= a.x) return a.y;
+    for (uint i = 1u; i < n; ++i)
+    {
+        vec2 b = velocity ? sim.speeds[i].xy : sim.curves[i].yz;
+        if (t <= b.x) return mix(a.y, b.y, factor(t, a.x, b.x));
+        a = b;
+    }
+    return a.y;
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    uint count = sim.counts.x + sim.counts.y;
+    if (i >= count) return;
+    LiveParticle p;
+    uint first = 0u;
+    if (i < sim.counts.x) p = src.data[i];
+    else
+    {
+        uint b = (sim.counts.z + i - sim.counts.x) * 4u;
+        p.position_size = uintBitsToFloat(sim.data[b]);
+        p.velocity_life = uintBitsToFloat(sim.data[b+1u]);
+        p.spin = uintBitsToFloat(sim.data[b+2u]);
+        p.ticks = sim.data[b+3u];
+        first = p.ticks.x;
+        p.ticks.x = 0u;
+    }
+    if (p.ticks.x + (sim.counts.z - first) >= p.ticks.y) return;
+    vec3 pos = p.position_size.xyz;
+    vec3 v = p.velocity_life.xyz;
+    float t = p.spin.z;
+    for (uint k = first; k < sim.counts.z; ++k)
+    {
+        vec4 gravity = uintBitsToFloat(sim.data[4u*k]);
+        vec4 origin = uintBitsToFloat(sim.data[4u*k+1u]);
+        vec4 axis = uintBitsToFloat(sim.data[4u*k+2u]);
+        vec4 noise_params = uintBitsToFloat(sim.data[4u*k+3u]);
+        float dt = noise_params.y;
+        v += gravity.xyz * dt;
+        vec3 d = pos - origin.xyz;
+        if (origin.w != 0.0 && dot(d,d) > 1e-8) v += normalize(d) * (origin.w * dt);
+        vec3 tangent = cross(axis.xyz, d);
+        if (axis.w != 0.0 && dot(tangent,tangent) > 1e-8) v += normalize(tangent) * (axis.w * dt);
+        if (noise_params.z > 0.0)
+        {
+            float phase = noise_params.x * noise_params.w + float(p.ticks.z) * 0.0061359;
+            vec3 q = pos * noise_params.w;
+            vec3 curl = sin(q.yzx + phase * vec3(1.13, 0.97, -0.83)) -
+                        cos(q.zxy + phase * vec3(-0.79, 1.21, 1.07));
+            v += curl * (noise_params.z * 0.5 * dt);
+        }
+        v *= gravity.w;
+        p.ticks.x++;
+        t = clamp(float(p.ticks.x) * dt / p.velocity_life.w, 0.0, 1.0);
+        pos += v * (max(0.0, curve(t, true)) * dt);
+        p.spin.x += p.spin.y * dt;
+    }
+    p.spin.z = t;
+    p.color = gradient(t);
+    float size = max(0.0, sim.settings.x * curve(t, false));
+    p.position_size = vec4(pos, p.color.a > 0.001 ? size : 0.0);
+    p.velocity_life.xyz = v;
+    uint slot = i;
+    if (count != sim.counts.w) slot = atomicAdd(counter.next_slot, 1u);
+    if (slot < sim.counts.w) dst.data[slot] = p;
+}

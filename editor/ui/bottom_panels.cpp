@@ -375,6 +375,7 @@ namespace Genesis
 
                 const bool sel = selection_ && selection_->containsEntity(engine_->world(), e);
                 std::string tags;
+                if (pe.gpu_simulation) tags += pe.gpu.id && !pe.gpu_failed ? " [GPU]" : " [CPU]";
                 if (!pe.sub_emitters.empty()) tags += " [Sub]";
                 if (pe.trail_enabled) tags += " [Trl]";
                 dl->PushClipRect(rpos, ImVec2(rpos.x + label_w - 8.0f, rpos.y + 20.0f), true);

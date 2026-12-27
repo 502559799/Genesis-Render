@@ -1119,6 +1119,7 @@ namespace Genesis
                         {
                             Particles::applyPreset(emitter, particlePresetFrom(s(j, "preset", "fountain")));
                             emitter.enabled = b(j, "enabled", emitter.enabled);
+                            emitter.gpu_simulation = b(j, "gpu_simulation", false);
                             emitter.emitting = b(j, "emitting", emitter.emitting);
                             emitter.capacity = (uint32_t)std::max(1.0f, f(j, "capacity", (float)emitter.capacity));
                             emitter.emission_rate = f(j, "emission_rate", f(j, "rate", emitter.emission_rate));

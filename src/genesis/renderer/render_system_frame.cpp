@@ -1514,6 +1514,38 @@ namespace Genesis
                 }
             }
 
+            void drawGpuEmitter(ECS::ParticleEmitterComponent &emitter, RHI::RHITexture *tex, RHI::RHISampler *sampler)
+            {
+                auto *instances = rs_.gpu_particles_.output(emitter.gpu.id);
+                if (!instances || !has_target_) return;
+                flushBatch();
+                ensurePass();
+                auto key = rs_.batchKey(target_, depth3d_, BlendPreset::Additive);
+                key.vertex_shader = "scene/particle_billboard.vert";
+                key.vertex_layout = VertexLayoutKind::Particle;
+                auto *pipeline = rs_.pipelines_.get(key, "particles.billboard");
+                auto *set = rs_.textureSet(rs_.batch_layout_, tex ? tex : rs_.white_, sampler, true);
+                if (!pipeline || !set)
+                {
+                    emitter.gpu_failed = true;
+                    return;
+                }
+                BatchParamsUBO u;
+                u.view_proj = GpuMat4::from(view_.view_projection);
+                const auto right = view_.view_projection * Math::Vec4(view_.right, 0);
+                const auto up = view_.view_projection * Math::Vec4(view_.up, 0);
+                u.params = GpuVec4(right.x, right.y, up.x, up.y);
+                const uint32_t offset = rs_.frames_.pushUniform(u);
+                bindPipelineCached(pipeline);
+                bindVertexBufferCached(instances, 0);
+                cmd_->bindDescriptorSets(pipeline, &set, 1, &offset, 1);
+                cmd_->draw(6, 0, emitter.alive_count, 0);
+                ++rs_.stats_.draw_calls;
+                ++rs_.stats_.particle_batches;
+                rs_.stats_.gpu_particles += emitter.alive_count;
+                rs_.stats_.particles += emitter.alive_count;
+            }
+
             void drawParticleResolved(const ECS::ParticleEmitterComponent &emitter, uint32_t particle_index,
                                       const ECS::Particle &particle, RHI::RHITexture *tex,
                                       RHI::RHISampler *sampler, BlendPreset blend)
@@ -1716,13 +1748,26 @@ namespace Genesis
                 if (world_ && (layers & SceneParticles))
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
-                    world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity, ECS::ParticleEmitterComponent &emitter)
+                    world_->each<ECS::ParticleEmitterComponent>([&](ECS::Entity entity, ECS::ParticleEmitterComponent &emitter)
                     {
                         if (!emitter.enabled || emitter.alive_count == 0) return;
                         RHI::RHITexture *resolved_tex = nullptr;
                         RHI::RHISampler *resolved_sampler = rs_.linear_clamp_;
                         BlendPreset resolved_blend = BlendPreset::Alpha;
                         resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
+                        if (emitter.gpu.id)
+                        {
+                            if (emitter.gpu_failed) return;
+                            TransparentEntry entry;
+                            entry.depth = Math::length(view_.position - emitter.emitter_transform.translation());
+                            entry.particle_emitter = &emitter;
+                            entry.particle_tex = resolved_tex;
+                            entry.particle_sampler = resolved_sampler;
+                            entry.particle_blend = resolved_blend;
+                            entry.stable_id = entity.id;
+                            transparent_entries_.push_back(entry);
+                            return;
+                        }
 
                         const size_t limit = std::min<size_t>(emitter.alive_count, emitter.particles.size());
                         for (size_t i = 0; i < limit; ++i)
@@ -1785,6 +1830,8 @@ namespace Genesis
                         drawParticleResolved(*entry.particle_emitter, entry.particle_index,
                                              *entry.particle, entry.particle_tex,
                                              entry.particle_sampler, entry.particle_blend);
+                    else if (entry.particle_emitter)
+                        drawGpuEmitter(*entry.particle_emitter, entry.particle_tex, entry.particle_sampler);
                     else if (entry.trail)
                         drawTrailResolved(entry.trail_entity, *entry.trail, entry.particle_tex,
                                           entry.particle_sampler, entry.particle_blend);
@@ -4615,6 +4662,7 @@ namespace Genesis
             terrain_.sync(world, *device_, scene_->textures(), frames_);
             stats_.terrain_tiles = terrain_.tileCount();
             stats_.terrain_uploads = terrain_.uploads;
+            gpu_particles_.prepare(world, device_, frames_, cmd, stats_);
             skinning_.beginFrame();
             world.each<ECS::SkeletonComponent>([&](ECS::Entity entity, ECS::SkeletonComponent &s)
             {

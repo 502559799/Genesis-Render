@@ -1,7 +1,7 @@
 /*
- * Genesis Render - backend-neutral 3D CPU particle data.
+ * Genesis Render - backend-neutral 3D particle data.
  *
- * Renderer contract: particles[0, alive_count) are live and densely packed.
+ * CPU contract: particles[0, alive_count) are live and densely packed.
  * position/previous_position are WORLD SPACE, including when local_coords is
  * true; color is straight (not premultiplied) RGBA and size is in world units.
  * local_coords makes existing particles follow the emitter's TRS each fixed
@@ -126,6 +126,37 @@ namespace Genesis
             Math::Color color = Math::Color::white();
         };
 
+        // GPU simulation keeps only spawn commands, per-step forces and expiry
+        // deadlines here. Live positions and velocities stay on the device.
+        struct ParticleBirth
+        {
+            Math::Vec4 position, velocity_life, spin;
+            uint32_t first_step, life_steps, seed, pad;
+        };
+
+        struct ParticleForces
+        {
+            Math::Vec4 gravity_damping, origin_radial, axis_vortex, noise;
+        };
+
+        struct ParticleStream
+        {
+            uint64_t id = 0;
+            uint32_t capacity = 0;
+            float fps = 0;
+            bool discard_previous = false;
+            std::vector<ParticleBirth> births;
+            std::vector<ParticleForces> steps;
+            std::vector<uint64_t> deadlines; // min heap, one per live particle
+
+            // Copies (e.g. duplicated nodes) must never alias a live GPU stream.
+            ParticleStream() = default;
+            ParticleStream(const ParticleStream &) {}
+            ParticleStream &operator=(const ParticleStream &) { return *this = ParticleStream{}; }
+            ParticleStream(ParticleStream &&) noexcept = default;
+            ParticleStream &operator=(ParticleStream &&) noexcept = default;
+        };
+
         struct ParticleEmitterComponent
         {
             static constexpr const char *kComponentName = "Particles";
@@ -133,6 +164,7 @@ namespace Genesis
             // Configuration. Angles are degrees; extents are box half-extents.
             bool enabled = true;
             bool emitting = true;
+            bool gpu_simulation = false; // opt in, existing assets retain CPU simulation
             uint32_t capacity = 1024;
             float emission_rate = 10.0f; // particles / second
             float lifetime_min = 1.0f;
@@ -190,8 +222,9 @@ namespace Genesis
             std::vector<ParticleSubEmitter> sub_emitters;
             std::string vfx_asset; // optional source .vfx.json path
 
-            // Public runtime. The system reserves/resizes particles to capacity
-            // and performs no per-particle allocation during steady updates.
+            // Only CPU emitters store full particles. Both paths expose the same live count.
+            ParticleStream gpu;
+            bool gpu_failed = false;
             std::vector<Particle> particles;
             std::vector<ParticleTrailSample> trail_samples;
             std::vector<uint32_t> trail_counts;

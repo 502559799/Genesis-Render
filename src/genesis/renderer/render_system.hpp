@@ -30,6 +30,7 @@
 #include "renderer/gpu_driven.hpp"
 #include "renderer/virtual_texture.hpp"
 #include "renderer/gpu_skinning.hpp"
+#include "renderer/gpu_particles.hpp"
 #include "renderer/terrain_renderer.hpp"
 #include "renderer/irradiance.hpp"
 #include "renderer/meshlet.hpp"
@@ -306,6 +307,9 @@ namespace Genesis
             uint32_t feedback_skips = 0; // draws skipped because they sampled the target being rendered
             uint32_t particles = 0;
             uint32_t particle_batches = 0;
+            uint32_t gpu_particle_emitters = 0, gpu_particles = 0, particle_fallbacks = 0;
+            uint32_t particle_dispatches = 0;
+            uint64_t particle_upload_bytes = 0;
             uint32_t trails = 0;
             uint32_t trail_segments = 0;
             EffectQuality quality;
@@ -444,6 +448,7 @@ namespace Genesis
             void prewarmPipelines(ECS::World &world, bool headless);
             Text::Font *font() { return font_.ready() ? &font_ : nullptr; }
             const GpuSkinning &skinning() const { return skinning_; }
+            const GpuParticles &gpuParticles() const { return gpu_particles_; }
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
             // Compiled FrameGraph of the last FG-mode frame (may be null).
             FrameGraph::FrameGraph *frameGraph() const { return fg_.get(); }
@@ -766,6 +771,7 @@ namespace Genesis
             ForwardPlusCuller fp_culler_;
             GpuDrivenRenderer gpu_driven_;
             GpuSkinning skinning_;
+            GpuParticles gpu_particles_;
             TerrainRenderer terrain_;
             std::unique_ptr<IrradianceVolume> volume_;
             RenderTexturePtr atmosphere_target_;
@@ -933,7 +939,7 @@ namespace Genesis
                     uint32_t sprite_index = UINT32_MAX;
                     const RenderItem *item = nullptr;
                     const ECS::Particle *particle = nullptr;
-                    const ECS::ParticleEmitterComponent *particle_emitter = nullptr;
+                    ECS::ParticleEmitterComponent *particle_emitter = nullptr;
                     uint32_t particle_index = UINT32_MAX;
                     const ECS::TrailRendererComponent *trail = nullptr;
                     ECS::Entity trail_entity = ECS::nullEntity();
