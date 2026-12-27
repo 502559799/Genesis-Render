@@ -28,6 +28,7 @@ namespace Genesis
             Batch = 3,            // BatchVertex (68 bytes)
             ImGui = 4,            // ImDrawVert (20 bytes)
             MeshPositionOnly = 5, // resource/Vertex stride (88 bytes), location 0 position only
+            GaussianSplat = 6,    // GaussianQuadVertex (36 bytes): vec3 ndc + vec2 sigma_uv + vec4 rgba
         };
 
         enum class BlendPreset : uint8_t

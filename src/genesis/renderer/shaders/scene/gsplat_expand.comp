@@ -1,0 +1,73 @@
+/*
+ * Genesis Render - GPU Compute 3DGS sorted splat -> GaussianQuadVertex expander.
+ *
+ * Writes 4 x 36-byte GaussianQuadVertex (9 floats/vertex, 36 floats/splat)
+ * directly into a Vertex|Storage buffer consumed by scene/gaussian_splat.vert/.frag.
+ * Portable across OpenGL 4.3+, Vulkan 1.1, Metal 2.1, and WebGPU (WGSL).
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 256) in;
+
+GS_SSBO_RO(0, 0, SplatProjectedBuffer) { vec4 data[]; } proj_in;
+GS_SSBO_RO(0, 1, SortKeyIn) { uint data[]; } keys_in;
+GS_SSBO_RO(0, 2, SortValIn) { uint data[]; } vals_in;
+GS_SSBO_WO(0, 3, QuadVertexBuffer) { float data[]; } vb_out;
+
+GS_PUSH(PushConstants)
+{
+    uvec4 u_params; // x = count, y = 0, z = 0, w = 0
+};
+
+void writeVert(uint base, vec3 pos, vec2 uv, vec4 col)
+{
+    vb_out.data[base + 0u] = pos.x;
+    vb_out.data[base + 1u] = pos.y;
+    vb_out.data[base + 2u] = pos.z;
+    vb_out.data[base + 3u] = uv.x;
+    vb_out.data[base + 4u] = uv.y;
+    vb_out.data[base + 5u] = col.r;
+    vb_out.data[base + 6u] = col.g;
+    vb_out.data[base + 7u] = col.b;
+    vb_out.data[base + 8u] = col.a;
+}
+
+void main()
+{
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= u_params.x) return;
+
+    uint base = gid * 36u;
+    uint key = keys_in.data[gid];
+    uint idx = vals_in.data[gid];
+    if (key == 0xFFFFFFu || idx == 0xFFFFFFFFu)
+    {
+        // Degenerate off-screen quad clipped before rasterization
+        vec3 off = vec3(2.0, 2.0, 2.0);
+        vec2 zuv = vec2(0.0);
+        vec4 zcol = vec4(0.0);
+        writeVert(base + 0u,  off, zuv, zcol);
+        writeVert(base + 9u,  off, zuv, zcol);
+        writeVert(base + 18u, off, zuv, zcol);
+        writeVert(base + 27u, off, zuv, zcol);
+        return;
+    }
+
+    vec4 p0 = proj_in.data[idx * 3u + 0u]; // ndc_x, ndc_y, ndc_z, k
+    vec4 p1 = proj_in.data[idx * 3u + 1u]; // a1x, a1y, a2x, a2y
+    vec4 p2 = proj_in.data[idx * 3u + 2u]; // r, g, b, a
+
+    float cx = p0.x;
+    float cy = p0.y;
+    float cz = p0.z;
+    float k  = p0.w;
+    float a1x = p1.x;
+    float a1y = p1.y;
+    float a2x = p1.z;
+    float a2y = p1.w;
+
+    writeVert(base + 0u,  vec3(cx - a1x - a2x, cy - a1y - a2y, cz), vec2(-k, -k), p2);
+    writeVert(base + 9u,  vec3(cx + a1x - a2x, cy + a1y - a2y, cz), vec2( k, -k), p2);
+    writeVert(base + 18u, vec3(cx + a1x + a2x, cy + a1y + a2y, cz), vec2( k,  k), p2);
+    writeVert(base + 27u, vec3(cx - a1x + a2x, cy - a1y + a2y, cz), vec2(-k,  k), p2);
+}

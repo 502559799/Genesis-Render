@@ -62,28 +62,40 @@ namespace Genesis
         timer_.reset();
 
         // ---- window -----------------------------------------------------
-        Platform::WindowDesc wdesc;
-        wdesc.title = config_.app_name;
-        wdesc.width = config_.width;
-        wdesc.height = config_.height;
-        wdesc.backend = config_.backend;
-        wdesc.hidden = config_.headless;
-        // Offscreen renders (tests, screenshots) must produce exactly the
-        // requested pixel size, so Retina backing scale is only used on screen.
-        wdesc.high_dpi = !config_.headless;
-        wdesc.resizable = true;
-        if (!window_.initialize(wdesc))
+        // Headless Vulkan, Metal, and WebGPU can run completely windowless
+        // (no X11/DISPLAY/SDL2 window needed; OpenGL still needs an SDL GL context).
+        const bool windowless_headless = config_.headless &&
+            (config_.backend == RHI::BackendType::Vulkan ||
+             config_.backend == RHI::BackendType::Metal ||
+             config_.backend == RHI::BackendType::WebGPU);
+        if (!windowless_headless)
         {
-            GEN_LOG_ERROR("[Engine] window initialisation failed");
-            return false;
+            Platform::WindowDesc wdesc;
+            wdesc.title = config_.app_name;
+            wdesc.width = config_.width;
+            wdesc.height = config_.height;
+            wdesc.backend = config_.backend;
+            wdesc.hidden = config_.headless;
+            // Offscreen renders (tests, screenshots) must produce exactly the
+            // requested pixel size, so Retina backing scale is only used on screen.
+            wdesc.high_dpi = !config_.headless;
+            wdesc.resizable = true;
+            if (!window_.initialize(wdesc))
+            {
+                GEN_LOG_ERROR("[Engine] window initialisation failed");
+                return false;
+            }
         }
+
+        const uint32_t init_width = windowless_headless ? config_.width : window_.drawableWidth();
+        const uint32_t init_height = windowless_headless ? config_.height : window_.drawableHeight();
 
         // ---- RHI device -------------------------------------------------
         RHI::DeviceDesc ddesc;
         ddesc.backend = config_.backend;
-        ddesc.native_window = window_.handle();
-        ddesc.width = window_.drawableWidth();
-        ddesc.height = window_.drawableHeight();
+        ddesc.native_window = windowless_headless ? nullptr : window_.handle();
+        ddesc.width = init_width;
+        ddesc.height = init_height;
         // GENESIS_VALIDATION=1 turns on API validation for any run (tests,
         // screenshots): Vulkan validation layers / per-command GL checks.
         ddesc.enable_validation = config_.enable_validation || std::getenv("GENESIS_VALIDATION") != nullptr;
@@ -137,11 +149,12 @@ namespace Genesis
             std::string candidate = ResourceIO::joinPath(config_.asset_dir, "fonts/DejaVuSans.ttf");
             if (ResourceIO::fileExists(candidate)) font_path = std::move(candidate);
         }
-        if (!render_->initialize(window_.drawableWidth(), window_.drawableHeight(), font_path))
+        if (!render_->initialize(init_width, init_height, font_path))
         {
             GEN_LOG_ERROR("[Engine] render system initialisation failed");
             return false;
         }
+        render_->setAssetRoot(config_.asset_dir);
 
         // The four public APIs.  Rendering/Compute are available immediately;
         // ray tracing and codecs initialise lazily but are reported here.
@@ -222,7 +235,7 @@ namespace Genesis
         transform_system_ = world_->scheduler().addSystem<ECS::TransformSystem>();
 
         // ---- UI ---------------------------------------------------------
-        if (config_.enable_ui)
+        if (config_.enable_ui && window_.handle())
         {
             float ui_dpi = 1.0f;
             if (config_.ui_font_dpi_scale && window_.width() > 0)
@@ -242,7 +255,7 @@ namespace Genesis
 
         initialized_ = true;
         GEN_LOG_INFO("[Engine] ready: %s %ux%u backend=%s ui=%d script=%d",
-                     config_.app_name.c_str(), window_.drawableWidth(), window_.drawableHeight(),
+                     config_.app_name.c_str(), init_width, init_height,
                      RHI::backendTypeName(config_.backend), (int)config_.enable_ui, (int)config_.enable_script);
         return true;
     }
@@ -343,14 +356,17 @@ namespace Genesis
         {
             GS_ZONE_N("Input/pollEvents");
             input_.beginFrame();
-            window_.pollEvents([this](const SDL_Event &event)
-                               {
-                if (config_.enable_ui) ui_.processEvent(event);
-                input_.processEvent(event); });
+            if (window_.handle())
+            {
+                window_.pollEvents([this](const SDL_Event &event)
+                                   {
+                    if (config_.enable_ui) ui_.processEvent(event);
+                    input_.processEvent(event); });
+            }
             input_.flushSyntheticEvents();
         }
 
-        if (window_.shouldClose() || quit_requested_) { GS_FRAME_MARK; return false; }
+        if ((window_.handle() && window_.shouldClose()) || quit_requested_) { GS_FRAME_MARK; return false; }
         if (config_.quit_on_escape && input_.escapePressed() && !input_.ui_wants_keyboard) { GS_FRAME_MARK; return false; }
 
         // ---- resize -----------------------------------------------------
@@ -360,7 +376,7 @@ namespace Genesis
             GS_FRAME_MARK;
             return true;
         }
-        if (window_.wasResized())
+        if (window_.handle() && window_.wasResized())
         {
             GS_ZONE_N("Swapchain/resize");
             uint32_t w = window_.drawableWidth();
@@ -682,6 +698,13 @@ namespace Genesis
         {
             if (render_) render_->reloadImportedTexture(record.source_path);
             if (animation_) animation_->invalidateSpriteTexture(record.source_path);
+            return;
+        }
+
+        // 1b. Hot-reload cached 3D Gaussian Splatting .ply assets
+        if (record.import_type == Assets::ImportResourceType::GaussianSplat)
+        {
+            if (render_) render_->reloadGaussianCloud(record.source_path);
             return;
         }
 

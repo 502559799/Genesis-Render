@@ -801,6 +801,26 @@ if(GENESIS_BUILD_TOOLS AND NOT EMSCRIPTEN)
     target_compile_definitions(GenesisPlayer PRIVATE
         GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
     set_target_properties(GenesisPlayer PROPERTIES OUTPUT_NAME "genesis_player")
+
+    add_executable(GenesisRenderGlb
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_render_glb.cpp)
+    target_link_libraries(GenesisRenderGlb PRIVATE GenesisEngine)
+    target_include_directories(GenesisRenderGlb PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+    target_compile_definitions(GenesisRenderGlb PRIVATE
+        GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
+    set_target_properties(GenesisRenderGlb PROPERTIES OUTPUT_NAME "genesis_render_glb")
+
+    add_executable(GenesisRenderGsplat
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/genesis_render_gsplat.cpp)
+    target_link_libraries(GenesisRenderGsplat PRIVATE GenesisEngine)
+    target_include_directories(GenesisRenderGsplat PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/genesis)
+    target_compile_definitions(GenesisRenderGsplat PRIVATE
+        GENESIS_ASSET_DIR="${GENESIS_ASSET_DIR}")
+    set_target_properties(GenesisRenderGsplat PROPERTIES OUTPUT_NAME "genesis_render_gsplat")
 endif()
 
 # ---------------------------------------------------------------------------

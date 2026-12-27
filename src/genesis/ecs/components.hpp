@@ -392,6 +392,32 @@ namespace Genesis
         };
 
         //==================================================================
+        // 3D Gaussian Splatting cloud rendered at the entity transform
+        //==================================================================
+        struct GaussianSplatComponent
+        {
+            static constexpr const char *kComponentName = "GaussianSplat";
+
+            std::string source_path; // 3DGS asset path (.ply / .splat / .spz, absolute or relative to asset_root)
+            bool visible = true;
+            float size_scale = 1.0f;
+            float opacity_scale = 1.0f;
+            float max_screen_radius = 4096.0f;
+            uint32_t max_splats = 0; // 0 = all
+            bool sort = true;
+            bool colored = true;
+            bool anisotropic = true;
+            bool evaluate_sh = true;
+            bool depth_test = true;      // default true so opaque 3D meshes occlude splats
+            bool srgb_to_linear = true;  // default true for linear HDR PBR scenes
+            float eps2d = 0.3f;
+            float near_plane = 0.001f;
+            float alpha_cutoff = 1.0f / 255.0f;
+            float max_alpha = 0.99f;
+            Math::Color tint = Math::Color(1.0f, 1.0f, 1.0f, 1.0f);
+        };
+
+        //==================================================================
         // Tag / metadata (handy for tests, editor filtering and Lua queries)
         //==================================================================
         struct TagComponent

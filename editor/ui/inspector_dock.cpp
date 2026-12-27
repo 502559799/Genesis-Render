@@ -564,6 +564,61 @@ namespace Genesis
                     ImGui::DragFloat("Motor Force", &hj->motor_force, 0.1f, 0.0f, 1000.0f);
                 }
             }
+            else if (desc.id == "gaussian_splat")
+            {
+                auto *gs = world.getComponent<ECS::GaussianSplatComponent>(entity);
+                if (!gs) return;
+                char pbuf[256] = {};
+                std::snprintf(pbuf, sizeof(pbuf), "%s", gs->source_path.c_str());
+                if (ImGui::InputText("Splat Asset", pbuf, sizeof(pbuf), ImGuiInputTextFlags_EnterReturnsTrue))
+                {
+                    gs->source_path = pbuf;
+                    engine_->render().reloadGaussianCloud(gs->source_path);
+                }
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    {
+                        gs->source_path = stripResPrefix(std::string((const char *)pl->Data));
+                        engine_->render().reloadGaussianCloud(gs->source_path);
+                    }
+                    ImGui::EndDragDropTarget();
+                }
+                if (ImGui::SmallButton("Reload"))
+                    engine_->render().reloadGaussianCloud(gs->source_path);
+                if (!gs->source_path.empty())
+                {
+                    if (auto cloud = engine_->render().getOrLoadGaussianCloud(gs->source_path))
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("%zu splats | %s | SH deg %u",
+                                            cloud->count(), cloud->stats().format.c_str(), cloud->shDegree());
+                    }
+                    else
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(not loaded)");
+                    }
+                }
+                ImGui::Checkbox("Visible", &gs->visible);
+                ImGui::SameLine();
+                ImGui::Checkbox("Anisotropic EWA", &gs->anisotropic);
+                ImGui::Checkbox("Evaluate SH", &gs->evaluate_sh);
+                ImGui::SameLine();
+                ImGui::Checkbox("Depth Sort", &gs->sort);
+                ImGui::Checkbox("Depth Test", &gs->depth_test);
+                ImGui::SameLine();
+                ImGui::Checkbox("sRGB -> Linear", &gs->srgb_to_linear);
+                ImGui::DragFloat("Size Scale", &gs->size_scale, 0.02f, 0.05f, 10.0f); track();
+                ImGui::DragFloat("Opacity Scale", &gs->opacity_scale, 0.02f, 0.0f, 4.0f); track();
+                ImGui::DragFloat("EPS 2D", &gs->eps2d, 0.01f, 0.001f, 4.0f); track();
+                ImGui::DragFloat("Max Screen Radius", &gs->max_screen_radius, 8.0f, 2.0f, 8192.0f); track();
+                int max_sp = (int)gs->max_splats;
+                if (ImGui::DragInt("Max Splats (0=All)", &max_sp, 100.0f, 0, 5000000))
+                    gs->max_splats = (uint32_t)std::max(0, max_sp);
+                track();
+                ImGui::ColorEdit4("Tint", &gs->tint.r); track();
+            }
             else if (desc.id == "text")
             {
                 auto *txt = world.getComponent<ECS::TextComponent>(entity);

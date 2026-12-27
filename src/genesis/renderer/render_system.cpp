@@ -23,6 +23,7 @@
 #include "foundation_layer/genesis_log.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
@@ -189,6 +190,8 @@ namespace Genesis
                     GEN_LOG_WARN("[Render] SDF font '%s' unavailable - text rendering disabled", ttf_path.c_str());
             }
 
+            if (device_->info().supports_compute)
+                gaussian_gpu_.initialize(device_, &frames_);
             initialized_ = true;
             GEN_LOG_INFO("[Render] initialised (%ux%u, backend=%s, shaders=%zu, depth fmt %u, %u frame(s) in flight, text=%d)",
                          width, height, RHI::backendTypeName(device_->backend()), Shaders::shaderCount(),
@@ -247,8 +250,12 @@ namespace Genesis
             shadow_rt_.reset();
             fg_ssao_raw_.reset(); fg_temp_a_.reset(); fg_ao_final_.reset();
             fg_bright_.reset(); fg_bloom_final_.reset();
+            gaussian_gpu_.shutdown();
+            if (gsplat_ib_) { device_->destroyBuffer(gsplat_ib_); gsplat_ib_ = nullptr; }
+            gaussian_submissions_.clear();
+            gaussian_cache_.clear();
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
-                                               &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
+                                               &shadow_layout_, &gsplat_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
                                                &fg_depth_layout_, &fg_composite_layout_})
             {
                 if (*l) device_->destroyResourceLayout(*l);
@@ -300,6 +307,11 @@ namespace Genesis
             shadow.push_constant_stages = (uint32_t)RHI::ShaderStageFlagBits::Vertex;
             shadow_layout_ = device_->createResourceLayout(shadow);
 
+            RHI::ResourceLayoutDesc gsplat;
+            gsplat.name = "gaussian-splat";
+            gsplat.push_constant_size = 16; // vec4 u_gsplat_params
+            gsplat_layout_ = device_->createResourceLayout(gsplat);
+
             RHI::ResourceLayoutDesc batch;
             batch.name = "batch";
             batch.bindings = {ubo(0, 0, "BatchParams"), tex(0, 1, "u_batch_texture")};
@@ -332,7 +344,7 @@ namespace Genesis
             fg_composite_layout_ = device_->createResourceLayout(fgc);
 
             if (!mesh_layout_ || !skybox_layout_ || !post_layout_ || !ibl_layout_ || !line_layout_ ||
-                !shadow_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
+                !shadow_layout_ || !gsplat_layout_ || !batch_layout_ || !ui_layout_ || !fg_single_layout_ ||
                 !fg_depth_layout_ || !fg_composite_layout_)
             {
                 GEN_LOG_ERROR("[Render] failed to create the resource layouts");
@@ -786,6 +798,119 @@ namespace Genesis
         //==================================================================
         // Debug lines
         //==================================================================
+        std::shared_ptr<Gaussian::GaussianSplatCloud> RenderSystem::getOrLoadGaussianCloud(const std::string &path)
+        {
+            if (path.empty()) return nullptr;
+            std::string clean = path;
+            if (clean.rfind("res://", 0) == 0) clean = clean.substr(6);
+
+            std::string resolved = clean;
+            if (!ResourceIO::fileExists(resolved) && !asset_root_.empty())
+            {
+                const std::string candidate = ResourceIO::joinPath(asset_root_, clean);
+                if (ResourceIO::fileExists(candidate)) resolved = candidate;
+            }
+
+            auto it = gaussian_cache_.find(resolved);
+            if (it != gaussian_cache_.end())
+                return it->second.failed ? nullptr : it->second.cloud;
+
+            CachedGaussianCloud entry;
+            entry.cloud = std::make_shared<Gaussian::GaussianSplatCloud>();
+            std::string err;
+            if (!entry.cloud->load(resolved, &err))
+            {
+                GEN_LOG_WARN("[Splat] failed to load '%s': %s", resolved.c_str(), err.c_str());
+                entry.cloud.reset();
+                entry.failed = true;
+            }
+            auto res = entry.cloud;
+            gaussian_cache_[resolved] = std::move(entry);
+            return res;
+        }
+
+        void RenderSystem::reloadGaussianCloud(const std::string &path)
+        {
+            if (path.empty())
+            {
+                gaussian_cache_.clear();
+                return;
+            }
+            std::string clean = path;
+            if (clean.rfind("res://", 0) == 0) clean = clean.substr(6);
+            std::string resolved = clean;
+            if (!ResourceIO::fileExists(resolved) && !asset_root_.empty())
+            {
+                const std::string candidate = ResourceIO::joinPath(asset_root_, clean);
+                if (ResourceIO::fileExists(candidate)) resolved = candidate;
+            }
+            for (auto it = gaussian_cache_.begin(); it != gaussian_cache_.end(); )
+            {
+                if (it->first == path || it->first == clean || it->first == resolved ||
+                    ResourceIO::samePhysicalFile(it->first, resolved))
+                {
+                    if (it->second.cloud) gaussian_gpu_.invalidateCloud(it->second.cloud.get());
+                    it = gaussian_cache_.erase(it);
+                }
+                else
+                    ++it;
+            }
+        }
+
+        void RenderSystem::clearGaussianCache()
+        {
+            gaussian_gpu_.clearCloudCache();
+            gaussian_cache_.clear();
+        }
+
+        bool RenderSystem::useGaussianGpuCompute() const
+        {
+            if (!gaussian_gpu_.available()) return false;
+            if (settings_.gaussian_compute_mode == GaussianComputeMode::Cpu) return false;
+            if (settings_.gaussian_compute_mode == GaussianComputeMode::Gpu) return true;
+            if (device_)
+            {
+                std::string name = device_->info().device_name;
+                for (char &c : name) c = (char)std::tolower((unsigned char)c);
+                if (name.find("llvmpipe") != std::string::npos ||
+                    name.find("swiftshader") != std::string::npos ||
+                    name.find("basic render") != std::string::npos)
+                    return false;
+            }
+            return true;
+        }
+
+        void RenderSystem::submitGaussianCloud(const Gaussian::GaussianSplatCloud *cloud,
+                                               const Gaussian::SplatSettings &settings)
+        {
+            if (!cloud || !cloud->loaded()) return;
+            gaussian_submissions_.push_back({cloud, settings});
+        }
+
+        void RenderSystem::ensureGsplatIndexBuffer()
+        {
+            if (gsplat_ib_ || !device_) return;
+            std::vector<uint32_t> idx((size_t)kGsplatChunkMax * 6u);
+            for (uint32_t i = 0; i < kGsplatChunkMax; ++i)
+            {
+                const uint32_t base = i * 4u;
+                idx[(size_t)i * 6u + 0u] = base + 0u;
+                idx[(size_t)i * 6u + 1u] = base + 1u;
+                idx[(size_t)i * 6u + 2u] = base + 2u;
+                idx[(size_t)i * 6u + 3u] = base + 0u;
+                idx[(size_t)i * 6u + 4u] = base + 2u;
+                idx[(size_t)i * 6u + 5u] = base + 3u;
+            }
+            RHI::BufferDesc d;
+            d.name = "gsplat.indices";
+            d.size = idx.size() * sizeof(uint32_t);
+            d.usage = (uint32_t)RHI::BufferUsageFlagBits::Index | (uint32_t)RHI::BufferUsageFlagBits::TransferDst;
+            d.memory_usage = RHI::MemoryUsage::GpuOnly;
+            d.initial_data = idx.data();
+            d.initial_data_size = d.size;
+            gsplat_ib_ = device_->createBuffer(d);
+        }
+
         void RenderSystem::clearDebugLines() { debug_vertices_.clear(); }
 
         void RenderSystem::drawLine(const Math::Vec3 &a, const Math::Vec3 &b, const Math::Color &color)

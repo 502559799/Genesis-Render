@@ -384,6 +384,27 @@ namespace Genesis
             return bakeIBLFromImage(image, settings);
         }
 
+        bool RenderSystem::bakeSolidIBL(const Math::Color &color, const IblBakeSettings &settings)
+        {
+            ImageData image;
+            image.width = 64;
+            image.height = 32;
+            image.channels = 4;
+            image.is_hdr = true;
+            image.name = "solid_studio";
+            image.hdr.resize((size_t)image.width * image.height * 4);
+            for (size_t i = 0; i < (size_t)image.width * image.height; ++i)
+            {
+                image.hdr[i * 4 + 0] = color.r;
+                image.hdr[i * 4 + 1] = color.g;
+                image.hdr[i * 4 + 2] = color.b;
+                image.hdr[i * 4 + 3] = 1.0f;
+            }
+            env_source_path_ = "<solid>";
+            GEN_LOG_INFO("[IBL] baking solid studio environment (%.3f, %.3f, %.3f)", color.r, color.g, color.b);
+            return bakeIBLFromImage(image, settings);
+        }
+
         void RenderSystem::releaseIBL()
         {
             if (!device_) return;

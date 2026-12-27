@@ -214,7 +214,7 @@ namespace Genesis
             if (ext == "vert" || ext == "frag" || ext == "comp" || ext == "glsl" || ext == "wgsl" || ext == "metal")
                 return ImportResourceType::ShaderSource;
 
-            if (ext == "ply" || ext == "splat")
+            if (ext == "ply" || ext == "splat" || ext == "spz")
                 return ImportResourceType::GaussianSplat;
 
             if (ext == "gpkg")

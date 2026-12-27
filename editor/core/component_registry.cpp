@@ -890,7 +890,56 @@ namespace Genesis
                     }
                 });
 
-                // 18. TagComponent
+                // 18. GaussianSplatComponent
+                list.push_back({
+                    "gaussian_splat", "GaussianSplat3D", "Rendering",
+                    "Anisotropic EWA 3D Gaussian Splatting cloud (.ply / .splat / .spz) with SH degrees 0..3 and global depth sort.",
+                    [](const Engine &eng, ECS::Entity e) { return eng.world().hasComponent<ECS::GaussianSplatComponent>(e); },
+                    [](Engine &eng, ECS::Entity e) {
+                        ECS::GaussianSplatComponent gs;
+                        const std::string sample = ResourceIO::joinPath(eng.config().asset_dir, "splats/genesis_gaussians.ply");
+                        if (ResourceIO::fileExists(sample)) gs.source_path = "splats/genesis_gaussians.ply";
+                        eng.world().addComponent<ECS::GaussianSplatComponent>(e, gs);
+                    },
+                    [](Engine &eng, ECS::Entity e) { eng.world().removeComponent<ECS::GaussianSplatComponent>(e); },
+                    [](const Engine &eng, ECS::Entity e) -> Json {
+                        const auto *gs = eng.world().getComponent<ECS::GaussianSplatComponent>(e);
+                        if (!gs) return Json();
+                        return Json{{"path", gs->source_path}, {"visible", gs->visible},
+                                    {"size_scale", gs->size_scale}, {"opacity_scale", gs->opacity_scale},
+                                    {"max_screen_radius", gs->max_screen_radius}, {"max_splats", gs->max_splats},
+                                    {"sort", gs->sort}, {"colored", gs->colored},
+                                    {"anisotropic", gs->anisotropic}, {"evaluate_sh", gs->evaluate_sh},
+                                    {"depth_test", gs->depth_test}, {"srgb_to_linear", gs->srgb_to_linear},
+                                    {"eps2d", gs->eps2d}, {"near_plane", gs->near_plane},
+                                    {"alpha_cutoff", gs->alpha_cutoff}, {"max_alpha", gs->max_alpha},
+                                    {"tint", jColor(gs->tint)}};
+                    },
+                    [](Engine &eng, ECS::Entity e, const Json &j) {
+                        if (j.is_null()) return;
+                        ECS::GaussianSplatComponent gs;
+                        gs.source_path = j.value("path", std::string());
+                        gs.visible = j.value("visible", true);
+                        gs.size_scale = j.value("size_scale", 1.0f);
+                        gs.opacity_scale = j.value("opacity_scale", 1.0f);
+                        gs.max_screen_radius = j.value("max_screen_radius", 4096.0f);
+                        gs.max_splats = j.value("max_splats", 0u);
+                        gs.sort = j.value("sort", true);
+                        gs.colored = j.value("colored", true);
+                        gs.anisotropic = j.value("anisotropic", true);
+                        gs.evaluate_sh = j.value("evaluate_sh", true);
+                        gs.depth_test = j.value("depth_test", true);
+                        gs.srgb_to_linear = j.value("srgb_to_linear", true);
+                        gs.eps2d = j.value("eps2d", 0.3f);
+                        gs.near_plane = j.value("near_plane", 0.001f);
+                        gs.alpha_cutoff = j.value("alpha_cutoff", 1.0f / 255.0f);
+                        gs.max_alpha = j.value("max_alpha", 0.99f);
+                        gs.tint = toColor(j.value("tint", Json::array()), gs.tint);
+                        eng.world().addComponent<ECS::GaussianSplatComponent>(e, gs);
+                    }
+                });
+
+                // 19. TagComponent
                 list.push_back({
                     "tag", "Tag & Layer", "Metadata",
                     "Gameplay / filtering tag string and 32-bit layer index.",

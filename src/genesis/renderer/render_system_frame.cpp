@@ -332,6 +332,8 @@ namespace Genesis
                 uint32_t count = 0;
                 Math::Vec3 sun_dir;
                 bool has_sun = false;
+                bool has_explicit_shadow_sun = false;
+                int32_t fallback_sun_slot = -1;
                 if (world_)
                 {
                     world_->each<ECS::LightComponent>([&](ECS::Entity e, ECS::LightComponent &light)
@@ -345,14 +347,30 @@ namespace Genesis
                         if (Math::lengthSquared(direction) < 1e-8f) direction = Math::Vec3(0, -1, 0);
                         direction = Math::normalize(direction);
                         g.position_range = GpuVec4(position.x, position.y, position.z, light.range);
-                        g.direction_cone = GpuVec4(direction.x, direction.y, direction.z, 0.0f);
+                        g.direction_cone = GpuVec4(direction.x, direction.y, direction.z, light.cast_shadow ? 1.0f : 0.0f);
                         g.color_intensity = GpuVec4(light.color.r, light.color.g, light.color.b, light.intensity);
                         g.type_params = GpuVec4((float)light.type, std::cos(Math::toRadians(light.spot_inner_degrees)),
                                                 std::cos(Math::toRadians(light.spot_outer_degrees)), 1.0f);
-                        if ((int)light.type == 0) { sun_dir = direction; has_sun = true; }
+                        if ((int)light.type == 0)
+                        {
+                            if (light.cast_shadow && !has_explicit_shadow_sun)
+                            {
+                                sun_dir = direction;
+                                has_sun = true;
+                                has_explicit_shadow_sun = true;
+                            }
+                            else if (!has_explicit_shadow_sun)
+                            {
+                                sun_dir = direction;
+                                has_sun = true;
+                                fallback_sun_slot = (int32_t)count;
+                            }
+                        }
                         ++count;
                     });
                 }
+                if (!has_explicit_shadow_sun && fallback_sun_slot >= 0)
+                    lights.lights[fallback_sun_slot].direction_cone.w = 1.0f;
                 lights.light_count_params = GpuVec4((float)count, 0.0f, 0.0f, 0.0f);
                 rs_.stats_.active_lights = count;
 
@@ -391,20 +409,35 @@ namespace Genesis
                         }
                     }
                 }
+                rs_.shadow_matrix_valid_ = false;
                 if (want_shadow)
                 {
                     rs_.ensureShadowMap();
                     if (rs_.shadow_rt_ && has_sun)
                     {
                         const bool z01 = rs_.device_->info().clip_depth_zero_to_one;
-                        const Math::Vec3 focus = main_view_.position + main_view_.forward * 6.0f;
-                        const Math::Vec3 eye = focus + sun_dir * 35.0f;
+                        Math::AABB scene_bounds;
+                        for (const RenderItem &it : rs_.opaque_items_)
+                        {
+                            if (it.world_bounds.valid)
+                                scene_bounds.expand(it.world_bounds);
+                        }
+                        Math::Vec3 focus = main_view_.position + main_view_.forward * 6.0f;
+                        float radius = 15.0f;
+                        if (scene_bounds.valid)
+                        {
+                            focus = scene_bounds.center();
+                            radius = std::max(0.25f, Math::length(scene_bounds.extent()) * 1.25f);
+                        }
+                        const float dist = radius * 3.0f;
+                        const Math::Vec3 eye = focus - sun_dir * dist;
                         const Math::Vec3 up = std::abs(sun_dir.y) > 0.95f ? Math::Vec3(0, 0, 1)
                                                                           : Math::Vec3(0, 1, 0);
                         const Math::Mat4 light_view = Math::Mat4::lookAt(eye, focus, up);
-                        const float e = 15.0f;
                         const Math::Mat4 light_proj =
-                            Math::Mat4::ortho(-e, e, -e, e, 1.0f, 90.0f, z01);
+                            Math::Mat4::ortho(-radius, radius, -radius, radius,
+                                              std::max(0.01f, dist - radius * 2.0f),
+                                              dist + radius * 2.0f, z01);
                         rs_.shadow_matrix_ = light_proj * light_view;
                         rs_.shadow_matrix_valid_ = true;
                         lights.shadow_matrix = GpuMat4::from(rs_.shadow_matrix_);
@@ -824,6 +857,211 @@ namespace Genesis
                 cmd_->bindDescriptorSets(p, sets, 2, offsets, 3);
                 cmd_->draw(6, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
+            }
+
+            struct PreparedGaussianBucket
+            {
+                bool depth_test = false;
+                float alpha_cutoff = 1.0f / 255.0f;
+                float max_alpha = 0.99f;
+                bool use_gpu = false;
+                RHI::RHIBuffer *gpu_vb = nullptr;
+                uint32_t splat_count = 0;
+                std::vector<Gaussian::GaussianQuadVertex> cpu_vertices;
+            };
+            std::vector<PreparedGaussianBucket> prepared_gaussian_buckets_;
+            std::vector<std::shared_ptr<Gaussian::GaussianSplatCloud>> gaussian_keep_alive_;
+
+            // MUST be called OUTSIDE any active RHIRenderPass (dispatches GPU Compute when enabled).
+            void prepareGaussianClouds(const TargetRef &target)
+            {
+                prepared_gaussian_buckets_.clear();
+                gaussian_keep_alive_.clear();
+                rs_.last_gaussian_stats_ = Gaussian::SplatRenderStats{};
+                if (!rs_.gsplat_layout_ || target.width == 0 || target.height == 0) return;
+
+                std::vector<Gaussian::CloudBatchEntry> all_entries;
+                if (world_)
+                {
+                    world_->each<ECS::GaussianSplatComponent>([&](ECS::Entity e, ECS::GaussianSplatComponent &gs)
+                    {
+                        if (!gs.visible || gs.source_path.empty()) return;
+                        auto cloud = rs_.getOrLoadGaussianCloud(gs.source_path);
+                        if (!cloud || !cloud->loaded()) return;
+                        gaussian_keep_alive_.push_back(cloud);
+
+                        Gaussian::SplatSettings s = Gaussian::SplatSettings::gsplatExact();
+                        s.size_scale = gs.size_scale;
+                        s.opacity_scale = gs.opacity_scale;
+                        s.max_screen_radius = gs.max_screen_radius;
+                        s.max_splats = gs.max_splats;
+                        s.sort = gs.sort;
+                        s.colored = gs.colored;
+                        s.anisotropic = gs.anisotropic;
+                        s.evaluate_sh = gs.evaluate_sh;
+                        s.depth_test = gs.depth_test;
+                        s.srgb_to_linear = gs.srgb_to_linear;
+                        s.eps2d = gs.eps2d;
+                        s.near_plane = gs.near_plane;
+                        s.alpha_cutoff = gs.alpha_cutoff;
+                        s.max_alpha = gs.max_alpha;
+                        s.tint = gs.tint;
+                        if (const ECS::TransformComponent *t = world_->getComponent<ECS::TransformComponent>(e))
+                            s.model_matrix = t->world_matrix;
+                        all_entries.push_back({cloud.get(), s});
+                    });
+                }
+                for (const Gaussian::CloudBatchEntry &sub : rs_.gaussian_submissions_)
+                {
+                    if (sub.cloud && sub.cloud->loaded())
+                        all_entries.push_back(sub);
+                }
+                if (all_entries.empty()) return;
+
+                struct BatchBucket
+                {
+                    bool depth_test = false;
+                    float alpha_cutoff = 1.0f / 255.0f;
+                    float max_alpha = 0.99f;
+                    bool sort = false;
+                    std::vector<Gaussian::CloudBatchEntry> entries;
+                };
+                std::vector<BatchBucket> buckets;
+                for (const Gaussian::CloudBatchEntry &entry : all_entries)
+                {
+                    BatchBucket *found = nullptr;
+                    for (BatchBucket &b : buckets)
+                    {
+                        if (b.depth_test == entry.settings.depth_test &&
+                            std::fabs(b.alpha_cutoff - entry.settings.alpha_cutoff) < 1e-6f &&
+                            std::fabs(b.max_alpha - entry.settings.max_alpha) < 1e-6f)
+                        {
+                            found = &b;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        buckets.push_back(BatchBucket{
+                            entry.settings.depth_test,
+                            entry.settings.alpha_cutoff,
+                            entry.settings.max_alpha,
+                            entry.settings.sort,
+                            {}
+                        });
+                        found = &buckets.back();
+                    }
+                    found->sort = found->sort || entry.settings.sort;
+                    found->entries.push_back(entry);
+                }
+
+                const float w = (float)target.width;
+                const float h = (float)target.height;
+                const bool want_gpu = rs_.useGaussianGpuCompute();
+                if (want_gpu)
+                {
+                    flushBatch();
+                    endPass();
+                }
+
+                prepared_gaussian_buckets_.reserve(buckets.size());
+                for (uint32_t bi = 0; bi < (uint32_t)buckets.size(); ++bi)
+                {
+                    const BatchBucket &bucket = buckets[bi];
+                    PreparedGaussianBucket pb;
+                    pb.depth_test = bucket.depth_test;
+                    pb.alpha_cutoff = bucket.alpha_cutoff;
+                    pb.max_alpha = bucket.max_alpha;
+
+                    if (want_gpu)
+                    {
+                        auto gpu_res = rs_.gaussian_gpu_.prepareBucket(
+                            cmd_, main_view_, w, h, bucket.entries.data(), bucket.entries.size(),
+                            bucket.sort, bi, rs_.stats_.frame_index, &rs_.last_gaussian_stats_);
+                        if (gpu_res.quad_vb && gpu_res.total_splats > 0u)
+                        {
+                            pb.use_gpu = true;
+                            pb.gpu_vb = gpu_res.quad_vb;
+                            pb.splat_count = gpu_res.total_splats;
+                            prepared_gaussian_buckets_.push_back(std::move(pb));
+                            continue;
+                        }
+                    }
+
+                    // CPU EWA fallback (also used on GL 4.1, software drivers in Auto mode, or explicit Cpu mode)
+                    const size_t visible = rs_.gaussian_renderer_.projectAndSortBatch(
+                        main_view_, w, h, bucket.entries.data(), bucket.entries.size(),
+                        pb.cpu_vertices, bucket.sort);
+                    const auto &st = rs_.gaussian_renderer_.stats();
+                    rs_.last_gaussian_stats_.total += st.total;
+                    rs_.last_gaussian_stats_.visible += st.visible;
+                    rs_.last_gaussian_stats_.drawn += st.drawn;
+                    rs_.last_gaussian_stats_.project_ms += st.project_ms;
+                    rs_.last_gaussian_stats_.sort_ms += st.sort_ms;
+                    if (visible > 0u)
+                    {
+                        pb.use_gpu = false;
+                        pb.splat_count = (uint32_t)visible;
+                        prepared_gaussian_buckets_.push_back(std::move(pb));
+                    }
+                }
+            }
+
+            void drawGaussianClouds()
+            {
+                if (!has_target_ || prepared_gaussian_buckets_.empty() || !rs_.gsplat_layout_) return;
+                rs_.ensureGsplatIndexBuffer();
+                if (!rs_.gsplat_ib_) return;
+
+                flushBatch();
+                ensurePass();
+
+                for (const PreparedGaussianBucket &pb : prepared_gaussian_buckets_)
+                {
+                    if (pb.splat_count == 0u) continue;
+                    PipelineKey key;
+                    key.vertex_shader = "scene/gaussian_splat.vert";
+                    key.fragment_shader = "scene/gaussian_splat.frag";
+                    key.layout = &rs_.gsplat_layout_->desc();
+                    key.vertex_layout = VertexLayoutKind::GaussianSplat;
+                    key.cull = RHI::CullMode::None;
+                    key.depth_test = pb.depth_test;
+                    key.depth_write = false;
+                    key.blend = BlendPreset::Premultiplied;
+                    key.color_format = target_.color_format;
+                    key.depth_format = target_.depth_format;
+                    RHI::RHIPipeline *p = rs_.pipelines_.get(key, "gaussian-splat");
+                    if (!p) continue;
+
+                    bindPipelineCached(p);
+                    bindIndexBufferCached(rs_.gsplat_ib_, RHI::IndexType::UInt32, 0);
+                    const float pc[4] = {11.1f, pb.alpha_cutoff, pb.max_alpha, 1.0f};
+                    cmd_->setPushConstants(pc, sizeof(pc));
+
+                    size_t offset_splats = 0;
+                    while (offset_splats < (size_t)pb.splat_count)
+                    {
+                        const size_t chunk = std::min<size_t>(RenderSystem::kGsplatChunkMax,
+                                                              (size_t)pb.splat_count - offset_splats);
+                        if (pb.use_gpu)
+                        {
+                            const uint64_t byte_off = (uint64_t)offset_splats * 4u * sizeof(Gaussian::GaussianQuadVertex);
+                            bindVertexBufferCached(pb.gpu_vb, byte_off);
+                        }
+                        else
+                        {
+                            const Gaussian::GaussianQuadVertex *src = pb.cpu_vertices.data() + offset_splats * 4u;
+                            const uint64_t bytes = (uint64_t)chunk * 4u * sizeof(Gaussian::GaussianQuadVertex);
+                            TransientAllocation vb = rs_.frames_.uploadVertices(src, bytes);
+                            if (!vb.valid()) break;
+                            bindVertexBufferCached(vb.buffer, vb.offset);
+                        }
+                        cmd_->drawIndexed((uint32_t)(chunk * 6u), 0, 0, 1, 0);
+                        ++rs_.stats_.draw_calls;
+                        rs_.stats_.triangles += (uint32_t)(chunk * 2u);
+                        offset_splats += chunk;
+                    }
+                }
             }
 
             void drawDebugLines()
@@ -1373,22 +1611,78 @@ namespace Genesis
             void frameGraph();
             void executePipelineGraph();
 
+            void renderShadowPass()
+            {
+                if (!rs_.shadow_rt_ || !rs_.shadow_matrix_valid_) return;
+                const TargetRef st = rs_.shadow_rt_->target();
+                setTarget(st);
+                clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
+                flushBatch();
+                ensurePass();
+                struct ShadowPC { float vp[16]; float model[16]; } pc{};
+                std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
+                for (const RenderItem &it : rs_.opaque_items_)
+                {
+                    GpuMesh *mesh = it.mesh;
+                    if (!mesh) continue;
+                    PipelineKey key;
+                    key.vertex_shader = "scene/shadow_depth.vert";
+                    key.fragment_shader = "scene/shadow_depth.frag";
+                    key.layout = &rs_.shadow_layout_->desc();
+                    key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
+                    key.cull = it.material ? it.material->rhiCull() : RHI::CullMode::Back;
+                    key.depth_test = true;
+                    key.depth_write = true;
+                    key.color_format = st.color_format;
+                    key.depth_format = st.depth_format;
+                    RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
+                    if (!p) continue;
+                    bindPipelineCached(p);
+                    std::memcpy(pc.model, it.model.m, sizeof(pc.model));
+                    RHI::RHIBuffer *vb = it.vertex_buffer_override;
+                    uint64_t vb_offset = it.vertex_buffer_offset;
+                    if (it.cpu_vertices && it.cpu_vertex_count)
+                    {
+                        TransientAllocation dynamic = rs_.frames_.uploadVertices(
+                            it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
+                        if (!dynamic.valid()) continue;
+                        vb = dynamic.buffer;
+                        vb_offset = dynamic.offset;
+                    }
+                    if (!vb)
+                        vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
+                            ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
+                    bindVertexBufferCached(vb, vb_offset);
+                    bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
+                    cmd_->setPushConstants(&pc, sizeof(pc));
+                    cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
+                    ++rs_.stats_.draw_calls;
+                }
+                endPass();
+            }
+
             void forward()
             {
                 const TargetRef camera = rs_.hdr_target_->target();
                 runEvent(CameraEvent::BeforeScene, camera);
 
+                if (rs_.settings_.shadows_enabled && rs_.shadow_matrix_valid_ && rs_.shadow_rt_)
+                    renderShadowPass();
+
+                prepareGaussianClouds(camera);
+
                 // ---- scene pass --------------------------------------
                 auto scene_start = std::chrono::steady_clock::now();
                 setTarget(camera);
                 setMainView();
-                clearTarget(true, Math::Color(0.0f, 0.0f, 0.0f, 1.0f), true, 1.0f);
+                clearTarget(true, rs_.settings_.clear_color, true, 1.0f);
                 if (rs_.settings_.show_skybox) drawSkybox();
                 drawItems(rs_.opaque_items_);
                 runEvent(CameraEvent::AfterOpaque, camera);
                 setTarget(camera);
                 setMainView();
                 drawTransparentScene(rs_.transparent_items_);
+                drawGaussianClouds();
                 drawDebugLines();
                 drawTextComponents(false);
                 runEvent(CameraEvent::AfterTransparent, camera);
@@ -1637,53 +1931,7 @@ namespace Genesis
                     .write(rid_shadow, fg::Access::ColorWrite)
                     .execute([&](const fg::ExecuteContext &)
                     {
-                        const TargetRef st = rs_.shadow_rt_->target();
-                        setTarget(st);
-                        clearTarget(true, Math::Color(1, 1, 1, 1), true, 1.0f);
-                        flushBatch();
-                        ensurePass();
-                        PipelineKey key;
-                        key.vertex_shader = "scene/shadow_depth.vert";
-                        key.fragment_shader = "scene/shadow_depth.frag";
-                        key.layout = &rs_.shadow_layout_->desc();
-                        key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
-                        key.cull = RHI::CullMode::Back;
-                        key.depth_test = true;
-                        key.depth_write = true;
-                        key.color_format = st.color_format;
-                        key.depth_format = st.depth_format;
-                        RHI::RHIPipeline *p = rs_.pipelines_.get(key, "shadow-depth");
-                        if (p)
-                        {
-                            bindPipelineCached(p);
-                            struct ShadowPC { float vp[16]; float model[16]; } pc{};
-                            std::memcpy(pc.vp, rs_.shadow_matrix_.m, sizeof(pc.vp));
-                            for (const RenderItem &it : rs_.opaque_items_)
-                            {
-                                GpuMesh *mesh = it.mesh;
-                                if (!mesh) continue;
-                                std::memcpy(pc.model, it.model.m, sizeof(pc.model));
-                                RHI::RHIBuffer *vb = it.vertex_buffer_override;
-                                uint64_t vb_offset = it.vertex_buffer_offset;
-                                if (it.cpu_vertices && it.cpu_vertex_count)
-                                {
-                                    TransientAllocation dynamic = rs_.frames_.uploadVertices(
-                                        it.cpu_vertices, it.cpu_vertex_count * sizeof(Vertex));
-                                    if (!dynamic.valid()) continue;
-                                    vb = dynamic.buffer;
-                                    vb_offset = dynamic.offset;
-                                }
-                                if (!vb)
-                                    vb = mesh->use_animated_vertex_buffer && mesh->animated_vertex_buffer
-                                        ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
-                                bindVertexBufferCached(vb, vb_offset);
-                                bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                                cmd_->setPushConstants(&pc, sizeof(pc));
-                                cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
-                                ++rs_.stats_.draw_calls;
-                            }
-                        }
-                        endPass();
+                        renderShadowPass();
                     });
             }
 
@@ -1697,15 +1945,17 @@ namespace Genesis
                 {
                     if (std::getenv("GENESIS_FG_DEBUG")) GEN_LOG_INFO("[FGDBG] scene lambda begin items=%zu", rs_.opaque_items_.size());
                     runEvent(CameraEvent::BeforeScene, camera);
+                    prepareGaussianClouds(camera);
                     setTarget(camera);
                     setMainView();
-                    clearTarget(true, Math::Color(0, 0, 0, 1), true, 1.0f);
+                    clearTarget(true, settings.clear_color, true, 1.0f);
                     if (settings.show_skybox) drawSkybox();
                     drawItems(rs_.opaque_items_);
                     runEvent(CameraEvent::AfterOpaque, camera);
                     setTarget(camera);
                     setMainView();
                     drawTransparentScene(rs_.transparent_items_);
+                    drawGaussianClouds();
                     drawDebugLines();
                     drawTextComponents(false);
                     runEvent(CameraEvent::AfterTransparent, camera);
@@ -2719,6 +2969,9 @@ namespace Genesis
             for (auto &cb : immediate_) cb.clear();
             once_.clear();
             debug_vertices_.clear();
+            gaussian_submissions_.clear();
+            if (gaussian_gpu_.available() && (stats_.frame_index % 60u) == 0u)
+                gaussian_gpu_.gcStaleClouds(stats_.frame_index);
             ++stats_.frame_index;
         }
 

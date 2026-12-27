@@ -91,6 +91,59 @@ namespace Genesis
             }
         } // namespace
 
+        bool applyMorphTargets(const MeshData &mesh, const std::vector<float> &weights,
+                               std::vector<Vertex> &out, Math::AABB *bounds)
+        {
+            if (mesh.morph_targets.empty() || mesh.vertices.empty())
+            {
+                out = mesh.vertices;
+                return false;
+            }
+            out = mesh.vertices;
+            const size_t nverts = out.size();
+            const size_t nt = std::min(mesh.morph_targets.size(), weights.size());
+            bool any_normal_delta = false;
+            for (size_t ti = 0; ti < nt; ++ti)
+            {
+                const float w = weights[ti];
+                if (!std::isfinite(w) || std::fabs(w) <= 1e-8f) continue;
+                const MorphTargetData &t = mesh.morph_targets[ti];
+                if (t.position_deltas.size() == nverts)
+                {
+                    for (size_t v = 0; v < nverts; ++v)
+                    {
+                        out[v].position[0] += t.position_deltas[v].x * w;
+                        out[v].position[1] += t.position_deltas[v].y * w;
+                        out[v].position[2] += t.position_deltas[v].z * w;
+                    }
+                }
+                if (t.normal_deltas.size() == nverts)
+                {
+                    any_normal_delta = true;
+                    for (size_t v = 0; v < nverts; ++v)
+                    {
+                        out[v].normal[0] += t.normal_deltas[v].x * w;
+                        out[v].normal[1] += t.normal_deltas[v].y * w;
+                        out[v].normal[2] += t.normal_deltas[v].z * w;
+                    }
+                }
+            }
+            Math::AABB computed;
+            for (size_t v = 0; v < nverts; ++v)
+            {
+                if (any_normal_delta)
+                {
+                    Math::Vec3 n(out[v].normal[0], out[v].normal[1], out[v].normal[2]);
+                    n = Math::normalize(n);
+                    if (Math::lengthSquared(n) < 0.5f) n = Math::Vec3(0, 1, 0);
+                    out[v].normal[0] = n.x; out[v].normal[1] = n.y; out[v].normal[2] = n.z;
+                }
+                computed.expand(Math::Vec3(out[v].position));
+            }
+            if (bounds) *bounds = computed;
+            return true;
+        }
+
         bool skinMesh(const MeshData &mesh, const std::vector<Math::Mat4> &palette,
                       std::vector<Vertex> &out, Math::AABB *bounds)
         {
@@ -186,13 +239,27 @@ namespace Genesis
             skeleton.rest_poses.resize(count);
             skeleton.local_poses.resize(count);
             skeleton.global_poses.resize(count);
+            skeleton.rest_morph_weights.assign(count, {});
+            skeleton.morph_weights.assign(count, {});
             skeleton.eval_order.clear();
             skeleton.resolved_parents.clear();
             skeleton.cached_local_poses.clear();
+            skeleton.cached_morph_weights.clear();
             for (size_t i = 0; i < count; ++i)
             {
                 skeleton.rest_poses[i] = Math::Transform::fromMatrix(model.nodes[i].local_transform);
                 skeleton.local_poses[i] = skeleton.rest_poses[i];
+                if (!model.nodes[i].default_morph_weights.empty())
+                {
+                    skeleton.rest_morph_weights[i] = model.nodes[i].default_morph_weights;
+                }
+                else if (!model.nodes[i].meshes.empty())
+                {
+                    const int32_t m0 = model.nodes[i].meshes[0];
+                    if (m0 >= 0 && (size_t)m0 < model.meshes.size() && model.meshes[(size_t)m0].hasMorphTargets())
+                        skeleton.rest_morph_weights[i] = model.meshes[(size_t)m0].default_morph_weights;
+                }
+                skeleton.morph_weights[i] = skeleton.rest_morph_weights[i];
             }
             evaluateGlobals(skeleton);
 
@@ -200,15 +267,18 @@ namespace Genesis
             skeleton.skinned_meshes.clear();
             for (const ModelData::PlacedMesh &placed : model.flattenedNodes())
             {
-                if (placed.skin_index < 0 || (size_t)placed.skin_index >= model.skins.size() ||
-                    placed.mesh_index < 0 || (size_t)placed.mesh_index >= model.meshes.size()) continue;
-                const SkinData &skin = model.skins[(size_t)placed.skin_index];
-                if (skin.joints.empty()) continue;
+                if (placed.mesh_index < 0 || (size_t)placed.mesh_index >= model.meshes.size()) continue;
+                const MeshData &md = model.meshes[(size_t)placed.mesh_index];
+                const bool has_valid_skin = placed.skin_index >= 0 &&
+                    (size_t)placed.skin_index < model.skins.size() &&
+                    !model.skins[(size_t)placed.skin_index].joints.empty();
+                const bool has_morph = md.hasMorphTargets();
+                if (!has_valid_skin && !has_morph) continue;
                 ECS::SkinnedMeshData data;
                 data.node_index = placed.node_index;
                 data.mesh_index = placed.mesh_index;
-                data.vertices = model.meshes[(size_t)placed.mesh_index].vertices;
-                data.bounds = model.meshes[(size_t)placed.mesh_index].bounds;
+                data.vertices = md.vertices;
+                data.bounds = md.bounds;
                 data.skinned = true;
                 skeleton.skinned_meshes.push_back(std::move(data));
             }
@@ -246,7 +316,8 @@ namespace Genesis
                 if (!skeleton.initialized || !skeleton.model) return;
 
                 if (!skeleton.skin_dirty && skeleton.pose_revision > 0 &&
-                    posesIdentical(skeleton.local_poses, skeleton.cached_local_poses))
+                    posesIdentical(skeleton.local_poses, skeleton.cached_local_poses) &&
+                    skeleton.morph_weights == skeleton.cached_morph_weights)
                 {
                     return;
                 }
@@ -255,8 +326,38 @@ namespace Genesis
                 for (ECS::SkinnedMeshData &output : skeleton.skinned_meshes)
                 {
                     if (output.mesh_index < 0 || (size_t)output.mesh_index >= skeleton.model->meshes.size()) continue;
+                    const MeshData &src_mesh = skeleton.model->meshes[(size_t)output.mesh_index];
                     const NodeData &node = skeleton.model->nodes[(size_t)output.node_index];
-                    if (node.skin_index < 0 || (size_t)node.skin_index >= skeleton.model->skins.size()) continue;
+
+                    const bool has_morph = src_mesh.hasMorphTargets() &&
+                        output.node_index >= 0 && (size_t)output.node_index < skeleton.morph_weights.size() &&
+                        !skeleton.morph_weights[(size_t)output.node_index].empty();
+                    const bool has_skin = node.skin_index >= 0 &&
+                        (size_t)node.skin_index < skeleton.model->skins.size() &&
+                        !skeleton.model->skins[(size_t)node.skin_index].joints.empty();
+
+                    if (has_morph && !has_skin)
+                    {
+                        applyMorphTargets(src_mesh, skeleton.morph_weights[(size_t)output.node_index],
+                                          output.vertices, &output.bounds);
+                        const Math::Mat4 &nm = skeleton.global_poses[(size_t)output.node_index];
+                        const Math::Mat4 nrm_m = nm.normalMatrix();
+                        Math::AABB xbounds;
+                        for (Vertex &v : output.vertices)
+                        {
+                            const Math::Vec3 p = nm.transformPoint(Math::Vec3(v.position));
+                            const Math::Vec3 n = Math::normalize(nrm_m.transformDirection(Math::Vec3(v.normal)));
+                            const Math::Vec3 t = Math::normalize(nrm_m.transformDirection(Math::Vec3(v.tangent)));
+                            v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
+                            v.normal[0] = n.x; v.normal[1] = n.y; v.normal[2] = n.z;
+                            v.tangent[0] = t.x; v.tangent[1] = t.y; v.tangent[2] = t.z;
+                            xbounds.expand(p);
+                        }
+                        output.bounds = xbounds;
+                        continue;
+                    }
+
+                    if (!has_skin) continue;
                     const SkinData &skin = skeleton.model->skins[(size_t)node.skin_index];
                     skeleton.palette_scratch.resize(skin.joints.size());
                     bool valid = true;
@@ -274,10 +375,21 @@ namespace Genesis
                         skeleton.palette_scratch[j] = skeleton.global_poses[(size_t)node_index] * inverse_bind;
                     }
                     if (valid)
-                        skinMesh(skeleton.model->meshes[(size_t)output.mesh_index],
-                                 skeleton.palette_scratch, output.vertices, &output.bounds);
+                    {
+                        if (has_morph)
+                        {
+                            MeshData morphed = src_mesh;
+                            applyMorphTargets(src_mesh, skeleton.morph_weights[(size_t)output.node_index], morphed.vertices);
+                            skinMesh(morphed, skeleton.palette_scratch, output.vertices, &output.bounds);
+                        }
+                        else
+                        {
+                            skinMesh(src_mesh, skeleton.palette_scratch, output.vertices, &output.bounds);
+                        }
+                    }
                 }
                 skeleton.cached_local_poses = skeleton.local_poses;
+                skeleton.cached_morph_weights = skeleton.morph_weights;
                 skeleton.skin_dirty = false;
                 ++skeleton.pose_revision;
             });

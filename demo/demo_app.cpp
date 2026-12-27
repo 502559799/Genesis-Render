@@ -880,7 +880,7 @@ namespace Demo
         if (gaussian_path_.empty()) gaussian_path_ = asset("splats/genesis_gaussians.ply");
         std::snprintf(gaussian_path_input_, sizeof(gaussian_path_input_), "%s", gaussian_path_.c_str());
         std::string error;
-        if (!gaussian_cloud_.loadPly(gaussian_path_, &error))
+        if (!gaussian_cloud_.load(gaussian_path_, &error))
             GEN_LOG_WARN("[Demo] gaussian splats unavailable: %s", error.c_str());
 
         if (gaussian_cloud_.loaded())
@@ -1853,13 +1853,18 @@ namespace Demo
         if (!gaussian_cb_) return;
         gaussian_cb_->clear();
         if (scene_ != SceneKind::Gaussian || !gaussian_cloud_.loaded()) return;
-        gaussian_renderer_.record(engine.render(), *gaussian_cb_, gaussian_cloud_, gaussian_settings_);
-        const auto &stats = gaussian_renderer_.stats();
+        Gaussian::SplatSettings sset = gaussian_settings_;
+        sset.depth_test = true;
+        sset.srgb_to_linear = true;
+        engine.render().submitGaussianCloud(&gaussian_cloud_, sset);
+        const auto &stats = engine.render().lastGaussianStats();
         const float s = engine.render().hdrTarget() ? engine.render().hdrTarget()->height() / 720.0f : 1.0f;
-        gaussian_cb_->drawRect(16.0f * s, 16.0f * s, 520.0f * s, 58.0f * s, Math::Color(0.01f, 0.01f, 0.02f, 0.65f));
-        gaussian_cb_->drawText("3D Gaussian Splatting  |  " + std::to_string(stats.drawn) + " splats, depth sorted",
+        gaussian_cb_->drawRect(16.0f * s, 16.0f * s, 560.0f * s, 58.0f * s, Math::Color(0.01f, 0.01f, 0.02f, 0.65f));
+        const std::string mode_tag = stats.used_gpu_compute ? "GPU Compute EWA" : "CPU EWA";
+        gaussian_cb_->drawText("3D Gaussian Splatting (" + mode_tag + ")  |  " + std::to_string(stats.drawn) +
+                                   " splats, SH deg " + std::to_string(gaussian_cloud_.shDegree()),
                                30.0f * s, 24.0f * s, 20.0f * s, Math::Color(0.75f, 0.9f, 1.0f), Text::TextAlign::Left, 0.15f);
-        gaussian_cb_->drawText("CPU projection + sort -> RHI alpha quads (all three backends)",
+        gaussian_cb_->drawText("Anisotropic EWA covariance + Radix sort -> analytical shader (GL/VK/Metal/WebGPU)",
                                30.0f * s, 48.0f * s, 15.0f * s, Math::Color(0.65f, 0.75f, 0.9f), Text::TextAlign::Left, 0.1f);
     }
 

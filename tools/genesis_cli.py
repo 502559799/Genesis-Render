@@ -281,6 +281,11 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
         if isinstance(sp, dict) and isinstance(sp.get("texture"), str) and sp["texture"]:
             if not sp["texture"].startswith("builtin:"):
                 refs.append(("components.sprite.texture", sp["texture"]))
+        gs = comps.get("gaussian_splat") or comps.get("gaussian")
+        if isinstance(gs, dict):
+            gpath = gs.get("path") or gs.get("source_path")
+            if isinstance(gpath, str) and gpath:
+                refs.append(("components.gaussian_splat.path", gpath))
         for ap_key in ("audio_player", "audio_player_2d", "audio_player_3d"):
             ap = comps.get(ap_key)
             if isinstance(ap, dict) and isinstance(ap.get("stream"), str) and ap["stream"]:

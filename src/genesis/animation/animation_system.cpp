@@ -244,6 +244,11 @@ namespace Genesis
                     node.rotation = skeleton->rest_poses[i].rotation;
                     node.scale = skeleton->rest_poses[i].scale;
                     node.mask = NodePose::PositionMask | NodePose::RotationMask | NodePose::ScaleMask;
+                    if (i < skeleton->rest_morph_weights.size() && !skeleton->rest_morph_weights[i].empty())
+                    {
+                        node.morph_weights = skeleton->rest_morph_weights[i];
+                        node.mask |= NodePose::MorphMask;
+                    }
                     rest.nodes[(int32_t)i] = node;
                 }
                 component.player.setRestPose(rest);
@@ -322,7 +327,11 @@ namespace Genesis
                 else pose = component.player.advance(dt);
 
                 ECS::SkeletonComponent *skeleton = world.getComponent<ECS::SkeletonComponent>(entity);
-                if (skeleton && skeleton->initialized) skeleton->local_poses = skeleton->rest_poses;
+                if (skeleton && skeleton->initialized)
+                {
+                    skeleton->local_poses = skeleton->rest_poses;
+                    skeleton->morph_weights = skeleton->rest_morph_weights;
+                }
                 const RootMotionSettings &root_settings = component.player.rootMotionSettings();
                 for (const auto &entry : pose.nodes)
                 {
@@ -334,6 +343,8 @@ namespace Genesis
                         if ((node.mask & NodePose::PositionMask) && !(root_settings.enabled && root_settings.extract_position && root_settings.node_index == index)) target.position = node.position;
                         if ((node.mask & NodePose::RotationMask) && !(root_settings.enabled && root_settings.extract_rotation && root_settings.node_index == index)) target.rotation = node.rotation;
                         if (node.mask & NodePose::ScaleMask) target.scale = node.scale;
+                        if ((node.mask & NodePose::MorphMask) && (size_t)index < skeleton->morph_weights.size())
+                            skeleton->morph_weights[(size_t)index] = node.morph_weights;
                     }
                     else if (index == -1)
                     {

@@ -158,7 +158,7 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 18);
+        ED_CHECK(descs.size() == 19);
 
         for (const auto &d : descs)
         {

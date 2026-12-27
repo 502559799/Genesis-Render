@@ -16,10 +16,20 @@ namespace Genesis
 {
     namespace Vision
     {
+#if defined(__APPLE__)
         bool runAppleVisionBackend(const ImageView &image, const VisionSettings &settings,
                                    std::vector<FaceResult> &out_faces,
                                    std::vector<HandResult> &out_hands,
                                    VisionStats &stats);
+#else
+        inline bool runAppleVisionBackend(const ImageView &, const VisionSettings &,
+                                          std::vector<FaceResult> &,
+                                          std::vector<HandResult> &,
+                                          VisionStats &)
+        {
+            return false;
+        }
+#endif
     } // namespace Vision
 } // namespace Genesis
 

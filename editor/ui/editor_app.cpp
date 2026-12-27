@@ -193,6 +193,27 @@ namespace Genesis
                     openSceneFrom(asset_bridge_.toPhysical(vpath));
                     return;
                 }
+                auto endsWithCI = [](const std::string &s, const std::string &suf) {
+                    if (s.size() < suf.size()) return false;
+                    for (size_t i = 0; i < suf.size(); ++i)
+                        if (std::tolower((unsigned char)s[s.size() - suf.size() + i]) !=
+                            std::tolower((unsigned char)suf[i]))
+                            return false;
+                    return true;
+                };
+                if (endsWithCI(vpath, ".ply") || endsWithCI(vpath, ".splat") || endsWithCI(vpath, ".spz"))
+                {
+                    ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::Node3D, "GaussianSplat");
+                    if (e.valid())
+                    {
+                        ECS::GaussianSplatComponent gs;
+                        gs.source_path = (vpath.rfind("res://", 0) == 0) ? vpath.substr(6) : vpath;
+                        engine_.world().addComponent<ECS::GaussianSplatComponent>(e, gs);
+                        if (auto *tc = engine_.world().getComponent<ECS::TransformComponent>(e))
+                            tc->setPosition(drop_pos);
+                    }
+                    return;
+                }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");
                 if (e.valid())
                 {

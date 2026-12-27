@@ -248,6 +248,7 @@ namespace Genesis
             if (auto *light = world.getComponent<ECS::LightComponent>(root)) light->active = vis;
             if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(root)) pe->enabled = vis;
             if (auto *txt = world.getComponent<ECS::TextComponent>(root)) txt->visible = vis;
+            if (auto *gs = world.getComponent<ECS::GaussianSplatComponent>(root)) gs->visible = vis;
 
             for (ECS::Entity child : world.childrenOf(root))
                 syncVisibilityRecursive(world, child);

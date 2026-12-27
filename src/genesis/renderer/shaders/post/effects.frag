@@ -174,8 +174,19 @@ void main()
 
     if (u_post_d.z > 0.5)
     {
-        float gamma = max(u_post_a.y, 0.1);
-        color = pow(max(color, vec3(0.0)), vec3(1.0 / gamma));
+        vec3 lin = max(color, vec3(0.0));
+        if (u_post_a.y <= 0.0)
+        {
+            // Exact IEC 61966-2-1 sRGB OETF (matches Blender Standard view transform).
+            vec3 lo = lin * 12.92;
+            vec3 hi = 1.055 * pow(max(lin, vec3(1e-6)), vec3(1.0 / 2.4)) - vec3(0.055);
+            color = mix(lo, hi, step(vec3(0.0031308), lin));
+        }
+        else
+        {
+            float gamma = max(u_post_a.y, 0.1);
+            color = pow(lin, vec3(1.0 / gamma));
+        }
         out_color = vec4(gsSaturate(color), 1.0);
     }
     else

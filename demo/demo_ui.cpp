@@ -689,7 +689,7 @@ namespace Demo
         {
             gaussian_path_ = gaussian_path_input_;
             std::string error;
-            if (!gaussian_cloud_.loadPly(gaussian_path_, &error))
+            if (!gaussian_cloud_.load(gaussian_path_, &error))
                 engine.ui().pushLog("splat load failed: " + error);
             else
                 pending_scene_ = SceneKind::Gaussian;
@@ -701,13 +701,23 @@ namespace Demo
         int max_splats = (int)gaussian_settings_.max_splats;
         if (ImGui::DragInt("max splats", &max_splats, 100.0f, 0, (int)std::max<size_t>(1, gaussian_cloud_.count())))
             gaussian_settings_.max_splats = (uint32_t)std::max(0, max_splats);
+        if (engine.render().supportsGaussianGpuCompute())
+        {
+            const char *cmodes[] = {"Auto (GPU on HW)", "Force GPU Compute", "Force CPU"};
+            int cm = (int)engine.render().settings().gaussian_compute_mode;
+            if (ImGui::Combo("pipeline", &cm, cmodes, 3))
+                engine.render().settings().gaussian_compute_mode = (Render::GaussianComputeMode)cm;
+        }
+        ImGui::Checkbox("anisotropic EWA", &gaussian_settings_.anisotropic);
+        ImGui::SameLine();
+        ImGui::Checkbox("evaluate SH", &gaussian_settings_.evaluate_sh);
         ImGui::Checkbox("depth sort", &gaussian_settings_.sort);
         ImGui::SameLine();
         ImGui::Checkbox("colour", &gaussian_settings_.colored);
         colorEdit("tint", gaussian_settings_.tint, true);
 
         const auto &load = gaussian_cloud_.stats();
-        const auto &stats = gaussian_renderer_.stats();
+        const auto &stats = engine.render().lastGaussianStats();
         ImGui::Separator();
         ImGui::Text("file    : %s", gaussian_cloud_.sourcePath().c_str());
         ImGui::Text("load    : %llu vertices (%s, %s), %llu skipped",

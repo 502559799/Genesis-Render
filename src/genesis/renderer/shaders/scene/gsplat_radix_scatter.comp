@@ -1,0 +1,115 @@
+/*
+ * Genesis Render - GPU 4-bit (16-bin) stable Radix Sort scatter pass.
+ *
+ * Uses 4 shared-memory 1-bit stable splits (total 4.1 KB shared memory, zero
+ * subgroup ops) to stably sort each 256-element tile before coalesced global
+ * scatter.  Portable across OpenGL 4.3+, Vulkan 1.1, Metal 2.1, and WebGPU.
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 256) in;
+
+GS_SSBO_RO(0, 0, SortKeyIn) { uint data[]; } keys_in;
+GS_SSBO_RO(0, 1, SortValIn) { uint data[]; } vals_in;
+GS_SSBO_RO(0, 2, RadixHistBuffer) { uint data[]; } hist_in;
+GS_SSBO_WO(0, 3, SortKeyOut) { uint data[]; } keys_out;
+GS_SSBO_WO(0, 4, SortValOut) { uint data[]; } vals_out;
+
+GS_PUSH(PushConstants)
+{
+    uvec4 u_params; // x = count, y = shift, z = num_tiles, w = 0
+};
+
+shared uint s_keys[256];
+shared uint s_vals[256];
+shared uint s_valid[256];
+shared uint s_scan[256];
+shared uint s_local_start[16];
+shared uint s_total_zeros;
+
+void main()
+{
+    uint tid = gl_LocalInvocationID.x;
+    uint tile_id = gl_WorkGroupID.x;
+    uint count = u_params.x;
+    uint shift = u_params.y;
+    uint num_tiles = u_params.z;
+
+    uint idx = tile_id * 256u + tid;
+    uint valid = (idx < count) ? 1u : 0u;
+    uint k = (valid != 0u) ? keys_in.data[idx] : 0xFFFFFFFFu;
+    uint v = (valid != 0u) ? vals_in.data[idx] : 0u;
+
+    // 4 iterations of 1-bit stable split inside shared memory -> tile sorted by 4-bit digit.
+    for (uint b = 0u; b < 4u; ++b)
+    {
+        uint bit = (k >> (shift + b)) & 1u;
+        uint is_zero = 1u - bit;
+        s_scan[tid] = is_zero;
+        barrier();
+
+        // 256-element Blelloch exclusive scan over s_scan[]
+        uint offset = 1u;
+        for (uint d = 128u; d > 0u; d >>= 1u)
+        {
+            if (tid < d)
+            {
+                uint ai = offset * (2u * tid + 1u) - 1u;
+                uint bi = offset * (2u * tid + 2u) - 1u;
+                s_scan[bi] += s_scan[ai];
+            }
+            offset <<= 1u;
+            barrier();
+        }
+        if (tid == 0u)
+        {
+            s_total_zeros = s_scan[255u];
+            s_scan[255u] = 0u;
+        }
+        barrier();
+        for (uint d = 1u; d < 256u; d <<= 1u)
+        {
+            offset >>= 1u;
+            if (tid < d)
+            {
+                uint ai = offset * (2u * tid + 1u) - 1u;
+                uint bi = offset * (2u * tid + 2u) - 1u;
+                uint tmp = s_scan[ai];
+                s_scan[ai] = s_scan[bi];
+                s_scan[bi] += tmp;
+            }
+            barrier();
+        }
+
+        uint zero_rank = s_scan[tid];
+        uint dst = (bit == 0u) ? zero_rank : (s_total_zeros + (tid - zero_rank));
+        s_keys[dst] = k;
+        s_vals[dst] = v;
+        s_valid[dst] = valid;
+        barrier();
+
+        k = s_keys[tid];
+        v = s_vals[tid];
+        valid = s_valid[tid];
+        barrier();
+    }
+
+    if (tid < 16u) s_local_start[tid] = 256u;
+    barrier();
+
+    uint digit = (k >> shift) & 15u;
+    if (valid != 0u)
+    {
+        if (tid == 0u || ((s_keys[tid - 1u] >> shift) & 15u) != digit)
+            s_local_start[digit] = tid;
+    }
+    barrier();
+
+    if (valid != 0u)
+    {
+        uint local_rank = tid - s_local_start[digit];
+        uint gdst = hist_in.data[digit * num_tiles + tile_id] + local_rank;
+        keys_out.data[gdst] = k;
+        vals_out.data[gdst] = v;
+    }
+}

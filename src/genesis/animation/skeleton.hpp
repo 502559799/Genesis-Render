@@ -37,12 +37,15 @@ namespace Genesis
             std::vector<Math::Transform> local_poses;
             std::vector<Math::Mat4> global_poses;
             std::vector<Math::Mat4> rest_global_poses;
+            std::vector<std::vector<float>> rest_morph_weights;
+            std::vector<std::vector<float>> morph_weights;
             std::vector<SkinnedMeshData> skinned_meshes;
             // Cached topology & dirty-tracking scratch buffers (populated lazily
             // by SkeletonSystem to eliminate per-frame allocations/re-skinning).
             std::vector<int32_t> resolved_parents;
             std::vector<int32_t> eval_order;
             std::vector<Math::Transform> cached_local_poses;
+            std::vector<std::vector<float>> cached_morph_weights;
             std::vector<Math::Mat4> palette_scratch;
             uint64_t pose_revision = 0;
             bool initialized = false;
@@ -64,6 +67,9 @@ namespace Genesis
         // Applies joint palettes to positions, normals and tangents.  Invalid
         // indices/weights fall back to the bind pose rather than producing
         // non-finite GPU vertices.  The mesh index/UV streams are untouched.
+        bool applyMorphTargets(const MeshData &mesh, const std::vector<float> &weights,
+                               std::vector<Vertex> &out, Math::AABB *bounds = nullptr);
+
         bool skinMesh(const MeshData &mesh, const std::vector<Math::Mat4> &palette,
                       std::vector<Vertex> &out, Math::AABB *bounds = nullptr);
 

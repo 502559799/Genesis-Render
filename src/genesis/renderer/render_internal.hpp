@@ -144,6 +144,18 @@ namespace Genesis
                 return layout;
             }
 
+            inline RHI::VertexLayout gaussianSplatVertexLayout()
+            {
+                RHI::VertexLayout layout;
+                layout.stride = 36;
+                layout.attributes = {
+                    {0, RHI::VertexFormat::Float3, 0},
+                    {1, RHI::VertexFormat::Float2, 12},
+                    {2, RHI::VertexFormat::Float4, 20},
+                };
+                return layout;
+            }
+
             inline RHI::VertexLayout batchVertexLayout()
             {
                 RHI::VertexLayout layout;

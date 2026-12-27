@@ -1031,6 +1031,14 @@ namespace Genesis
         {
             if (desc_.headless)
             {
+                if (frame_command_buffers_.empty())
+                {
+                    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i)
+                    {
+                        VkCommandBufferRHI *cb_new = static_cast<VkCommandBufferRHI *>(createCommandBuffer(CommandBufferUsage::RenderFrame));
+                        frame_command_buffers_.push_back(cb_new);
+                    }
+                }
                 VkResult res = vkWaitForFences(device_, 1, &in_flight_fences_[current_frame_], VK_TRUE, UINT64_MAX);
                 if (res != VK_SUCCESS) return false;
                 ++frame_number_;

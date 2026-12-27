@@ -43,7 +43,8 @@ namespace Genesis
             Rotation,
             Scale,
             Value,
-            Method
+            Method,
+            MorphWeights
         };
 
         // Cubic tangents are per-second Hermite slopes. A tangent whose type
@@ -72,6 +73,10 @@ namespace Genesis
             std::string property;
             Interpolation interpolation = Interpolation::Linear;
             std::vector<Keyframe> keys;
+            // Parallel per-key morph target weight vectors for Channel::MorphWeights.
+            std::vector<std::vector<float>> morph_values;
+            std::vector<std::vector<float>> morph_in_tangents;
+            std::vector<std::vector<float>> morph_out_tangents;
 
             // addKey replaces a key at the same time; all editing keeps order.
             void addKey(const Keyframe &key);
@@ -84,6 +89,7 @@ namespace Genesis
 
             // Returns false for an empty track. Sampling clamps to end keys.
             bool sample(float time, AnimationValue &out_value) const;
+            bool sampleMorphWeights(float time, std::vector<float> &out_weights) const;
         };
 
         struct NodePose
@@ -92,12 +98,14 @@ namespace Genesis
             {
                 PositionMask = 1u,
                 RotationMask = 2u,
-                ScaleMask = 4u
+                ScaleMask = 4u,
+                MorphMask = 8u
             };
 
             Math::Vec3 position = Math::Vec3(0.0f);
             Math::Quat rotation = Math::Quat::identity();
             Math::Vec3 scale = Math::Vec3(1.0f);
+            std::vector<float> morph_weights;
             uint8_t mask = 0;
         };
 

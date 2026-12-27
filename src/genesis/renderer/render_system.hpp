@@ -26,6 +26,8 @@
 #include "framegraph/framegraph.h"
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
+#include "renderer/gaussian_splat.hpp"
+#include "renderer/gaussian_splat_gpu.hpp"
 #include "renderer/pipeline_cache.hpp"
 #include "renderer/pipeline_graph.hpp"
 #include "renderer/render_scene.hpp"
@@ -56,6 +58,13 @@ namespace Genesis
         static_assert(sizeof(BatchVertex) == 68, "BatchVertex: 12 + 8 + 16 + 16 + 16");
 #endif
         //==================================================================
+        enum class GaussianComputeMode : uint32_t
+        {
+            Auto = 0, // GPU Compute on hardware GPUs (VK/Metal/WebGPU/GL 4.3+); CPU EWA on GL 4.1 or software drivers
+            Gpu  = 1, // Force GPU Compute whenever device supports compute
+            Cpu  = 2, // Force CPU multi-threaded EWA projection + Radix Sort
+        };
+
         struct RenderSettings
         {
             ShadingMode shading_mode = ShadingMode::CookTorrance;
@@ -72,6 +81,8 @@ namespace Genesis
             Math::Vec4 post_params = Math::Vec4(1.0f, 2.0f, 0.0f, 0.0f); // strength, radius / size, extra, extra
             Math::Color post_tint = Math::Color(1.0f, 0.85f, 0.6f, 1.0f);
 
+            Math::Color clear_color = Math::Color(0.0f, 0.0f, 0.0f, 1.0f);
+            GaussianComputeMode gaussian_compute_mode = GaussianComputeMode::Auto;
             Math::Color ambient_color = Math::Color(0.03f, 0.035f, 0.045f);
             float ambient_intensity = 1.0f;
             Math::Color sky_tint = Math::Color(0.35f, 0.55f, 0.95f);
@@ -229,6 +240,7 @@ namespace Genesis
             bool bakeIBL(const std::string &hdr_equirect_path, const IblBakeSettings &settings);
             bool bakeIBLFromImage(const ImageData &image, const IblBakeSettings &cfg);
             bool bakeProceduralIBL(const IblBakeSettings &settings);
+            bool bakeSolidIBL(const Math::Color &color, const IblBakeSettings &settings);
             const std::string &environmentSource() const { return env_source_path_; }
             void releaseIBL();
 
@@ -289,6 +301,19 @@ namespace Genesis
             void drawSphere(const Math::Vec3 &center, float radius, const Math::Color &color, int segments = 24);
             void clearDebugLines();
 
+            // ---- 3D Gaussian Splatting (anisotropic EWA pass) --------
+            void setAssetRoot(const std::string &root) { asset_root_ = root; }
+            const std::string &assetRoot() const { return asset_root_; }
+            std::shared_ptr<Gaussian::GaussianSplatCloud> getOrLoadGaussianCloud(const std::string &path);
+            void reloadGaussianCloud(const std::string &path);
+            void clearGaussianCache();
+            bool supportsGaussianGpuCompute() const { return gaussian_gpu_.available(); }
+            bool useGaussianGpuCompute() const;
+            void submitGaussianCloud(const Gaussian::GaussianSplatCloud *cloud,
+                                     const Gaussian::SplatSettings &settings = Gaussian::SplatSettings::gsplatExact());
+            void clearGaussianClouds() { gaussian_submissions_.clear(); }
+            const Gaussian::SplatRenderStats &lastGaussianStats() const { return last_gaussian_stats_; }
+
             // Layouts shared with the UI renderer.
             RHI::RHIResourceLayout *uiLayout() const { return ui_layout_; }
             RHI::RHIResourceLayout *batchLayout() const { return batch_layout_; }
@@ -333,6 +358,7 @@ namespace Genesis
             RHI::RHIResourceLayout *ibl_layout_ = nullptr;    // set 0: IBLParams (dyn) + sources
             RHI::RHIResourceLayout *line_layout_ = nullptr;   // push constants only
             RHI::RHIResourceLayout *shadow_layout_ = nullptr; // 2 mat4 push constants, no sets
+            RHI::RHIResourceLayout *gsplat_layout_ = nullptr; // 1 vec4 push constant, no sets
             RHI::RHIResourceLayout *batch_layout_ = nullptr;  // set 0: BatchParams (dyn) + texture
             RHI::RHIResourceLayout *ui_layout_ = nullptr;     // push constants + texture
 
@@ -437,6 +463,22 @@ namespace Genesis
                 float color[4];
             };
             std::vector<DebugVertex> debug_vertices_;
+
+            struct CachedGaussianCloud
+            {
+                std::shared_ptr<Gaussian::GaussianSplatCloud> cloud;
+                bool failed = false;
+            };
+            std::string asset_root_;
+            std::unordered_map<std::string, CachedGaussianCloud> gaussian_cache_;
+            std::vector<Gaussian::CloudBatchEntry> gaussian_submissions_;
+            Gaussian::GaussianSplatRenderer gaussian_renderer_;
+            Gaussian::GaussianGpuPipeline gaussian_gpu_;
+            Gaussian::SplatRenderStats last_gaussian_stats_;
+            std::vector<Gaussian::GaussianQuadVertex> gsplat_vertex_scratch_;
+            RHI::RHIBuffer *gsplat_ib_ = nullptr;
+            static constexpr uint32_t kGsplatChunkMax = 65536u;
+            void ensureGsplatIndexBuffer();
 
             // Reusable CPU scratch buffers across FrameExecutor invocations
             // (eliminates per-frame dynamic vector allocations).

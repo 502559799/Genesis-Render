@@ -1,21 +1,18 @@
 /*
- * Genesis Render - 3D Gaussian splat visualisation
+ * Genesis Render - 3D Gaussian Splatting loader, EWA projector, and renderer.
  *
- * This is a pragmatic, RHI-portable splat renderer built on the engine's
- * existing 2D batch path:
- *
- *   - PLY files (binary little endian or ASCII) with the classic 3D Gaussian
- *     Splatting attributes are parsed on the CPU:
- *       x y z | f_dc_0..2 | opacity | scale_0..2 | rot_0..3
- *     Plain coloured point clouds (x y z r g b [a]) are accepted as well.
- *   - Every frame the splats are transformed to view space, sorted back to
- *     front and projected to screen space.  Each one becomes an alpha blended
- *     quad using a procedurally generated gaussian falloff texture.
- *
- * The renderer deliberately avoids compute shaders / storage buffers so it
- * works unchanged on all three backends.  Anisotropic covariance projection
- * and spherical harmonics view dependence are future work; see
- * docs/GAUSSIAN_SPLATTING.md.
+ * Supports two RHI-portable rendering paths across OpenGL, Vulkan, Metal, and WebGPU:
+ *   1. True anisotropic EWA 3DGS (`projectAndSort` + `RenderSystem::submitGaussianCloud`):
+ *      - Multi-format 3DGS loader (`load`): standard PLY (ASCII, binary LE/BE),
+ *        PlayCanvas SuperSplat compressed PLY (`chunk` + `packed_*` + optional `sh`),
+ *        antimatter15 `.splat`, and Niantic `.spz` (v1/v2/v3, gzip) with SH degree 0..3
+ *      - Precomputed 3D covariance Sigma_3D = R diag(s^2) R^T
+ *      - Multi-threaded exact EWA 3D->2D covariance projection (eps2d low-pass filter,
+ *        tan-FOV clamping, spectral decomposition into tight oriented eigenvector quads)
+ *      - O(N) 2-pass 16-bit Radix Sort (far-to-near)
+ *      - Analytical fragment shader (`scene/gaussian_splat`) with premultiplied alpha
+ *        compositing matching `gsplat`
+ *   2. Legacy 2D batch command path (`record`), preserved for backward compatibility.
  */
 #ifndef __GENESIS_GAUSSIAN_SPLAT_HPP__
 #define __GENESIS_GAUSSIAN_SPLAT_HPP__
@@ -23,6 +20,7 @@
 #include "foundation_layer/math/math.hpp"
 #include "renderer/material.hpp"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -36,6 +34,7 @@ namespace Genesis
 
     namespace Render
     {
+        struct CameraState;
         class RenderSystem;
         class CommandBuffer;
     }
@@ -49,34 +48,68 @@ namespace Genesis
             Math::Quat rotation = Math::Quat::identity();
             Math::Color color = Math::Color(1.0f, 1.0f, 1.0f, 1.0f);
             float opacity = 1.0f;
+            // Symmetric 3x3 world-space covariance: (c00, c01, c02, c11, c12, c22)
+            float cov3d[6] = {0.0025f, 0.0f, 0.0f, 0.0025f, 0.0f, 0.0025f};
         };
+
+        struct GaussianQuadVertex
+        {
+            float pos_ndc[3];  // clip-space xyz
+            float sigma_uv[2]; // Mahalanobis coordinates (+-k, +-k)
+            float color[4];    // linear or sRGB color + opacity
+        };
+        static_assert(sizeof(GaussianQuadVertex) == 36, "GaussianQuadVertex must stay 36 bytes");
 
         struct LoadStats
         {
             uint64_t vertices = 0;
             uint64_t skipped = 0;
+            uint32_t sh_degree = 0;
             bool has_sh = false;
             bool binary = false;
+            bool antialiased = false;
             std::string format;
         };
 
         class GaussianSplatCloud
         {
         public:
+            // Auto-detects format by magic bytes / extension:
+            //   .ply (ASCII, binary little/big-endian, SuperSplat compressed PLY),
+            //   .spz (Niantic SPZ v1/v2/v3 gzipped or raw NGSP),
+            //   .splat (antimatter15 32-byte binary splat records).
+            bool load(const std::string &path, std::string *error = nullptr);
             bool loadPly(const std::string &path, std::string *error = nullptr);
+            bool loadSplat(const std::string &path, std::string *error = nullptr);
+            bool loadSpz(const std::string &path, std::string *error = nullptr);
+            // Populates the cloud programmatically (computes 3D covariances, AABB, and load stats).
+            // `sh_rest`, when provided, stores interleaved RGB higher-order SH coefficients:
+            //   count == splats.size() * shRestCoeffsForDegree(sh_degree) * 3.
+            bool setSplats(std::vector<Splat> splats, uint32_t sh_degree = 0, std::vector<float> sh_rest = {},
+                           const std::string &label = "procedural");
             void clear();
 
             bool loaded() const { return loaded_; }
             size_t count() const { return splats_.size(); }
             const std::vector<Splat> &splats() const { return splats_; }
+            uint32_t shDegree() const { return sh_degree_; }
+            const std::vector<float> &shRest() const { return sh_rest_; }
+            uint32_t shRestCoeffsPerChannel() const { return sh_rest_coeffs_; }
             const Math::AABB &bounds() const { return bounds_; }
             const LoadStats &stats() const { return stats_; }
             const std::string &sourcePath() const { return source_path_; }
+            uint64_t generation() const { return generation_; }
+
+            static void computeCov3D(const Math::Vec3 &scale, const Math::Quat &rotation, float out_cov[6]);
 
         private:
             bool loaded_ = false;
+            uint64_t generation_ = 0;
             std::string source_path_;
             std::vector<Splat> splats_;
+            uint32_t sh_degree_ = 0;
+            uint32_t sh_rest_coeffs_ = 0;
+            std::vector<float> sh_rest_;
             Math::AABB bounds_;
             LoadStats stats_;
         };
@@ -90,6 +123,34 @@ namespace Genesis
             bool colored = true;
             uint32_t max_splats = 0;    // 0 = all
             Math::Color tint = Math::Color(1.0f, 1.0f, 1.0f, 1.0f);
+
+            // Exact EWA 3DGS parameters (used by RenderSystem::submitGaussianCloud / projectAndSort)
+            bool anisotropic = true;
+            float eps2d = 0.3f;
+            float near_plane = 0.001f;
+            float alpha_cutoff = 1.0f / 255.0f;
+            float max_alpha = 0.99f;
+            bool depth_test = false;
+            bool srgb_to_linear = false;
+            bool evaluate_sh = true;
+            Math::Mat4 model_matrix = Math::Mat4::identity();
+
+            static SplatSettings gsplatExact()
+            {
+                SplatSettings s;
+                s.size_scale = 1.0f;
+                s.opacity_scale = 1.0f;
+                s.max_screen_radius = 4096.0f;
+                s.anisotropic = true;
+                s.eps2d = 0.3f;
+                s.near_plane = 0.001f;
+                s.alpha_cutoff = 1.0f / 255.0f;
+                s.max_alpha = 0.99f;
+                s.depth_test = false;
+                s.srgb_to_linear = false;
+                s.evaluate_sh = true;
+                return s;
+            }
         };
 
         struct SplatRenderStats
@@ -99,14 +160,35 @@ namespace Genesis
             size_t drawn = 0;
             double sort_ms = 0.0;
             double project_ms = 0.0;
+            bool used_gpu_compute = false;
+        };
+
+        struct CloudBatchEntry
+        {
+            const GaussianSplatCloud *cloud = nullptr;
+            SplatSettings settings;
         };
 
         class GaussianSplatRenderer
         {
         public:
-            // Records the splats into `cb` using screen-space pixel coordinates
-            // of the render system's current camera.  Use an Overlay /
-            // AfterTransparent command buffer.
+            size_t projectAndSort(const Render::CameraState &camera,
+                                  float viewport_width,
+                                  float viewport_height,
+                                  const GaussianSplatCloud &cloud,
+                                  const SplatSettings &settings,
+                                  std::vector<GaussianQuadVertex> &out_vertices);
+
+            // Projects one or more clouds into a single unified list and performs a
+            // global far-to-near Radix Sort across all visible splats from every cloud.
+            size_t projectAndSortBatch(const Render::CameraState &camera,
+                                       float viewport_width,
+                                       float viewport_height,
+                                       const CloudBatchEntry *entries,
+                                       size_t entry_count,
+                                       std::vector<GaussianQuadVertex> &out_vertices,
+                                       bool sort = true);
+
             void record(Render::RenderSystem &render, Render::CommandBuffer &cb, const GaussianSplatCloud &cloud,
                         const SplatSettings &settings);
             const SplatRenderStats &stats() const { return stats_; }

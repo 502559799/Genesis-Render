@@ -77,22 +77,24 @@ float gsShadowFactor(vec3 world_pos, vec3 N)
     float texel = u_shadow_params.y;
     float radius = max(u_shadow_options.x, 0.0);
     float lit_sum = 0.0;
-    const int GS_SHADOW_TAPS = 9;
-    // 3x3 PCF with a configurable pixel radius.
-    for (int x = -1; x <= 1; ++x)
+    float weight_sum = 0.0;
+    // 5x5 Gaussian-weighted soft PCF with a configurable pixel radius.
+    for (int x = -2; x <= 2; ++x)
     {
-        for (int y = -1; y <= 1; ++y)
+        for (int y = -2; y <= 2; ++y)
         {
+            float w = exp(-0.25 * float(x * x + y * y));
             vec2 offset = vec2(float(x), float(y)) * texel * radius;
             // Explicit LOD (textureSampleLevel in WGSL): this sample sits after
             // per-fragment bounds/epsilon early-outs (non-uniform control flow),
             // where implicit-derivative textureSample is rejected by Dawn/Tint.
             // The shadow colour target has no mip chain; LOD 0 is intended.
             float map_depth = textureLod(u_shadow_map, uv + offset, 0.0).r;
-            lit_sum += (current_depth - bias <= map_depth) ? 1.0 : 0.0;
+            lit_sum += ((current_depth - bias <= map_depth) ? 1.0 : 0.0) * w;
+            weight_sum += w;
         }
     }
-    float shadow = lit_sum / 9.0;
+    float shadow = lit_sum / max(weight_sum, 1e-5);
     // Fade out at the far edge of the frustum to avoid a hard cut.
     float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
     float fade = 1.0 - smoothstep(0.85, 1.0, edge);
@@ -202,7 +204,8 @@ void main()
             if (dot(light_dir, light_dir) < 1e-8)
                 light_dir = vec3(0.0, -1.0, 0.0);
             L = -normalize(light_dir);
-            shadow_factor = gsShadowFactor(v_world_position, N);
+            if (light.direction_cone.w > 0.5)
+                shadow_factor = gsShadowFactor(v_world_position, N);
         }
         else
         {

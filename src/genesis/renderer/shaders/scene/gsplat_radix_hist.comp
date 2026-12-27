@@ -1,0 +1,39 @@
+/*
+ * Genesis Render - GPU 4-bit (16-bin) Radix Sort histogram pass (digit-major layout).
+ *
+ * Portable across OpenGL 4.3+, Vulkan 1.1, Metal 2.1, and WebGPU (WGSL).
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 256) in;
+
+GS_SSBO_RO(0, 0, SortKeyIn) { uint data[]; } keys_in;
+GS_SSBO_WO(0, 1, RadixHistBuffer) { uint data[]; } hist_out;
+
+GS_PUSH(PushConstants)
+{
+    uvec4 u_params; // x = count, y = shift, z = num_tiles, w = 0
+};
+
+shared uint s_hist[16];
+
+void main()
+{
+    uint tid = gl_LocalInvocationID.x;
+    uint tile_id = gl_WorkGroupID.x;
+    if (tid < 16u) s_hist[tid] = 0u;
+    barrier();
+
+    uint idx = tile_id * 256u + tid;
+    if (idx < u_params.x)
+    {
+        uint d = (keys_in.data[idx] >> u_params.y) & 15u;
+        atomicAdd(s_hist[d], 1u);
+    }
+    barrier();
+
+    if (tid < 16u)
+    {
+        hist_out.data[tid * u_params.z + tile_id] = s_hist[tid];
+    }
+}

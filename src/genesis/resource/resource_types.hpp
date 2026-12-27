@@ -211,6 +211,13 @@ namespace Genesis
     //======================================================================
     // Mesh
     //======================================================================
+    struct MorphTargetData
+    {
+        std::string name;
+        std::vector<Math::Vec3> position_deltas;
+        std::vector<Math::Vec3> normal_deltas;
+    };
+
     struct MeshData
     {
         std::string name = "mesh";
@@ -222,6 +229,11 @@ namespace Genesis
         bool has_tangents = false;
         bool has_uv1 = false;
         bool has_skin = false;
+        bool has_material = false;
+        std::vector<MorphTargetData> morph_targets;
+        std::vector<float> default_morph_weights;
+
+        bool hasMorphTargets() const { return !morph_targets.empty(); }
 
         // Fills in missing normals (flat shading) and tangents (from uv0).
         void computeNormals();
@@ -239,6 +251,7 @@ namespace Genesis
         Math::Transform local_pose;
         int32_t parent = -1;
         int32_t skin_index = -1; // glTF skin associated with this mesh node
+        std::vector<float> default_morph_weights;
         std::vector<int32_t> children;
         std::vector<int32_t> meshes; // indices into ModelData::meshes
     };

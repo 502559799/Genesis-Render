@@ -327,6 +327,53 @@ namespace Genesis
                     }
                     if (md.indices.empty()) continue;
 
+                    // Morph targets (POSITION and optional NORMAL deltas)
+                    if (prim.targets_count > 0)
+                    {
+                        md.morph_targets.reserve(prim.targets_count);
+                        for (cgltf_size ti = 0; ti < prim.targets_count; ++ti)
+                        {
+                            const cgltf_morph_target &gt = prim.targets[ti];
+                            MorphTargetData target;
+                            if (ti < gmesh.target_names_count && gmesh.target_names && gmesh.target_names[ti])
+                                target.name = gmesh.target_names[ti];
+                            else
+                                target.name = "target_" + std::to_string(ti);
+                            const cgltf_accessor *dp_acc = nullptr;
+                            const cgltf_accessor *dn_acc = nullptr;
+                            for (cgltf_size ai = 0; ai < gt.attributes_count; ++ai)
+                            {
+                                if (!gt.attributes[ai].name) continue;
+                                if (std::strcmp(gt.attributes[ai].name, "POSITION") == 0) dp_acc = gt.attributes[ai].data;
+                                else if (std::strcmp(gt.attributes[ai].name, "NORMAL") == 0) dn_acc = gt.attributes[ai].data;
+                            }
+                            if (dp_acc && dp_acc->count == pos_acc->count)
+                            {
+                                target.position_deltas.resize(pos_acc->count);
+                                for (cgltf_size v = 0; v < pos_acc->count; ++v)
+                                {
+                                    cgltf_float d[3] = {0, 0, 0};
+                                    cgltf_accessor_read_float(dp_acc, v, d, 3);
+                                    target.position_deltas[v] = Math::Vec3(d[0], d[1], d[2]);
+                                }
+                            }
+                            if (dn_acc && dn_acc->count == pos_acc->count)
+                            {
+                                target.normal_deltas.resize(pos_acc->count);
+                                for (cgltf_size v = 0; v < pos_acc->count; ++v)
+                                {
+                                    cgltf_float d[3] = {0, 0, 0};
+                                    cgltf_accessor_read_float(dn_acc, v, d, 3);
+                                    target.normal_deltas[v] = Math::Vec3(d[0], d[1], d[2]);
+                                }
+                            }
+                            md.morph_targets.push_back(std::move(target));
+                        }
+                        md.default_morph_weights.assign(prim.targets_count, 0.0f);
+                        for (cgltf_size wi = 0; wi < gmesh.weights_count && wi < md.default_morph_weights.size(); ++wi)
+                            md.default_morph_weights[wi] = gmesh.weights[wi];
+                    }
+
                     if (!md.has_normals) md.computeNormals();
                     if (!md.has_tangents) md.computeTangents();
                     md.computeBounds();
@@ -335,10 +382,12 @@ namespace Genesis
                     {
                         cgltf_size mat_index = (cgltf_size)(prim.material - data->materials);
                         md.material_index = (int32_t)mat_index;
+                        md.has_material = true;
                     }
                     else
                     {
                         md.material_index = 0;
+                        md.has_material = false;
                     }
 
                     mesh_primitive_map[mi][pi] = (int32_t)model->meshes.size();
@@ -360,6 +409,8 @@ namespace Genesis
                 n.local_transform = cgltfNodeMatrix(&src);
                 n.local_pose = Math::Transform::fromMatrix(n.local_transform);
                 n.skin_index = src.skin ? (int32_t)(src.skin - data->skins) : -1;
+                if (src.weights_count > 0 && src.weights)
+                    n.default_morph_weights.assign(src.weights, src.weights + src.weights_count);
                 for (cgltf_size c = 0; c < src.children_count; ++c)
                 {
                     ptrdiff_t idx = src.children[c] - data->nodes;
@@ -467,16 +518,80 @@ namespace Genesis
                 {
                     const cgltf_animation_channel &channel = source.channels[ci];
                     if (!channel.target_node || !channel.sampler) continue;
-                    if (channel.target_path == cgltf_animation_path_type_weights)
-                    {
-                        GEN_LOG_WARN("[glTF] morph-weight animation in '%s' is not supported", clip->name.c_str());
-                        continue;
-                    }
                     const ptrdiff_t node = channel.target_node - data->nodes;
                     if (node < 0 || (size_t)node >= model->nodes.size()) continue;
                     const cgltf_animation_sampler &sampler = *channel.sampler;
                     if (!sampler.input || !sampler.output || sampler.input->count == 0) continue;
                     const bool cubic = sampler.interpolation == cgltf_interpolation_type_cubic_spline;
+                    if (channel.target_path == cgltf_animation_path_type_weights)
+                    {
+                        size_t target_count = 0;
+                        if (channel.target_node->mesh && channel.target_node->mesh->primitives_count > 0)
+                            target_count = (size_t)channel.target_node->mesh->primitives[0].targets_count;
+                        if (target_count == 0 && sampler.input->count > 0)
+                            target_count = (size_t)(sampler.output->count / (sampler.input->count * (cubic ? 3u : 1u)));
+                        if (target_count == 0 ||
+                            sampler.output->count < sampler.input->count * target_count * (cubic ? 3u : 1u))
+                        {
+                            GEN_LOG_WARN("[glTF] morph-weight animation in '%s' has undersized output", clip->name.c_str());
+                            continue;
+                        }
+                        Animation::AnimationTrack track;
+                        track.node_index = (int32_t)node;
+                        track.channel = Animation::Channel::MorphWeights;
+                        track.interpolation = sampler.interpolation == cgltf_interpolation_type_step ? Animation::Interpolation::Nearest
+                            : cubic ? Animation::Interpolation::Cubic : Animation::Interpolation::Linear;
+                        track.morph_values.reserve(sampler.input->count);
+                        if (cubic)
+                        {
+                            track.morph_in_tangents.reserve(sampler.input->count);
+                            track.morph_out_tangents.reserve(sampler.input->count);
+                        }
+                        bool valid = true;
+                        for (cgltf_size k = 0; k < sampler.input->count; ++k)
+                        {
+                            float time = 0.0f;
+                            if (!cgltf_accessor_read_float(sampler.input, k, &time, 1) || !std::isfinite(time)) { valid = false; break; }
+                            Animation::Keyframe key;
+                            key.time = time;
+                            key.value = (float)k;
+                            std::vector<float> vals(target_count, 0.0f);
+                            std::vector<float> tin, tout;
+                            if (cubic)
+                            {
+                                tin.assign(target_count, 0.0f);
+                                tout.assign(target_count, 0.0f);
+                                const cgltf_size base = k * target_count * 3u;
+                                for (size_t j = 0; j < target_count; ++j)
+                                {
+                                    if (!cgltf_accessor_read_float(sampler.output, base + j, &tin[j], 1) ||
+                                        !cgltf_accessor_read_float(sampler.output, base + target_count + j, &vals[j], 1) ||
+                                        !cgltf_accessor_read_float(sampler.output, base + target_count * 2u + j, &tout[j], 1))
+                                    { valid = false; break; }
+                                }
+                            }
+                            else
+                            {
+                                const cgltf_size base = k * target_count;
+                                for (size_t j = 0; j < target_count; ++j)
+                                {
+                                    if (!cgltf_accessor_read_float(sampler.output, base + j, &vals[j], 1))
+                                    { valid = false; break; }
+                                }
+                            }
+                            if (!valid) break;
+                            clip->duration = std::max(clip->duration, time);
+                            track.keys.push_back(key);
+                            track.morph_values.push_back(std::move(vals));
+                            if (cubic)
+                            {
+                                track.morph_in_tangents.push_back(std::move(tin));
+                                track.morph_out_tangents.push_back(std::move(tout));
+                            }
+                        }
+                        if (valid && !track.keys.empty()) clip->tracks.push_back(std::move(track));
+                        continue;
+                    }
                     const uint32_t components = channel.target_path == cgltf_animation_path_type_rotation ? 4u : 3u;
                     if (sampler.output->count < sampler.input->count * (cubic ? 3u : 1u))
                     {

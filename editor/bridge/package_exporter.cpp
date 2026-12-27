@@ -367,6 +367,12 @@ namespace Genesis
                             engine, comps["sprite"]["texture"].get<std::string>(), asset_root,
                             stage_dir, "textures", copied_rel_paths);
                     }
+                    if (comps.contains("gaussian_splat") && comps["gaussian_splat"].contains("path"))
+                    {
+                        comps["gaussian_splat"]["path"] = stageAssetFile(
+                            engine, comps["gaussian_splat"]["path"].get<std::string>(), asset_root,
+                            stage_dir, "splats", copied_rel_paths);
+                    }
                     if (comps.contains("script") && comps["script"].contains("path"))
                     {
                         const std::string sp = comps["script"]["path"].get<std::string>();

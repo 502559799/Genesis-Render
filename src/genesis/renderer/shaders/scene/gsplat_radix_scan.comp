@@ -1,0 +1,80 @@
+/*
+ * Genesis Render - Hierarchical 512-element Blelloch exclusive prefix sum (scan + block-add).
+ *
+ * Modes (u_params.y):
+ *   0 : exclusive scan in-place over scan_data[0..count-1] (single-block top level)
+ *   1 : exclusive scan in-place + write per-workgroup total to block_sums[wg_id]
+ *   2 : add block_sums[wg_id] to scan_data[wg_id*512 .. +511]
+ *
+ * Portable across OpenGL 4.3+, Vulkan 1.1, Metal 2.1, and WebGPU (WGSL).
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 256) in;
+
+GS_SSBO(0, 0, ScanDataBuffer) { uint data[]; } scan_data;
+GS_SSBO(0, 1, ScanBlockSumBuffer) { uint data[]; } block_sums;
+
+GS_PUSH(PushConstants)
+{
+    uvec4 u_params; // x = count, y = mode (0=scan, 1=scan+sums, 2=add), z = 0, w = 0
+};
+
+shared uint s_buf[512];
+
+void main()
+{
+    uint tid = gl_LocalInvocationID.x;
+    uint wg = gl_WorkGroupID.x;
+    uint base = wg * 512u;
+    uint count = u_params.x;
+    uint mode = u_params.y;
+
+    if (mode == 2u)
+    {
+        uint add_val = block_sums.data[wg];
+        if (base + tid < count) scan_data.data[base + tid] += add_val;
+        if (base + tid + 256u < count) scan_data.data[base + tid + 256u] += add_val;
+        return;
+    }
+
+    s_buf[tid] = (base + tid < count) ? scan_data.data[base + tid] : 0u;
+    s_buf[tid + 256u] = (base + tid + 256u < count) ? scan_data.data[base + tid + 256u] : 0u;
+
+    uint offset = 1u;
+    for (uint d = 256u; d > 0u; d >>= 1u)
+    {
+        barrier();
+        if (tid < d)
+        {
+            uint ai = offset * (2u * tid + 1u) - 1u;
+            uint bi = offset * (2u * tid + 2u) - 1u;
+            s_buf[bi] += s_buf[ai];
+        }
+        offset <<= 1u;
+    }
+
+    if (tid == 0u)
+    {
+        if (mode == 1u) block_sums.data[wg] = s_buf[511u];
+        s_buf[511u] = 0u;
+    }
+
+    for (uint d = 1u; d < 512u; d <<= 1u)
+    {
+        offset >>= 1u;
+        barrier();
+        if (tid < d)
+        {
+            uint ai = offset * (2u * tid + 1u) - 1u;
+            uint bi = offset * (2u * tid + 2u) - 1u;
+            uint tmp = s_buf[ai];
+            s_buf[ai] = s_buf[bi];
+            s_buf[bi] += tmp;
+        }
+    }
+    barrier();
+
+    if (base + tid < count) scan_data.data[base + tid] = s_buf[tid];
+    if (base + tid + 256u < count) scan_data.data[base + tid + 256u] = s_buf[tid + 256u];
+}

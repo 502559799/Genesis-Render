@@ -1440,13 +1440,34 @@ namespace Genesis
                     return res;
                 }
                 res.metadata["byte_size"] = data.size();
-                // Parse PLY `element vertex N` header if present
-                const size_t hdr_len = std::min<size_t>(data.size(), 2048);
-                std::string hdr(reinterpret_cast<const char *>(data.data()), hdr_len);
-                const size_t pos = hdr.find("element vertex ");
-                if (pos != std::string::npos)
+                // Parse splat count metadata for .ply, .splat, and .spz
+                if (data.size() >= 3 && data[0] == 'p' && data[1] == 'l' && data[2] == 'y')
                 {
-                    res.metadata["splat_count"] = (uint64_t)std::strtoull(hdr.c_str() + pos + 15, nullptr, 10);
+                    const size_t hdr_len = std::min<size_t>(data.size(), 4096);
+                    std::string hdr(reinterpret_cast<const char *>(data.data()), hdr_len);
+                    const size_t pos = hdr.find("element vertex ");
+                    if (pos != std::string::npos)
+                        res.metadata["splat_count"] = (uint64_t)std::strtoull(hdr.c_str() + pos + 15, nullptr, 10);
+                    res.metadata["format"] = (hdr.find("element chunk ") != std::string::npos) ? "compressed_ply" : "ply";
+                }
+                else if (data.size() >= 4 && data[0] == 'N' && data[1] == 'G' && data[2] == 'S' && data[3] == 'P' &&
+                         data.size() >= 16)
+                {
+                    uint32_t ver = 0, cnt = 0;
+                    std::memcpy(&ver, data.data() + 4, 4);
+                    std::memcpy(&cnt, data.data() + 8, 4);
+                    res.metadata["format"] = "spz_v" + std::to_string(ver);
+                    res.metadata["splat_count"] = (uint64_t)cnt;
+                    res.metadata["sh_degree"] = (uint32_t)data[12];
+                }
+                else if (data.size() >= 2 && data[0] == 0x1Fu && data[1] == 0x8Bu)
+                {
+                    res.metadata["format"] = "spz";
+                }
+                else if (data.size() >= 32 && (data.size() % 32) == 0)
+                {
+                    res.metadata["format"] = "splat";
+                    res.metadata["splat_count"] = (uint64_t)(data.size() / 32);
                 }
             }
             else if (type == ImportResourceType::AssetPackage)

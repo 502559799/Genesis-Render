@@ -417,6 +417,32 @@ namespace Genesis
                         text.visible = b(j, "visible", true);
                         world.addComponent<ECS::TextComponent>(entity, text);
                     }
+                    const char *gs_key = c.contains("gaussian_splat") ? "gaussian_splat"
+                                       : (c.contains("gaussian") ? "gaussian" : nullptr);
+                    if (gs_key && c[gs_key].is_object())
+                    {
+                        const Json &j = c[gs_key];
+                        ECS::GaussianSplatComponent gs;
+                        const std::string p = s(j, "path", s(j, "source_path"));
+                        if (!p.empty()) gs.source_path = resolve(root, p);
+                        gs.visible = b(j, "visible", gs.visible);
+                        gs.size_scale = f(j, "size_scale", gs.size_scale);
+                        gs.opacity_scale = f(j, "opacity_scale", gs.opacity_scale);
+                        gs.max_screen_radius = f(j, "max_screen_radius", gs.max_screen_radius);
+                        gs.max_splats = (uint32_t)std::max(0.0f, f(j, "max_splats", (float)gs.max_splats));
+                        gs.sort = b(j, "sort", gs.sort);
+                        gs.colored = b(j, "colored", gs.colored);
+                        gs.anisotropic = b(j, "anisotropic", gs.anisotropic);
+                        gs.evaluate_sh = b(j, "evaluate_sh", gs.evaluate_sh);
+                        gs.depth_test = b(j, "depth_test", gs.depth_test);
+                        gs.srgb_to_linear = b(j, "srgb_to_linear", gs.srgb_to_linear);
+                        gs.eps2d = f(j, "eps2d", gs.eps2d);
+                        gs.near_plane = f(j, "near_plane", gs.near_plane);
+                        gs.alpha_cutoff = f(j, "alpha_cutoff", gs.alpha_cutoff);
+                        gs.max_alpha = f(j, "max_alpha", gs.max_alpha);
+                        gs.tint = color(j, "tint", gs.tint);
+                        world.addComponent<ECS::GaussianSplatComponent>(entity, gs);
+                    }
                     if (c.contains("tag") && c["tag"].is_object())
                     {
                         ECS::TagComponent tag;
@@ -1276,6 +1302,26 @@ namespace Genesis
                                          {"screen_space", txt->screen_space},
                                          {"depth_test", txt->depth_test},
                                          {"visible", txt->visible}};
+                }
+                if (const auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e))
+                {
+                    comps["gaussian_splat"] = Json{{"path", makeRelative(gs->source_path, asset_root)},
+                                                   {"visible", gs->visible},
+                                                   {"size_scale", gs->size_scale},
+                                                   {"opacity_scale", gs->opacity_scale},
+                                                   {"max_screen_radius", gs->max_screen_radius},
+                                                   {"max_splats", gs->max_splats},
+                                                   {"sort", gs->sort},
+                                                   {"colored", gs->colored},
+                                                   {"anisotropic", gs->anisotropic},
+                                                   {"evaluate_sh", gs->evaluate_sh},
+                                                   {"depth_test", gs->depth_test},
+                                                   {"srgb_to_linear", gs->srgb_to_linear},
+                                                   {"eps2d", gs->eps2d},
+                                                   {"near_plane", gs->near_plane},
+                                                   {"alpha_cutoff", gs->alpha_cutoff},
+                                                   {"max_alpha", gs->max_alpha},
+                                                   {"tint", toJsonColor(gs->tint)}};
                 }
                 if (const auto *tag = world.getComponent<ECS::TagComponent>(e))
                 {

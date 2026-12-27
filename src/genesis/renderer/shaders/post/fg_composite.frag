@@ -73,8 +73,18 @@ void main()
 
     // Gamma / display encoding (the engine works in linear and does not use
     // an sRGB swapchain format, matching the legacy present pass).
-    float gamma = max(u_fg2.w, 0.1);
-    color = pow(max(color, vec3(0.0)), vec3(1.0 / gamma));
+    vec3 lin = max(color, vec3(0.0));
+    if (u_fg2.w <= 0.0)
+    {
+        vec3 lo = lin * 12.92;
+        vec3 hi = 1.055 * pow(max(lin, vec3(1e-6)), vec3(1.0 / 2.4)) - vec3(0.055);
+        color = mix(lo, hi, step(vec3(0.0031308), lin));
+    }
+    else
+    {
+        float gamma = max(u_fg2.w, 0.1);
+        color = pow(lin, vec3(1.0 / gamma));
+    }
 
     out_color = vec4(color, 1.0);
 }

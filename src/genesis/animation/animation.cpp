@@ -265,6 +265,33 @@ namespace Genesis
 
         void AnimationTrack::sortKeys()
         {
+            if (channel == Channel::MorphWeights && morph_values.size() == keys.size())
+            {
+                std::vector<size_t> order(keys.size());
+                for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+                std::stable_sort(order.begin(), order.end(),
+                                 [&](size_t a, size_t b) { return keys[a].time < keys[b].time; });
+                std::vector<Keyframe> nk;
+                std::vector<std::vector<float>> nv, ni, no;
+                nk.reserve(keys.size());
+                nv.reserve(morph_values.size());
+                const bool has_t = morph_in_tangents.size() == keys.size() && morph_out_tangents.size() == keys.size();
+                if (has_t) { ni.reserve(keys.size()); no.reserve(keys.size()); }
+                for (size_t idx : order)
+                {
+                    nk.push_back(keys[idx]);
+                    nv.push_back(std::move(morph_values[idx]));
+                    if (has_t)
+                    {
+                        ni.push_back(std::move(morph_in_tangents[idx]));
+                        no.push_back(std::move(morph_out_tangents[idx]));
+                    }
+                }
+                keys = std::move(nk);
+                morph_values = std::move(nv);
+                if (has_t) { morph_in_tangents = std::move(ni); morph_out_tangents = std::move(no); }
+                return;
+            }
             std::stable_sort(keys.begin(), keys.end(), [](const Keyframe &a, const Keyframe &b) { return a.time < b.time; });
         }
 
@@ -311,8 +338,21 @@ namespace Genesis
             if ((channel == Channel::Value || channel == Channel::Method) && property.empty())
                 return fail(error, "Value and Method tracks require a property name");
             if (channel != Channel::Position && channel != Channel::Rotation && channel != Channel::Scale &&
-                channel != Channel::Value && channel != Channel::Method)
+                channel != Channel::Value && channel != Channel::Method && channel != Channel::MorphWeights)
                 return fail(error, "track has an unknown channel");
+            if (channel == Channel::MorphWeights)
+            {
+                if (morph_values.size() != keys.size())
+                    return fail(error, "morph-weight track has mismatched key and weight counts");
+                const size_t nweights = morph_values.empty() ? 0 : morph_values.front().size();
+                for (size_t i = 0; i < morph_values.size(); ++i)
+                {
+                    if (morph_values[i].size() != nweights)
+                        return fail(error, "morph-weight track changes weight count");
+                    for (float w : morph_values[i])
+                        if (!std::isfinite(w)) return fail(error, "morph-weight track contains non-finite weight");
+                }
+            }
             if (interpolation != Interpolation::Nearest && interpolation != Interpolation::Linear &&
                 interpolation != Interpolation::Cubic)
                 return fail(error, "track '" + property + "' has an unknown interpolation mode");
@@ -328,6 +368,55 @@ namespace Genesis
                 if (!expectedChannelType(channel, key.value)) return fail(error, at + " has the wrong channel value type");
                 if (!finiteValue(key.value) || !finiteValue(key.in_tangent) || !finiteValue(key.out_tangent))
                     return fail(error, at + " contains a non-finite value or tangent");
+            }
+            return true;
+        }
+
+        bool AnimationTrack::sampleMorphWeights(float time, std::vector<float> &out_weights) const
+        {
+            if (channel != Channel::MorphWeights || keys.empty() || morph_values.size() != keys.size())
+                return false;
+            if (keys.size() == 1 || time <= keys.front().time)
+            {
+                out_weights = morph_values.front();
+                return true;
+            }
+            if (time >= keys.back().time)
+            {
+                out_weights = morph_values.back();
+                return true;
+            }
+            auto next = std::upper_bound(keys.begin(), keys.end(), time,
+                                         [](float t, const Keyframe &k) { return t < k.time; });
+            const size_t ib = (size_t)(next - keys.begin());
+            const size_t ia = ib - 1;
+            const float dt = keys[ib].time - keys[ia].time;
+            const float t = dt > 0.0f ? Math::saturate((time - keys[ia].time) / dt) : 0.0f;
+            if (interpolation == Interpolation::Nearest)
+            {
+                out_weights = (t < 0.5f) ? morph_values[ia] : morph_values[ib];
+                return true;
+            }
+            const auto &va = morph_values[ia];
+            const auto &vb = morph_values[ib];
+            const size_t count = std::min(va.size(), vb.size());
+            out_weights.resize(count);
+            if (interpolation == Interpolation::Cubic &&
+                morph_out_tangents.size() == keys.size() && morph_in_tangents.size() == keys.size())
+            {
+                const auto &ma = morph_out_tangents[ia];
+                const auto &mb = morph_in_tangents[ib];
+                for (size_t j = 0; j < count; ++j)
+                {
+                    const float m0 = j < ma.size() ? ma[j] : 0.0f;
+                    const float m1 = j < mb.size() ? mb[j] : 0.0f;
+                    out_weights[j] = hermiteNumber(va[j], m0, vb[j], m1, t, dt);
+                }
+            }
+            else
+            {
+                for (size_t j = 0; j < count; ++j)
+                    out_weights[j] = Math::lerpf(va[j], vb[j], t);
             }
             return true;
         }
@@ -475,6 +564,17 @@ namespace Genesis
             for (const AnimationTrack &track : tracks)
             {
                 if (track.channel == Channel::Method) continue;
+                if (track.channel == Channel::MorphWeights)
+                {
+                    std::vector<float> weights;
+                    if (track.sampleMorphWeights(local_time, weights))
+                    {
+                        NodePose &node = pose.nodes[track.node_index];
+                        node.morph_weights = std::move(weights);
+                        node.mask |= NodePose::MorphMask;
+                    }
+                    continue;
+                }
                 AnimationValue value;
                 if (!track.sample(local_time, value)) continue;
                 if (track.channel == Channel::Value)
@@ -677,6 +777,41 @@ namespace Genesis
                     {
                         result.rotation = asQuat(accumulated).normalized();
                         result.mask |= NodePose::RotationMask;
+                    }
+                }
+                // Morph target weights blending
+                {
+                    size_t nweights = 0;
+                    if (rest && (rest->mask & NodePose::MorphMask)) nweights = std::max(nweights, rest->morph_weights.size());
+                    for (const Source &s : sources)
+                    {
+                        auto it = s.pose->nodes.find(index);
+                        if (it != s.pose->nodes.end() && (it->second.mask & NodePose::MorphMask))
+                            nweights = std::max(nweights, it->second.morph_weights.size());
+                    }
+                    if (nweights > 0)
+                    {
+                        std::vector<float> acc(nweights, 0.0f);
+                        float weight_sum = 0.0f;
+                        auto add_w = [&](const std::vector<float> &mw, float w) {
+                            for (size_t j = 0; j < nweights && j < mw.size(); ++j) acc[j] += mw[j] * w;
+                            weight_sum += w;
+                        };
+                        if (rest && (rest->mask & NodePose::MorphMask) && rest_weight > 0.0f)
+                            add_w(rest->morph_weights, rest_weight);
+                        for (const Source &s : sources)
+                        {
+                            auto it = s.pose->nodes.find(index);
+                            const NodePose *node = it == s.pose->nodes.end() ? nullptr : &it->second;
+                            if (node && (node->mask & NodePose::MorphMask)) add_w(node->morph_weights, s.weight);
+                            else if (rest && (rest->mask & NodePose::MorphMask)) add_w(rest->morph_weights, s.weight);
+                        }
+                        if (weight_sum > 1e-8f)
+                        {
+                            for (float &v : acc) v /= weight_sum;
+                            result.morph_weights = std::move(acc);
+                            result.mask |= NodePose::MorphMask;
+                        }
                     }
                 }
                 if (result.mask) out.nodes[index] = result;
