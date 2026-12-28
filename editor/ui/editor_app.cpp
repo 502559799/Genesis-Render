@@ -1286,6 +1286,8 @@ namespace Genesis
                 ImGui::MenuItem("3D Transform Gizmos", nullptr, &viewport_3d_.showGizmos);
                 ImGui::MenuItem("3D Spatial Wireframe Helpers", nullptr, &viewport_3d_.showHelpers);
                 ImGui::MenuItem("Viewport Performance Overlay", nullptr, &viewport_3d_.showStatsOverlay);
+                ImGui::MenuItem("Transparent Overdraw Heatmap", nullptr,
+                                &engine_.render().settings().transparent_overdraw_view);
                 ImGui::Separator();
                 ImGui::MenuItem("2D Canvas Rulers", nullptr, &viewport_2d_.showRulers);
                 ImGui::MenuItem("2D Canvas Grid", nullptr, &viewport_2d_.showGrid);

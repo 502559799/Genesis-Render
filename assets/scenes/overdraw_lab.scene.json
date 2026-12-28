@@ -1,0 +1,53 @@
+{
+  "version": 2,
+  "name": "M3-5 / Transparent Overdraw Lab",
+  "editor": {"viewport": {"orbit_target": [0, 0.22, 0], "orbit_distance": 7.5, "orbit_yaw": 0, "orbit_pitch": 5, "fov": 42}},
+  "render": {
+    "pipeline": "forward",
+    "framegraph": false,
+    "tonemap": "aces",
+    "exposure": 1.08,
+    "gamma": 2.2,
+    "ambient": [0.10, 0.14, 0.22, 1],
+    "ambient_intensity": 0.7,
+    "shading": "cook_torrance",
+    "shadows": false,
+    "taa": false,
+    "bloom": false,
+    "ssao": false,
+    "dynamic_resolution": false,
+    "render_scale": 1.0,
+    "prewarm_pipelines": true
+  },
+  "environment": {"skybox": false, "ibl": false},
+  "entities": [
+    {"name": "Game Camera", "transform": {"position": [0, 0.55, 9.8], "euler": [-3.2, 0, 0]}, "components": {"camera": {"active": true, "fov": 27.5, "near": 0.05, "far": 60, "clear_color": [0.004, 0.007, 0.018, 1]}}},
+    {"name": "Key Light", "transform": {"euler": [-32, -28, 0]}, "components": {"light": {"type": "directional", "color": [0.85, 0.92, 1.0, 1], "intensity": 2.6}}},
+    {"name": "Rim Light", "transform": {"euler": [-18, 72, 0]}, "components": {"light": {"type": "directional", "color": [1.0, 0.66, 0.36, 1], "intensity": 2.1}}},
+    {"name": "Backdrop", "mesh": {"kind": "box", "detail": 24}, "transform": {"position": [0, 0.2, -3.2], "scale": [30, 14, 0.05]}, "material": "Midnight"},
+    {"name": "Floor", "mesh": {"kind": "box", "detail": 24}, "transform": {"position": [0, -1.52, 0], "scale": [30, 0.06, 12]}, "material": "Ink"},
+    {"name": "A / Plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [-2.65, -1.36, 0], "scale": [2.05, 0.22, 2.05]}, "material": "Graphite"},
+    {"name": "A / Occluder Pillar", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [-2.65, -0.32, 0.58], "scale": [0.58, 1.85, 0.58]}, "material": "Basalt"},
+    {"name": "A / Dense Smoke", "transform": {"position": [-2.65, -0.75, -0.20]}, "components": {"particle_emitter": {"version": 1, "capacity": 140, "seed": 51, "gpu_simulation": false, "soft_distance": 0.45, "texture": "builtin:smoke", "emission_rate": 62, "lifetime_min": 1.9, "lifetime_max": 2.3, "prewarm": 2.4, "shape": 3, "shape_extents": [0.26, 0.14, 0.86], "speed_min": 0.30, "speed_max": 0.56, "spread": 8, "direction": [0, 1, 0], "angular_velocity": 0.45, "base_size": 1.34, "additive": false, "blend_mode": 0, "color_gradient": [{"time": 0, "color": [0.16, 0.54, 0.92, 0.76]}, {"time": 0.45, "color": [0.30, 0.44, 0.84, 0.82]}, {"time": 0.82, "color": [0.52, 0.34, 0.78, 0.58]}, {"time": 1, "color": [0.54, 0.30, 0.72, 0.0]}], "size_curve": [{"time": 0, "size": 0.88}, {"time": 0.5, "size": 1.06}, {"time": 1, "size": 0.90}]}}},
+    {"name": "A / Label", "transform": {"position": [-2.65, 1.78, 0]}, "components": {"text": {"text": "DENSE SMOKE", "size": 0.16, "screen_space": false, "billboard": true, "outline": 0.08, "color": [0.52, 0.84, 1.0, 1]}}},
+    {"name": "B / Plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [0, -1.36, 0], "scale": [2.05, 0.22, 2.05]}, "material": "Graphite"},
+    {"name": "B / Additive Sparks", "transform": {"position": [0, -0.92, 0]}, "components": {"particle_emitter": {"version": 1, "capacity": 100, "seed": 52, "gpu_simulation": false, "soft_distance": 0.35, "texture": "builtin:spark", "emission_rate": 40, "lifetime_min": 1.6, "lifetime_max": 2.1, "prewarm": 2.1, "shape": 3, "shape_extents": [0.62, 0.22, 0.48], "speed_min": 0.65, "speed_max": 1.08, "spread": 18, "direction": [0, 1, 0], "angular_velocity": 1.2, "base_size": 0.80, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [1.0, 0.46, 0.10, 0.42]}, {"time": 0.55, "color": [1.0, 0.74, 0.20, 0.30]}, {"time": 1, "color": [1.0, 0.36, 0.06, 0.0]}], "size_curve": [{"time": 0, "size": 0.72}, {"time": 0.4, "size": 1.05}, {"time": 1, "size": 0.45}]}}},
+    {"name": "B / Additive Stars", "transform": {"position": [0, -0.82, 0.05]}, "components": {"particle_emitter": {"version": 1, "capacity": 84, "seed": 53, "gpu_simulation": false, "soft_distance": 0.35, "texture": "builtin:star", "emission_rate": 32, "lifetime_min": 1.7, "lifetime_max": 2.1, "prewarm": 2.1, "shape": 3, "shape_extents": [0.58, 0.25, 0.46], "speed_min": 0.55, "speed_max": 0.94, "spread": 16, "direction": [0, 1, 0], "angular_velocity": -1.4, "base_size": 0.86, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [0.16, 0.82, 1.0, 0.38]}, {"time": 0.55, "color": [0.42, 0.66, 1.0, 0.26]}, {"time": 1, "color": [0.68, 0.32, 1.0, 0.0]}], "size_curve": [{"time": 0, "size": 0.65}, {"time": 0.5, "size": 1.0}, {"time": 1, "size": 0.40}]}}},
+    {"name": "B / GPU Rings", "transform": {"position": [0, -0.68, -0.10]}, "components": {"particle_emitter": {"version": 1, "capacity": 80, "seed": 54, "gpu_simulation": true, "soft_distance": 0.35, "texture": "builtin:ring", "emission_rate": 28, "lifetime_min": 1.8, "lifetime_max": 2.1, "prewarm": 2.0, "shape": 5, "shape_radius": 0.42, "speed_min": 0.62, "speed_max": 0.92, "spread": 12, "direction": [0, 1, 0], "angular_velocity": 1.8, "base_size": 0.78, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [0.10, 0.94, 0.72, 0.34]}, {"time": 0.6, "color": [0.14, 0.68, 1.0, 0.24]}, {"time": 1, "color": [0.22, 0.42, 1.0, 0.0]}], "size_curve": [{"time": 0, "size": 0.55}, {"time": 0.5, "size": 1.05}, {"time": 1, "size": 0.65}]}}},
+    {"name": "B / Label", "transform": {"position": [0, 1.78, 0]}, "components": {"text": {"text": "SPARKS & GPU", "size": 0.16, "screen_space": false, "billboard": true, "outline": 0.08, "color": [1.0, 0.80, 0.42, 1]}}},
+    {"name": "C / Plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [2.65, -1.36, 0], "scale": [2.05, 0.22, 2.05]}, "material": "Graphite"},
+    {"name": "C / Core Sphere", "mesh": {"kind": "sphere", "detail": 48}, "transform": {"position": [2.65, 0.12, -0.35], "scale": [1.15, 1.15, 1.15]}, "material": "Copper"},
+    {"name": "C / Glass Shell", "mesh": {"kind": "sphere", "detail": 48}, "transform": {"position": [2.65, 0.12, 0.08], "scale": [1.56, 1.56, 1.56]}, "material": "ClearGlass"},
+    {"name": "C / FX Shield", "mesh": {"kind": "sphere", "detail": 48}, "transform": {"position": [2.65, 0.12, 0.32], "scale": [1.86, 1.86, 1.86]}, "material": "DissolveShield"},
+    {"name": "C / Label", "transform": {"position": [2.65, 1.78, 0]}, "components": {"text": {"text": "GLASS & FX", "size": 0.16, "screen_space": false, "billboard": true, "outline": 0.08, "color": [0.35, 0.98, 0.82, 1]}}}
+  ],
+  "materials": [
+    {"name": "Midnight", "base_color": [0.004, 0.008, 0.022, 1], "shading": "unlit"},
+    {"name": "Ink", "base_color": [0.009, 0.016, 0.038, 1], "shading": "unlit"},
+    {"name": "Graphite", "base_color": [0.045, 0.065, 0.115, 1], "metallic": 0.48, "roughness": 0.34},
+    {"name": "Basalt", "base_color": [0.075, 0.105, 0.165, 1], "metallic": 0.20, "roughness": 0.56},
+    {"name": "Copper", "base_color": [0.85, 0.40, 0.18, 1], "metallic": 0.88, "roughness": 0.24},
+    {"name": "ClearGlass", "shading": "cook_torrance", "base_color": [0.82, 0.94, 1.0, 0.32], "metallic": 0.0, "roughness": 0.08, "transmission": 0.82, "ior": 1.45, "blend": "transparent"},
+    {"name": "DissolveShield", "shading": "surface_fx", "base_color": [0.06, 0.32, 0.52, 0.26], "dissolve": 0.38, "edge_width": 0.075, "edge_color": [0.15, 1.45, 2.2], "fresnel": 2.4, "fresnel_power": 2.8, "depth_fade": 0.48, "noise_scale": 6.5, "flow_speed": 0.18}
+  ]
+}

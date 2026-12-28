@@ -43,6 +43,7 @@
 #include "renderer/taa.hpp"
 #include "renderer/resolution.hpp"
 #include "renderer/effect_quality.hpp"
+#include "renderer/transparent_overdraw.hpp"
 #include <deque>
 
 namespace Genesis::Profile { struct GPU; }
@@ -214,6 +215,17 @@ namespace Genesis
             bool meshlet_freeze_cull = false;    // debug: freeze meshlet cull camera (frustum + normal-cone) & draw wireframe
             uint32_t meshlet_debug_mode = 0;     // 0 = PBR, 1 = Meshlet clusters, 2 = Normal-cone heatmap
 
+            // M3-5: Transparent overdraw analysis & optimization
+            bool transparent_overdraw_view = false;       // pixel-exact GPU overdraw heatmap
+            bool transparent_batch_coalescing = true;     // coalesce screen-disjoint & commutative additive batches
+            bool transparent_tight_billboards = true;     // crop & octagon-chamfer sparse particle sprites
+            bool transparent_alpha_discard = true;        // discard near-zero-alpha / occluded transparent pixels
+            TransparentResolution transparent_particle_resolution = TransparentResolution::Full;
+            float transparent_auto_half_res_fill = 2.0f;  // particle screen-fill threshold for Auto half-res
+            bool transparent_transmittance_cull = false;  // front-to-back CPU alpha transmittance occlusion cull
+            float transparent_max_particle_screen_size = 0.0f; // 0 = off, >0 fades/culls giant near-camera particles
+            uint32_t transparent_overdraw_budget = 0;     // 0 = unlimited, >0 caps overlapping CPU particle layers
+
             // SSAO
             float ssao_radius = 0.35f;
             float ssao_bias = 0.025f;
@@ -317,6 +329,7 @@ namespace Genesis
             uint32_t background_captures = 0; // shared by transmission and distortion
             uint32_t trails = 0;
             uint32_t trail_segments = 0;
+            TransparentOverdrawStats overdraw;
             EffectQuality quality;
             uint32_t shadow_atlas = 0, shadow_cascades = 0;
             uint32_t reflection_steps = 0, volume_steps = 0;
@@ -432,7 +445,7 @@ namespace Genesis
 
             // Negative preview time restores the runtime clock. Never change global shader time when scrubbing.
             void previewSurfaceFx(float seconds) { surface_preview_ = seconds; }
-            void resetSurfaceFx() { surface_start_ = time_; surface_preview_ = -1.f; }
+            void resetSurfaceFx() { surface_start_ = time_; surface_preview_ = -1.f; auto_half_res_latched_ = false; }
             float surfaceTime() const { return surface_preview_ >= 0.f ? surface_preview_ : float(time_ - surface_start_); }
             RenderSettings &settings() { return settings_; }
             const RenderSettings &settings() const { return settings_; }
@@ -660,14 +673,16 @@ namespace Genesis
             RHI::RHIResourceLayout *surfaceFxLayout();
             RHI::RHIDescriptorSet *surfaceFxSet(RHI::RHITexture *background, RHI::RHITexture *depth);
 
-            PipelineKey batchKey(const TargetRef &target, bool test, BlendPreset blend) const;
+            PipelineKey batchKey(const TargetRef &target, bool test, BlendPreset blend, bool overdraw = false) const;
             struct ParticleVariant { bool soft, mesh, gpu; };
             RHI::RHIResourceLayout *particleLayout(ParticleVariant variant);
-            PipelineKey particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant variant);
+            PipelineKey particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant variant,
+                                    bool overdraw = false);
             RHI::RHIDescriptorSet *particleDepthSet(RHI::RHITexture *color, RHI::RHISampler *sampler,
                                                      RHI::RHITexture *depth);
             PipelineKey shadowKey(const TargetRef &target, bool layer = false) const;
-            PipelineKey meshKey(const Material &material, ShadingMode mode, bool background, const TargetRef &target, bool compact) const;
+            PipelineKey meshKey(const Material &material, ShadingMode mode, bool background, const TargetRef &target,
+                                bool compact, bool overdraw = false) const;
             Material *meshMaterial(const ECS::MeshComponent &mc, const EntityMeshBinding &binding,
                                    size_t slot, const GpuMesh &mesh) const;
             bool createLayouts();
@@ -800,6 +815,9 @@ namespace Genesis
             TerrainRenderer terrain_;
             std::unique_ptr<IrradianceVolume> volume_;
             RenderTexturePtr atmosphere_target_;
+            RenderTexturePtr transparent_half_rt_;
+            bool auto_half_res_latched_ = false;
+            ScreenOverdrawAnalyzer overdraw_analyzer_;
             RHI::RHIResourceLayout *atmosphere_layout_ = nullptr;
             RHI::RHIDescriptorSet *atmosphereSet(RHI::RHITexture *hdr, RHI::RHITexture *depth);
             MeshletRenderer meshlet_;
@@ -891,6 +909,7 @@ namespace Genesis
             RHI::RHITexture *ring_particle_ = nullptr;  // 64x64 procedural shockwave ring
             RHI::RHITexture *smoke_particle_ = nullptr; // 64x64 procedural organic smoke puff
             RHI::RHITexture *star_particle_ = nullptr;  // 64x64 procedural 4-point flare star
+            TextureAlphaHull soft_hull_{}, spark_hull_{}, ring_hull_{}, smoke_hull_{}, star_hull_{};
 
             struct SceneBackground
             {
@@ -972,7 +991,11 @@ namespace Genesis
                     ECS::Entity particle_entity = ECS::nullEntity();
                     RHI::RHITexture *particle_tex = nullptr;
                     RHI::RHISampler *particle_sampler = nullptr;
+                    TextureAlphaHull particle_hull{};
                     BlendPreset particle_blend = BlendPreset::Alpha;
+                    ScreenOverdrawAnalyzer::ScreenRect screen_rect{};
+                    float fade_scale = 1.0f;
+                    bool culled = false;
                     uint64_t stable_id = 0;
                 };
                 struct GraphPinState

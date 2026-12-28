@@ -9,6 +9,8 @@ struct BatchParams
 {
     float4x4 u_batch_view_proj;
     float4 u_batch_params;
+    float4 u_batch_cutout;
+    float4 u_batch_extra;
 };
 
 struct LiveParticle
@@ -76,7 +78,7 @@ void meshVertex(thread const float4& position_size, thread const float4& color, 
     float light = 0.319999992847442626953125 + (0.680000007152557373046875 * fast::max(0.0, dot(normal, float3(-0.410364687442779541015625, 0.729537189006805419921875, 0.54715287685394287109375))));
     v_color = float4(color.xyz * light, color.w);
     v_uv = a_uv;
-    v_params = float4(0.0);
+    v_params = float4(0.0, 0.0, _64.u_batch_extra.y, _64.u_batch_extra.z);
     v_outline = float4(0.0);
     gl_Position = _64.u_batch_view_proj * float4(pos, 1.0);
 }
@@ -84,13 +86,13 @@ void meshVertex(thread const float4& position_size, thread const float4& color, 
 vertex main0_out main0(main0_in in [[stage_in]], constant BatchParams& _64 [[buffer(0)]], const device ParticleInstances& live [[buffer(8)]], uint gl_InstanceIndex [[instance_id]])
 {
     main0_out out = {};
-    uint _167 = uint(int(gl_InstanceIndex));
+    uint _174 = uint(int(gl_InstanceIndex));
     LiveParticle p;
-    p.position_size = live.data[_167].position_size;
-    p.velocity_life = live.data[_167].velocity_life;
-    p.color = live.data[_167].color;
-    p.spin = live.data[_167].spin;
-    p.ticks = live.data[_167].ticks;
+    p.position_size = live.data[_174].position_size;
+    p.velocity_life = live.data[_174].velocity_life;
+    p.color = live.data[_174].color;
+    p.spin = live.data[_174].spin;
+    p.ticks = live.data[_174].ticks;
     float4 param = p.position_size;
     float4 param_1 = p.color;
     float param_2 = p.spin.x;

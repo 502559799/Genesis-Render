@@ -940,8 +940,20 @@ int main()
         ED_CHECK(mat_cap->textureSource(Render::TextureSlot::BaseColor).empty());
 
         // Verify Cylinder & Capsule survive Schema v2 `.scene.json` save/load intact!
+        auto &od_s = engine.render().settings();
+        od_s.transparent_particle_resolution = Render::TransparentResolution::Auto;
+        od_s.transparent_auto_half_res_fill = 1.4f;
+        od_s.transparent_transmittance_cull = true;
+        od_s.transparent_max_particle_screen_size = 0.42f;
+        od_s.transparent_overdraw_budget = 8;
         const std::string text = SceneIoBridge::serializeSceneToText(engine, "SixPrims", asset_root);
+        od_s = Render::RenderSettings{};
         ED_CHECK(SceneIoBridge::loadSceneFromText(engine, text, asset_root, uids));
+        ED_CHECK(engine.render().settings().transparent_particle_resolution == Render::TransparentResolution::Auto &&
+                 std::fabs(engine.render().settings().transparent_auto_half_res_fill - 1.4f) < 1e-4f &&
+                 engine.render().settings().transparent_transmittance_cull &&
+                 std::fabs(engine.render().settings().transparent_max_particle_screen_size - 0.42f) < 1e-4f &&
+                 engine.render().settings().transparent_overdraw_budget == 8u);
 
         ECS::Entity cyl_after = engine.world().findEntity("Prim_cylinder");
         ECS::Entity cap_after = engine.world().findEntity("Prim_capsule");

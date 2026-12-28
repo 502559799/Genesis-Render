@@ -1706,6 +1706,17 @@ namespace Genesis
                     .property("meshlet_cone_cull", &S::meshlet_cone_cull)
                     .property("meshlet_freeze_cull", &S::meshlet_freeze_cull)
                     .property("meshlet_debug_mode", &S::meshlet_debug_mode).range(0.0f, 2.0f)
+                    .property("transparent_overdraw_view", &S::transparent_overdraw_view)
+                    .property("transparent_batch_coalescing", &S::transparent_batch_coalescing)
+                    .property("transparent_tight_billboards", &S::transparent_tight_billboards)
+                    .property("transparent_alpha_discard", &S::transparent_alpha_discard)
+                    .enumProperty("transparent_particle_resolution", names({"full", "half", "auto"}),
+                                  [](S &s) { return (int)s.transparent_particle_resolution; },
+                                  [](S &s, int v) { s.transparent_particle_resolution = (Render::TransparentResolution)std::clamp(v, 0, 2); })
+                    .property("transparent_auto_half_res_fill", &S::transparent_auto_half_res_fill).range(0.25f, 32.0f)
+                    .property("transparent_transmittance_cull", &S::transparent_transmittance_cull)
+                    .property("transparent_max_particle_screen_size", &S::transparent_max_particle_screen_size).range(0.0f, 1.0f)
+                    .property("transparent_overdraw_budget", &S::transparent_overdraw_budget).range(0.0f, 64.0f)
                     .enumProperty("pipeline", names({"forward", "custom"}), [](S &s) { return (int)s.pipeline_mode; },
                                   [](S &s, int v) { s.pipeline_mode = (Render::PipelineMode)v; });
 

@@ -1430,6 +1430,15 @@ namespace Genesis
                 settings.meshlet_freeze_cull = defaults.meshlet_freeze_cull;
                 settings.meshlet_debug_mode = defaults.meshlet_debug_mode;
                 render.resetFrozenMeshletCull();
+                settings.transparent_overdraw_view = defaults.transparent_overdraw_view;
+                settings.transparent_batch_coalescing = defaults.transparent_batch_coalescing;
+                settings.transparent_tight_billboards = defaults.transparent_tight_billboards;
+                settings.transparent_alpha_discard = defaults.transparent_alpha_discard;
+                settings.transparent_particle_resolution = defaults.transparent_particle_resolution;
+                settings.transparent_auto_half_res_fill = defaults.transparent_auto_half_res_fill;
+                settings.transparent_transmittance_cull = defaults.transparent_transmittance_cull;
+                settings.transparent_max_particle_screen_size = defaults.transparent_max_particle_screen_size;
+                settings.transparent_overdraw_budget = defaults.transparent_overdraw_budget;
             }
             // ---- render settings ----------------------------------------
             if (document.contains("render") && document["render"].is_object())
@@ -1512,6 +1521,19 @@ namespace Genesis
                 settings.meshlet_freeze_cull = b(j, "meshlet_freeze_cull", settings.meshlet_freeze_cull);
                 settings.meshlet_debug_mode = (uint32_t)std::clamp(
                     mediaInteger<int>(j, "meshlet_debug_mode", (int)settings.meshlet_debug_mode), 0, 2);
+                settings.transparent_overdraw_view = b(j, "transparent_overdraw_view", settings.transparent_overdraw_view);
+                settings.transparent_batch_coalescing = b(j, "transparent_batch_coalescing", settings.transparent_batch_coalescing);
+                settings.transparent_tight_billboards = b(j, "transparent_tight_billboards", settings.transparent_tight_billboards);
+                settings.transparent_alpha_discard = b(j, "transparent_alpha_discard", settings.transparent_alpha_discard);
+                if (j.contains("transparent_particle_resolution"))
+                    settings.transparent_particle_resolution = Render::parseTransparentResolution(lower(s(j, "transparent_particle_resolution")));
+                settings.transparent_auto_half_res_fill = std::clamp(
+                    f(j, "transparent_auto_half_res_fill", settings.transparent_auto_half_res_fill), 0.25f, 32.0f);
+                settings.transparent_transmittance_cull = b(j, "transparent_transmittance_cull", settings.transparent_transmittance_cull);
+                settings.transparent_max_particle_screen_size = std::clamp(
+                    f(j, "transparent_max_particle_screen_size", settings.transparent_max_particle_screen_size), 0.0f, 1.0f);
+                settings.transparent_overdraw_budget = (uint32_t)std::clamp(
+                    mediaInteger<int>(j, "transparent_overdraw_budget", (int)settings.transparent_overdraw_budget), 0, 64);
                 settings.fg_ssao = b(j, "ssao", settings.fg_ssao);
                 settings.ssao_intensity = f(j, "ssao_intensity", settings.ssao_intensity);
                 settings.ssao_radius = f(j, "ssao_radius", settings.ssao_radius);
@@ -1973,6 +1995,27 @@ namespace Genesis
             rj["meshlet_cone_cull"] = rs.meshlet_cone_cull;
             rj["meshlet_freeze_cull"] = rs.meshlet_freeze_cull;
             rj["meshlet_debug_mode"] = rs.meshlet_debug_mode;
+            {
+                const Render::RenderSettings def{};
+                if (rs.transparent_overdraw_view != def.transparent_overdraw_view)
+                    rj["transparent_overdraw_view"] = rs.transparent_overdraw_view;
+                if (rs.transparent_batch_coalescing != def.transparent_batch_coalescing)
+                    rj["transparent_batch_coalescing"] = rs.transparent_batch_coalescing;
+                if (rs.transparent_tight_billboards != def.transparent_tight_billboards)
+                    rj["transparent_tight_billboards"] = rs.transparent_tight_billboards;
+                if (rs.transparent_alpha_discard != def.transparent_alpha_discard)
+                    rj["transparent_alpha_discard"] = rs.transparent_alpha_discard;
+                if (rs.transparent_particle_resolution != def.transparent_particle_resolution)
+                    rj["transparent_particle_resolution"] = Render::transparentResolutionName(rs.transparent_particle_resolution);
+                if (rs.transparent_auto_half_res_fill != def.transparent_auto_half_res_fill)
+                    rj["transparent_auto_half_res_fill"] = rs.transparent_auto_half_res_fill;
+                if (rs.transparent_transmittance_cull != def.transparent_transmittance_cull)
+                    rj["transparent_transmittance_cull"] = rs.transparent_transmittance_cull;
+                if (rs.transparent_max_particle_screen_size != def.transparent_max_particle_screen_size)
+                    rj["transparent_max_particle_screen_size"] = rs.transparent_max_particle_screen_size;
+                if (rs.transparent_overdraw_budget != def.transparent_overdraw_budget)
+                    rj["transparent_overdraw_budget"] = rs.transparent_overdraw_budget;
+            }
             rj["ssao"] = rs.fg_ssao;
             rj["ssao_intensity"] = rs.ssao_intensity;
             rj["ssao_radius"] = rs.ssao_radius;

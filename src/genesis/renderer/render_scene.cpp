@@ -256,6 +256,7 @@ namespace Genesis
             }
 
             std::vector<uint8_t> rgba = image.asRGBA8();
+            out.alpha_hull = TextureAlphaHull::analyzeRGBA8(rgba.data(), image.width, image.height);
             device_->writeTexture(out.texture, rgba.data(), rgba.size(), image.width, image.height, 0, 0, 1);
             if (desc.generate_mipmaps)
             {

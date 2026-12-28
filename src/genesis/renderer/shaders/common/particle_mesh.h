@@ -4,6 +4,8 @@ GS_UBO(0, 0, BatchParams)
 {
     mat4 u_batch_view_proj;
     vec4 u_batch_params; // local bounds centre and reciprocal longest extent
+    vec4 u_batch_cutout;
+    vec4 u_batch_extra;  // x = unused, y = alpha cutoff, z = overdraw weight, w = unused
 };
 GS_IN(0, vec3, a_position);
 GS_IN(1, vec3, a_normal);
@@ -29,7 +31,7 @@ void meshVertex(vec4 position_size, vec4 color, float spin)
     float light = 0.32 + 0.68 * max(0.0, dot(normal, normalize(vec3(-0.45,0.8,0.6))));
     v_color = vec4(color.rgb * light, color.a);
     v_uv = a_uv;
-    v_params = vec4(0.0);
+    v_params = vec4(0.0, 0.0, u_batch_extra.y, u_batch_extra.z);
     v_outline = vec4(0.0);
     gl_Position = u_batch_view_proj * vec4(pos, 1.0);
 }

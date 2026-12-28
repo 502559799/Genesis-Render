@@ -26,6 +26,7 @@
 #include "foundation_layer/math/math.hpp"
 #include "renderer/render_texture.hpp"
 #include "renderer/render_ubo.hpp"
+#include "renderer/transparent_overdraw.hpp"
 #include "rhi/rhi.hpp"
 
 #include <cstdint>
@@ -50,6 +51,7 @@ namespace Genesis
             bool owns = true;
             const char *ktx_codec = nullptr; // static codec name, when backed by KTX2
             std::shared_ptr<class VirtualTexture> pages;
+            TextureAlphaHull alpha_hull;
             bool valid() const { return texture != nullptr; }
         };
 

@@ -38,6 +38,8 @@ namespace Genesis
             Alpha = 1,         // src.a, 1-src.a
             Additive = 2,      // one, one (colour); alpha keeps destination
             Premultiplied = 3, // one, 1-src.a
+            HalfResAlpha = 4,     // rgb: src.a, 1-src.a; a: 0, 1-src.a (transmittance)
+            HalfResComposite = 5, // rgb: 1, src.a; a: 0, 1 (composite transmittance buffer)
         };
 
         struct PipelineKey

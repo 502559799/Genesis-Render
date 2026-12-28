@@ -196,9 +196,11 @@ namespace Genesis
         struct BatchParamsUBO
         {
             GpuMat4 view_proj; // world (3D) or target pixel space (2D) -> clip
-            GpuVec4 params;    // unused
+            GpuVec4 params;    // unused or projected billboard axes
+            GpuVec4 cutout = GpuVec4(0.0f, 0.0f, 1.0f, 1.0f); // tight UV bounds (u0, v0, u1, v1)
+            GpuVec4 extra = GpuVec4(0.0f, 0.0f, 1.0f, 0.0f);  // chamfer, alpha cutoff, overdraw weight, unused
         };
-        static_assert(sizeof(BatchParamsUBO) == 80, "BatchParamsUBO must match the GLSL layout");
+        static_assert(sizeof(BatchParamsUBO) == 112, "BatchParamsUBO must match the GLSL layout");
 
         struct SurfaceFxUBO
         {

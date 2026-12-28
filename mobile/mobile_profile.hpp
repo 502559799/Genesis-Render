@@ -133,7 +133,9 @@ namespace Genesis::Mobile
                         "particle_fallbacks=%u particle_upload_bytes=%llu mesh_particles=%u particle_mesh_draws=%u "
                         "soft_particles=%u particle_depth_passes=%u particle_depth_fallbacks=%u particle_mesh_fallbacks=%u "
                         "surface_layer_draws=%u surface_layer_shadow_draws=%u "
-                        "surface_fx_draws=%u surface_fx_depth_passes=%u surface_fx_fallbacks=%u background_captures=%u",
+                        "surface_fx_draws=%u surface_fx_depth_passes=%u surface_fx_fallbacks=%u background_captures=%u "
+                        "overdraw_raw=%.2f overdraw_eff=%.2f overdraw_max=%u overdraw_half=%u overdraw_half_passes=%u "
+                        "overdraw_tight=%u overdraw_culled=%u overdraw_splits=%u",
                         engine.fps(), width_, height_, output_width_, output_height_, source_,
                         sample_->wall_ms, cpu[Profile::Render].ms, cpu[Profile::Upload].ms,
                         gpu ? gpu->ms : -1., draws_, post_.draws, (unsigned long long)post_.write_bytes,
@@ -142,7 +144,9 @@ namespace Genesis::Mobile
                         particle_fallbacks_, (unsigned long long)particle_upload_bytes_, mesh_particles_, particle_mesh_draws_,
                         soft_particles_, particle_depth_passes_, particle_depth_fallbacks_, particle_mesh_fallbacks_,
                         surface_layer_draws_, surface_layer_shadow_draws_,
-                        surface_fx_draws_, surface_fx_depth_passes_, surface_fx_fallbacks_, background_captures_);
+                        surface_fx_draws_, surface_fx_depth_passes_, surface_fx_fallbacks_, background_captures_,
+                        overdraw_raw_, overdraw_eff_, overdraw_max_, overdraw_half_, overdraw_half_passes_,
+                        overdraw_tight_, overdraw_culled_, overdraw_splits_);
                 sample_.reset();
             }
             if (sample_ || frame % 4 || SDL_GetTicks64() < next_ms_) return advance();
@@ -175,6 +179,15 @@ namespace Genesis::Mobile
                 surface_fx_depth_passes_ = stats.surface_fx_depth_passes;
                 surface_fx_fallbacks_ = stats.surface_fx_fallbacks;
                 background_captures_ = stats.background_captures;
+                overdraw_raw_ = stats.overdraw.raw_fill_ratio;
+                overdraw_eff_ = stats.overdraw.effective_fill_ratio;
+                overdraw_max_ = stats.overdraw.max_layers;
+                overdraw_half_ = stats.overdraw.half_res_particles;
+                overdraw_half_passes_ = stats.overdraw.half_res_passes;
+                overdraw_tight_ = stats.overdraw.tight_cutout_particles;
+                overdraw_culled_ = stats.overdraw.culled_occluded + stats.overdraw.culled_budget +
+                                   stats.overdraw.culled_near_size + stats.overdraw.culled_subpixel;
+                overdraw_splits_ = stats.overdraw.depth_pass_splits;
                 post_ = stats.post;
                 sample_ = std::move(sample);
                 sampled_at_ = frame;
@@ -194,6 +207,9 @@ namespace Genesis::Mobile
         uint32_t soft_particles_ = 0, particle_depth_passes_ = 0, particle_depth_fallbacks_ = 0;
         uint32_t surface_layer_draws_ = 0, surface_layer_shadow_draws_ = 0;
         uint32_t surface_fx_draws_ = 0, surface_fx_depth_passes_ = 0, surface_fx_fallbacks_ = 0, background_captures_ = 0;
+        float overdraw_raw_ = 0.0f, overdraw_eff_ = 0.0f;
+        uint32_t overdraw_max_ = 0, overdraw_half_ = 0, overdraw_half_passes_ = 0;
+        uint32_t overdraw_tight_ = 0, overdraw_culled_ = 0, overdraw_splits_ = 0;
         Render::PostStats post_;
     };
 }

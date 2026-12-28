@@ -155,9 +155,10 @@ namespace Genesis
                         }
                     }
                     device_->writeTexture(soft_particle_, soft_rgba.data(), soft_rgba.size(), 64, 64, 0, 0, 1);
+                    soft_hull_ = TextureAlphaHull::analyzeRGBA8(soft_rgba.data(), 64, 64);
                 }
 
-                auto makeProceduralVfxTex = [&](const char *name, auto alpha_fn) -> RHI::RHITexture * {
+                auto makeProceduralVfxTex = [&](const char *name, TextureAlphaHull &hull_out, auto alpha_fn) -> RHI::RHITexture * {
                     RHI::TextureDesc td = spt;
                     td.name = name;
                     RHI::RHITexture *tex = device_->createTexture(td);
@@ -174,16 +175,17 @@ namespace Genesis
                         }
                     }
                     device_->writeTexture(tex, rgba.data(), rgba.size(), 64, 64, 0, 0, 1);
+                    hull_out = TextureAlphaHull::analyzeRGBA8(rgba.data(), 64, 64);
                     return tex;
                 };
-                spark_particle_ = makeProceduralVfxTex("particle.spark_default", [](float dx, float dy) {
+                spark_particle_ = makeProceduralVfxTex("particle.spark_default", spark_hull_, [](float dx, float dy) {
                     const float r = std::sqrt(dx * dx + dy * dy);
                     const float edge = Math::saturate((1.0f - r) * 5.0f);
                     const float streak = std::exp(-(dx * dx * 16.0f + dy * dy * 2.1f));
                     const float core = std::exp(-(dx * dx * 28.0f + dy * dy * 28.0f));
                     return std::max(streak, core) * edge;
                 });
-                ring_particle_ = makeProceduralVfxTex("particle.ring_default", [](float dx, float dy) {
+                ring_particle_ = makeProceduralVfxTex("particle.ring_default", ring_hull_, [](float dx, float dy) {
                     const float r = std::sqrt(dx * dx + dy * dy);
                     const float d = std::fabs(r - 0.72f) / 0.17f;
                     const float t = Math::saturate(1.0f - d);
@@ -192,7 +194,7 @@ namespace Genesis
                     const float outer_fade = Math::saturate((0.96f - r) / 0.08f);
                     return (ring + inner) * outer_fade;
                 });
-                smoke_particle_ = makeProceduralVfxTex("particle.smoke_default", [](float dx, float dy) {
+                smoke_particle_ = makeProceduralVfxTex("particle.smoke_default", smoke_hull_, [](float dx, float dy) {
                     const float r = std::sqrt(dx * dx + dy * dy);
                     const float ang = std::atan2(dy, dx);
                     const float wobble = 0.09f * std::sin(ang * 3.0f + 0.7f) +
@@ -203,7 +205,7 @@ namespace Genesis
                     const float billow = 0.78f + 0.22f * std::cos(dx * 5.2f + 0.4f) * std::cos(dy * 5.2f - 0.6f);
                     return base * billow;
                 });
-                star_particle_ = makeProceduralVfxTex("particle.star_default", [](float dx, float dy) {
+                star_particle_ = makeProceduralVfxTex("particle.star_default", star_hull_, [](float dx, float dy) {
                     const float r = std::sqrt(dx * dx + dy * dy);
                     const float edge = Math::saturate((0.96f - r) / 0.18f);
                     const float ax = std::exp(-(dx * dx * 3.2f + dy * dy * 42.0f));
@@ -349,6 +351,8 @@ namespace Genesis
             shadow_rt_.reset();
             editor_shadow_rt_.reset();
             atmosphere_target_.reset();
+            transparent_half_rt_.reset();
+            auto_half_res_latched_ = false;
             volume_.reset();
             taa_history_[0].reset();
             taa_history_[1].reset();
@@ -559,7 +563,8 @@ namespace Genesis
 
             RHI::RHIDescriptorSet *set = device_->createDescriptorSet(layout, 0);
             if (!set) return nullptr;
-            RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, 80};
+            const uint64_t ubo_size = layout == batch_layout_ ? sizeof(BatchParamsUBO) : sizeof(PostParamsUBO);
+            RHI::DescriptorBufferInfo ubo_info{frames_.uniformBuffer(), 0, ubo_size};
             RHI::DescriptorImageInfo img{texture, sampler, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
             RHI::WriteDescriptorSet writes[2];
             uint32_t count = 0;

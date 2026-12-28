@@ -83,18 +83,20 @@ namespace Genesis
             return material ? material : scene_->defaultMaterial();
         }
 
-        PipelineKey RenderSystem::meshKey(const Material &m, ShadingMode mode, bool background, const TargetRef &target, bool compact) const
+        PipelineKey RenderSystem::meshKey(const Material &m, ShadingMode mode, bool background, const TargetRef &target,
+                                          bool compact, bool overdraw) const
         {
             PipelineKey key;
             if (m.shading == MaterialShading::SurfaceFx)
             {
                 key.vertex_shader = "scene/surface_fx.vert";
-                key.fragment_shader = "scene/surface_fx.frag";
+                key.fragment_shader = overdraw ? "scene/overdraw_fx.frag" : "scene/surface_fx.frag";
                 key.layout = &surface_fx_layout_->desc();
                 key.vertex_layout = VertexLayoutKind::Mesh;
                 key.cull = m.rhiCull();
                 key.polygon = settings_.wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
-                key.blend = m.blend == MaterialBlend::Additive && m.fx.distortion <= 0.f ?
+                key.blend = overdraw ? BlendPreset::Additive :
+                    m.blend == MaterialBlend::Additive && m.fx.distortion <= 0.f ?
                     BlendPreset::Additive : BlendPreset::Alpha;
                 key.depth_test = m.depth_test;
                 key.depth_write = false;
@@ -106,22 +108,27 @@ namespace Genesis
             if (m.usesSurfaceLayer())
             {
                 key.vertex_shader = m.usesGraph() ? "scene/pbr_layer_graph.vert" : "scene/pbr_layer.vert";
-                key.fragment_shader = m.usesGraph() ? "scene/pbr_layer_graph.frag" : "scene/pbr_layer.frag";
+                key.fragment_shader = overdraw
+                    ? (m.usesGraph() ? "scene/overdraw_layer_graph.frag" : "scene/overdraw_layer.frag")
+                    : (m.usesGraph() ? "scene/pbr_layer_graph.frag" : "scene/pbr_layer.frag");
                 key.layout = &surface_layer_layout_->desc();
             }
             else
             {
                 key.vertex_shader = m.usesGraph() ? "scene/pbr_graph.vert" : physical ? "scene/pbr_physical.vert" : "scene/pbr_mesh.vert";
-                key.fragment_shader = m.usesGraph() ? "scene/pbr_graph.frag" : physical ? "scene/pbr_physical.frag" : background ? "scene/pbr_transmission.frag" : m.opaqueFragment(mode, compact);
+                key.fragment_shader = overdraw
+                    ? (m.usesGraph() ? "scene/overdraw_graph.frag" : physical ? "scene/overdraw_physical.frag" : "scene/overdraw_mesh.frag")
+                    : (m.usesGraph() ? "scene/pbr_graph.frag" : physical ? "scene/pbr_physical.frag" : background ? "scene/pbr_transmission.frag" : m.opaqueFragment(mode, compact));
                 key.layout = &(physical ? physical_layout_ : background ? transmission_layout_ : mesh_layout_)->desc();
             }
             key.vertex_layout = VertexLayoutKind::Mesh;
             key.cull = m.rhiCull();
             key.polygon = settings_.wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
             key.depth_test = m.depth_test;
-            key.depth_write = m.depth_write && !m.isTransparent(mode);
+            key.depth_write = !overdraw && m.depth_write && !m.isTransparent(mode);
             const bool screen = m.usesSurfaceLayer() && (m.fx.distortion > 0.f || m.fx.depth_fade > 0.f);
-            key.blend = !background && m.transmits(mode) ? BlendPreset::Premultiplied
+            key.blend = overdraw ? BlendPreset::Additive
+                        : !background && m.transmits(mode) ? BlendPreset::Premultiplied
                         : screen && (m.fx.distortion > 0.f || m.blend != MaterialBlend::Additive) ? BlendPreset::Alpha
                         : m.blend == MaterialBlend::Transparent ? BlendPreset::Alpha
                         : m.blend == MaterialBlend::Additive  ? BlendPreset::Additive
@@ -131,31 +138,32 @@ namespace Genesis
             return key;
         }
 
-        PipelineKey RenderSystem::batchKey(const TargetRef &target, bool test, BlendPreset blend) const
+        PipelineKey RenderSystem::batchKey(const TargetRef &target, bool test, BlendPreset blend, bool overdraw) const
         {
             PipelineKey key;
             key.vertex_shader = "ui/batch.vert";
-            key.fragment_shader = "ui/batch.frag";
+            key.fragment_shader = overdraw ? "scene/overdraw_batch.frag" : "ui/batch.frag";
             key.layout = &batch_layout_->desc();
             key.vertex_layout = VertexLayoutKind::Batch;
             key.cull = RHI::CullMode::None;
             key.depth_test = test;
             key.depth_write = false;
-            key.blend = blend;
+            key.blend = overdraw ? BlendPreset::Additive : blend;
             key.color_format = target.color_format;
             key.depth_format = target.depth_format;
             return key;
         }
 
-        PipelineKey RenderSystem::particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant v)
+        PipelineKey RenderSystem::particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant v,
+                                              bool overdraw)
         {
-            auto key = batchKey(target, test && !v.soft, blend);
+            auto key = batchKey(target, test && !v.soft, blend, overdraw);
             auto *layout = particleLayout(v);
             key.layout = layout ? &layout->desc() : nullptr;
             if (v.soft)
             {
                 key.depth_format = RHI::PixelFormat::Undefined;
-                key.fragment_shader = "scene/particle_soft.frag";
+                key.fragment_shader = overdraw ? "scene/overdraw_soft.frag" : "scene/particle_soft.frag";
             }
             if (v.mesh)
             {
@@ -1379,7 +1387,7 @@ namespace Genesis
 
             // Snapshot the resolved scene once per transparent list, at the first
             // glass or distortion draw. Never sample a live colour attachment.
-            RenderTexturePtr captureBackground()
+            RenderTexturePtr captureBackground(bool count_stat = true)
             {
                 if (!target_.color) return {};
                 const TargetRef source = target_;
@@ -1401,7 +1409,7 @@ namespace Genesis
                 custom_viewport_ = viewport;
                 custom_scissor_ = scissor;
                 following_main_ = main;
-                if (ok) ++rs_.stats_.background_captures;
+                if (ok && count_stat) ++rs_.stats_.background_captures;
                 return ok ? copy : nullptr;
             }
 
@@ -1440,8 +1448,9 @@ namespace Genesis
                 }
                 flushBatch();
                 RenderTexturePtr background;
-                if ((rs_.transmission_layout_ && material->transmits(shading_) && preview_.get() != material) ||
-                    (fx && material->fx.distortion > 0.f && material->fx.sample(rs_.surfaceTime()) > 0.f))
+                if (!overdraw_mode_ &&
+                    ((rs_.transmission_layout_ && material->transmits(shading_) && preview_.get() != material) ||
+                     (fx && material->fx.distortion > 0.f && material->fx.sample(rs_.surfaceTime()) > 0.f)))
                 {
                     if (shared_background && *shared_background) background = *shared_background;
                     else
@@ -1475,7 +1484,8 @@ namespace Genesis
                 ensurePass();
                 if (!rs_.scene_->prepareMaterial(*material, fx ? nullptr : background,
                         material->usesPhysicalLayout() ? rs_.physical_layout_ : rs_.transmission_layout_)) return;
-                auto key = rs_.meshKey(*material, shading_, bool(background), target_, rs_.stats_.quality.compact);
+                auto key = rs_.meshKey(*material, shading_, bool(background), target_, rs_.stats_.quality.compact,
+                                       overdraw_mode_);
                 RHI::RHIPipeline *pipeline = rs_.pipelines_.get(key, "pbr");
                 if (!pipeline) return;
 
@@ -1545,22 +1555,39 @@ namespace Genesis
 
             void resolveVfxTexture(const std::string &path,
                                    RHI::RHITexture *&tex_out,
-                                   RHI::RHISampler *&sampler_out)
+                                   RHI::RHISampler *&sampler_out,
+                                   TextureAlphaHull *hull_out = nullptr)
             {
                 tex_out = nullptr;
                 sampler_out = rs_.linear_clamp_;
+                if (hull_out) *hull_out = {};
                 if (!path.empty())
                 {
                     if (path == "builtin:soft" || path == "builtin:soft_circle")
+                    {
                         tex_out = rs_.soft_particle_;
+                        if (hull_out) *hull_out = rs_.soft_hull_;
+                    }
                     else if (path == "builtin:spark")
+                    {
                         tex_out = rs_.spark_particle_ ? rs_.spark_particle_ : rs_.soft_particle_;
+                        if (hull_out) *hull_out = rs_.spark_particle_ ? rs_.spark_hull_ : rs_.soft_hull_;
+                    }
                     else if (path == "builtin:ring")
+                    {
                         tex_out = rs_.ring_particle_ ? rs_.ring_particle_ : rs_.soft_particle_;
+                        if (hull_out) *hull_out = rs_.ring_particle_ ? rs_.ring_hull_ : rs_.soft_hull_;
+                    }
                     else if (path == "builtin:smoke")
+                    {
                         tex_out = rs_.smoke_particle_ ? rs_.smoke_particle_ : rs_.soft_particle_;
+                        if (hull_out) *hull_out = rs_.smoke_particle_ ? rs_.smoke_hull_ : rs_.soft_hull_;
+                    }
                     else if (path == "builtin:star")
+                    {
                         tex_out = rs_.star_particle_ ? rs_.star_particle_ : rs_.soft_particle_;
+                        if (hull_out) *hull_out = rs_.star_particle_ ? rs_.star_hull_ : rs_.soft_hull_;
+                    }
                     else
                     {
                         Render::GpuTexture texture = rs_.scene_->textures().acquirePath(path, true);
@@ -1568,10 +1595,12 @@ namespace Genesis
                         {
                             tex_out = texture.texture;
                             sampler_out = texture.sampler;
+                            if (hull_out) *hull_out = texture.alpha_hull;
                         }
                         else if (rs_.soft_particle_)
                         {
                             tex_out = rs_.soft_particle_;
+                            if (hull_out) *hull_out = rs_.soft_hull_;
                         }
                     }
                 }
@@ -1580,15 +1609,17 @@ namespace Genesis
             void resolveEmitterState(const ECS::ParticleEmitterComponent &emitter,
                                      RHI::RHITexture *&tex_out,
                                      RHI::RHISampler *&sampler_out,
-                                     BlendPreset &blend_out)
+                                     BlendPreset &blend_out,
+                                     TextureAlphaHull *hull_out = nullptr)
             {
-                resolveVfxTexture(emitter.texture, tex_out, sampler_out);
+                resolveVfxTexture(emitter.texture, tex_out, sampler_out, hull_out);
                 blend_out = (emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive)
                     ? BlendPreset::Additive : BlendPreset::Alpha;
             }
 
             void drawParticleTrailRibbon(const ECS::ParticleEmitterComponent &emitter, uint32_t particle_index,
-                                         const ECS::Particle &particle)
+                                         const ECS::Particle &particle,
+                                         float alpha_cutoff = 0.0f, float overdraw_weight = 1.0f)
             {
                 if (!emitter.trail_enabled || emitter.trail_stride == 0 ||
                     particle_index >= emitter.trail_counts.size()) return;
@@ -1633,7 +1664,7 @@ namespace Genesis
                     const float uv[4][2] = {{0.0f, v_coords[k]}, {1.0f, v_coords[k]},
                                             {1.0f, v_coords[k + 1]}, {0.0f, v_coords[k + 1]}};
                     const Math::Color cols[4] = {colors[k], colors[k], colors[k + 1], colors[k + 1]};
-                    pushQuadColored(quad, uv, cols);
+                    pushQuadColored(quad, uv, cols, alpha_cutoff, overdraw_weight);
                     ++rs_.stats_.trail_segments;
                 }
             }
@@ -1662,6 +1693,7 @@ namespace Genesis
                 sampled_depth_.coefficients = GpuVec4(inv.m[10] * scale, inv.m[14] + inv.m[10] * bias,
                                                        inv.m[11] * scale, inv.m[15] + inv.m[11] * bias);
                 sampled_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0);
+                ++rs_.stats_.overdraw.depth_pass_splits;
                 return true;
             }
 
@@ -1677,12 +1709,131 @@ namespace Genesis
 
             void endDepthSampling()
             {
+                if (in_half_res_) endHalfResParticles();
                 if (!depth_source_.depth) return;
                 flushBatch();
                 endPass();
                 transitionSampledDepth(RHI::TextureLayout::ShaderReadOnlyOptimal, saved_depth_layout_);
                 target_ = depth_source_;
                 depth_source_ = {};
+            }
+
+            bool beginHalfResParticles()
+            {
+                if (in_half_res_) return true;
+                const TargetRef full = depth_source_.depth ? depth_source_ : target_;
+                if (!depth3d_ || !full.owner || !full.depth || full.width < 4 || full.height < 4) return false;
+                if (!rs_.fg_color_depth_layout_) return false;
+                const uint32_t hw = std::max(1u, full.width / 2u);
+                const uint32_t hh = std::max(1u, full.height / 2u);
+                flushBatch();
+                if (pending_clear_) ensurePass();
+                endPass();
+                if (!rs_.transparent_half_rt_ || !rs_.transparent_half_rt_->valid())
+                {
+                    rs_.transparent_half_rt_ = rs_.createRenderTexture("transparent.half", hw, hh, true, false);
+                }
+                else if (rs_.transparent_half_rt_->width() != hw || rs_.transparent_half_rt_->height() != hh)
+                {
+                    if (!rs_.transparent_half_rt_->resizeDeferred(hw, hh, cmd_))
+                        rs_.transparent_half_rt_ = rs_.createRenderTexture("transparent.half", hw, hh, true, false);
+                }
+                if (!rs_.transparent_half_rt_ || !rs_.transparent_half_rt_->valid()) return false;
+                if (!depth_source_.depth)
+                {
+                    if (!beginDepthSampling()) return false;
+                }
+                target_ = rs_.transparent_half_rt_->target();
+                sampled_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0.f);
+                clearTarget(true, overdraw_mode_ ? Math::Color(0, 0, 0, 0) : Math::Color(0, 0, 0, 1), false, 1.f);
+                in_half_res_ = true;
+                ++rs_.stats_.overdraw.half_res_passes;
+                return true;
+            }
+
+            void endHalfResParticles()
+            {
+                if (!in_half_res_) return;
+                flushBatch();
+                endPass();
+                in_half_res_ = false;
+                if (!depth_source_.owner || !depth_source_.depth || !rs_.transparent_half_rt_ || !rs_.transparent_half_rt_->valid())
+                    return;
+                const auto color_only = depth_source_.owner->colorOnlyTarget();
+                if (!color_only.valid()) return;
+                const bool prev_vp = custom_viewport_, prev_sc = custom_scissor_;
+                setTarget(color_only);
+                custom_viewport_ = prev_vp;
+                custom_scissor_ = prev_sc;
+                ensurePass();
+                FgParamsUBO u{};
+                const float hw = float(rs_.transparent_half_rt_->width());
+                const float hh = float(rs_.transparent_half_rt_->height());
+                u.p0 = GpuVec4(1.f / hw, 1.f / hh, hw, hh);
+                u.p1 = sampled_depth_.coefficients;
+                u.p2 = GpuVec4(32.f, overdraw_mode_ ? 1.f : 0.f, 0.f, 0.f);
+                const uint32_t off = rs_.frames_.pushUniform(u);
+                auto *set = rs_.fgColorDepthSet(rs_.transparent_half_rt_->color(), nullptr, depth_source_.depth);
+                auto key = PipelineKey::fullscreen("post/transparent_composite.frag", rs_.fg_color_depth_layout_,
+                                                   target_.color_format, target_.depth_format, false);
+                key.blend = overdraw_mode_ ? BlendPreset::Additive : BlendPreset::HalfResComposite;
+                auto *pipe = set ? rs_.pipelines_.get(key, "transparent.composite") : nullptr;
+                if (pipe && set)
+                {
+                    bindPipelineCached(pipe);
+                    bindVertexBufferCached(rs_.quad_vb_, 0);
+                    cmd_->bindDescriptorSets(pipe, &set, 1, &off, 1);
+                    cmd_->draw(6, 0, 1, 0);
+                    ++rs_.stats_.draw_calls;
+                }
+                sampled_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0.f);
+            }
+
+            bool beginOverdrawHeatmap()
+            {
+                if (!has_target_ || !rs_.fg_single_layout_) return false;
+                flushBatch();
+                auto copy = captureBackground(false);
+                auto *src = (copy && copy->valid()) ? copy->color() : rs_.white_;
+                ensurePass();
+                FgParamsUBO u{};
+                u.p1 = GpuVec4(0.f, 0.f, 0.f, 0.f); // mode 0: prepare
+                const uint32_t off = rs_.frames_.pushUniform(u);
+                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, src);
+                auto key = PipelineKey::fullscreen("post/overdraw_heatmap.frag", rs_.fg_single_layout_,
+                                                   target_.color_format, target_.depth_format, false);
+                key.blend = BlendPreset::Opaque;
+                auto *pipe = set ? rs_.pipelines_.get(key, "overdraw.prepare") : nullptr;
+                if (!pipe || !set) return false;
+                bindPipelineCached(pipe);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
+                cmd_->bindDescriptorSets(pipe, &set, 1, &off, 1);
+                cmd_->draw(6, 0, 1, 0);
+                overdraw_mode_ = true;
+                return true;
+            }
+
+            void endOverdrawHeatmap()
+            {
+                if (!overdraw_mode_) return;
+                overdraw_mode_ = false;
+                flushBatch();
+                auto copy = captureBackground(false);
+                if (!copy || !copy->valid()) return;
+                ensurePass();
+                FgParamsUBO u{};
+                u.p1 = GpuVec4(1.f, 0.f, 0.f, 0.f); // mode 1: resolve heatmap
+                const uint32_t off = rs_.frames_.pushUniform(u);
+                auto *set = rs_.fgSingleSet(rs_.fg_single_layout_, copy->color());
+                auto key = PipelineKey::fullscreen("post/overdraw_heatmap.frag", rs_.fg_single_layout_,
+                                                   target_.color_format, target_.depth_format, false);
+                key.blend = BlendPreset::Opaque;
+                auto *pipe = set ? rs_.pipelines_.get(key, "overdraw.resolve") : nullptr;
+                if (!pipe || !set) return;
+                bindPipelineCached(pipe);
+                bindVertexBufferCached(rs_.quad_vb_, 0);
+                cmd_->bindDescriptorSets(pipe, &set, 1, &off, 1);
+                cmd_->draw(6, 0, 1, 0);
             }
 
             uint32_t particleDepthOffset(float distance)
@@ -1712,7 +1863,7 @@ namespace Genesis
                 const bool gpu = e.gpu.id != 0;
                 const bool soft = depth_source_.depth != nullptr;
                 const RenderSystem::ParticleVariant variant{soft, true, gpu};
-                auto key = rs_.particleKey(target_, depth3d_, entries->particle_blend, variant);
+                auto key = rs_.particleKey(target_, depth3d_, entries->particle_blend, variant, overdraw_mode_);
                 if (!key.layout) { if (gpu) e.gpu_failed = true; return; }
                 flushBatch();
                 ensurePass();
@@ -1729,6 +1880,7 @@ namespace Genesis
                 BatchParamsUBO u;
                 u.view_proj = GpuMat4::from(view_.view_projection);
                 u.params = GpuVec4::from(mesh.bounds.center(), 1.f / std::max({extent.x, extent.y, extent.z, 1e-6f}));
+                u.extra = GpuVec4(0.f, rs_.settings_.transparent_alpha_discard ? 0.002f : 0.f, 1.f, 0.f);
                 uint32_t offsets[3] = {rs_.frames_.pushUniform(u)};
                 uint32_t n = 1;
                 if (soft) offsets[n++] = particleDepthOffset(e.soft_distance);
@@ -1769,14 +1921,15 @@ namespace Genesis
                 if (soft && e.soft_distance > 0.f) rs_.stats_.soft_particles += submitted;
             }
 
-            void drawGpuEmitter(ECS::ParticleEmitterComponent &emitter, RHI::RHITexture *tex, RHI::RHISampler *sampler)
+            void drawGpuEmitter(ECS::ParticleEmitterComponent &emitter, RHI::RHITexture *tex, RHI::RHISampler *sampler,
+                                const TextureAlphaHull &hull)
             {
                 auto *instances = rs_.gpu_particles_.output(emitter.gpu.id);
                 if (!instances || !has_target_) return;
                 flushBatch();
                 ensurePass();
                 const bool soft = depth_source_.depth != nullptr;
-                auto key = rs_.particleKey(target_, depth3d_, BlendPreset::Additive, {soft, false, true});
+                auto key = rs_.particleKey(target_, depth3d_, BlendPreset::Additive, {soft, false, true}, overdraw_mode_);
                 if (!key.layout) { emitter.gpu_failed = true; return; }
                 auto *pipeline = rs_.pipelines_.get(key, "particles.billboard");
                 auto *set = rs_.particleDepthSet(tex ? tex : rs_.white_, sampler, depth_source_.depth);
@@ -1785,17 +1938,26 @@ namespace Genesis
                     emitter.gpu_failed = true;
                     return;
                 }
+                const bool tight = rs_.settings_.transparent_tight_billboards &&
+                                   emitter.sheet_columns <= 1u && emitter.sheet_rows <= 1u && hull.tight();
                 BatchParamsUBO u;
                 u.view_proj = GpuMat4::from(view_.view_projection);
                 const auto right = view_.view_projection * Math::Vec4(view_.right, 0);
                 const auto up = view_.view_projection * Math::Vec4(view_.up, 0);
                 u.params = GpuVec4(right.x, right.y, up.x, up.y);
+                u.cutout = tight ? GpuVec4(hull.u0, hull.v0, hull.u1, hull.v1) : GpuVec4(0.f, 0.f, 1.f, 1.f);
+                u.extra = GpuVec4(tight ? hull.chamfer : 0.f,
+                                  rs_.settings_.transparent_alpha_discard ? 0.002f : 0.f,
+                                  in_half_res_ ? 0.25f : 1.f, 0.f);
                 const uint32_t offset = rs_.frames_.pushUniform(u);
                 bindPipelineCached(pipeline);
                 bindVertexBufferCached(instances, 0);
                 uint32_t offsets[] = {offset, soft ? particleDepthOffset(emitter.soft_distance) : 0};
                 cmd_->bindDescriptorSets(pipeline, &set, 1, offsets, soft ? 2 : 1);
-                cmd_->draw(6, 0, emitter.alive_count, 0);
+                if (tight && hull.chamfer > 0.01f) cmd_->draw(18, 6, emitter.alive_count, 0);
+                else cmd_->draw(6, 0, emitter.alive_count, 0);
+                if (tight) rs_.stats_.overdraw.tight_cutout_particles += emitter.alive_count;
+                if (in_half_res_) rs_.stats_.overdraw.half_res_particles += emitter.alive_count;
                 if (soft && emitter.soft_distance > 0.f) rs_.stats_.soft_particles += emitter.alive_count;
                 ++rs_.stats_.draw_calls;
                 ++rs_.stats_.particle_batches;
@@ -1805,14 +1967,19 @@ namespace Genesis
 
             void drawParticleResolved(const ECS::ParticleEmitterComponent &emitter, uint32_t particle_index,
                                       const ECS::Particle &particle, RHI::RHITexture *tex,
-                                      RHI::RHISampler *sampler, BlendPreset blend)
+                                      RHI::RHISampler *sampler, BlendPreset blend,
+                                      const TextureAlphaHull &hull, float fade_scale)
             {
+                const BlendPreset target_blend = (in_half_res_ && blend == BlendPreset::Alpha)
+                    ? BlendPreset::HalfResAlpha : blend;
+                const float alpha_cut = rs_.settings_.transparent_alpha_discard ? 0.002f : 0.f;
+                const float od_weight = in_half_res_ ? 0.25f : 1.f;
                 const size_t old_segments = segments_.size();
-                beginSegment(tex, sampler, true, blend, emitter.soft_distance);
+                beginSegment(tex, sampler, true, target_blend, emitter.soft_distance);
                 if (depth_source_.depth && emitter.soft_distance > 0.f) ++rs_.stats_.soft_particles;
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
                 if (emitter.trail_enabled)
-                    drawParticleTrailRibbon(emitter, particle_index, particle);
+                    drawParticleTrailRibbon(emitter, particle_index, particle, alpha_cut, od_weight);
                 const float half = std::max(0.0f, particle.size) * 0.5f;
                 const float cs = std::cos(particle.rotation), sn = std::sin(particle.rotation);
                 Math::Vec3 right = view_.right * (cs * half) + view_.up * (sn * half);
@@ -1859,7 +2026,8 @@ namespace Genesis
                 }
                 }
                 const Math::Vec3 &o = particle.position;
-                const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o - right - up};
+                Math::Color col = particle.color;
+                col.a *= fade_scale;
                 float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
                 const uint32_t cols = std::max(1u, emitter.sheet_columns);
                 const uint32_t rows = std::max(1u, emitter.sheet_rows);
@@ -1882,8 +2050,42 @@ namespace Genesis
                     v0 = (float)fr / (float)rows;
                     v1 = (float)(fr + 1u) / (float)rows;
                 }
-                const float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
-                pushQuad(p, uv, particle.color, 0.0f, 0.0f, Math::Color(0, 0, 0, 0));
+                const bool tight = total == 1u && rs_.settings_.transparent_tight_billboards && hull.tight();
+                if (tight && hull.chamfer > 0.01f)
+                {
+                    const float du = hull.u1 - hull.u0, dv = hull.v1 - hull.v0;
+                    const float ch = hull.chamfer, hi = 1.0f - ch;
+                    const float st[8][2] = {{ch, 0.f}, {hi, 0.f}, {1.f, ch}, {1.f, hi},
+                                            {hi, 1.f}, {ch, 1.f}, {0.f, hi}, {0.f, ch}};
+                    Math::Vec3 pts[8];
+                    float uvs[8][2];
+                    for (int k = 0; k < 8; ++k)
+                    {
+                        const float u = hull.u0 + st[k][0] * du;
+                        const float v = hull.v0 + st[k][1] * dv;
+                        uvs[k][0] = u; uvs[k][1] = v;
+                        pts[k] = o + right * (2.0f * u - 1.0f) + up * (1.0f - 2.0f * v);
+                    }
+                    pushOctagon(pts, uvs, col, alpha_cut, od_weight);
+                    ++rs_.stats_.overdraw.tight_cutout_particles;
+                }
+                else if (tight)
+                {
+                    const float uvs[4][2] = {{hull.u0, hull.v0}, {hull.u1, hull.v0},
+                                             {hull.u1, hull.v1}, {hull.u0, hull.v1}};
+                    Math::Vec3 p[4];
+                    for (int k = 0; k < 4; ++k)
+                        p[k] = o + right * (2.0f * uvs[k][0] - 1.0f) + up * (1.0f - 2.0f * uvs[k][1]);
+                    pushQuad(p, uvs, col, 0.0f, 0.0f, Math::Color(0, 0, 0, 0), alpha_cut, od_weight);
+                    ++rs_.stats_.overdraw.tight_cutout_particles;
+                }
+                else
+                {
+                    const Math::Vec3 p[4] = {o - right + up, o + right + up, o + right - up, o - right - up};
+                    const float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+                    pushQuad(p, uv, col, 0.0f, 0.0f, Math::Color(0, 0, 0, 0), alpha_cut, od_weight);
+                }
+                if (in_half_res_) ++rs_.stats_.overdraw.half_res_particles;
                 ++rs_.stats_.particles;
             }
 
@@ -1962,7 +2164,7 @@ namespace Genesis
                     const float uv[4][2] = {{0.0f, v_coord[k]}, {1.0f, v_coord[k]},
                                             {1.0f, v_coord[k + 1]}, {0.0f, v_coord[k + 1]}};
                     const Math::Color vc[4] = {cols[k], cols[k], cols[k + 1], cols[k + 1]};
-                    pushQuadColored(quad, uv, vc);
+                    pushQuadColored(quad, uv, vc, rs_.settings_.transparent_alpha_discard ? 0.002f : 0.f, 1.f);
                     ++rs_.stats_.trail_segments;
                 }
                 ++rs_.stats_.trails;
@@ -1970,6 +2172,14 @@ namespace Genesis
 
             void drawTransparentScene(const std::vector<RenderItem> &items, uint32_t layers = AllSceneLayers)
             {
+                auto &od = rs_.stats_.overdraw;
+                od = {};
+                const bool overdraw_view = rs_.settings_.transparent_overdraw_view &&
+                                           (layers & (SceneTransparent | SceneParticles)) != 0;
+                od.heatmap_active = overdraw_view;
+                auto &analyzer = rs_.overdraw_analyzer_;
+                analyzer.reset(target_.width, target_.height);
+
                 transparent_entries_.clear();
                 if (transparent_entries_.capacity() < items.size())
                     transparent_entries_.reserve(items.size());
@@ -1982,6 +2192,8 @@ namespace Genesis
                     e.depth = item.depth;
                     e.item = &item;
                     e.stable_id = item.pick_id;
+                    e.screen_rect = ScreenOverdrawAnalyzer::projectAABB(view_.view_projection, item.world_bounds);
+                    if (e.screen_rect.valid) analyzer.addRawFill(e.screen_rect.areaRatio(), false);
                     transparent_entries_.push_back(e);
                 }
                 if (world_ && (layers & SceneTransparent) && !rs_.world_sprites_.empty())
@@ -2003,10 +2215,13 @@ namespace Genesis
                         entry.depth = Math::length(view_.position - center);
                         entry.stable_id = sprite.entity.id;
                         entry.sprite_index = i;
+                        entry.screen_rect = ScreenOverdrawAnalyzer::projectBillboard(view_.view_projection, view_.right, view_.up, center, radius);
+                        if (entry.screen_rect.valid) analyzer.addRawFill(entry.screen_rect.areaRatio(), false);
                         transparent_entries_.push_back(entry);
                     }
                 }
-                bool batch_additive_meshes = false;
+                bool has_additive_runs = false;
+                const float max_screen_size = rs_.settings_.transparent_max_particle_screen_size;
                 if (world_ && (layers & SceneParticles))
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
@@ -2015,6 +2230,7 @@ namespace Genesis
                         if (!emitter.enabled || emitter.alive_count == 0) return;
                         RHI::RHITexture *resolved_tex = nullptr;
                         RHI::RHISampler *resolved_sampler = rs_.linear_clamp_;
+                        TextureAlphaHull resolved_hull{};
                         BlendPreset resolved_blend = BlendPreset::Alpha;
                         GpuMesh *mesh = nullptr;
                         if (emitter.render_mode == ECS::ParticleRenderMode::Mesh)
@@ -2024,29 +2240,82 @@ namespace Genesis
                             resolved_blend = emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive
                                 ? BlendPreset::Additive : BlendPreset::Alpha;
                         }
-                        else resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
+                        else resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend, &resolved_hull);
                         if (emitter.gpu.id)
                         {
                             if (emitter.gpu_failed) return;
+                            const Math::Vec3 origin = emitter.emitter_transform.translation();
+                            const float life = std::max(0.05f, emitter.lifetime_max);
+                            float max_size_mult = 1.0f;
+                            for (const auto &k : emitter.size_curve) max_size_mult = std::max(max_size_mult, k.size);
+                            const float part_rad = std::max(0.01f, emitter.base_size * max_size_mult) * (mesh ? 0.87f : 0.75f);
+                            const float shape_rad = emitter.shape == ECS::EmissionShape::Box
+                                ? Math::length(emitter.shape_extents)
+                                : (emitter.shape == ECS::EmissionShape::Point ? 0.0f : std::max(0.0f, emitter.shape_radius));
+                            const float accel = Math::length(emitter.gravity) + std::fabs(emitter.radial_acceleration) +
+                                                std::fabs(emitter.vortex_strength) + std::max(0.0f, emitter.turbulence);
+                            const float travel = std::max(0.0f, emitter.speed_max) * life + 0.5f * accel * life * life;
+                            const float bound_r = shape_rad + travel + part_rad + 1.0f;
+                            if (rs_.settings_.frustum_culling && emitter.turbulence <= 0.0f &&
+                                emitter.vortex_strength == 0.0f && emitter.radial_acceleration == 0.0f &&
+                                !frustum.intersectsSphere(origin, bound_r))
+                            {
+                                ++od.culled_frustum;
+                                return;
+                            }
+                            // Estimate per-particle screen area around the emitter for Auto half-res & contributor ranking.
+                            const auto sample_rect = ScreenOverdrawAnalyzer::projectBillboard(
+                                view_.view_projection, view_.right, view_.up, origin,
+                                std::max(0.01f, emitter.base_size * 0.5f));
+                            const auto bound_rect = ScreenOverdrawAnalyzer::projectBillboard(
+                                view_.view_projection, view_.right, view_.up, origin,
+                                std::max(part_rad, shape_rad + std::min(travel * 0.5f, 4.0f)));
+                            if (sample_rect.valid)
+                                analyzer.addRawFill(sample_rect.areaRatio() * float(emitter.alive_count), !mesh);
+                            has_additive_runs = true;
                             TransparentEntry entry;
-                            entry.depth = Math::length(view_.position - emitter.emitter_transform.translation());
+                            entry.depth = Math::length(view_.position - origin);
                             entry.particle_emitter = &emitter;
+                            entry.particle_entity = entity;
                             entry.particle_mesh = mesh;
                             entry.particle_tex = resolved_tex;
                             entry.particle_sampler = resolved_sampler;
+                            entry.particle_hull = resolved_hull;
                             entry.particle_blend = resolved_blend;
+                            entry.screen_rect = bound_rect.valid ? bound_rect : sample_rect;
+                            entry.fade_scale = sample_rect.valid ? sample_rect.areaRatio() : 0.0f; // per-particle area estimate
                             entry.stable_id = entity.id;
                             transparent_entries_.push_back(entry);
                             return;
                         }
 
-                        if (mesh && resolved_blend == BlendPreset::Additive) batch_additive_meshes = true;
+                        if (resolved_blend == BlendPreset::Additive) has_additive_runs = true;
                         const size_t limit = std::min<size_t>(emitter.alive_count, emitter.particles.size());
                         for (size_t i = 0; i < limit; ++i)
                         {
                             const ECS::Particle &p = emitter.particles[i];
                             if (!p.alive || p.color.a <= 0.001f || p.size <= 0.0f) continue;
                             if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * (mesh ? 0.87f : 0.75f))) continue;
+                            const auto srect = ScreenOverdrawAnalyzer::projectBillboard(
+                                view_.view_projection, view_.right, view_.up, p.position, p.size * (mesh ? 0.87f : 0.5f));
+                            if (!srect.valid || srect.maxDimPx(target_.width, target_.height) < 0.25f)
+                            {
+                                ++od.culled_subpixel;
+                                continue;
+                            }
+                            analyzer.addRawFill(srect.areaRatio(), !mesh);
+                            float fade_scale = 1.0f;
+                            if (!mesh && max_screen_size > 0.0f)
+                            {
+                                const float h_frac = srect.heightFrac();
+                                if (h_frac > max_screen_size * 1.5f)
+                                {
+                                    ++od.culled_near_size;
+                                    continue;
+                                }
+                                if (h_frac > max_screen_size)
+                                    fade_scale = std::clamp(1.0f - (h_frac - max_screen_size) / (0.5f * max_screen_size), 0.0f, 1.0f);
+                            }
                             TransparentEntry entry;
                             entry.depth = Math::length(view_.position - p.position);
                             entry.particle = &p;
@@ -2056,7 +2325,10 @@ namespace Genesis
                             entry.particle_index = (uint32_t)i;
                             entry.particle_tex = resolved_tex;
                             entry.particle_sampler = resolved_sampler;
+                            entry.particle_hull = resolved_hull;
                             entry.particle_blend = resolved_blend;
+                            entry.screen_rect = srect;
+                            entry.fade_scale = fade_scale;
                             entry.stable_id = p.id;
                             transparent_entries_.push_back(entry);
                         }
@@ -2083,35 +2355,261 @@ namespace Genesis
                         entry.particle_sampler = samp;
                         entry.particle_blend = trail.blend_mode == ECS::BlendMode::Additive
                                                    ? BlendPreset::Additive : BlendPreset::Alpha;
+                        if (entry.particle_blend == BlendPreset::Additive) has_additive_runs = true;
+                        entry.screen_rect = ScreenOverdrawAnalyzer::projectAABB(view_.view_projection, bounds);
+                        if (entry.screen_rect.valid) analyzer.addRawFill(entry.screen_rect.areaRatio(), false);
                         entry.stable_id = 0x8000000000000000ull | (uint64_t)entity.id;
                         transparent_entries_.push_back(entry);
                     });
                 }
-                // CPU mesh instances are collected in emitter order. Pure additive
-                // runs commute, but must never cross a sorted alpha surface.
+                od.transparent_entries = uint32_t(transparent_entries_.size());
+
+                // Resolve half-res billboard particle policy (with hysteresis in Auto mode).
+                const bool can_half_res = depth3d_ && target_.owner && target_.depth &&
+                                          target_.width >= 4u && target_.height >= 4u &&
+                                          rs_.fg_color_depth_layout_ != nullptr;
+                bool half_res_active = false;
+                if (can_half_res)
+                {
+                    const auto res_mode = rs_.settings_.transparent_particle_resolution;
+                    if (res_mode == TransparentResolution::Half)
+                    {
+                        half_res_active = true;
+                        rs_.auto_half_res_latched_ = true;
+                    }
+                    else if (res_mode == TransparentResolution::Auto)
+                    {
+                        float thresh = std::clamp(rs_.settings_.transparent_auto_half_res_fill, 0.25f, 32.f);
+                        if (rs_.stats_.quality.effective == EffectTier::Low) thresh *= 0.6f;
+                        // Peek particle raw fill accumulated so far.
+                        TransparentOverdrawStats peek{};
+                        analyzer.finalize(peek);
+                        if (!rs_.auto_half_res_latched_ && peek.particle_fill_ratio >= thresh)
+                            rs_.auto_half_res_latched_ = true;
+                        else if (rs_.auto_half_res_latched_ && peek.particle_fill_ratio < thresh * 0.7f)
+                            rs_.auto_half_res_latched_ = false;
+                        half_res_active = rs_.auto_half_res_latched_;
+                    }
+                    else
+                    {
+                        rs_.auto_half_res_latched_ = false;
+                    }
+                }
+                od.half_res_active = half_res_active;
+
+                // Sort back-to-front first so front-to-back transmittance/budget culling sees exact depth order.
                 auto additive = [](const TransparentEntry &entry)
                 {
-                    return entry.particle_emitter && entry.particle_blend == BlendPreset::Additive;
+                    return (entry.particle_emitter || entry.trail) && entry.particle_blend == BlendPreset::Additive;
                 };
-                auto first = transparent_entries_.begin(), last = transparent_entries_.end();
-                if (!batch_additive_meshes || !std::all_of(first, last, additive))
                 {
+                    auto first = transparent_entries_.begin(), last = transparent_entries_.end();
                     std::stable_sort(first, last, [](const TransparentEntry &a, const TransparentEntry &b)
                     {
                         if (a.depth != b.depth) return a.depth > b.depth;
                         return a.stable_id < b.stable_id;
                     });
-                    while (batch_additive_meshes && first != last)
+                }
+
+                // Optional front-to-back conservative transmittance & layer-budget culling for CPU billboard particles.
+                if ((rs_.settings_.transparent_transmittance_cull || rs_.settings_.transparent_overdraw_budget > 0u) &&
+                    !transparent_entries_.empty())
+                {
+                    const bool use_t = rs_.settings_.transparent_transmittance_cull;
+                    const uint32_t budget = rs_.settings_.transparent_overdraw_budget;
+                    bool any_culled = false;
+                    for (size_t idx = transparent_entries_.size(); idx-- > 0;)
                     {
-                        first = std::find_if(first, last, additive);
-                        auto end = std::find_if_not(first, last, additive);
-                        if (std::any_of(first, end, [](const auto &e) { return e.particle_mesh && e.particle; }))
-                            std::stable_sort(first, end, [](const auto &a, const auto &b) {
-                                return a.particle_entity.id < b.particle_entity.id;
-                            });
-                        first = end;
+                        auto &e = transparent_entries_[idx];
+                        if (!e.particle || !e.particle_emitter || e.particle_mesh) continue;
+                        if (use_t && analyzer.occludedByTransmittance(e.screen_rect))
+                        {
+                            e.culled = true;
+                            ++od.culled_occluded;
+                            any_culled = true;
+                            continue;
+                        }
+                        if (budget > 0u && analyzer.exceedsLayerBudget(e.screen_rect, budget))
+                        {
+                            e.culled = true;
+                            ++od.culled_budget;
+                            any_culled = true;
+                            continue;
+                        }
+                        const float core_op = e.particle_blend == BlendPreset::Alpha
+                            ? (e.particle->color.a * e.fade_scale * e.particle_hull.core_alpha) : 0.0f;
+                        analyzer.markFrontToBack(e.screen_rect, core_op, budget > 0u);
+                    }
+                    if (any_culled)
+                    {
+                        transparent_entries_.erase(
+                            std::remove_if(transparent_entries_.begin(), transparent_entries_.end(),
+                                           [](const TransparentEntry &e) { return e.culled; }),
+                            transparent_entries_.end());
                     }
                 }
+
+                // Screen-space disjoint & commutative-additive topological batch coalescing.
+                // Preserves exact back-to-front order for every overlapping non-additive pair while
+                // collapsing interleaved draw-call and render-pass splits across separate screen regions.
+                if (rs_.settings_.transparent_batch_coalescing &&
+                    transparent_entries_.size() > 1u && transparent_entries_.size() <= 4096u)
+                {
+                    auto batchKey = [&](const TransparentEntry &e) -> uint64_t {
+                        if (e.item)
+                            return 0x1000000000000000ull ^ (uint64_t(uintptr_t(e.item->material)) * 11400714819323198485ull);
+                        if (e.sprite_index != UINT32_MAX)
+                            return 0x2000000000000000ull ^ uint64_t(uintptr_t(rs_.world_sprites_[e.sprite_index].texture));
+                        if (e.trail)
+                            return 0x3000000000000000ull ^ (uint64_t(e.particle_blend) << 48) ^ uint64_t(uintptr_t(e.particle_tex));
+                        if (e.particle_emitter)
+                        {
+                            const uint64_t flags = (e.particle_mesh ? 1ull : 0ull) | (!e.particle ? 2ull : 0ull) |
+                                                   (uint64_t(e.particle_blend) << 2);
+                            const uint64_t soft_q = uint64_t(std::round(e.particle_emitter->soft_distance * 100.f)) & 0xffffull;
+                            return 0x4000000000000000ull ^ (flags << 52) ^ (soft_q << 36) ^
+                                   (uint64_t(uintptr_t(e.particle_tex)) * 11400714819323198485ull) ^
+                                   (uint64_t(e.particle_entity.id) * 14029467366897019727ull);
+                        }
+                        return 0ull;
+                    };
+                    auto passGroup = [&](const TransparentEntry &e) -> int {
+                        if (half_res_active && e.particle_emitter && !e.particle_mesh) return 1;
+                        if (e.particle_emitter && e.particle_emitter->soft_distance > 0.f) return 2;
+                        if (e.item && e.item->material && e.item->material != preview_.get() &&
+                            e.item->material->usesSurfaceFx() && e.item->material->depth_test &&
+                            e.item->material->fx.depth_fade > 0.f) return 2;
+                        if (e.trail || e.sprite_index != UINT32_MAX) return 2;
+                        return 0;
+                    };
+                    const size_t n = transparent_entries_.size();
+                    std::vector<uint64_t> masks(n), keys(n);
+                    std::vector<uint8_t> is_add(n), done(n, 0);
+                    std::vector<int> groups(n);
+                    uint32_t before_switches = 0;
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        masks[i] = ScreenOverdrawAnalyzer::screenMask(transparent_entries_[i].screen_rect);
+                        keys[i] = batchKey(transparent_entries_[i]);
+                        is_add[i] = additive(transparent_entries_[i]) ? 1u : 0u;
+                        groups[i] = passGroup(transparent_entries_[i]);
+                        if (i > 0 && keys[i] != keys[i - 1]) ++before_switches;
+                    }
+                    std::vector<TransparentEntry> ordered;
+                    ordered.reserve(n);
+                    size_t remaining = n;
+                    int last_group = -1;
+                    while (remaining > 0)
+                    {
+                        size_t seed = n, first_ready = n;
+                        uint64_t b_all = 0, b_non_add = 0;
+                        for (size_t i = 0; i < n; ++i)
+                        {
+                            if (done[i]) continue;
+                            const bool ready = is_add[i] ? ((masks[i] & b_non_add) == 0) : ((masks[i] & b_all) == 0);
+                            if (ready)
+                            {
+                                if (first_ready == n) first_ready = i;
+                                if (last_group >= 0 && groups[i] == last_group) { seed = i; break; }
+                            }
+                            b_all |= masks[i];
+                            if (!is_add[i]) b_non_add |= masks[i];
+                            if (b_all == ~0ull && first_ready != n) break;
+                        }
+                        if (seed == n) seed = first_ready;
+                        if (seed == n)
+                            for (size_t i = 0; i < n; ++i) if (!done[i]) { seed = i; break; }
+                        const uint64_t cur_key = keys[seed];
+                        last_group = groups[seed];
+                        b_all = 0; b_non_add = 0;
+                        for (size_t i = 0; i < n; ++i)
+                        {
+                            if (done[i]) continue;
+                            if (keys[i] == cur_key)
+                            {
+                                const bool ready = is_add[i] ? ((masks[i] & b_non_add) == 0) : ((masks[i] & b_all) == 0);
+                                if (ready)
+                                {
+                                    done[i] = 1;
+                                    --remaining;
+                                    ordered.push_back(transparent_entries_[i]);
+                                    continue;
+                                }
+                            }
+                            b_all |= masks[i];
+                            if (!is_add[i]) b_non_add |= masks[i];
+                            if (b_all == ~0ull) break;
+                        }
+                    }
+                    uint32_t after_switches = 0;
+                    for (size_t i = 1; i < ordered.size(); ++i)
+                        if (batchKey(ordered[i]) != batchKey(ordered[i - 1])) ++after_switches;
+                    if (before_switches > after_switches) od.additive_merged += (before_switches - after_switches);
+                    transparent_entries_.swap(ordered);
+                }
+
+                // Populate zero-readback tile overdraw stats and contributor rankings.
+                for (const auto &e : transparent_entries_)
+                {
+                    if (e.item)
+                    {
+                        const auto *m = e.item->material;
+                        const std::string nm = world_ ? world_->entityName(e.item->entity) : std::string("Mesh");
+                        const bool fx = m && m->usesSurfaceFx();
+                        analyzer.addSubmitted(e.screen_rect, 1.f, 1.f, 1u, e.item->entity.id, nm.c_str(),
+                                              TransparentKind::Mesh, m && m->blend == MaterialBlend::Additive,
+                                              fx && m->fx.depth_fade > 0.f,
+                                              (fx && m->fx.distortion > 0.f) || (m && m->transmits(shading_)), false);
+                    }
+                    else if (e.particle_emitter)
+                    {
+                        const std::string nm = world_ ? world_->entityName(e.particle_entity) : std::string("Particles");
+                        const bool is_mesh = e.particle_mesh != nullptr;
+                        const bool use_half = half_res_active && !is_mesh;
+                        const bool tight = !is_mesh && rs_.settings_.transparent_tight_billboards &&
+                                           e.particle_emitter->sheet_columns <= 1u &&
+                                           e.particle_emitter->sheet_rows <= 1u && e.particle_hull.tight();
+                        const float area_scale = tight ? e.particle_hull.area_ratio : 1.f;
+                        const float res_scale = use_half ? 0.25f : 1.f;
+                        if (e.particle)
+                        {
+                            analyzer.addSubmitted(e.screen_rect, area_scale, res_scale, 1u, e.particle_entity.id, nm.c_str(),
+                                                  is_mesh ? TransparentKind::MeshParticle : TransparentKind::Particle,
+                                                  e.particle_blend == BlendPreset::Additive,
+                                                  e.particle_emitter->soft_distance > 0.f, false, use_half);
+                        }
+                        else
+                        {
+                            // GPU emitter: approximate average overlap layers across the emitter screen bounds.
+                            const float bound_area = std::max(1e-4f, e.screen_rect.areaRatio());
+                            const float est_layers = (e.fade_scale * float(e.particle_emitter->alive_count)) / bound_area;
+                            const uint32_t layers_u = std::max(1u, uint32_t(std::round(est_layers)));
+                            analyzer.addSubmitted(e.screen_rect, area_scale, res_scale, layers_u, e.particle_entity.id, nm.c_str(),
+                                                  is_mesh ? TransparentKind::MeshParticle : TransparentKind::Particle,
+                                                  e.particle_blend == BlendPreset::Additive,
+                                                  e.particle_emitter->soft_distance > 0.f, false, use_half);
+                        }
+                    }
+                    else if (e.trail)
+                    {
+                        const std::string nm = world_ ? world_->entityName(e.particle_entity) : std::string("Trail");
+                        analyzer.addSubmitted(e.screen_rect, 1.f, 1.f, 1u, e.particle_entity.id, nm.c_str(),
+                                              TransparentKind::Trail, e.particle_blend == BlendPreset::Additive,
+                                              false, false, false);
+                    }
+                    else if (e.sprite_index != UINT32_MAX)
+                    {
+                        const auto &sp = rs_.world_sprites_[e.sprite_index];
+                        const std::string nm = world_ ? world_->entityName(sp.entity) : std::string("Sprite");
+                        analyzer.addSubmitted(e.screen_rect, 1.f, 1.f, 1u, sp.entity.id, nm.c_str(),
+                                              TransparentKind::Sprite, false, false, false, false);
+                    }
+                }
+                analyzer.finalize(od);
+
+                if (overdraw_view) beginOverdrawHeatmap();
+                const uint32_t draws_before = rs_.stats_.draw_calls;
+
                 RenderTexturePtr background;
                 bool depth_unavailable = false;
                 for (size_t i = 0; i < transparent_entries_.size(); ++i)
@@ -2121,7 +2619,22 @@ namespace Genesis
                     const auto *m = entry.item ? entry.item->material : nullptr;
                     const bool fx_depth = m && m != preview_.get() && m->usesSurfaceFx() &&
                                           m->depth_test && m->fx.depth_fade > 0.f;
-                    if (!emitter && !fx_depth) endDepthSampling();
+                    const bool batched_quad = entry.trail != nullptr || entry.sprite_index != UINT32_MAX;
+                    const bool eligible_half = half_res_active && emitter && !entry.particle_mesh;
+
+                    if (in_half_res_ && !eligible_half) endHalfResParticles();
+                    // Keep trails and world sprites inside an active detached-depth pass
+                    // (using soft_distance=0 hard depth comparison) to avoid full-screen pass splits.
+                    if (!emitter && !fx_depth && !batched_quad) endDepthSampling();
+
+                    if (eligible_half && !in_half_res_ && !depth_unavailable)
+                    {
+                        if (!beginHalfResParticles())
+                        {
+                            depth_unavailable = true;
+                            if (emitter->soft_distance > 0.f) ++rs_.stats_.particle_depth_fallbacks;
+                        }
+                    }
                     if (emitter && emitter->soft_distance > 0 && !depth_source_.depth && !depth_unavailable)
                     {
                         if (beginDepthSampling()) ++rs_.stats_.particle_depth_passes;
@@ -2162,9 +2675,10 @@ namespace Genesis
                     else if (entry.particle && entry.particle_emitter)
                         drawParticleResolved(*entry.particle_emitter, entry.particle_index,
                                              *entry.particle, entry.particle_tex,
-                                             entry.particle_sampler, entry.particle_blend);
+                                             entry.particle_sampler, entry.particle_blend,
+                                             entry.particle_hull, entry.fade_scale);
                     else if (entry.particle_emitter)
-                        drawGpuEmitter(*entry.particle_emitter, entry.particle_tex, entry.particle_sampler);
+                        drawGpuEmitter(*entry.particle_emitter, entry.particle_tex, entry.particle_sampler, entry.particle_hull);
                     else if (entry.trail)
                         drawTrailResolved(entry.particle_entity, *entry.trail, entry.particle_tex,
                                           entry.particle_sampler, entry.particle_blend);
@@ -2175,8 +2689,11 @@ namespace Genesis
                         quad3D(m, sprite.size, sprite.tint, sprite.billboard, &sprite);
                     }
                 }
+                endHalfResParticles();
                 endDepthSampling();
                 flushBatch();
+                od.transparent_draws = rs_.stats_.draw_calls - draws_before;
+                if (overdraw_mode_) endOverdrawHeatmap();
             }
 
             void ensureItems()
@@ -2421,7 +2938,7 @@ namespace Genesis
             }
 
             void pushQuad(const Math::Vec3 p[4], const float uv[4][2], const Math::Color &c, float kind, float outline,
-                          const Math::Color &oc)
+                          const Math::Color &oc, float alpha_cutoff = 0.0f, float overdraw_weight = 1.0f)
             {
                 const uint32_t base = (uint32_t)vertices_.size();
                 for (int i = 0; i < 4; ++i)
@@ -2430,7 +2947,7 @@ namespace Genesis
                     v.position[0] = p[i].x; v.position[1] = p[i].y; v.position[2] = p[i].z;
                     v.uv[0] = uv[i][0]; v.uv[1] = uv[i][1];
                     v.color[0] = c.r; v.color[1] = c.g; v.color[2] = c.b; v.color[3] = c.a;
-                    v.params[0] = kind; v.params[1] = outline; v.params[2] = 0.0f; v.params[3] = 0.0f;
+                    v.params[0] = kind; v.params[1] = outline; v.params[2] = alpha_cutoff; v.params[3] = overdraw_weight;
                     v.outline[0] = oc.r; v.outline[1] = oc.g; v.outline[2] = oc.b; v.outline[3] = oc.a;
                     vertices_.push_back(v);
                 }
@@ -2440,7 +2957,35 @@ namespace Genesis
                 ++rs_.stats_.batched_quads;
             }
 
-            void pushQuadColored(const Math::Vec3 p[4], const float uv[4][2], const Math::Color c[4])
+            void pushOctagon(const Math::Vec3 p[8], const float uv[8][2], const Math::Color &c,
+                             float alpha_cutoff = 0.0f, float overdraw_weight = 1.0f)
+            {
+                const uint32_t base = (uint32_t)vertices_.size();
+                for (int i = 0; i < 8; ++i)
+                {
+                    BatchVertex v;
+                    v.position[0] = p[i].x; v.position[1] = p[i].y; v.position[2] = p[i].z;
+                    v.uv[0] = uv[i][0]; v.uv[1] = uv[i][1];
+                    v.color[0] = c.r; v.color[1] = c.g; v.color[2] = c.b; v.color[3] = c.a;
+                    v.params[0] = 0.0f; v.params[1] = 0.0f; v.params[2] = alpha_cutoff; v.params[3] = overdraw_weight;
+                    v.outline[0] = 0.0f; v.outline[1] = 0.0f; v.outline[2] = 0.0f; v.outline[3] = 0.0f;
+                    vertices_.push_back(v);
+                }
+                const uint32_t idx[18] = {
+                    base, base + 1, base + 2,
+                    base, base + 2, base + 3,
+                    base, base + 3, base + 4,
+                    base, base + 4, base + 5,
+                    base, base + 5, base + 6,
+                    base, base + 6, base + 7,
+                };
+                indices_.insert(indices_.end(), idx, idx + 18);
+                segments_.back().index_count += 18;
+                ++rs_.stats_.batched_quads;
+            }
+
+            void pushQuadColored(const Math::Vec3 p[4], const float uv[4][2], const Math::Color c[4],
+                                 float alpha_cutoff = 0.0f, float overdraw_weight = 1.0f)
             {
                 const uint32_t base = (uint32_t)vertices_.size();
                 for (int i = 0; i < 4; ++i)
@@ -2449,7 +2994,7 @@ namespace Genesis
                     v.position[0] = p[i].x; v.position[1] = p[i].y; v.position[2] = p[i].z;
                     v.uv[0] = uv[i][0]; v.uv[1] = uv[i][1];
                     v.color[0] = c[i].r; v.color[1] = c[i].g; v.color[2] = c[i].b; v.color[3] = c[i].a;
-                    v.params[0] = 0.0f; v.params[1] = 0.0f; v.params[2] = 0.0f; v.params[3] = 0.0f;
+                    v.params[0] = 0.0f; v.params[1] = 0.0f; v.params[2] = alpha_cutoff; v.params[3] = overdraw_weight;
                     v.outline[0] = 0.0f; v.outline[1] = 0.0f; v.outline[2] = 0.0f; v.outline[3] = 0.0f;
                     vertices_.push_back(v);
                 }
@@ -2635,8 +3180,8 @@ namespace Genesis
                         {
                             if (!s.index_count) continue;
                             const bool soft = depth_source_.depth != nullptr;
-                            auto key = soft ? rs_.particleKey(target_, s.depth_test, s.blend, {true, false, false})
-                                            : rs_.batchKey(target_, s.depth_test, s.blend);
+                            auto key = soft ? rs_.particleKey(target_, s.depth_test, s.blend, {true, false, false}, overdraw_mode_)
+                                            : rs_.batchKey(target_, s.depth_test, s.blend, overdraw_mode_);
                             if (!key.layout) continue;
                             RHI::RHIPipeline *p = rs_.pipelines_.get(key, "batch");
                             auto *set = rs_.particleDepthSet(s.texture, s.sampler, depth_source_.depth);
@@ -3642,6 +4187,8 @@ namespace Genesis
             RHI::TextureLayout saved_depth_layout_ = RHI::TextureLayout::Undefined;
             ParticleDepthUBO sampled_depth_{};
             uint32_t particle_depth_offset_ = 0;
+            bool in_half_res_ = false;
+            bool overdraw_mode_ = false;
             bool has_target_ = false;
             bool graph_screen_text_ = false;
             bool graph_events_[(size_t)CameraEvent::Count]{};

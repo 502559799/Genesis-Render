@@ -535,6 +535,97 @@ namespace Genesis::Editor
                                 rstats.meshlet_draws);
             if (p16_changed) undo_redo_.markExplicitDirty();
         }
+        if (ImGui::CollapsingHeader("Transparent Overdraw & Optimization", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const auto &od = engine_.render().stats().overdraw;
+            bool od_changed = false;
+            if (ImGui::Checkbox("Overdraw Heatmap", &rsettings.transparent_overdraw_view))
+                od_changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Pixel-exact GPU heatmap of effective transparent shading cost over dimmed opaque geometry.");
+            ImGui::SameLine();
+            int res_idx = int(rsettings.transparent_particle_resolution);
+            ImGui::SetNextItemWidth(118.f);
+            if (ImGui::Combo("Particle Res", &res_idx, "Full (1x)\0Half (1/2x)\0Auto\0"))
+            {
+                rsettings.transparent_particle_resolution = Render::TransparentResolution(std::clamp(res_idx, 0, 2));
+                od_changed = true;
+            }
+            if (rsettings.transparent_particle_resolution == Render::TransparentResolution::Auto)
+            {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(86.f);
+                if (ImGui::SliderFloat("Auto Fill", &rsettings.transparent_auto_half_res_fill, 0.25f, 16.0f, "%.2fx"))
+                    od_changed = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Mobile Preset"))
+            {
+                rsettings.transparent_particle_resolution = Render::TransparentResolution::Auto;
+                rsettings.transparent_auto_half_res_fill = 1.2f;
+                rsettings.transparent_tight_billboards = true;
+                rsettings.transparent_alpha_discard = true;
+                rsettings.transparent_transmittance_cull = true;
+                rsettings.transparent_max_particle_screen_size = 0.45f;
+                od_changed = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##od"))
+            {
+                const Render::RenderSettings def{};
+                rsettings.transparent_overdraw_view = def.transparent_overdraw_view;
+                rsettings.transparent_batch_coalescing = def.transparent_batch_coalescing;
+                rsettings.transparent_tight_billboards = def.transparent_tight_billboards;
+                rsettings.transparent_alpha_discard = def.transparent_alpha_discard;
+                rsettings.transparent_particle_resolution = def.transparent_particle_resolution;
+                rsettings.transparent_auto_half_res_fill = def.transparent_auto_half_res_fill;
+                rsettings.transparent_transmittance_cull = def.transparent_transmittance_cull;
+                rsettings.transparent_max_particle_screen_size = def.transparent_max_particle_screen_size;
+                rsettings.transparent_overdraw_budget = def.transparent_overdraw_budget;
+                od_changed = true;
+            }
+
+            if (ImGui::Checkbox("Batch Coalescing", &rsettings.transparent_batch_coalescing)) od_changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Merge screen-disjoint and additive transparent batches without changing overlapping draw order.");
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Tight Billboards", &rsettings.transparent_tight_billboards)) od_changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Crop and octagon-chamfer transparent particle corners from texture alpha bounds.");
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Alpha Discard", &rsettings.transparent_alpha_discard)) od_changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Skip blend writes for near-zero alpha texels and depth-occluded soft particles.");
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Transmittance Cull", &rsettings.transparent_transmittance_cull)) od_changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Skip CPU billboard particles hidden behind opaque-accumulated front alpha clouds.");
+
+            ImGui::SetNextItemWidth(110.f);
+            if (ImGui::SliderFloat("Max Screen H", &rsettings.transparent_max_particle_screen_size, 0.0f, 1.0f,
+                                   rsettings.transparent_max_particle_screen_size <= 0.0f ? "Off" : "%.2f"))
+                od_changed = true;
+            ImGui::SameLine();
+            int bud = int(rsettings.transparent_overdraw_budget);
+            ImGui::SetNextItemWidth(100.f);
+            if (ImGui::SliderInt("Layer Budget", &bud, 0, 32, bud == 0 ? "Off" : "%d"))
+            {
+                rsettings.transparent_overdraw_budget = uint32_t(std::clamp(bud, 0, 64));
+                od_changed = true;
+            }
+
+            const float saved = od.raw_fill_ratio > 1e-4f
+                ? std::clamp((1.0f - od.effective_fill_ratio / od.raw_fill_ratio) * 100.0f, 0.0f, 100.0f) : 0.0f;
+            ImGui::TextDisabled("Fill: %.2fx -> %.2fx (saved %.0f%%)  Peak:%u  Hot(>4x):%.1f%%  Draws:%u  DepthSplits:%u  AddMerged:%u",
+                                od.raw_fill_ratio, od.effective_fill_ratio, saved,
+                                od.max_layers, od.hot_tiles_pct, od.transparent_draws,
+                                od.depth_pass_splits, od.additive_merged);
+            ImGui::TextDisabled("Half-Res:%s (%u parts, %u pass)  Tight:%u  Culled: occ %u / bud %u / near %u / sub %u / frus %u",
+                                od.half_res_active ? "ON" : "OFF", od.half_res_particles, od.half_res_passes,
+                                od.tight_cutout_particles, od.culled_occluded, od.culled_budget,
+                                od.culled_near_size, od.culled_subpixel, od.culled_frustum);
+            if (od_changed) undo_redo_.markExplicitDirty();
+        }
     }
 
     void EditorApp::drawPipelineGraphCanvas(ImVec2 avail_size)

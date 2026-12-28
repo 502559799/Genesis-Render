@@ -11,6 +11,8 @@ GS_UBO(0, 0, BatchParams)
 {
     mat4 u_batch_view_proj;
     vec4 u_batch_params;
+    vec4 u_batch_cutout;
+    vec4 u_batch_extra;
 };
 
 GS_IN(0, vec3, a_position);

@@ -266,9 +266,23 @@ namespace Genesis::Render
         if (std::any_of(modes.begin(), modes.end(), [](const auto &m) { return m.second & SceneParticles; }))
         {
             bool has_soft = particles_share_fx_depth;
+            bool has_billboards = false;
+            const bool want_half = settings_.transparent_particle_resolution != TransparentResolution::Full &&
+                                   fg_color_depth_layout_ != nullptr;
             world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, const auto &e) {
                 has_soft |= e.enabled && e.soft_distance > 0;
+                has_billboards |= e.enabled && e.render_mode != ECS::ParticleRenderMode::Mesh;
             });
+            if (want_half && has_billboards)
+            {
+                auto comp = PipelineKey::fullscreen("post/transparent_composite.frag", fg_color_depth_layout_,
+                                                    camera.color_format, Format::Undefined, false);
+                comp.blend = BlendPreset::HalfResComposite;
+                add(comp);
+            }
+            TargetRef half_target = camera;
+            half_target.color_format = hdr;
+            half_target.depth_format = Format::Undefined;
             world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, const auto &e) {
                 if (!e.enabled || warmup_.limited) return;
                 const auto blend = e.additive || e.blend_mode == ECS::BlendMode::Additive ?
@@ -283,7 +297,27 @@ namespace Genesis::Render
                 if (e.soft_distance <= 0) prepare(false);
                 // Hard particles can sort into a depth-reading particle or FX pass.
                 if (has_soft) prepare(true);
+                if (want_half && !mesh)
+                {
+                    const auto hb = blend == BlendPreset::Alpha ? BlendPreset::HalfResAlpha : BlendPreset::Additive;
+                    auto hkey = particleKey(half_target, true, hb, {true, false, gpu});
+                    if (hkey.layout) add(hkey);
+                }
             });
+            if (has_soft || (want_half && has_billboards))
+            {
+                world.each<ECS::TrailRendererComponent>([&](ECS::Entity, const auto &t) {
+                    if (!t.enabled || warmup_.limited) return;
+                    const auto blend = t.blend_mode == ECS::BlendMode::Additive ? BlendPreset::Additive : BlendPreset::Alpha;
+                    auto key = particleKey(camera, true, blend, {true, false, false});
+                    if (key.layout) add(key);
+                });
+            }
+        }
+        if (settings_.transparent_overdraw_view && fg_single_layout_)
+        {
+            add(PipelineKey::fullscreen("post/overdraw_heatmap.frag", fg_single_layout_,
+                                        camera.color_format, camera.depth_format, false));
         }
         warmup_.warm = pipelines_.counts() - before;
         // Manual requests may happen during the Editor UI phase. Exclude

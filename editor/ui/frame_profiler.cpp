@@ -130,6 +130,12 @@ namespace Genesis::Editor
         ImGui::TextDisabled("%s  |  %s", RHI::backendTypeName(engine_.device()->backend()), f.gpu_note);
         ImGui::TextWrapped("Path   %s  >  %s     |     %u draws     |     Sim step %.2f ms",
             f.render.requested_pipeline, f.render.effective_pipeline, f.render.draw_calls, f.simulation_ms);
+        if (f.render.overdraw.raw_fill_ratio > 0.001f || f.render.overdraw.transparent_draws > 0u)
+            ImGui::TextWrapped("Transparent   Fill %.2fx -> %.2fx   Peak %u   Hot(>4x) %.1f%%   Draws %u   DepthSplits %u   HalfRes %s",
+                f.render.overdraw.raw_fill_ratio, f.render.overdraw.effective_fill_ratio,
+                f.render.overdraw.max_layers, f.render.overdraw.hot_tiles_pct,
+                f.render.overdraw.transparent_draws, f.render.overdraw.depth_pass_splits,
+                f.render.overdraw.half_res_active ? "ON" : "OFF");
         if (!f.render.pipeline_fallback.empty()) ImGui::TextWrapped("Fallback   %s", f.render.pipeline_fallback.c_str());
         if (!f.source_error.empty()) ImGui::TextWrapped("Source   %s", f.source_error.c_str());
         auto stage = f.largest(Profile::Input, Profile::Editor);

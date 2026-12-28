@@ -27,7 +27,10 @@ void main()
     float aa = max(fwidth(d) * 0.75, 1e-4);
     if (v_params.x < 0.5)
     {
-        out_color = tex * v_color;
+        vec4 col = tex * v_color;
+        if (v_params.z > 0.0 && col.a <= v_params.z)
+            discard;
+        out_color = col;
         return;
     }
 

@@ -1,0 +1,481 @@
+{
+  "entities": [
+    {
+      "components": {
+        "ui_layout": {
+          "align": "stretch",
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "clip_children": false,
+          "columns": 2,
+          "flex_grow": 1.0,
+          "layout": "vertical",
+          "max_offset": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "padding": [
+            14.0,
+            12.0
+          ],
+          "pivot": [
+            0.0,
+            0.0
+          ],
+          "scrollable": false,
+          "size": [
+            0.0,
+            136.0
+          ],
+          "spacing": 8.0,
+          "visible": true,
+          "z_index": 0
+        },
+        "ui_widget": {
+          "accent_color": [
+            0.25999999046325684,
+            0.6800000071525574,
+            0.9599999785423279,
+            1.0
+          ],
+          "align": "left",
+          "bg_color": [
+            0.324624240398407,
+            0.5308563709259033,
+            0.9433198571205139,
+            0.9599999785423279
+          ],
+          "border_color": [
+            0.23999999463558197,
+            0.3499999940395355,
+            0.5199999809265137,
+            0.949999988079071
+          ],
+          "border_width": 1.5,
+          "checked": false,
+          "font_size": 18.0,
+          "hover_color": [
+            0.18000000715255737,
+            0.27000001072883606,
+            0.41999998688697815,
+            0.9599999785423279
+          ],
+          "id": "",
+          "interactable": true,
+          "kind": "panel",
+          "max_length": 64,
+          "max_value": 1.0,
+          "min_value": 0.0,
+          "placeholder": "Type here...",
+          "preserve_aspect": false,
+          "step": 0.0,
+          "text": "",
+          "text_color": [
+            0.9399999976158142,
+            0.9700000286102295,
+            1.0,
+            1.0
+          ],
+          "texture": "",
+          "uv_max": [
+            1.0,
+            1.0
+          ],
+          "uv_min": [
+            0.0,
+            0.0
+          ],
+          "value": 0.5
+        }
+      },
+      "name": "CardReactor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "ui_layout": {
+          "align": "stretch",
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "clip_children": false,
+          "columns": 2,
+          "flex_grow": 0.0,
+          "layout": "free",
+          "max_offset": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "pivot": [
+            0.0,
+            0.0
+          ],
+          "scrollable": false,
+          "size": [
+            180.0,
+            24.0
+          ],
+          "spacing": 8.0,
+          "visible": true,
+          "z_index": 0
+        },
+        "ui_widget": {
+          "accent_color": [
+            0.25999999046325684,
+            0.6800000071525574,
+            0.9599999785423279,
+            1.0
+          ],
+          "align": "left",
+          "bg_color": [
+            0.09000000357627869,
+            0.11999999731779099,
+            0.18000000715255737,
+            0.8999999761581421
+          ],
+          "border_color": [
+            0.3400000035762787,
+            0.46000000834465027,
+            0.6600000262260437,
+            0.8999999761581421
+          ],
+          "border_width": 1.5,
+          "checked": false,
+          "font_size": 15.0,
+          "hover_color": [
+            0.18000000715255737,
+            0.27000001072883606,
+            0.41999998688697815,
+            0.9599999785423279
+          ],
+          "id": "",
+          "interactable": true,
+          "kind": "label",
+          "max_length": 64,
+          "max_value": 1.0,
+          "min_value": 0.0,
+          "placeholder": "Type here...",
+          "preserve_aspect": false,
+          "step": 0.0,
+          "text": "REACTOR CORE",
+          "text_color": [
+            0.6399999856948853,
+            0.7699999809265137,
+            0.9200000166893005,
+            1.0
+          ],
+          "texture": "",
+          "uv_max": [
+            1.0,
+            1.0
+          ],
+          "uv_min": [
+            0.0,
+            0.0
+          ],
+          "value": 0.5
+        }
+      },
+      "name": "Title",
+      "parent": "CardReactor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "ui_layout": {
+          "align": "stretch",
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "clip_children": false,
+          "columns": 2,
+          "flex_grow": 0.0,
+          "layout": "free",
+          "max_offset": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "pivot": [
+            0.0,
+            0.0
+          ],
+          "scrollable": false,
+          "size": [
+            180.0,
+            34.0
+          ],
+          "spacing": 8.0,
+          "visible": true,
+          "z_index": 0
+        },
+        "ui_widget": {
+          "accent_color": [
+            0.25999999046325684,
+            0.6800000071525574,
+            0.9599999785423279,
+            1.0
+          ],
+          "align": "left",
+          "bg_color": [
+            0.09000000357627869,
+            0.11999999731779099,
+            0.18000000715255737,
+            0.8999999761581421
+          ],
+          "border_color": [
+            0.3400000035762787,
+            0.46000000834465027,
+            0.6600000262260437,
+            0.8999999761581421
+          ],
+          "border_width": 1.5,
+          "checked": false,
+          "font_size": 24.0,
+          "hover_color": [
+            0.18000000715255737,
+            0.27000001072883606,
+            0.41999998688697815,
+            0.9599999785423279
+          ],
+          "id": "",
+          "interactable": true,
+          "kind": "label",
+          "max_length": 64,
+          "max_value": 1.0,
+          "min_value": 0.0,
+          "placeholder": "Type here...",
+          "preserve_aspect": false,
+          "step": 0.0,
+          "text": "68% OUTPUT",
+          "text_color": [
+            0.9599999785423279,
+            0.9800000190734863,
+            1.0,
+            1.0
+          ],
+          "texture": "",
+          "uv_max": [
+            1.0,
+            1.0
+          ],
+          "uv_min": [
+            0.0,
+            0.0
+          ],
+          "value": 0.5
+        }
+      },
+      "name": "Metric",
+      "parent": "CardReactor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "components": {
+        "ui_layout": {
+          "align": "stretch",
+          "anchor_max": [
+            0.0,
+            0.0
+          ],
+          "anchor_min": [
+            0.0,
+            0.0
+          ],
+          "clip_children": false,
+          "columns": 2,
+          "flex_grow": 0.0,
+          "layout": "free",
+          "max_offset": [
+            0.0,
+            0.0
+          ],
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "padding": [
+            0.0,
+            0.0
+          ],
+          "pivot": [
+            0.0,
+            0.0
+          ],
+          "scrollable": false,
+          "size": [
+            180.0,
+            22.0
+          ],
+          "spacing": 8.0,
+          "visible": true,
+          "z_index": 0
+        },
+        "ui_widget": {
+          "accent_color": [
+            0.9599999785423279,
+            0.7200000286102295,
+            0.2800000011920929,
+            1.0
+          ],
+          "align": "left",
+          "bg_color": [
+            0.05999999865889549,
+            0.09000000357627869,
+            0.14000000059604645,
+            0.949999988079071
+          ],
+          "border_color": [
+            0.23999999463558197,
+            0.36000001430511475,
+            0.5400000214576721,
+            0.8999999761581421
+          ],
+          "border_width": 1.0,
+          "checked": false,
+          "font_size": 18.0,
+          "hover_color": [
+            0.18000000715255737,
+            0.27000001072883606,
+            0.41999998688697815,
+            0.9599999785423279
+          ],
+          "id": "",
+          "interactable": true,
+          "kind": "progress_bar",
+          "max_length": 64,
+          "max_value": 1.0,
+          "min_value": 0.0,
+          "placeholder": "Type here...",
+          "preserve_aspect": false,
+          "step": 0.0,
+          "text": "",
+          "text_color": [
+            0.9399999976158142,
+            0.9700000286102295,
+            1.0,
+            1.0
+          ],
+          "texture": "",
+          "uv_max": [
+            1.0,
+            1.0
+          ],
+          "uv_min": [
+            0.0,
+            0.0
+          ],
+          "value": 0.6800000071525574
+        }
+      },
+      "name": "Bar",
+      "parent": "CardReactor",
+      "transform": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      }
+    }
+  ],
+  "name": "CardReactor",
+  "prefab_version": 1
+}

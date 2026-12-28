@@ -9,6 +9,8 @@ struct BatchParams
 {
     float4x4 u_batch_view_proj;
     float4 u_batch_params;
+    float4 u_batch_cutout;
+    float4 u_batch_extra;
 };
 
 struct ParticleChunk
@@ -58,18 +60,18 @@ void meshVertex(thread const float4& position_size, thread const float4& color, 
     float light = 0.319999992847442626953125 + (0.680000007152557373046875 * fast::max(0.0, dot(normal, float3(-0.410364687442779541015625, 0.729537189006805419921875, 0.54715287685394287109375))));
     v_color = float4(color.xyz * light, color.w);
     v_uv = a_uv;
-    v_params = float4(0.0);
+    v_params = float4(0.0, 0.0, _64.u_batch_extra.y, _64.u_batch_extra.z);
     v_outline = float4(0.0);
     gl_Position = _64.u_batch_view_proj * float4(pos, 1.0);
 }
 
-vertex main0_out main0(main0_in in [[stage_in]], constant BatchParams& _64 [[buffer(0)]], constant ParticleChunk& _166 [[buffer(8)]], uint gl_InstanceIndex [[instance_id]])
+vertex main0_out main0(main0_in in [[stage_in]], constant BatchParams& _64 [[buffer(0)]], constant ParticleChunk& _173 [[buffer(8)]], uint gl_InstanceIndex [[instance_id]])
 {
     main0_out out = {};
     uint i = uint(int(gl_InstanceIndex)) * 3u;
-    float4 param = _166.u_particles[i];
-    float4 param_1 = _166.u_particles[i + 1u];
-    float param_2 = _166.u_particles[i + 2u].x;
+    float4 param = _173.u_particles[i];
+    float4 param_1 = _173.u_particles[i + 1u];
+    float param_2 = _173.u_particles[i + 2u].x;
     meshVertex(param, param_1, param_2, in.a_position, _64, in.a_normal, out.v_color, out.v_uv, in.a_uv, out.v_params, out.v_outline, out.gl_Position);
     out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal
     return out;

@@ -19,7 +19,10 @@ void main()
 {
     // Both attachments use the same pixel coordinates, even for sub-viewports.
     float scene = textureLod(u_scene_depth, gl_FragCoord.xy * u_depth_params.xy, 0.0).r;
-    vec4 color = texture(u_batch_texture, v_uv) * v_color;
     float fade = gsDepthFade(scene, gl_FragCoord.z, u_depth_params.z, u_depth_coeff);
-    out_color = vec4(color.rgb, color.a * fade);
+    if (fade <= 0.001) discard;
+    vec4 color = texture(u_batch_texture, v_uv) * v_color;
+    float a = color.a * fade;
+    if (v_params.z > 0.0 && a <= v_params.z) discard;
+    out_color = vec4(color.rgb, a);
 }

@@ -20,6 +20,7 @@ struct main0_in
 {
     float2 v_uv [[user(locn0)]];
     float4 v_color [[user(locn1)]];
+    float4 v_params [[user(locn2)]];
 };
 
 static inline __attribute__((always_inline))
@@ -50,12 +51,31 @@ fragment main0_out main0(main0_in in [[stage_in]], constant ParticleDepth& _91 [
 {
     main0_out out = {};
     float scene = u_scene_depth.sample(u_scene_depthSmplr, (gl_FragCoord.xy * _91.u_depth_params.xy), level(0.0)).x;
-    float4 color = u_batch_texture.sample(u_batch_textureSmplr, in.v_uv) * in.v_color;
     float param = scene;
     float param_1 = gl_FragCoord.z;
     float param_2 = _91.u_depth_params.z;
     float4 param_3 = _91.u_depth_coeff;
     float fade = gsDepthFade(param, param_1, param_2, param_3);
-    out.out_color = float4(color.xyz, color.w * fade);
+    if (fade <= 0.001000000047497451305389404296875)
+    {
+        discard_fragment();
+    }
+    float4 color = u_batch_texture.sample(u_batch_textureSmplr, in.v_uv) * in.v_color;
+    float a = color.w * fade;
+    bool _141 = in.v_params.z > 0.0;
+    bool _148;
+    if (_141)
+    {
+        _148 = a <= in.v_params.z;
+    }
+    else
+    {
+        _148 = _141;
+    }
+    if (_148)
+    {
+        discard_fragment();
+    }
+    out.out_color = float4(color.xyz, a);
     return out;
 }

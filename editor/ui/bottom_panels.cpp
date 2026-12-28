@@ -522,7 +522,100 @@ namespace Genesis
                                  frame_ms_ring_.data(),
                                  (int)frame_ms_ring_.size(),
                                  (int)frame_ms_head_,
-                                 nullptr, 0.0f, 33.3f, ImVec2(-1.0f, 70.0f));
+                                 nullptr, 0.0f, 33.3f, ImVec2(-1.0f, 44.0f));
+            }
+
+            ImGui::Separator();
+            auto &rs = engine_->render().settings();
+            const auto &od = st.overdraw;
+            ImGui::TextColored(Theme::vec4(Theme::kAccentBright), "Transparent Overdraw Analyzer");
+            ImGui::SameLine();
+            ImGui::Checkbox("Heatmap##dbg_od", &rs.transparent_overdraw_view);
+            ImGui::SameLine();
+            int res_idx = int(rs.transparent_particle_resolution);
+            ImGui::SetNextItemWidth(104.0f);
+            if (ImGui::Combo("##dbg_res", &res_idx, "Full (1x)\0Half (1/2x)\0Auto\0"))
+                rs.transparent_particle_resolution = Render::TransparentResolution(std::clamp(res_idx, 0, 2));
+            ImGui::SameLine();
+            ImGui::Checkbox("Coalesce##dbg_od", &rs.transparent_batch_coalescing);
+            ImGui::SameLine();
+            ImGui::Checkbox("Tight##dbg_od", &rs.transparent_tight_billboards);
+            ImGui::SameLine();
+            ImGui::Checkbox("Alpha Trim##dbg_od", &rs.transparent_alpha_discard);
+            ImGui::SameLine();
+            ImGui::Checkbox("Transmittance Cull##dbg_od", &rs.transparent_transmittance_cull);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Mobile Preset##dbg_od"))
+            {
+                rs.transparent_particle_resolution = Render::TransparentResolution::Auto;
+                rs.transparent_auto_half_res_fill = 1.2f;
+                rs.transparent_tight_billboards = true;
+                rs.transparent_alpha_discard = true;
+                rs.transparent_transmittance_cull = true;
+                rs.transparent_max_particle_screen_size = 0.45f;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##dbg_od"))
+            {
+                const Render::RenderSettings def{};
+                rs.transparent_overdraw_view = def.transparent_overdraw_view;
+                rs.transparent_batch_coalescing = def.transparent_batch_coalescing;
+                rs.transparent_tight_billboards = def.transparent_tight_billboards;
+                rs.transparent_alpha_discard = def.transparent_alpha_discard;
+                rs.transparent_particle_resolution = def.transparent_particle_resolution;
+                rs.transparent_auto_half_res_fill = def.transparent_auto_half_res_fill;
+                rs.transparent_transmittance_cull = def.transparent_transmittance_cull;
+                rs.transparent_max_particle_screen_size = def.transparent_max_particle_screen_size;
+                rs.transparent_overdraw_budget = def.transparent_overdraw_budget;
+            }
+
+            const float saved = od.raw_fill_ratio > 1e-4f
+                ? std::clamp((1.0f - od.effective_fill_ratio / od.raw_fill_ratio) * 100.0f, 0.0f, 100.0f) : 0.0f;
+            const uint32_t culled_total = od.culled_occluded + od.culled_budget + od.culled_near_size +
+                                          od.culled_subpixel + od.culled_frustum;
+            ImGui::Text("Fill %.2fx -> %.2fx (%.0f%% saved)  |  Peak %u  |  Hot(>4x) %.1f%%  |  Draws %u  |  Depth Splits %u  |  Half-Res %s (%u)  |  Culled %u",
+                        od.raw_fill_ratio, od.effective_fill_ratio, saved,
+                        od.max_layers, od.hot_tiles_pct, od.transparent_draws, od.depth_pass_splits,
+                        od.half_res_active ? "ON" : "OFF", od.half_res_particles, culled_total);
+
+            if (!od.top_contributors.empty() &&
+                ImGui::BeginTable("##od_contrib", 7,
+                                  ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
+                                  ImVec2(0.0f, 0.0f)))
+            {
+                ImGui::TableSetupColumn("Entity", ImGuiTableColumnFlags_WidthStretch, 32.f);
+                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 86.f);
+                ImGui::TableSetupColumn("Layers", ImGuiTableColumnFlags_WidthFixed, 54.f);
+                ImGui::TableSetupColumn("Raw Fill", ImGuiTableColumnFlags_WidthFixed, 68.f);
+                ImGui::TableSetupColumn("Eff Fill", ImGuiTableColumnFlags_WidthFixed, 68.f);
+                ImGui::TableSetupColumn("Peak", ImGuiTableColumnFlags_WidthFixed, 48.f);
+                ImGui::TableSetupColumn("Cost Flags", ImGuiTableColumnFlags_WidthStretch, 26.f);
+                ImGui::TableHeadersRow();
+                for (const auto &c : od.top_contributors)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    const ECS::Entity ent = engine_->world().findEntity(c.name);
+                    const bool sel = ent.valid() && selection_ && selection_->containsEntity(engine_->world(), ent);
+                    char row_lbl[192];
+                    std::snprintf(row_lbl, sizeof(row_lbl), "%s##od_%u_%u", c.name.c_str(), c.entity_id, (unsigned)c.kind);
+                    if (ImGui::Selectable(row_lbl, sel, ImGuiSelectableFlags_SpanAllColumns) && ent.valid() && selection_)
+                        selection_->selectEntity(engine_->world(), ent, false);
+                    ImGui::TableNextColumn(); ImGui::TextDisabled("%s", Render::transparentKindName(c.kind));
+                    ImGui::TableNextColumn(); ImGui::Text("%u", c.instances);
+                    ImGui::TableNextColumn(); ImGui::Text("%.2fx", c.raw_fill_ratio);
+                    ImGui::TableNextColumn(); ImGui::Text("%.2fx", c.fill_ratio);
+                    ImGui::TableNextColumn(); ImGui::Text("%u", c.max_layers);
+                    ImGui::TableNextColumn();
+                    std::string flags;
+                    if (c.half_res) flags += "Half ";
+                    if (c.depth_fade) flags += "Soft ";
+                    if (c.distortion) flags += "Warp ";
+                    if (c.additive) flags += "Add";
+                    if (flags.empty()) flags = "Alpha";
+                    ImGui::TextDisabled("%s", flags.c_str());
+                }
+                ImGui::EndTable();
             }
             ImGui::End();
         }

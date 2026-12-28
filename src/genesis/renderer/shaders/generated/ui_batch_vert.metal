@@ -7,6 +7,8 @@ struct BatchParams
 {
     float4x4 u_batch_view_proj;
     float4 u_batch_params;
+    float4 u_batch_cutout;
+    float4 u_batch_extra;
 };
 
 struct main0_out
@@ -38,4 +40,3 @@ vertex main0_out main0(main0_in in [[stage_in]], constant BatchParams& _36 [[buf
     out.gl_Position.y = -(out.gl_Position.y);    // Invert Y-axis for Metal
     return out;
 }
-

@@ -965,6 +965,43 @@ namespace Genesis
                         dl->AddText(ImVec2(vp_pos.x + 18.0f, b_max.y + 10.0f), Theme::kWarning, msg);
                     }
                 }
+
+                if (engine_->render().settings().transparent_overdraw_view)
+                {
+                    const auto &od = engine_->render().stats().overdraw;
+                    struct Stop { const char *lbl; ImU32 col; };
+                    static constexpr Stop kStops[] = {
+                        {"0.25x", IM_COL32(28, 72, 178, 255)},
+                        {"1x",    IM_COL32(36, 118, 245, 255)},
+                        {"2x",    IM_COL32(32, 215, 228, 255)},
+                        {"4x",    IM_COL32(105, 232, 62, 255)},
+                        {"6x",    IM_COL32(246, 152, 34, 255)},
+                        {"8x",    IM_COL32(242, 54, 42, 255)},
+                        {"12x+",  IM_COL32(246, 86, 232, 255)},
+                    };
+                    char summary[160];
+                    std::snprintf(summary, sizeof(summary),
+                                  "Overdraw  Fill %.2fx (raw %.2fx)  Peak %u  Hot(>4x) %.0f%%%s",
+                                  od.effective_fill_ratio, od.raw_fill_ratio, od.max_layers,
+                                  od.hot_tiles_pct, od.half_res_active ? "  [Half-Res]" : "");
+                    const ImVec2 sum_sz = ImGui::CalcTextSize(summary);
+                    const float legend_y = b_max.y + 6.0f;
+                    const float box_w = std::max(sum_sz.x + 16.0f, 360.0f);
+                    const float box_h = sum_sz.y + 26.0f;
+                    const ImVec2 l0(vp_pos.x + 10.0f, legend_y);
+                    const ImVec2 l1(l0.x + box_w, l0.y + box_h);
+                    dl->AddRectFilled(l0, l1, IM_COL32(18, 22, 28, 212), 4.0f);
+                    dl->AddRect(l0, l1, Theme::kWarning, 4.0f);
+                    dl->AddText(ImVec2(l0.x + 8.0f, l0.y + 4.0f), Theme::kText, summary);
+                    float sx = l0.x + 8.0f;
+                    const float sy = l0.y + sum_sz.y + 9.0f;
+                    for (const auto &st : kStops)
+                    {
+                        dl->AddRectFilled(ImVec2(sx, sy + 1.0f), ImVec2(sx + 10.0f, sy + 11.0f), st.col, 2.0f);
+                        dl->AddText(ImVec2(sx + 13.0f, sy - 1.0f), Theme::kTextDim, st.lbl);
+                        sx += ImGui::CalcTextSize(st.lbl).x + 22.0f;
+                    }
+                }
             }
 
             // The bottom edge is frequently the game's instruction or consent bar.
@@ -975,8 +1012,16 @@ namespace Genesis
                     alive_particles += pe.alive_count;
                 });
                 const auto &rstats = engine_->render().stats();
-                char stats_buf[192];
-                if (rstats.trails > 0 || rstats.trail_segments > 0)
+                char stats_buf[256];
+                if (rstats.overdraw.raw_fill_ratio > 0.01f)
+                    std::snprintf(stats_buf, sizeof(stats_buf),
+                                  "%s  |  %.0f FPS (%.2f ms)  |  Draws %u  |  Tris %u  |  Particles %u  |  Fill %.2fx%s",
+                                  RHI::backendTypeName(engine_->device()->backend()),
+                                  engine_->fps(), engine_->frameTimeMs(),
+                                  rstats.draw_calls, rstats.triangles, alive_particles,
+                                  rstats.overdraw.effective_fill_ratio,
+                                  rstats.overdraw.half_res_active ? " [1/2]" : "");
+                else if (rstats.trails > 0 || rstats.trail_segments > 0)
                     std::snprintf(stats_buf, sizeof(stats_buf),
                                   "%s  |  %.0f FPS (%.2f ms)  |  Draws %u  |  Tris %u  |  Particles %u  |  Trails %u (%u seg)",
                                   RHI::backendTypeName(engine_->device()->backend()),

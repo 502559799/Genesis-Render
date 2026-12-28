@@ -24,7 +24,22 @@ fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> u_batch_text
     float aa = fast::max(fwidth(d) * 0.75, 9.9999997473787516355514526367188e-05);
     if (in.v_params.x < 0.5)
     {
-        out.out_color = tex * in.v_color;
+        float4 col = tex * in.v_color;
+        bool _52 = in.v_params.z > 0.0;
+        bool _61;
+        if (_52)
+        {
+            _61 = col.w <= in.v_params.z;
+        }
+        else
+        {
+            _61 = _52;
+        }
+        if (_61)
+        {
+            discard_fragment();
+        }
+        out.out_color = col;
         return out;
     }
     float fill = smoothstep(0.5 - aa, 0.5 + aa, d);
@@ -51,4 +66,3 @@ fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> u_batch_text
     }
     return out;
 }
-

@@ -197,6 +197,20 @@ namespace Genesis
                 b.src_alpha = RHI::BlendFactor::One;
                 b.dst_alpha = RHI::BlendFactor::OneMinusSrcAlpha;
                 break;
+            case BlendPreset::HalfResAlpha:
+                b.blend_enable = true;
+                b.src_color = RHI::BlendFactor::SrcAlpha;
+                b.dst_color = RHI::BlendFactor::OneMinusSrcAlpha;
+                b.src_alpha = RHI::BlendFactor::Zero;
+                b.dst_alpha = RHI::BlendFactor::OneMinusSrcAlpha;
+                break;
+            case BlendPreset::HalfResComposite:
+                b.blend_enable = true;
+                b.src_color = RHI::BlendFactor::One;
+                b.dst_color = RHI::BlendFactor::SrcAlpha;
+                b.src_alpha = RHI::BlendFactor::Zero;
+                b.dst_alpha = RHI::BlendFactor::One;
+                break;
             }
             if (key.layout) d.resource_layout = *key.layout;
             d.color_formats[0] = key.color_format;
