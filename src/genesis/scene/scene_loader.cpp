@@ -1143,6 +1143,14 @@ namespace Genesis
                                 emitter.shape = emissionShapeFrom(j["shape"].get<std::string>(), emitter.shape);
                             if (j.contains("render_mode") && j["render_mode"].is_string())
                                 Particles::parseParticleRenderMode(j["render_mode"].get<std::string>(), emitter.render_mode);
+                            else if (j.contains("render_mode") && j["render_mode"].is_number_integer())
+                            {
+                                const auto mode = j["render_mode"].get<uint32_t>();
+                                if (mode <= uint32_t(ECS::ParticleRenderMode::Mesh))
+                                    emitter.render_mode = ECS::ParticleRenderMode(mode);
+                            }
+                            emitter.mesh_source = s(j, "mesh_source", "");
+                            emitter.soft_distance = std::max(0.f, f(j, "soft_distance", 0.f));
                             emitter.velocity_stretch = f(j, "velocity_stretch", emitter.velocity_stretch);
                             emitter.length_scale = f(j, "length_scale", emitter.length_scale);
                             emitter.sheet_columns = (uint32_t)std::clamp((int)f(j, "sheet_columns", (float)emitter.sheet_columns), 1, 64);

@@ -26,6 +26,7 @@ namespace Genesis
     namespace Render
     {
         // Everything the renderer needs to draw into a target.
+        class RenderTexture;
         struct TargetRef
         {
             RHI::RHIRenderPass *pass_clear = nullptr;
@@ -44,6 +45,9 @@ namespace Genesis
             // True for HDR scene colour (tone mapped when presented).
             bool hdr = false;
             const void *identity = nullptr; // stable id (RenderTexture*, swapchain, ...)
+            RenderTexture *owner = nullptr;
+            RHI::RHIRenderPass *color_load = nullptr;
+            RHI::RHIFramebuffer *color_framebuffer = nullptr;
 
             bool valid() const { return framebuffer && pass_clear && pass_load && width && height; }
             bool operator==(const TargetRef &o) const { return identity == o.identity && framebuffer == o.framebuffer; }
@@ -73,6 +77,8 @@ namespace Genesis
             RHI::RHITexture *depth() const { return ref_.depth; }
             RHI::RHISampler *sampler() const { return sampler_; }
             const TargetRef &target() const { return ref_; }
+            // Load existing colour while sampling detached scene depth.
+            TargetRef colorOnlyTarget();
 
             // Marks this texture as a "display" target (row 0 at the top),
             // used for the capture target whose readback is top-down.

@@ -2098,7 +2098,7 @@ namespace Genesis
                 pushSnap("Toggle GPU Particle Simulation", flags_before);
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Simulate and draw additive camera billboards on the GPU.\n"
+                ImGui::SetTooltip("Simulate additive camera billboards or meshes on the GPU.\n"
                                   "Switching paths restarts this emitter. Unsupported features use the CPU.");
             if (pe.gpu_simulation)
             {
@@ -2132,53 +2132,89 @@ namespace Genesis
                 pushSnap("Change Particle Blend Mode", before);
             }
 
-            const char *render_modes[] = {"Camera Billboard", "Stretched (Velocity)", "Horizontal (Ground)", "Vertical (Upright)"};
+            const char *render_modes[] = {"Camera Billboard", "Stretched (Velocity)", "Horizontal (Ground)", "Vertical (Upright)", "Mesh"};
             int rm_i = (int)pe.render_mode;
-            if (ImGui::Combo("Render Mode", &rm_i, render_modes, 4))
+            if (ImGui::Combo("Render Mode", &rm_i, render_modes, IM_ARRAYSIZE(render_modes)))
             {
                 const std::string before = pdesc->capture_json(*engine_, entity).dump();
                 pe.render_mode = (ECS::ParticleRenderMode)rm_i;
                 pushSnap("Change Particle Render Mode", before);
             }
+            if (pe.render_mode == ECS::ParticleRenderMode::Mesh)
+            {
+                auto &world = engine_->world();
+                if (ImGui::BeginCombo("Mesh Source", pe.mesh_source.empty() ? "Unit Cube" : pe.mesh_source.c_str()))
+                {
+                    auto choice = [&](const std::string &name) {
+                        if (!ImGui::Selectable(name.empty() ? "Unit Cube" : name.c_str(), pe.mesh_source == name)) return;
+                        const auto before = pdesc->capture_json(*engine_, entity).dump();
+                        pe.mesh_source = name;
+                        pushSnap("Change Particle Mesh", before);
+                    };
+                    choice("");
+                    world.each<ECS::MeshComponent>([&](ECS::Entity source, ECS::MeshComponent &) {
+                        const auto &name = world.entityName(source);
+                        if (name.empty() || !engine_->render().particleSourceMesh(world, source)) return;
+                        ImGui::PushID((int)source.id);
+                        choice(name);
+                        ImGui::PopID();
+                    });
+                    ImGui::EndCombo();
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("First static mesh of a uniquely named scene node. The source can be hidden.\n"
+                                      "Particle size sets the longest axis. Particle color and a fixed light shade the faces.");
+                if (!pe.mesh_source.empty() && !engine_->render().particleSourceMesh(world, world.findEntity(pe.mesh_source)))
+                    ImGui::TextWrapped("No static mesh found. Using the unit cube.");
+                ImGui::TextDisabled("Uses geometry and particle color only");
+            }
+            ImGui::DragFloat("Soft Distance", &pe.soft_distance, .005f, 0.f, 100.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            track("Change Particle Soft Distance");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Fade near opaque surfaces over this distance in world units.\n"
+                                  "Zero disables the effect. Requires a sampleable scene depth buffer.");
             if (pe.render_mode == ECS::ParticleRenderMode::StretchedBillboard)
             {
                 ImGui::DragFloat("Velocity Stretch", &pe.velocity_stretch, 0.005f, 0.0f, 2.0f); track();
                 ImGui::DragFloat("Length Scale", &pe.length_scale, 0.05f, 0.1f, 20.0f); track();
             }
 
-            char tbuf[256] = {};
-            std::snprintf(tbuf, sizeof(tbuf), "%s", pe.texture.c_str());
-            if (ImGui::InputText("Sprite Texture", tbuf, sizeof(tbuf))) pe.texture = tbuf;
-            track("Edit Particle Texture");
-            if (ImGui::BeginDragDropTarget())
+            if (pe.render_mode != ECS::ParticleRenderMode::Mesh)
             {
-                if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                char tbuf[256] = {};
+                std::snprintf(tbuf, sizeof(tbuf), "%s", pe.texture.c_str());
+                if (ImGui::InputText("Sprite Texture", tbuf, sizeof(tbuf))) pe.texture = tbuf;
+                track("Edit Particle Texture");
+                if (ImGui::BeginDragDropTarget())
+                {
+                    if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GENESIS_VFS_ASSET"))
+                    {
+                        const std::string before = pdesc->capture_json(*engine_, entity).dump();
+                        pe.texture = stripResPrefix(std::string((const char *)pl->Data));
+                        pushSnap("Assign Particle Texture", before);
+                    }
+                    ImGui::EndDragDropTarget();
+                }
                 {
                     const std::string before = pdesc->capture_json(*engine_, entity).dump();
-                    pe.texture = stripResPrefix(std::string((const char *)pl->Data));
-                    pushSnap("Assign Particle Texture", before);
+                    if (drawVfxBuiltinTextureBar("##pe_tex", pe.texture))
+                        pushSnap("Select Builtin VFX Texture", before);
                 }
-                ImGui::EndDragDropTarget();
-            }
-            {
-                const std::string before = pdesc->capture_json(*engine_, entity).dump();
-                if (drawVfxBuiltinTextureBar("##pe_tex", pe.texture))
-                    pushSnap("Select Builtin VFX Texture", before);
-            }
 
-            if (ImGui::TreeNode("Flipbook / Sprite Sheet"))
-            {
-                int cols = (int)pe.sheet_columns;
-                int rows = (int)pe.sheet_rows;
-                if (ImGui::DragInt("Columns", &cols, 1, 1, 64)) pe.sheet_columns = (uint32_t)std::clamp(cols, 1, 64);
-                track();
-                if (ImGui::DragInt("Rows", &rows, 1, 1, 64)) pe.sheet_rows = (uint32_t)std::clamp(rows, 1, 64);
-                track();
-                ImGui::DragFloat("Flipbook FPS (0=Life)", &pe.sheet_fps, 0.5f, 0.0f, 120.0f); track();
-                const std::string rb = pdesc->capture_json(*engine_, entity).dump();
-                if (ImGui::Checkbox("Random Start Frame", &pe.sheet_random_start))
-                    pushSnap("Toggle Flipbook Random Start", rb);
-                ImGui::TreePop();
+                if (ImGui::TreeNode("Flipbook / Sprite Sheet"))
+                {
+                    int cols = (int)pe.sheet_columns;
+                    int rows = (int)pe.sheet_rows;
+                    if (ImGui::DragInt("Columns", &cols, 1, 1, 64)) pe.sheet_columns = (uint32_t)std::clamp(cols, 1, 64);
+                    track();
+                    if (ImGui::DragInt("Rows", &rows, 1, 1, 64)) pe.sheet_rows = (uint32_t)std::clamp(rows, 1, 64);
+                    track();
+                    ImGui::DragFloat("Flipbook FPS (0=Life)", &pe.sheet_fps, 0.5f, 0.0f, 120.0f); track();
+                    const std::string rb = pdesc->capture_json(*engine_, entity).dump();
+                    if (ImGui::Checkbox("Random Start Frame", &pe.sheet_random_start))
+                        pushSnap("Toggle Flipbook Random Start", rb);
+                    ImGui::TreePop();
+                }
             }
 
             ImGui::DragFloat2("Lifetime Min/Max", &pe.lifetime_min, 0.02f, 0.02f, 30.0f); track();

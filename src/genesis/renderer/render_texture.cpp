@@ -89,6 +89,7 @@ namespace Genesis
             width = std::max(1u, width);
             height = std::max(1u, height);
             ++generation_;
+            ref_.owner = this;
 
             RHI::TextureDesc cd;
             cd.type = RHI::TextureType::Tex2D;
@@ -177,6 +178,31 @@ namespace Genesis
             return true;
         }
 
+        TargetRef RenderTexture::colorOnlyTarget()
+        {
+            if (!valid() || !ref_.depth) return {};
+            if (!ref_.color_framebuffer)
+            {
+                auto desc = makePass(name_ + ".color_only", ref_.color_format, RHI::PixelFormat::Undefined, false);
+                ref_.color_load = device_->createRenderPass(desc);
+                if (!ref_.color_load) return {};
+                RHI::FramebufferDesc fb;
+                fb.name = name_ + ".color_only";
+                fb.width = ref_.width;
+                fb.height = ref_.height;
+                fb.render_pass = desc;
+                fb.attachments.push_back({ref_.color, 0, 0});
+                ref_.color_framebuffer = device_->createFramebuffer(fb);
+                if (!ref_.color_framebuffer) return {};
+            }
+            auto result = ref_;
+            result.framebuffer = ref_.color_framebuffer;
+            result.pass_clear = result.pass_load = ref_.color_load;
+            result.depth_format = RHI::PixelFormat::Undefined;
+            result.depth = nullptr;
+            return result;
+        }
+
         void RenderTexture::destroy(bool deferred)
         {
             if (hook_) hook_(this, hook_user_);
@@ -186,8 +212,9 @@ namespace Genesis
             RHI::RHIFramebuffer *fb = ref_.framebuffer;
             RHI::RHITexture *depth = ref_.depth;
             RHI::RHITexture *color = ref_.color;
-            auto work = [device, fb, depth, color]()
+            auto work = [device, fb, depth, color, color_fb = ref_.color_framebuffer]()
             {
+                if (color_fb) device->destroyFramebuffer(color_fb);
                 if (fb) device->destroyFramebuffer(fb);
                 if (depth) device->destroyTexture(depth);
                 if (color) device->destroyTexture(color);
@@ -195,6 +222,8 @@ namespace Genesis
             if (deferred && defer_) defer_(work);
             else work();
             ref_.framebuffer = nullptr;
+            ref_.color_framebuffer = nullptr;
+            ref_.color_load = nullptr;
             ref_.depth = nullptr;
             ref_.color = nullptr;
             ref_.pass_clear = ref_.pass_load = nullptr;

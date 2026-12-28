@@ -1178,7 +1178,9 @@ namespace Genesis
                                       p.additive = (p.blend_mode == ECS::BlendMode::Additive);
                                   })
                     .property("additive", &PE::additive)
-                    .enumProperty("render_mode", names({"billboard", "stretched", "horizontal", "vertical"}),
+                    .property("mesh_source", &PE::mesh_source)
+                    .property("soft_distance", &PE::soft_distance).range(0.f, 100.f)
+                    .enumProperty("render_mode", names({"billboard", "stretched", "horizontal", "vertical", "mesh"}),
                                   [](PE &p) { return (int)p.render_mode; },
                                   [](PE &p, int v) { p.render_mode = (ECS::ParticleRenderMode)v; })
                     .property("velocity_stretch", &PE::velocity_stretch).range(0.0f, 2.0f)

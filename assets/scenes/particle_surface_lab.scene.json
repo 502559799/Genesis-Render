@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "name": "M3-2 / Particle Surface Lab",
+  "render": {"pipeline": "forward", "framegraph": false, "tonemap": "aces", "exposure": 1.08, "gamma": 2.2, "ambient": [0.1, 0.15, 0.24, 1], "ambient_intensity": 0.7, "shading": "cook_torrance", "shadows": false, "taa": false, "bloom": false, "ssao": false, "dynamic_resolution": false, "render_scale": 1.0, "prewarm_pipelines": true},
+  "environment": {"skybox": false, "ibl": false},
+  "entities": [
+    {"name": "Reference Camera", "transform": {"position": [0, 0.62, 7.8], "euler": [-4.5, 0, 0]}, "components": {"camera": {"active": true, "fov": 31, "near": 0.05, "far": 50, "clear_color": [0.002, 0.004, 0.013, 1]}}},
+    {"name": "Key", "transform": {"euler": [-32, -28, 0]}, "components": {"light": {"type": "directional", "color": [0.64, 0.81, 1, 1], "intensity": 2.4}}},
+    {"name": "Rim", "transform": {"euler": [-20, 68, 0]}, "components": {"light": {"type": "directional", "color": [1, 0.64, 0.37, 1], "intensity": 2.0}}},
+    {"name": "Ring Geometry", "mesh": {"kind": "torus", "detail": 12, "visible": false}},
+    {"name": "Backing", "mesh": {"kind": "box", "detail": 48}, "transform": {"position": [0, 0, -2.5], "scale": [28, 12, 0.04]}, "material": "Midnight"},
+    {"name": "Floor", "mesh": {"kind": "box", "detail": 48}, "transform": {"position": [0, -1.55, 0], "scale": [28, 0.06, 10]}, "material": "Ink"},
+    {"name": "A / Mesh / plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [-2.44, -1.39, 0], "scale": [2.0, 0.21, 2.0]}, "material": "Graphite"},
+    {"name": "A / Mesh / rim", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [-2.44, -1.29, 0], "scale": [2.02, 0.022, 2.02]}, "material": "Brass"},
+    {"name": "A / Mesh / cap", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [-2.44, -1.23, 0], "scale": [1.96, 0.11, 1.96]}, "material": "Basalt"},
+    {"name": "A / Mesh", "transform": {"position": [-2.44, -1.12, 0]}, "components": {"particle_emitter": {"version": 1, "capacity": 80, "seed": 42, "gpu_simulation": true, "texture": "builtin:soft", "render_mode": 4, "mesh_source": "Ring Geometry", "emission_rate": 15, "lifetime_min": 2.05, "lifetime_max": 2.32, "prewarm": 2.4, "shape": 5, "shape_radius": 0.44, "speed_min": 0.98, "speed_max": 1.15, "spread": 4, "direction": [0, 1, 0], "angular_velocity": 3, "vortex_strength": 0.43, "radial_acceleration": -0.45, "gravity": [0, 0.33, 0], "damping": 0.05, "base_size": 0.31, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [1, 0.21, 0.06, 0.95]}, {"time": 0.42, "color": [1, 0.65, 0.19, 0.98]}, {"time": 0.88, "color": [0.44, 0.71, 1, 0.91]}, {"time": 1, "color": [0.2, 0.6, 1, 0]}], "size_curve": [{"time": 0, "size": 0.28}, {"time": 0.28, "size": 1}, {"time": 0.72, "size": 0.86}, {"time": 1, "size": 0.25}]}}},
+    {"name": "A / Mesh / label", "transform": {"position": [-2.44, 1.75, 0]}, "components": {"text": {"text": "MESH   /   RINGS", "size": 0.155, "screen_space": false, "billboard": true, "outline": 0.1, "color": [1, 0.74, 0.4, 1]}}},
+    {"name": "B / Hard / plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [0, -1.39, 0], "scale": [2.0, 0.21, 2.0]}, "material": "Graphite"},
+    {"name": "B / Hard / rim", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [0, -1.29, 0], "scale": [2.02, 0.022, 2.02]}, "material": "Ice"},
+    {"name": "B / Hard / cap", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [0, -1.23, 0], "scale": [1.96, 0.11, 1.96]}, "material": "Basalt"},
+    {"name": "B / Hard / occluder", "mesh": {"kind": "sphere", "detail": 48}, "transform": {"position": [0, -0.93, -0.38], "scale": [1.83, 1.83, 1.83]}, "material": "Basalt"},
+    {"name": "B / Hard", "transform": {"position": [0, -0.55, 0]}, "components": {"particle_emitter": {"version": 1, "capacity": 48, "seed": 44, "gpu_simulation": true, "soft_distance": 0, "texture": "builtin:smoke", "emission_rate": 19, "lifetime_min": 1.36, "lifetime_max": 1.88, "prewarm": 2, "shape": 3, "shape_extents": [0.39, 0.065, 0.033], "speed_min": 0.64, "speed_max": 0.98, "spread": 8, "direction": [0, 1, 0], "angular_velocity": 0.55, "base_size": 1.3, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [0.08, 0.68, 1, 0.6]}, {"time": 0.44, "color": [0.06, 0.44, 0.99, 0.32]}, {"time": 0.8, "color": [0.49, 0.21, 0.98, 0.17]}, {"time": 1, "color": [0.68, 0.16, 1, 0]}], "size_curve": [{"time": 0, "size": 0.92}, {"time": 0.5, "size": 1}, {"time": 1, "size": 0.77}]}}},
+    {"name": "B / Hard / label", "transform": {"position": [0, 1.75, 0]}, "components": {"text": {"text": "HARD   /   0.00", "size": 0.155, "screen_space": false, "billboard": true, "outline": 0.1, "color": [0.47, 0.86, 1, 1]}}},
+    {"name": "C / Soft / plinth", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [2.44, -1.39, 0], "scale": [2.0, 0.21, 2.0]}, "material": "Graphite"},
+    {"name": "C / Soft / rim", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [2.44, -1.29, 0], "scale": [2.02, 0.022, 2.02]}, "material": "Ice"},
+    {"name": "C / Soft / cap", "mesh": {"kind": "cylinder", "detail": 48}, "transform": {"position": [2.44, -1.23, 0], "scale": [1.96, 0.11, 1.96]}, "material": "Basalt"},
+    {"name": "C / Soft / occluder", "mesh": {"kind": "sphere", "detail": 48}, "transform": {"position": [2.44, -0.93, -0.38], "scale": [1.83, 1.83, 1.83]}, "material": "Basalt"},
+    {"name": "C / Soft", "transform": {"position": [2.44, -0.55, 0]}, "components": {"particle_emitter": {"version": 1, "capacity": 48, "seed": 44, "gpu_simulation": true, "soft_distance": 0.52, "texture": "builtin:smoke", "emission_rate": 19, "lifetime_min": 1.36, "lifetime_max": 1.88, "prewarm": 2, "shape": 3, "shape_extents": [0.39, 0.065, 0.033], "speed_min": 0.64, "speed_max": 0.98, "spread": 8, "direction": [0, 1, 0], "angular_velocity": 0.55, "base_size": 1.3, "additive": true, "blend_mode": 1, "color_gradient": [{"time": 0, "color": [0.08, 0.68, 1, 0.6]}, {"time": 0.44, "color": [0.06, 0.44, 0.99, 0.32]}, {"time": 0.8, "color": [0.49, 0.21, 0.98, 0.17]}, {"time": 1, "color": [0.68, 0.16, 1, 0]}], "size_curve": [{"time": 0, "size": 0.92}, {"time": 0.5, "size": 1}, {"time": 1, "size": 0.77}]}}},
+    {"name": "C / Soft / label", "transform": {"position": [2.44, 1.75, 0]}, "components": {"text": {"text": "SOFT   /   0.52", "size": 0.155, "screen_space": false, "billboard": true, "outline": 0.1, "color": [0.47, 0.86, 1, 1]}}}
+  ],
+  "materials": [
+    {"name": "Graphite", "base_color": [0.033, 0.05, 0.093, 1], "roughness": 0.32, "metallic": 0.54},
+    {"name": "Midnight", "base_color": [0.003, 0.006, 0.018, 1], "shading": "unlit"},
+    {"name": "Ink", "base_color": [0.006, 0.012, 0.032, 1], "shading": "unlit"},
+    {"name": "Blue", "base_color": [0.012, 0.046, 0.087, 1], "shading": "unlit"},
+    {"name": "Ice", "base_color": [0.065, 0.68, 1, 1], "shading": "unlit"},
+    {"name": "Brass", "base_color": [1, 0.5, 0.15, 1], "shading": "unlit"},
+    {"name": "Basalt", "base_color": [0.035, 0.066, 0.12, 1], "metallic": 0.22, "roughness": 0.62}
+  ]
+}

@@ -120,6 +120,29 @@ namespace Genesis
             return key;
         }
 
+        PipelineKey RenderSystem::particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant v)
+        {
+            auto key = batchKey(target, test && !v.soft, blend);
+            auto *layout = particleLayout(v);
+            key.layout = layout ? &layout->desc() : nullptr;
+            if (v.soft)
+            {
+                key.depth_format = RHI::PixelFormat::Undefined;
+                key.fragment_shader = "scene/particle_soft.frag";
+            }
+            if (v.mesh)
+            {
+                key.vertex_shader = v.gpu ? "scene/particle_mesh_gpu.vert" : "scene/particle_mesh.vert";
+                key.vertex_layout = VertexLayoutKind::Mesh;
+            }
+            else if (v.gpu)
+            {
+                key.vertex_shader = "scene/particle_billboard.vert";
+                key.vertex_layout = VertexLayoutKind::Particle;
+            }
+            return key;
+        }
+
         PipelineKey RenderSystem::shadowKey(const TargetRef &target) const
         {
             PipelineKey key;
@@ -1514,17 +1537,149 @@ namespace Genesis
                 }
             }
 
+            // Detach the scene depth before sampling it. Adjacent particles
+            // share a single load pass, including hard particles interleaved
+            // by the transparent sort. No fullscreen depth copy or readback.
+            bool beginParticleDepth()
+            {
+                if (!depth3d_ || !target_.owner || !target_.depth) return false;
+                // Allocate the alternate framebuffer only outside a pass.
+                // Creating an FBO changes GL bindings on first use and resize.
+                flushBatch();
+                if (pending_clear_) ensurePass();
+                endPass();
+                const auto color_only = target_.owner->colorOnlyTarget();
+                if (!color_only.valid() || color_only.color != target_.color) return false;
+                particle_target_ = target_;
+                auto *depth = target_.depth;
+                particle_layout_ = depth->currentLayout();
+                transitionParticleDepth(particle_layout_, RHI::TextureLayout::ShaderReadOnlyOptimal);
+                target_ = color_only;
+                const auto inv = view_.projection.inversed();
+                const float scale = view_.depth_zero_to_one ? 1.f : 2.f;
+                const float bias = view_.depth_zero_to_one ? 0.f : -1.f;
+                particle_depth_.coefficients = GpuVec4(inv.m[10] * scale, inv.m[14] + inv.m[10] * bias,
+                                                       inv.m[11] * scale, inv.m[15] + inv.m[11] * bias);
+                particle_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0);
+                ++rs_.stats_.particle_depth_passes;
+                return true;
+            }
+
+            void transitionParticleDepth(RHI::TextureLayout from, RHI::TextureLayout to)
+            {
+                if (from == to || to == RHI::TextureLayout::Undefined) return;
+                RHI::TextureBarrier barrier;
+                barrier.texture = particle_target_.depth;
+                barrier.old_layout = from;
+                barrier.new_layout = to;
+                cmd_->pipelineBarrier(&barrier, 1);
+            }
+
+            void endParticleDepth()
+            {
+                if (!particle_target_.depth) return;
+                flushBatch();
+                endPass();
+                transitionParticleDepth(RHI::TextureLayout::ShaderReadOnlyOptimal, particle_layout_);
+                target_ = particle_target_;
+                particle_target_ = {};
+            }
+
+            uint32_t particleDepthOffset(float distance)
+            {
+                if (particle_depth_.params.z != distance)
+                {
+                    particle_depth_.params.z = distance;
+                    particle_depth_offset_ = rs_.frames_.pushUniform(particle_depth_);
+                }
+                return particle_depth_offset_;
+            }
+
+            GpuMesh *particleMesh(const ECS::ParticleEmitterComponent &emitter)
+            {
+                if (!emitter.mesh_source.empty())
+                {
+                    if (auto *mesh = rs_.particleSourceMesh(*world_, world_->findEntity(emitter.mesh_source))) return mesh;
+                    ++rs_.stats_.particle_mesh_fallbacks;
+                }
+                return rs_.scene_->particleCube();
+            }
+
+            void drawParticleMesh(const TransparentEntry *entries, uint32_t count)
+            {
+                auto &e = *entries->particle_emitter;
+                auto &mesh = *entries->particle_mesh;
+                const bool gpu = e.gpu.id != 0;
+                const bool soft = particle_target_.depth != nullptr;
+                const RenderSystem::ParticleVariant variant{soft, true, gpu};
+                auto key = rs_.particleKey(target_, depth3d_, entries->particle_blend, variant);
+                if (!key.layout) { if (gpu) e.gpu_failed = true; return; }
+                flushBatch();
+                ensurePass();
+                auto *pipeline = rs_.pipelines_.get(key, "particles.mesh");
+                auto *instances = gpu ? rs_.gpu_particles_.meshInstances(e.gpu.id, rs_.device_, rs_.particleLayout(variant))
+                                      : rs_.particle_chunk_;
+                auto *textures = rs_.particleDepthSet(rs_.white_, rs_.linear_clamp_, particle_target_.depth);
+                if (!pipeline || !instances || !textures)
+                {
+                    if (gpu) e.gpu_failed = true;
+                    return;
+                }
+                auto extent = mesh.bounds.size();
+                BatchParamsUBO u;
+                u.view_proj = GpuMat4::from(view_.view_projection);
+                u.params = GpuVec4::from(mesh.bounds.center(), 1.f / std::max({extent.x, extent.y, extent.z, 1e-6f}));
+                uint32_t offsets[3] = {rs_.frames_.pushUniform(u)};
+                uint32_t n = 1;
+                if (soft) offsets[n++] = particleDepthOffset(e.soft_distance);
+                RHI::RHIDescriptorSet *sets[] = {textures, instances};
+                bindPipelineCached(pipeline);
+                bindVertexBufferCached(mesh.vertex_buffer, 0);
+                bindIndexBufferCached(mesh.index_buffer, mesh.index_type, 0);
+                uint32_t submitted = 0;
+                while (submitted < count)
+                {
+                    uint32_t batch = count - submitted;
+                    if (!gpu)
+                    {
+                        batch = std::min(kParticleChunkSize, batch);
+                        // Preserve sorted order on the CPU path, including GL 4.1.
+                        thread_local ParticleInstance chunk[kParticleChunkSize];
+                        for (uint32_t i = 0; i < batch; ++i)
+                        {
+                            const auto &p = *entries[submitted + i].particle;
+                            chunk[i] = {GpuVec4::from(p.position, p.size), GpuVec4::from(p.color), {p.rotation, 0, 0, 0}};
+                        }
+                        const auto bytes = sizeof(ParticleInstance) * batch;
+                        auto allocation = rs_.frames_.uploadUniform(chunk, bytes);
+                        if (!allocation.valid() || allocation.offset + sizeof(chunk) > allocation.buffer->size()) break;
+                        offsets[n] = uint32_t(allocation.offset);
+                    }
+                    cmd_->bindDescriptorSets(pipeline, sets, 2, offsets, n + (gpu ? 0 : 1));
+                    cmd_->drawIndexed(mesh.index_count, 0, 0, batch, 0);
+                    submitted += batch;
+                    ++rs_.stats_.draw_calls;
+                    ++rs_.stats_.particle_batches;
+                    ++rs_.stats_.particle_mesh_draws;
+                }
+                rs_.stats_.mesh_particles += submitted;
+                rs_.stats_.particles += submitted;
+                rs_.stats_.triangles += submitted * (mesh.index_count / 3);
+                if (gpu) rs_.stats_.gpu_particles += submitted;
+                if (soft && e.soft_distance > 0.f) rs_.stats_.soft_particles += submitted;
+            }
+
             void drawGpuEmitter(ECS::ParticleEmitterComponent &emitter, RHI::RHITexture *tex, RHI::RHISampler *sampler)
             {
                 auto *instances = rs_.gpu_particles_.output(emitter.gpu.id);
                 if (!instances || !has_target_) return;
                 flushBatch();
                 ensurePass();
-                auto key = rs_.batchKey(target_, depth3d_, BlendPreset::Additive);
-                key.vertex_shader = "scene/particle_billboard.vert";
-                key.vertex_layout = VertexLayoutKind::Particle;
+                const bool soft = particle_target_.depth != nullptr;
+                auto key = rs_.particleKey(target_, depth3d_, BlendPreset::Additive, {soft, false, true});
+                if (!key.layout) { emitter.gpu_failed = true; return; }
                 auto *pipeline = rs_.pipelines_.get(key, "particles.billboard");
-                auto *set = rs_.textureSet(rs_.batch_layout_, tex ? tex : rs_.white_, sampler, true);
+                auto *set = rs_.particleDepthSet(tex ? tex : rs_.white_, sampler, particle_target_.depth);
                 if (!pipeline || !set)
                 {
                     emitter.gpu_failed = true;
@@ -1538,8 +1693,10 @@ namespace Genesis
                 const uint32_t offset = rs_.frames_.pushUniform(u);
                 bindPipelineCached(pipeline);
                 bindVertexBufferCached(instances, 0);
-                cmd_->bindDescriptorSets(pipeline, &set, 1, &offset, 1);
+                uint32_t offsets[] = {offset, soft ? particleDepthOffset(emitter.soft_distance) : 0};
+                cmd_->bindDescriptorSets(pipeline, &set, 1, offsets, soft ? 2 : 1);
                 cmd_->draw(6, 0, emitter.alive_count, 0);
+                if (soft && emitter.soft_distance > 0.f) rs_.stats_.soft_particles += emitter.alive_count;
                 ++rs_.stats_.draw_calls;
                 ++rs_.stats_.particle_batches;
                 rs_.stats_.gpu_particles += emitter.alive_count;
@@ -1551,7 +1708,8 @@ namespace Genesis
                                       RHI::RHISampler *sampler, BlendPreset blend)
             {
                 const size_t old_segments = segments_.size();
-                beginSegment(tex, sampler, true, blend);
+                beginSegment(tex, sampler, true, blend, emitter.soft_distance);
+                if (particle_target_.depth && emitter.soft_distance > 0.f) ++rs_.stats_.soft_particles;
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
                 if (emitter.trail_enabled)
                     drawParticleTrailRibbon(emitter, particle_index, particle);
@@ -1562,6 +1720,7 @@ namespace Genesis
                 switch (emitter.render_mode)
                 {
                 case ECS::ParticleRenderMode::Billboard:
+                case ECS::ParticleRenderMode::Mesh: // handled by drawParticleMesh
                     break;
                 case ECS::ParticleRenderMode::StretchedBillboard:
                 {
@@ -1745,6 +1904,7 @@ namespace Genesis
                         transparent_entries_.push_back(entry);
                     }
                 }
+                bool batch_additive_meshes = false;
                 if (world_ && (layers & SceneParticles))
                 {
                     const Math::Frustum frustum = Math::Frustum::fromViewProjection(view_.view_projection);
@@ -1754,13 +1914,22 @@ namespace Genesis
                         RHI::RHITexture *resolved_tex = nullptr;
                         RHI::RHISampler *resolved_sampler = rs_.linear_clamp_;
                         BlendPreset resolved_blend = BlendPreset::Alpha;
-                        resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
+                        GpuMesh *mesh = nullptr;
+                        if (emitter.render_mode == ECS::ParticleRenderMode::Mesh)
+                        {
+                            mesh = particleMesh(emitter);
+                            if (!mesh) return;
+                            resolved_blend = emitter.additive || emitter.blend_mode == ECS::BlendMode::Additive
+                                ? BlendPreset::Additive : BlendPreset::Alpha;
+                        }
+                        else resolveEmitterState(emitter, resolved_tex, resolved_sampler, resolved_blend);
                         if (emitter.gpu.id)
                         {
                             if (emitter.gpu_failed) return;
                             TransparentEntry entry;
                             entry.depth = Math::length(view_.position - emitter.emitter_transform.translation());
                             entry.particle_emitter = &emitter;
+                            entry.particle_mesh = mesh;
                             entry.particle_tex = resolved_tex;
                             entry.particle_sampler = resolved_sampler;
                             entry.particle_blend = resolved_blend;
@@ -1769,16 +1938,19 @@ namespace Genesis
                             return;
                         }
 
+                        if (mesh && resolved_blend == BlendPreset::Additive) batch_additive_meshes = true;
                         const size_t limit = std::min<size_t>(emitter.alive_count, emitter.particles.size());
                         for (size_t i = 0; i < limit; ++i)
                         {
                             const ECS::Particle &p = emitter.particles[i];
                             if (!p.alive || p.color.a <= 0.001f || p.size <= 0.0f) continue;
-                            if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * 0.75f)) continue;
+                            if (rs_.settings_.frustum_culling && !frustum.intersectsSphere(p.position, p.size * (mesh ? 0.87f : 0.75f))) continue;
                             TransparentEntry entry;
                             entry.depth = Math::length(view_.position - p.position);
                             entry.particle = &p;
+                            entry.particle_entity = entity;
                             entry.particle_emitter = &emitter;
+                            entry.particle_mesh = mesh;
                             entry.particle_index = (uint32_t)i;
                             entry.particle_tex = resolved_tex;
                             entry.particle_sampler = resolved_sampler;
@@ -1804,7 +1976,7 @@ namespace Genesis
                         TransparentEntry entry;
                         entry.depth = Math::length(view_.position - bounds.center());
                         entry.trail = &trail;
-                        entry.trail_entity = entity;
+                        entry.particle_entity = entity;
                         entry.particle_tex = tex;
                         entry.particle_sampler = samp;
                         entry.particle_blend = trail.blend_mode == ECS::BlendMode::Additive
@@ -1813,16 +1985,68 @@ namespace Genesis
                         transparent_entries_.push_back(entry);
                     });
                 }
-                std::stable_sort(transparent_entries_.begin(), transparent_entries_.end(),
-                                 [](const TransparentEntry &a, const TransparentEntry &b)
+                // CPU mesh instances are collected in emitter order. Pure additive
+                // runs commute, but must never cross a sorted alpha surface.
+                auto additive = [](const TransparentEntry &entry)
                 {
-                    if (a.depth != b.depth) return a.depth > b.depth;
-                    return a.stable_id < b.stable_id;
-                });
+                    return entry.particle_emitter && entry.particle_blend == BlendPreset::Additive;
+                };
+                auto first = transparent_entries_.begin(), last = transparent_entries_.end();
+                if (!batch_additive_meshes || !std::all_of(first, last, additive))
+                {
+                    std::stable_sort(first, last, [](const TransparentEntry &a, const TransparentEntry &b)
+                    {
+                        if (a.depth != b.depth) return a.depth > b.depth;
+                        return a.stable_id < b.stable_id;
+                    });
+                    while (batch_additive_meshes && first != last)
+                    {
+                        first = std::find_if(first, last, additive);
+                        auto end = std::find_if_not(first, last, additive);
+                        if (std::any_of(first, end, [](const auto &e) { return e.particle_mesh && e.particle; }))
+                            std::stable_sort(first, end, [](const auto &a, const auto &b) {
+                                return a.particle_entity.id < b.particle_entity.id;
+                            });
+                        first = end;
+                    }
+                }
                 RenderTexturePtr background;
-                for (const TransparentEntry &entry : transparent_entries_)
+                bool depth_unavailable = false;
+                for (size_t i = 0; i < transparent_entries_.size(); ++i)
                 {
-                    if (entry.item)
+                    const auto &entry = transparent_entries_[i];
+                    auto *emitter = entry.particle_emitter;
+                    if (!emitter) endParticleDepth();
+                    else if (emitter->soft_distance > 0 && !particle_target_.depth && !depth_unavailable && !beginParticleDepth())
+                    {
+                        depth_unavailable = true;
+                        ++rs_.stats_.particle_depth_fallbacks;
+                    }
+                    if (entry.particle_mesh)
+                    {
+                        uint32_t count = 1;
+                        if (emitter->gpu.id) count = emitter->alive_count;
+                        else
+                        {
+                            // Only merge consecutive entries. In particular, never
+                            // reorder mesh particles across another alpha surface.
+                            while (i + count < transparent_entries_.size() &&
+                                   transparent_entries_[i + count].particle_emitter == emitter)
+                                ++count;
+                            if (emitter->trail_enabled)
+                            {
+                                beginSegment(rs_.white_, rs_.linear_clamp_, true, entry.particle_blend, emitter->soft_distance);
+                                for (uint32_t j = 0; j < count; ++j)
+                                {
+                                    auto &part = transparent_entries_[i + j];
+                                    drawParticleTrailRibbon(*emitter, part.particle_index, *part.particle);
+                                }
+                            }
+                            i += count - 1;
+                        }
+                        drawParticleMesh(&entry, count);
+                    }
+                    else if (entry.item)
                         drawMeshItem(entry.item->mesh, entry.item->material, entry.item->model, entry.item->normal_matrix,
                                      entry.item->pick_id, entry.item->vertex_buffer_override, entry.item->vertex_buffer_offset,
                                      entry.item->cpu_vertices, entry.item->cpu_vertex_count, &background);
@@ -1833,7 +2057,7 @@ namespace Genesis
                     else if (entry.particle_emitter)
                         drawGpuEmitter(*entry.particle_emitter, entry.particle_tex, entry.particle_sampler);
                     else if (entry.trail)
-                        drawTrailResolved(entry.trail_entity, *entry.trail, entry.particle_tex,
+                        drawTrailResolved(entry.particle_entity, *entry.trail, entry.particle_tex,
                                           entry.particle_sampler, entry.particle_blend);
                     else if (entry.sprite_index != UINT32_MAX)
                     {
@@ -1842,6 +2066,7 @@ namespace Genesis
                         quad3D(m, sprite.size, sprite.tint, sprite.billboard, &sprite);
                     }
                 }
+                endParticleDepth();
                 flushBatch();
             }
 
@@ -2036,7 +2261,7 @@ namespace Genesis
             // Batched primitives
             //--------------------------------------------------------------
             void beginSegment(RHI::RHITexture *tex, RHI::RHISampler *samp, bool is3d,
-                              BlendPreset blend = BlendPreset::Alpha)
+                              BlendPreset blend = BlendPreset::Alpha, float soft_distance = 0.f)
             {
                 if (!tex) { tex = rs_.white_; samp = rs_.linear_clamp_; }
                 const bool depth = is3d && depth3d_;
@@ -2044,7 +2269,7 @@ namespace Genesis
                 {
                     Segment &last = segments_.back();
                     if (last.texture == tex && last.sampler == samp && last.is3d == is3d && last.depth_test == depth &&
-                        last.blend == blend && (!is3d || last_view_serial_ == view_offset_) &&
+                        last.blend == blend && last.soft_distance == soft_distance && (!is3d || last_view_serial_ == view_offset_) &&
                         (is3d || last_2d_serial_ == viewport_serial()))
                         return;
                 }
@@ -2053,6 +2278,7 @@ namespace Genesis
                 s.sampler = samp;
                 s.is3d = is3d;
                 s.depth_test = depth;
+                s.soft_distance = soft_distance;
                 s.blend = blend;
                 s.first_index = (uint32_t)indices_.size();
                 BatchParamsUBO u;
@@ -2299,14 +2525,18 @@ namespace Genesis
                         for (const Segment &s : segments_)
                         {
                             if (!s.index_count) continue;
-                            auto key = rs_.batchKey(target_, s.depth_test, s.blend);
+                            const bool soft = particle_target_.depth != nullptr;
+                            auto key = soft ? rs_.particleKey(target_, s.depth_test, s.blend, {true, false, false})
+                                            : rs_.batchKey(target_, s.depth_test, s.blend);
+                            if (!key.layout) continue;
                             RHI::RHIPipeline *p = rs_.pipelines_.get(key, "batch");
-                            RHI::RHIDescriptorSet *set = rs_.textureSet(rs_.batch_layout_, s.texture, s.sampler, true);
+                            auto *set = rs_.particleDepthSet(s.texture, s.sampler, particle_target_.depth);
                             if (!p || !set) continue;
                             bindPipelineCached(p);
                             bindVertexBufferCached(vb.buffer, vb.offset);
                             bindIndexBufferCached(ib.buffer, RHI::IndexType::UInt32, ib.offset);
-                            cmd_->bindDescriptorSets(p, &set, 1, &s.matrix_offset, 1);
+                            uint32_t offsets[] = {s.matrix_offset, soft ? particleDepthOffset(s.soft_distance) : 0};
+                            cmd_->bindDescriptorSets(p, &set, 1, offsets, soft ? 2 : 1);
                             cmd_->drawIndexed(s.index_count, s.first_index, 0, 1, 0);
                             ++rs_.stats_.draw_calls;
                         }
@@ -3287,6 +3517,10 @@ namespace Genesis
             uint64_t serial_;
 
             TargetRef target_;
+            TargetRef particle_target_;
+            RHI::TextureLayout particle_layout_ = RHI::TextureLayout::Undefined;
+            ParticleDepthUBO particle_depth_{};
+            uint32_t particle_depth_offset_ = 0;
             bool has_target_ = false;
             bool graph_screen_text_ = false;
             bool graph_events_[(size_t)CameraEvent::Count]{};

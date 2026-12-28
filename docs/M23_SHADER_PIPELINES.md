@@ -42,6 +42,8 @@ cmake --build build --target GenesisPlayer GenesisEditor GenesisTests -j 8
 
 ## 预热范围
 
+[M3-2](M32_PARTICLE_SURFACES.md) 为启用粒子图层的场景增加了粒子图形管线预热。它根据设备能力和发射器配置选择 CPU 或 GPU 绘制变体。场景有软粒子时，硬粒子也可能排到采样深度的通道内，因此会同时准备这两种绘制方式。粒子模拟的计算管线仍按需创建。
+
 - [场景加载器](../src/genesis/scene/scene_loader.cpp) 只在完整场景成功加载后读取预热请求。设置为 `render.prewarm_pipelines = true` 时生效。旧场景省略字段即关闭，保存关闭状态时也省略字段。Prefab 实例化不会单独预热。
 - [预热逻辑](../src/genesis/renderer/pipeline_warmup.cpp) 从环境组件、可见网格和材质覆盖、实例化条件、UI、媒体、Forward、FrameGraph 及可视化图的活跃节点推导候选。不调用脚本、不推进模拟、不提交额外帧，也不提前执行 IBL 烘焙。自定义 CommandBuffer、运行时新增材质、设备相关回退和部分特殊路径仍按需创建。
 - 复用 [PipelineCache](../src/genesis/renderer/pipeline_cache.cpp)。无深度附件时关闭深度测试，禁用深度测试时统一无效的写入与比较状态。附件格式、资源布局、顶点布局、混合、剔除等有效差异仍分开缓存。WebGPU 在 Shader 省略绑定时只复用同名布局内的纹理类型，避免 IBL 的立方体纹理影响后处理历史纹理。

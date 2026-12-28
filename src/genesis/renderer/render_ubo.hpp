@@ -200,6 +200,19 @@ namespace Genesis
         };
         static_assert(sizeof(BatchParamsUBO) == 80, "BatchParamsUBO must match the GLSL layout");
 
+        struct ParticleDepthUBO
+        {
+            GpuVec4 coefficients;
+            GpuVec4 params;
+        };
+
+        struct ParticleInstance
+        {
+            GpuVec4 position_size, color, spin;
+        };
+        static_assert(sizeof(ParticleInstance) == 48);
+        constexpr uint32_t kParticleChunkSize = 256; // scene/particle_mesh.vert
+
         //==================================================================
         // Shading / tone mapping / sky enums (mirror GS_* in the shaders)
         //==================================================================

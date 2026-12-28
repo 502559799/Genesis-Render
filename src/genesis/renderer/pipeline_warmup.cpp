@@ -1,6 +1,7 @@
 // Scene-load preflight for the existing graphics pipeline cache. No frame,
 // resource uploads, scripts, simulation, or command buffer replay.
 #include "renderer/render_system.hpp"
+#include "particles/particle_system.hpp"
 #include "game/ui_layout.hpp"
 #include "game/world_2d.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -245,6 +246,28 @@ namespace Genesis::Render
             }
         });
 
+        if (std::any_of(modes.begin(), modes.end(), [](const auto &m) { return m.second & SceneParticles; }))
+        {
+            bool has_soft = false;
+            world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, const auto &e) {
+                has_soft |= e.enabled && e.soft_distance > 0;
+            });
+            world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, const auto &e) {
+                if (!e.enabled || warmup_.limited) return;
+                const auto blend = e.additive || e.blend_mode == ECS::BlendMode::Additive ?
+                    BlendPreset::Additive : BlendPreset::Alpha;
+                const bool gpu = e.gpu_simulation &&
+                    !Particles::ParticleSystem::gpuFallbackReason(e, device_->info().supports_compute);
+                const bool mesh = e.render_mode == ECS::ParticleRenderMode::Mesh;
+                auto prepare = [&](bool soft) {
+                    auto key = particleKey(camera, true, blend, {soft, mesh, gpu});
+                    if (key.layout) add(key);
+                };
+                if (e.soft_distance <= 0) prepare(false);
+                // A hard emitter can also sort into an existing soft pass.
+                if (has_soft) prepare(true);
+            });
+        }
         warmup_.warm = pipelines_.counts() - before;
         // Manual requests may happen during the Editor UI phase. Exclude
         // just that work, preserving prior lookups in the current frame.

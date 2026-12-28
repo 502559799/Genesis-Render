@@ -28,7 +28,11 @@ namespace Genesis
             // physics is optional. A null pointer gives collision-free motion.
             bool initialize(Physics::PhysicsSystem *physics = nullptr, bool supports_compute = false);
             // nullptr means that the GPU path can represent this configuration.
-            const char *gpuFallbackReason(const ECS::ParticleEmitterComponent &e) const;
+            static const char *gpuFallbackReason(const ECS::ParticleEmitterComponent &e, bool supports_compute);
+            const char *gpuFallbackReason(const ECS::ParticleEmitterComponent &e) const
+            {
+                return gpuFallbackReason(e, supports_compute_);
+            }
             void shutdown();
             void update(ECS::World &world, float delta_time) override;
 

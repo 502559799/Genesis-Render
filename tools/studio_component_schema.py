@@ -138,7 +138,8 @@ _COMPONENTS = {
                               local_coords="bool", one_shot="bool", prewarm="number",
                               start_delay="number", duration="number", looping="bool", seed="int",
                               fixed_fps="number", base_size="number", blend_mode="int", additive="bool",
-                              render_mode="int", velocity_stretch="number", length_scale="number",
+                              render_mode="int", mesh_source="string", soft_distance="number",
+                              gpu_simulation="bool", velocity_stretch="number", length_scale="number",
                               sheet_columns="int", sheet_rows="int", sheet_fps="number",
                               sheet_random_start="bool", trail_enabled="bool", trail_segments="int",
                               trail_lifetime="number", trail_width_scale="number", trail_min_distance="number",
@@ -248,7 +249,10 @@ _NOTES = {
               "0 or 1, pucker_threshold 0..1. Never serialize live status, tracking or landmarks.",
     "tilemap": "Flat columns*rows cells; 0 empty, atlas IDs start at 1.",
     "particle_emitter": "Version 1 uses integer shape (0..5: point,sphere,sphere_surface,box,cone,ring), "
-                        "blend_mode (0 alpha, 1 additive), render_mode (0..3: billboard,stretched,horizontal,vertical). "
+                        "blend_mode (0 alpha, 1 additive), render_mode (0..4: billboard,stretched,horizontal,vertical,mesh). "
+                        "Mesh uses the first static mesh of a named mesh_source entity or a cube if empty. "
+                        "soft_distance is a depth fade in world units, 0 disables. gpu_simulation opts into "
+                        "compute for compatible additive world-space billboards and meshes. "
                         "Built-in textures: builtin:soft|spark|ring|smoke|star. Supports flipbooks, particle trails, "
                         "velocity_curve, radial/vortex forces, start_delay/duration/looping and sub_emitters. "
                         "Preset shorthand: preset=fountain|fire|smoke|sparks|snow|magic|explosion|trail|skill_nova|hit_impact.",

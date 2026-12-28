@@ -43,6 +43,7 @@ namespace Genesis
             StretchedBillboard,
             HorizontalBillboard,
             VerticalBillboard,
+            Mesh,
         };
 
         enum class SubEmitterTrigger : uint32_t
@@ -202,6 +203,8 @@ namespace Genesis
             BlendMode blend_mode = BlendMode::Alpha;
             bool additive = false; // legacy/convenience alias for blend_mode
             ParticleRenderMode render_mode = ParticleRenderMode::Billboard;
+            std::string mesh_source; // named MeshInstance3D, empty selects a unit cube
+            float soft_distance = 0.0f; // eye-space intersection fade, zero keeps hardware depth testing
             float velocity_stretch = 0.08f; // extra length per world-unit/s in StretchedBillboard
             float length_scale = 1.0f;      // minimum length multiplier in StretchedBillboard
             uint32_t sheet_columns = 1;

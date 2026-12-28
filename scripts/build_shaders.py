@@ -104,8 +104,8 @@ def build_variant(source_path, shader_dir, dialect):
         header = "#version 450\n#define GENESIS_WGSL 1\n"
     elif dialect == "msl":
         header = "#version 450\n#define GENESIS_MSL 1\n"
-    elif source_path.endswith(".comp"):
-        # Compute shaders need GL 4.3 (SSBO + glDispatchCompute).
+    elif source_path.endswith(".comp") or "#define GS_REQUIRES_GL430 1" in body:
+        # Compute and vertex shaders consuming compute storage need GL 4.3.
         header = "#version 430\n#define GENESIS_GLSL 1\n"
     else:
         header = "#version 410\n#define GENESIS_GLSL 1\n"

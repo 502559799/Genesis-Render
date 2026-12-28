@@ -130,13 +130,15 @@ namespace Genesis::Mobile
                         "frame_ms=%.2f render_cpu_ms=%.2f upload_ms=%.3f gpu_ms=%.2f draws=%u "
                         "post_draws=%u post_write_bytes=%llu post_targets=%u post_target_bytes=%llu "
                         "capture_bytes=%llu post_output=%s gpu_particles=%u particle_dispatches=%u "
-                        "particle_fallbacks=%u particle_upload_bytes=%llu",
+                        "particle_fallbacks=%u particle_upload_bytes=%llu mesh_particles=%u particle_mesh_draws=%u "
+                        "soft_particles=%u particle_depth_passes=%u particle_depth_fallbacks=%u particle_mesh_fallbacks=%u",
                         engine.fps(), width_, height_, output_width_, output_height_, source_,
                         sample_->wall_ms, cpu[Profile::Render].ms, cpu[Profile::Upload].ms,
                         gpu ? gpu->ms : -1., draws_, post_.draws, (unsigned long long)post_.write_bytes,
                         post_.targets, (unsigned long long)post_.target_bytes,
                         (unsigned long long)post_.capture_bytes, post_.output, gpu_particles_, particle_dispatches_,
-                        particle_fallbacks_, (unsigned long long)particle_upload_bytes_);
+                        particle_fallbacks_, (unsigned long long)particle_upload_bytes_, mesh_particles_, particle_mesh_draws_,
+                        soft_particles_, particle_depth_passes_, particle_depth_fallbacks_, particle_mesh_fallbacks_);
                 sample_.reset();
             }
             if (sample_ || frame % 4 || SDL_GetTicks64() < next_ms_) return advance();
@@ -157,6 +159,12 @@ namespace Genesis::Mobile
                 particle_dispatches_ = stats.particle_dispatches;
                 particle_fallbacks_ = stats.particle_fallbacks;
                 particle_upload_bytes_ = stats.particle_upload_bytes;
+                mesh_particles_ = stats.mesh_particles;
+                particle_mesh_draws_ = stats.particle_mesh_draws;
+                particle_mesh_fallbacks_ = stats.particle_mesh_fallbacks;
+                soft_particles_ = stats.soft_particles;
+                particle_depth_passes_ = stats.particle_depth_passes;
+                particle_depth_fallbacks_ = stats.particle_depth_fallbacks;
                 post_ = stats.post;
                 sample_ = std::move(sample);
                 sampled_at_ = frame;
@@ -172,6 +180,8 @@ namespace Genesis::Mobile
         const char *source_ = "fixed";
         uint32_t gpu_particles_ = 0, particle_dispatches_ = 0, particle_fallbacks_ = 0;
         uint64_t particle_upload_bytes_ = 0;
+        uint32_t mesh_particles_ = 0, particle_mesh_draws_ = 0, particle_mesh_fallbacks_ = 0;
+        uint32_t soft_particles_ = 0, particle_depth_passes_ = 0, particle_depth_fallbacks_ = 0;
         Render::PostStats post_;
     };
 }

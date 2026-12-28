@@ -3,6 +3,7 @@
  */
 #include "resource/ktx2.hpp"
 #include "renderer/render_scene.hpp"
+#include "resource/procedural_mesh.hpp"
 #include "renderer/virtual_texture.hpp"
 #include "rhi/rhi_raytracing.hpp"
 #include "renderer/frame_resources.hpp"
@@ -651,8 +652,16 @@ namespace Genesis
                 if (m->index_buffer) device_->destroyBuffer(m->index_buffer);
             }
             meshes_.clear();
+            particle_cube_ = UINT32_MAX;
             default_material_index_ = -1;
             texture_cache_.clear();
+        }
+
+        GpuMesh *RenderScene::particleCube()
+        {
+            if (particle_cube_ == UINT32_MAX)
+                particle_cube_ = uploadMesh(Procedural::makeBox(), "particles.cube");
+            return mesh(particle_cube_);
         }
 
         uint32_t RenderScene::uploadMesh(const MeshData &mesh, const std::string &name)

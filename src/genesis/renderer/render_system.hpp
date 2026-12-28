@@ -310,6 +310,8 @@ namespace Genesis
             uint32_t gpu_particle_emitters = 0, gpu_particles = 0, particle_fallbacks = 0;
             uint32_t particle_dispatches = 0;
             uint64_t particle_upload_bytes = 0;
+            uint32_t mesh_particles = 0, particle_mesh_draws = 0, particle_mesh_fallbacks = 0;
+            uint32_t soft_particles = 0, particle_depth_passes = 0, particle_depth_fallbacks = 0;
             uint32_t trails = 0;
             uint32_t trail_segments = 0;
             EffectQuality quality;
@@ -544,6 +546,8 @@ namespace Genesis
             void bindEntityMeshes(const EntityMeshBinding &binding);
             const std::unordered_map<uint32_t, EntityMeshBinding> &bindings() const { return bindings_; }
             const EntityMeshBinding *binding(ECS::Entity e) const;
+            // Shared by the inspector and the renderer, excluding the cube fallback.
+            GpuMesh *particleSourceMesh(const ECS::World &world, ECS::Entity source) const;
 
             // ---- programmable rendering ------------------------------
             RenderTexturePtr createRenderTexture(const std::string &name, uint32_t width, uint32_t height,
@@ -646,6 +650,11 @@ namespace Genesis
             friend class FrameExecutor;
 
             PipelineKey batchKey(const TargetRef &target, bool test, BlendPreset blend) const;
+            struct ParticleVariant { bool soft, mesh, gpu; };
+            RHI::RHIResourceLayout *particleLayout(ParticleVariant variant);
+            PipelineKey particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant variant);
+            RHI::RHIDescriptorSet *particleDepthSet(RHI::RHITexture *color, RHI::RHISampler *sampler,
+                                                     RHI::RHITexture *depth);
             PipelineKey shadowKey(const TargetRef &target) const;
             PipelineKey meshKey(const Material &material, ShadingMode mode, bool background, const TargetRef &target, bool compact) const;
             Material *meshMaterial(const ECS::MeshComponent &mc, const EntityMeshBinding &binding,
@@ -703,6 +712,8 @@ namespace Genesis
             // Long lived descriptor sets (immutable while frames are in flight)
             RHI::RHIDescriptorSet *scene_set_ = nullptr;
             RHI::RHIDescriptorSet *per_draw_set_ = nullptr;
+            RHI::RHIResourceLayout *particle_layouts_[2][3]{}; // [depth fade][sprite, CPU mesh, GPU mesh]
+            RHI::RHIDescriptorSet *particle_chunk_ = nullptr;
             RHI::RHIDescriptorSet *skybox_set_ = nullptr;
             RHI::RHIDescriptorSet *ibl_set_equirect_ = nullptr;
             RHI::RHIDescriptorSet *ibl_set_cube_ = nullptr;
@@ -930,6 +941,7 @@ namespace Genesis
                     bool depth_test = false;
                     BlendPreset blend = BlendPreset::Alpha;
                     uint32_t matrix_offset = 0;
+                    float soft_distance = 0.f;
                     uint32_t first_index = 0;
                     uint32_t index_count = 0;
                 };
@@ -939,10 +951,11 @@ namespace Genesis
                     uint32_t sprite_index = UINT32_MAX;
                     const RenderItem *item = nullptr;
                     const ECS::Particle *particle = nullptr;
+                    GpuMesh *particle_mesh = nullptr;
                     ECS::ParticleEmitterComponent *particle_emitter = nullptr;
                     uint32_t particle_index = UINT32_MAX;
                     const ECS::TrailRendererComponent *trail = nullptr;
-                    ECS::Entity trail_entity = ECS::nullEntity();
+                    ECS::Entity particle_entity = ECS::nullEntity();
                     RHI::RHITexture *particle_tex = nullptr;
                     RHI::RHISampler *particle_sampler = nullptr;
                     BlendPreset particle_blend = BlendPreset::Alpha;

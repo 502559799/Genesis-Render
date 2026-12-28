@@ -19,6 +19,7 @@ namespace Genesis::Render
                      RHI::RHICommandBuffer *cmd, RenderStats &stats);
         void shutdown(RHI::RHIDevice *device, FrameAllocator &frames);
         RHI::RHIBuffer *output(uint64_t id) const;
+        RHI::RHIDescriptorSet *meshInstances(uint64_t id, RHI::RHIDevice *device, RHI::RHIResourceLayout *layout);
 
     private:
         struct Slot
@@ -30,6 +31,7 @@ namespace Genesis::Render
         struct Stream
         {
             RHI::RHIBuffer *state[2]{};
+            RHI::RHIDescriptorSet *instances[2]{};
             std::vector<Slot> slots;
             uint32_t current = 0, count = 0;
             bool used = false;

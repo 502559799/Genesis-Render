@@ -316,7 +316,7 @@ namespace Genesis
             for (auto &kv : fg_sets_)
                 if (kv.second.set) device_->destroyDescriptorSet(kv.second.set);
             fg_sets_.clear();
-            for (RHI::RHIDescriptorSet **s : {&scene_set_, &editor_scene_set_, &per_draw_set_, &skybox_set_,
+            for (RHI::RHIDescriptorSet **s : {&scene_set_, &editor_scene_set_, &per_draw_set_, &particle_chunk_, &skybox_set_,
                                               &ibl_set_equirect_, &ibl_set_cube_})
             {
                 if (*s) device_->destroyDescriptorSet(*s);
@@ -355,6 +355,12 @@ namespace Genesis
             taa_w_ = taa_h_ = 0;
             resetTaaHistory();
             destroyEffectChain();
+            for (auto &variants : particle_layouts_)
+                for (auto &layout : variants)
+                {
+                    if (layout) device_->destroyResourceLayout(layout);
+                    layout = nullptr;
+                }
             for (RHI::RHIResourceLayout **l : {&mesh_layout_, &physical_layout_, &transmission_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
                                                &fg_nearest_layout_, &fg_composite_layout_, &fg_color_depth_layout_, &atmosphere_layout_})
@@ -562,6 +568,80 @@ namespace Genesis
                                                       RHI::ResourceType::CombinedImageSampler, nullptr, &img};
             set->write(writes, count);
             texture_sets_[key] = TextureSetEntry{set, texture};
+            return set;
+        }
+
+        // Set 0 is shared by all particle primitives. Only meshes need a
+        // second set, with a dynamic CPU chunk or the live compute stream.
+        RHI::RHIResourceLayout *RenderSystem::particleLayout(ParticleVariant variant)
+        {
+            const auto [soft, mesh, gpu] = variant;
+            if (!soft && !mesh) return batch_layout_;
+            auto &layout = particle_layouts_[soft][mesh ? (gpu ? 2 : 1) : 0];
+            if (layout) return layout;
+            auto desc = batch_layout_->desc();
+            desc.name = "particles.draw";
+            if (soft)
+            {
+                auto depth = tex(0, 2, "u_scene_depth");
+                depth.unfilterable_float = true;
+                desc.bindings.push_back(depth);
+                desc.bindings.push_back(ubo(0, 3, "ParticleDepth"));
+            }
+            if (mesh)
+            {
+                auto instances = ubo(1, 0, gpu ? "ParticleInstances" : "ParticleChunk");
+                instances.stages = uint32_t(RHI::ShaderStageFlagBits::Vertex);
+                if (gpu)
+                {
+                    instances.type = RHI::ResourceType::StorageBuffer;
+                    instances.read_only = true;
+                }
+                desc.bindings.push_back(instances);
+            }
+            layout = device_->createResourceLayout(desc);
+            if (layout && mesh && !gpu && !particle_chunk_)
+            {
+                particle_chunk_ = device_->createDescriptorSet(layout, 1);
+                if (!particle_chunk_)
+                {
+                    device_->destroyResourceLayout(layout);
+                    layout = nullptr;
+                    return nullptr;
+                }
+                RHI::DescriptorBufferInfo info{frames_.uniformBuffer(), 0, kParticleChunkSize * sizeof(ParticleInstance)};
+                RHI::WriteDescriptorSet write{0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &info, nullptr};
+                particle_chunk_->write(&write, 1);
+            }
+            return layout;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::particleDepthSet(RHI::RHITexture *color, RHI::RHISampler *sampler,
+                                                             RHI::RHITexture *depth)
+        {
+            if (!depth) return textureSet(batch_layout_, color, sampler, true);
+            auto *layout = particleLayout({true, false, false});
+            if (!layout || !color) return nullptr;
+            if (!sampler) sampler = linear_clamp_;
+            uint64_t key = 1469598103934665603ull;
+            for (uintptr_t p : {(uintptr_t)layout, (uintptr_t)color, (uintptr_t)sampler, (uintptr_t)depth})
+                key = (key ^ p) * 1099511628211ull;
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+            auto *set = device_->createDescriptorSet(layout, 0);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo matrix{frames_.uniformBuffer(), 0, sizeof(BatchParamsUBO)};
+            RHI::DescriptorBufferInfo fade{frames_.uniformBuffer(), 0, sizeof(ParticleDepthUBO)};
+            RHI::DescriptorImageInfo image{color, sampler, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+            RHI::DescriptorImageInfo z{depth, nearest_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+            RHI::WriteDescriptorSet writes[] = {
+                {0, 0, 1, RHI::ResourceType::UniformBufferDynamic, &matrix, nullptr},
+                {1, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &image},
+                {2, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &z},
+                {3, 0, 1, RHI::ResourceType::UniformBufferDynamic, &fade, nullptr}
+            };
+            set->write(writes, 4);
+            fg_sets_[key] = FgSetEntry{set, {color, depth, nullptr}};
             return set;
         }
 
@@ -1271,6 +1351,23 @@ namespace Genesis
         {
             auto it = bindings_.find(e.id);
             return (it != bindings_.end() && it->second.entity.generation == e.generation) ? &it->second : nullptr;
+        }
+
+        GpuMesh *RenderSystem::particleSourceMesh(const ECS::World &world, ECS::Entity source) const
+        {
+            const auto *b = binding(source);
+            const auto *mc = world.getComponent<ECS::MeshComponent>(source);
+            if (!b || !mc || !mc->model) return nullptr;
+            for (size_t i = 0; i < b->mesh_indices.size() && i < mc->model->meshes.size(); ++i)
+            {
+                if (mc->model->meshes[i].has_skin || (!mc->mesh_indices.empty() &&
+                    std::find(mc->mesh_indices.begin(), mc->mesh_indices.end(), int(i)) == mc->mesh_indices.end()))
+                    continue;
+                auto *mesh = scene_->mesh(b->mesh_indices[i]);
+                if (mesh && mesh->index_count && mesh->bounds.valid && mesh->vertex_buffer && mesh->index_buffer)
+                    return mesh;
+            }
+            return nullptr;
         }
 
         RenderSystem::ScriptCommandScope::ScriptCommandScope(RenderSystem *render, const void *owner)

@@ -70,6 +70,7 @@ namespace Genesis::Render
     void GpuParticles::Stream::retire(FrameAllocator &frames)
     {
         for (auto &slot : slots) slot.retire(frames);
+        for (auto *set : instances) frames.release(set);
         for (auto *buffer : state) frames.release(buffer);
     }
 
@@ -89,6 +90,23 @@ namespace Genesis::Render
         auto it = streams_.find(id);
         if (it == streams_.end() || !it->second.count) return nullptr;
         return it->second.state[it->second.current];
+    }
+
+    RHIDescriptorSet *GpuParticles::meshInstances(uint64_t id, RHIDevice *device, RHIResourceLayout *layout)
+    {
+        auto *buffer = output(id);
+        if (!buffer || !layout) return nullptr;
+        auto &stream = streams_.at(id);
+        auto &set = stream.instances[stream.current];
+        if (!set)
+        {
+            set = device->createDescriptorSet(layout, 1);
+            if (!set) return nullptr;
+            DescriptorBufferInfo info{buffer, 0, buffer->size()};
+            WriteDescriptorSet write{0, 0, 1, ResourceType::StorageBuffer, &info, nullptr};
+            set->write(&write, 1);
+        }
+        return set;
     }
 
     void GpuParticles::prepare(ECS::World &world, RHIDevice *device, FrameAllocator &frames,

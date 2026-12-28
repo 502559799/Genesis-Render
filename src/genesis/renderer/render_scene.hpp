@@ -200,6 +200,7 @@ namespace Genesis
 
             GpuMesh *mesh(uint32_t index) { return index < meshes_.size() ? meshes_[index].get() : nullptr; }
             size_t meshCount() const { return meshes_.size(); }
+            GpuMesh *particleCube();
 
             // ---- material library -------------------------------------
             int32_t createMaterial(const MaterialData &material);
@@ -251,6 +252,7 @@ namespace Genesis
             FrameAllocator *frames_ = nullptr;
             TextureCache texture_cache_;
             std::vector<std::unique_ptr<GpuMesh>> meshes_;
+            uint32_t particle_cube_ = UINT32_MAX;
             std::vector<MaterialPtr> materials_;
             size_t material_scope_begin_ = 0;
             int32_t default_material_index_ = -1;

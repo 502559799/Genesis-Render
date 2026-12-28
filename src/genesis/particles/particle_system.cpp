@@ -245,17 +245,19 @@ namespace Genesis
             return std::max(0.0f, Math::lerpf(trail.width_start, trail.width_end, t));
         }
 
-        const char *ParticleSystem::gpuFallbackReason(const ECS::ParticleEmitterComponent &e) const
+        const char *ParticleSystem::gpuFallbackReason(const ECS::ParticleEmitterComponent &e, bool supports_compute)
         {
-            if (!supports_compute_) return "Compute shaders unavailable on this device";
+            if (!supports_compute) return "Compute shaders unavailable on this device";
             if (e.gpu_failed) return "GPU resources unavailable or simulation backlog exceeded. Restart to retry";
             if (e.collision_enabled) return "Physics collisions require CPU simulation";
             if (!e.sub_emitters.empty()) return "Sub-emitter events require CPU simulation";
             if (e.trail_enabled) return "Particle trails require CPU history";
             if (e.local_coords) return "Local space requires CPU simulation";
             if (!e.additive && e.blend_mode != ECS::BlendMode::Additive) return "Alpha blend requires per-particle depth sorting";
-            if (e.render_mode != ECS::ParticleRenderMode::Billboard) return "Select Camera Billboard for GPU simulation";
-            if (e.sheet_columns > 1 || e.sheet_rows > 1) return "Sprite sheets require CPU simulation";
+            if (e.render_mode != ECS::ParticleRenderMode::Billboard && e.render_mode != ECS::ParticleRenderMode::Mesh)
+                return "Select Camera Billboard or Mesh for GPU simulation";
+            if (e.render_mode != ECS::ParticleRenderMode::Mesh && (e.sheet_columns > 1 || e.sheet_rows > 1))
+                return "Sprite sheets require CPU simulation";
             if (e.color_gradient.size() > 8 || e.size_curve.size() > 8 || e.velocity_curve.size() > 8)
                 return "GPU curves support up to eight stops each";
             if (!e.capacity || e.capacity > 131072) return "GPU capacity is 1 to 131072 particles per emitter";
@@ -1024,6 +1026,7 @@ namespace Genesis
                 case ECS::ParticleRenderMode::StretchedBillboard: return "stretched";
                 case ECS::ParticleRenderMode::HorizontalBillboard: return "horizontal";
                 case ECS::ParticleRenderMode::VerticalBillboard: return "vertical";
+                case ECS::ParticleRenderMode::Mesh: return "mesh";
             }
             return "billboard";
         }
@@ -1032,6 +1035,7 @@ namespace Genesis
         {
             const std::string v = lowerAscii(name);
             if (v == "billboard" || v == "camera") { out = ECS::ParticleRenderMode::Billboard; return true; }
+            if (v == "mesh") { out = ECS::ParticleRenderMode::Mesh; return true; }
             if (v == "stretched" || v == "stretched_billboard" || v == "velocity")
             {
                 out = ECS::ParticleRenderMode::StretchedBillboard;
@@ -1298,6 +1302,8 @@ namespace Genesis
             j["seed"] = e.seed; j["fixed_fps"] = e.fixed_fps; j["base_size"] = e.base_size;
             j["texture"] = e.texture; j["blend_mode"] = (uint32_t)e.blend_mode; j["additive"] = e.additive;
             j["render_mode"] = (uint32_t)e.render_mode;
+            if (!e.mesh_source.empty()) j["mesh_source"] = e.mesh_source;
+            if (e.soft_distance > 0.f) j["soft_distance"] = e.soft_distance;
             j["velocity_stretch"] = e.velocity_stretch; j["length_scale"] = e.length_scale;
             j["sheet_columns"] = e.sheet_columns; j["sheet_rows"] = e.sheet_rows;
             j["sheet_fps"] = e.sheet_fps; j["sheet_random_start"] = e.sheet_random_start;
@@ -1363,6 +1369,8 @@ namespace Genesis
                         throw std::runtime_error("invalid render_mode");
                 }
                 else e.render_mode = (ECS::ParticleRenderMode)j.value("render_mode", 0u);
+                e.mesh_source = j.value("mesh_source", std::string());
+                e.soft_distance = std::max(0.f, j.value("soft_distance", 0.f));
                 e.velocity_stretch = j.value("velocity_stretch", 0.08f);
                 e.length_scale = j.value("length_scale", 1.0f);
                 e.sheet_columns = std::clamp(j.value("sheet_columns", 1u), 1u, 64u);
@@ -1410,7 +1418,7 @@ namespace Genesis
                 sortCurve(e.velocity_curve);
                 if (!e.capacity || e.capacity > 1000000 || e.lifetime_min <= 0.0f || e.lifetime_max < e.lifetime_min ||
                     (uint32_t)e.shape > (uint32_t)ECS::EmissionShape::Ring || (uint32_t)e.blend_mode > 1 ||
-                    (uint32_t)e.render_mode > (uint32_t)ECS::ParticleRenderMode::VerticalBillboard)
+                    (uint32_t)e.render_mode > (uint32_t)ECS::ParticleRenderMode::Mesh)
                     throw std::runtime_error("invalid capacity, lifetime, shape, blend mode or render mode");
                 e.initialized = false;
                 return true;

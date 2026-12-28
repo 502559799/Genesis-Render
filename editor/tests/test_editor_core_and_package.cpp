@@ -1538,6 +1538,9 @@ int main()
             {"edits", {
                 {{"uid", exp_uid}, {"path", "particles.vortex_strength"}, {"value", 4.5}},
                 {{"uid", exp_uid}, {"path", "particles.gpu_simulation"}, {"value", true}},
+                {{"uid", exp_uid}, {"path", "particles.render_mode"}, {"value", 4}},
+                {{"uid", exp_uid}, {"path", "particles.mesh_source"}, {"value", "Ring Geometry"}},
+                {{"uid", exp_uid}, {"path", "particles.soft_distance"}, {"value", .52}},
                 {{"uid", comet_uid}, {"path", "trail_renderer.width_start"}, {"value", 0.44}},
             }},
         }, "", false, {});
@@ -1553,6 +1556,8 @@ int main()
         ED_CHECK(spawned.ok && spawned.root.valid() && spawned.entities.size() == 4u);
         const auto *copy = w.getComponent<ECS::ParticleEmitterComponent>(spawned.root);
         ED_CHECK(copy && copy->gpu_simulation && !copy->gpu.id);
+        ED_CHECK(copy && copy->render_mode == ECS::ParticleRenderMode::Mesh && copy->mesh_source == "Ring Geometry");
+        ED_CHECK(copy && std::fabs(copy->soft_distance - .52f) < 1e-5f);
         const auto *desc = findComponentDescriptor("particles");
         const auto snapshot = desc->capture_json(engine, exp_root);
         ED_CHECK(snapshot.value("gpu_simulation", false) && !snapshot.contains("gpu_active"));
