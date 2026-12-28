@@ -130,6 +130,10 @@ namespace
         mat.shading = MaterialShading::Cloth;
         auto cloth = Editor::materialPassInfo(mat, ShadingMode::Unlit);
         check(cloth.included && cloth.reason && !cloth.outputs, "Cloth bypass");
+        mat.shading = MaterialShading::SurfaceFx;
+        auto fx = Editor::materialPassInfo(mat, ShadingMode::CookTorrance, SceneTransparent);
+        check(fx.included && fx.reason && !fx.outputs && !mat.usesGraph(), "Surface FX bypass");
+        check(!Editor::materialPassInfo(mat, ShadingMode::CookTorrance, SceneOpaque).included, "Surface FX transparent only");
         std::printf("Pipeline graph UI and diagnostics: %s\n", ok ? "PASS" : "FAIL");
         return ok;
     }

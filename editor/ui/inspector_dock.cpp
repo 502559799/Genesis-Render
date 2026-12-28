@@ -1805,22 +1805,80 @@ namespace Genesis
                 commitCompEditIfDeactivated(*mesh_desc, entity, lbl);
             };
 
-            const char *smodels[] = {"Renderer Default", "Cook-Torrance PBR", "Blinn-Phong", "Unlit", "Subsurface", "Cloth"};
+            const char *smodels[] = {"Renderer Default", "Cook-Torrance PBR", "Blinn-Phong", "Unlit", "Subsurface", "Cloth", "Surface FX"};
             int sm = (int)mat->shading;
-            if (ImGui::Combo("Shading Model", &sm, smodels, 6))
-            { mat->shading = (Render::MaterialShading)sm; mat->touch(); }
+            if (ImGui::Combo("Shading Model", &sm, smodels, IM_ARRAYSIZE(smodels)))
+            {
+                const auto before = mesh_desc->capture_json(*engine_, entity);
+                mat->shading = (Render::MaterialShading)sm;
+                mat->touch();
+                recordMeshChange("Change Shading Model", before);
+            }
+            const bool fx = mat->shading == Render::MaterialShading::SurfaceFx;
 
             const char *bmodes[] = {"Opaque", "Alpha Masked", "Transparent", "Additive"};
             int bm = (int)mat->blend;
-            if (ImGui::Combo("Blend Mode", &bm, bmodes, 4))
+            if (fx)
+            {
+                auto &f = mat->fx;
+                ImGui::TextWrapped("Unlit transparent surface. Uses base color, emission and UVs. No depth writes.");
+                bool add = f.distortion <= 0.f && mat->blend == Render::MaterialBlend::Additive;
+                ImGui::BeginDisabled(f.distortion > 0.f);
+                if (ImGui::Checkbox("Additive", &add))
+                {
+                    const auto before = mesh_desc->capture_json(*engine_, entity);
+                    mat->blend = add ? Render::MaterialBlend::Additive : Render::MaterialBlend::Transparent;
+                    mat->touch();
+                    recordMeshChange("Surface FX Blend", before);
+                }
+                ImGui::EndDisabled();
+                if (f.distortion > 0.f)
+                    ImGui::TextWrapped("Distortion uses alpha blending. Lower Base Color alpha to reveal the background.");
+                auto slider = [&](const char *label, float &value, float lo, float hi, const char *help,
+                                  ImGuiSliderFlags flags = 0) {
+                    float next = value;
+                    bool changed = ImGui::SliderFloat(label, &next, lo, hi, "%.3f", ImGuiSliderFlags_AlwaysClamp | flags);
+                    beginCompEditIfActivated(*mesh_desc, entity);
+                    if (changed) { value = next; mat->touch(); }
+                    commitCompEditIfDeactivated(*mesh_desc, entity, label);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+                };
+                ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Fresnel Power  ").x));
+                slider("Distortion", f.distortion, 0, .25f, "Bend the scene behind the mesh. Measured as a fraction of image height.");
+                slider("Dissolve", f.dissolve, 0, 1, "Remove the surface along a noise threshold. 0 is intact, 1 is gone.");
+                slider("Edge Width", f.edge_width, 0, .5f, "Width of the glowing band along the dissolve threshold.");
+                slider("Fresnel", f.fresnel, 0, 16, "Brighten the silhouette at grazing view angles.");
+                slider("Fresnel Power", f.fresnel_power, .1f, 16, "Higher values make the rim narrower.");
+                auto edge = f.edge_color;
+                bool edited = ImGui::ColorEdit3("Edge Color", &edge.r, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+                beginCompEditIfActivated(*mesh_desc, entity);
+                if (edited)
+                {
+                    f.edge_color = {std::clamp(edge.r, 0.f, 16.f), std::clamp(edge.g, 0.f, 16.f),
+                                    std::clamp(edge.b, 0.f, 16.f), 1.f};
+                    mat->touch();
+                }
+                commitCompEditIfDeactivated(*mesh_desc, entity, "Surface FX Edge Color");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shared HDR tint for Fresnel and the dissolve edge.");
+                slider("Depth Fade", f.depth_fade, 0, 100, "Soften intersections with opaque surfaces over this distance in world units.",
+                       ImGuiSliderFlags_Logarithmic);
+                if (f.depth_fade > 0 && !mat->depth_test) ImGui::TextWrapped("Depth Fade requires depth testing.");
+                slider("Noise Scale", f.noise_scale, .1f, 64, "Noise cells per local unit. Larger values make finer patterns.");
+                slider("Flow Speed", f.flow_speed, -8, 8, "Animate distortion and dissolve in noise cells per second. Zero freezes the noise.");
+                ImGui::PopItemWidth();
+            }
+            else if (ImGui::Combo("Blend Mode", &bm, bmodes, 4))
             { mat->blend = (Render::MaterialBlend)bm; mat->touch(); }
 
             if (ImGui::ColorEdit4("Base Color", &mat->base_color.r)) mat->touch();
             trackMat("Edit Base Color");
-            if (ImGui::SliderFloat("Metallic", &mat->metallic, 0.0f, 1.0f)) mat->touch();
-            trackMat("Edit Metallic");
-            if (ImGui::SliderFloat("Roughness", &mat->roughness, 0.0f, 1.0f)) mat->touch();
-            trackMat("Edit Roughness");
+            if (!fx)
+            {
+                if (ImGui::SliderFloat("Metallic", &mat->metallic, 0.0f, 1.0f)) mat->touch();
+                trackMat("Edit Metallic");
+                if (ImGui::SliderFloat("Roughness", &mat->roughness, 0.0f, 1.0f)) mat->touch();
+                trackMat("Edit Roughness");
+            }
             if (mat->isLit() && ImGui::TreeNodeEx("Advanced PBR", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 const float label = ImGui::CalcTextSize("Glass Thickness").x + ImGui::GetStyle().ItemInnerSpacing.x;
@@ -1864,10 +1922,13 @@ namespace Genesis
             trackMat("Edit Emissive");
 
             if (ImGui::Checkbox("Double Sided", &mat->double_sided)) mat->touch();
-            if (ImGui::SliderFloat("Normal Scale", &mat->normal_scale, 0.0f, 3.0f)) mat->touch();
-            trackMat();
-            if (ImGui::SliderFloat("AO Strength", &mat->occlusion_strength, 0.0f, 1.0f)) mat->touch();
-            trackMat();
+            if (!fx)
+            {
+                if (ImGui::SliderFloat("Normal Scale", &mat->normal_scale, 0.0f, 3.0f)) mat->touch();
+                trackMat();
+                if (ImGui::SliderFloat("AO Strength", &mat->occlusion_strength, 0.0f, 1.0f)) mat->touch();
+                trackMat();
+            }
             if (ImGui::DragFloat2("UV Scale", &mat->uv_scale.x, 0.05f)) mat->touch();
             trackMat();
 
@@ -1888,9 +1949,12 @@ namespace Genesis
             if (ImGui::TreeNodeEx("Material Texture Maps", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 drawMaterialTextureSlot("Albedo / BaseColor", entity, Render::TextureSlot::BaseColor);
-                drawMaterialTextureSlot("Metallic-Roughness", entity, Render::TextureSlot::MetallicRoughness);
-                drawMaterialTextureSlot("Normal Map", entity, Render::TextureSlot::Normal);
-                drawMaterialTextureSlot("Occlusion (AO)", entity, Render::TextureSlot::Occlusion);
+                if (!fx)
+                {
+                    drawMaterialTextureSlot("Metallic-Roughness", entity, Render::TextureSlot::MetallicRoughness);
+                    drawMaterialTextureSlot("Normal Map", entity, Render::TextureSlot::Normal);
+                    drawMaterialTextureSlot("Occlusion (AO)", entity, Render::TextureSlot::Occlusion);
+                }
                 drawMaterialTextureSlot("Emissive Map", entity, Render::TextureSlot::Emissive);
                 if (mat->isLit() && ImGui::TreeNode("Physical Maps"))
                 {

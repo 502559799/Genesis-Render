@@ -16,7 +16,7 @@ namespace Genesis::Editor
             return {shading, false, 0, transparent ? "Transparent layer excluded" : "Opaque layer excluded"};
         if (!mat.graph()) return {shading, true, 0, "No graph"};
         if (!mat.graph()->graph.enabled) return {shading, true, 0, "Graph disabled"};
-        if (shading == MaterialShading::Cloth || shading == MaterialShading::Subsurface)
+        if (shading == MaterialShading::Cloth || shading == MaterialShading::Subsurface || shading == MaterialShading::SurfaceFx)
             return {shading, true, 0, "This model bypasses material graphs"};
         unsigned mask = 0;
         for (int i = 0; i < 4; ++i)
@@ -69,6 +69,7 @@ namespace Genesis::Editor
             case MaterialShading::BlinnPhong: return "Blinn-Phong";
             case MaterialShading::Unlit: return "Unlit";
             case MaterialShading::Cloth: return "Cloth";
+            case MaterialShading::SurfaceFx: return "Surface FX";
             case MaterialShading::Subsurface: return "Subsurface";
             default: return "Renderer Default";
             }

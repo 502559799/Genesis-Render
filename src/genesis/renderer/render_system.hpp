@@ -312,6 +312,8 @@ namespace Genesis
             uint64_t particle_upload_bytes = 0;
             uint32_t mesh_particles = 0, particle_mesh_draws = 0, particle_mesh_fallbacks = 0;
             uint32_t soft_particles = 0, particle_depth_passes = 0, particle_depth_fallbacks = 0;
+            uint32_t surface_fx_draws = 0, surface_fx_depth_passes = 0, surface_fx_fallbacks = 0;
+            uint32_t background_captures = 0; // shared by transmission and distortion
             uint32_t trails = 0;
             uint32_t trail_segments = 0;
             EffectQuality quality;
@@ -648,6 +650,8 @@ namespace Genesis
 
         private:
             friend class FrameExecutor;
+            RHI::RHIResourceLayout *surfaceFxLayout();
+            RHI::RHIDescriptorSet *surfaceFxSet(RHI::RHITexture *background, RHI::RHITexture *depth);
 
             PipelineKey batchKey(const TargetRef &target, bool test, BlendPreset blend) const;
             struct ParticleVariant { bool soft, mesh, gpu; };
@@ -699,6 +703,7 @@ namespace Genesis
 
             // Resource layouts
             RHI::RHIResourceLayout *physical_layout_ = nullptr;
+            RHI::RHIResourceLayout *surface_fx_layout_ = nullptr;
             RHI::RHIResourceLayout *transmission_layout_ = nullptr;
             RHI::RHIResourceLayout *mesh_layout_ = nullptr;   // sets 0..2 of the mesh pipelines
             RHI::RHIResourceLayout *skybox_layout_ = nullptr; // set 0 scene + set 1 sky textures

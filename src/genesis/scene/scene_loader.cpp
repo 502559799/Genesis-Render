@@ -23,6 +23,7 @@
 #include "reflection/engine_bindings.hpp"
 #include "renderer/render_system.hpp"
 #include "renderer/material_graph.hpp"
+#include "scene/surface_fx_json.hpp"
 #include "resource/procedural_mesh.hpp"
 #include "resource/resource_types.hpp"
 
@@ -278,6 +279,7 @@ namespace Genesis
                 if (v == "cook_torrance" || v == "cooktorrance" || v == "pbr") return Render::MaterialShading::CookTorrance;
                 if (v == "blinn_phong" || v == "blinnphong" || v == "blinn") return Render::MaterialShading::BlinnPhong;
                 if (v == "unlit") return Render::MaterialShading::Unlit;
+                if (v == "surface_fx") return Render::MaterialShading::SurfaceFx;
                 if (v == "subsurface" || v == "sss" || v == "skin" || v == "wax")
                     return Render::MaterialShading::Subsurface;
                 if (v == "cloth" || v == "fabric" || v == "velvet" || v == "sheen")
@@ -1648,6 +1650,7 @@ namespace Genesis
                 material->clearcoat = f(j, "clearcoat", 0.0f);
                 material->clearcoat_roughness = f(j, "clearcoat_roughness", 0.0f);
                 material->transmission = f(j, "transmission", 0.0f);
+                material->fx = readSurfaceFx(j);
                 material->ior = f(j, "ior", 1.5f);
                 material->anisotropy = f(j, "anisotropy", 0.0f);
                 material->anisotropy_rotation = f(j, "anisotropy_rotation", 0.0f);
@@ -1823,6 +1826,7 @@ namespace Genesis
                 case Render::MaterialShading::Unlit: return "unlit";
                 case Render::MaterialShading::Subsurface: return "subsurface";
                 case Render::MaterialShading::Cloth: return "cloth";
+                case Render::MaterialShading::SurfaceFx: return "surface_fx";
                 default: return "default";
                 }
             }
@@ -2082,6 +2086,7 @@ namespace Genesis
                 mj["clearcoat"] = m->clearcoat;
                 mj["clearcoat_roughness"] = m->clearcoat_roughness;
                 mj["transmission"] = m->transmission;
+                writeSurfaceFx(mj, m->fx);
                 mj["ior"] = m->ior;
                 mj["anisotropy"] = m->anisotropy;
                 mj["anisotropy_rotation"] = m->anisotropy_rotation;

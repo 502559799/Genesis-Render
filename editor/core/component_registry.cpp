@@ -1,6 +1,7 @@
 /*
  * Genesis Render Editor - Dynamic ECS Component Registry & Mesh/Material helpers
  */
+#include "scene/surface_fx_json.hpp"
 #include "editor/core/component_registry.hpp"
 #include "editor/core/editor_meta.hpp"
 #include "renderer/material_graph.hpp"
@@ -85,6 +86,7 @@ namespace Genesis
                 j["clearcoat"] = m.clearcoat;
                 j["clearcoat_roughness"] = m.clearcoat_roughness;
                 j["transmission"] = m.transmission;
+                Scene::writeSurfaceFx(j, m.fx);
                 j["ior"] = m.ior;
                 j["anisotropy"] = m.anisotropy;
                 j["anisotropy_rotation"] = m.anisotropy_rotation;
@@ -135,6 +137,7 @@ namespace Genesis
                 m.clearcoat = j.value("clearcoat", m.clearcoat);
                 m.clearcoat_roughness = j.value("clearcoat_roughness", m.clearcoat_roughness);
                 m.transmission = j.value("transmission", m.transmission);
+                m.fx = Scene::readSurfaceFx(j);
                 m.ior = j.value("ior", m.ior);
                 m.anisotropy = j.value("anisotropy", m.anisotropy);
                 m.anisotropy_rotation = j.value("anisotropy_rotation", m.anisotropy_rotation);

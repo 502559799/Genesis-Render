@@ -60,6 +60,7 @@ namespace Genesis
             Unlit = 3,
             Subsurface = 4,   // skin/wax: wrap diffuse + back-scatter
             Cloth = 5,        // fabric: Charlie sheen + soft diffuse
+            SurfaceFx = 6,    // transparent, unlit mesh effects
         };
 
         enum class MaterialBlend : uint32_t
@@ -95,6 +96,19 @@ namespace Genesis
         const char *materialShadingName(MaterialShading s);
         const char *materialBlendName(MaterialBlend b);
         const char *materialCullName(MaterialCull c);
+
+        struct SurfaceFx
+        {
+            float distortion = 0.f;       // fraction of target height
+            float dissolve = 0.f;         // zero intact, one gone
+            float edge_width = .06f;
+            Math::Color edge_color{.15f, .85f, 1.f, 1.f};
+            float fresnel = 0.f;
+            float fresnel_power = 3.f;
+            float depth_fade = 0.f;       // view-space distance in world units
+            float noise_scale = 4.f;      // cells per local unit
+            float flow_speed = 0.f;       // noise cells per second
+        };
 
         class Material
         {
@@ -134,6 +148,7 @@ namespace Genesis
             // Subsurface scattering uses a separate optical thickness.
             float thickness = 1.0f;
             float alpha_cutoff = 0.5f;
+            SurfaceFx fx;
             Math::Vec2 uv_scale = Math::Vec2(1.0f, 1.0f);
             Math::Vec2 uv_offset = Math::Vec2(0.0f, 0.0f);
 
@@ -213,7 +228,8 @@ namespace Genesis
             }
             bool isTransparent(ShadingMode fallback = ShadingMode::CookTorrance) const
             {
-                return blend == MaterialBlend::Transparent || blend == MaterialBlend::Additive || transmits(fallback);
+                return shading == MaterialShading::SurfaceFx || blend == MaterialBlend::Transparent ||
+                       blend == MaterialBlend::Additive || transmits(fallback);
             }
             RHI::CullMode rhiCull() const
             {

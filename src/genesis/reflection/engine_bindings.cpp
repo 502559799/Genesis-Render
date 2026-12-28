@@ -1428,6 +1428,28 @@ namespace Genesis
                     .property("subsurface_color", [](Mat &m) { return m.subsurface_color; }, [](Mat &m, Math::Color c) { m.subsurface_color = c; m.touch(); })
                     .property("clearcoat", [](Mat &m) { return m.clearcoat; }, [](Mat &m, float v) { m.clearcoat = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("clearcoat_roughness", [](Mat &m) { return m.clearcoat_roughness; }, [](Mat &m, float v) { m.clearcoat_roughness = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("distortion", [](Mat &m) { return m.fx.distortion; },
+                              [](Mat &m, float v) { m.fx.distortion = std::clamp(v, 0.f, 0.25f); m.touch(); }).range(0.f, 0.25f)
+                    .property("dissolve", [](Mat &m) { return m.fx.dissolve; },
+                              [](Mat &m, float v) { m.fx.dissolve = std::clamp(v, 0.f, 1.f); m.touch(); }).range(0.f, 1.f)
+                    .property("edge_width", [](Mat &m) { return m.fx.edge_width; },
+                              [](Mat &m, float v) { m.fx.edge_width = std::clamp(v, 0.f, 0.5f); m.touch(); }).range(0.f, 0.5f)
+                    .property("fresnel", [](Mat &m) { return m.fx.fresnel; },
+                              [](Mat &m, float v) { m.fx.fresnel = std::clamp(v, 0.f, 16.f); m.touch(); }).range(0.f, 16.f)
+                    .property("fresnel_power", [](Mat &m) { return m.fx.fresnel_power; },
+                              [](Mat &m, float v) { m.fx.fresnel_power = std::clamp(v, 0.1f, 16.f); m.touch(); }).range(0.1f, 16.f)
+                    .property("depth_fade", [](Mat &m) { return m.fx.depth_fade; },
+                              [](Mat &m, float v) { m.fx.depth_fade = std::clamp(v, 0.f, 100.f); m.touch(); }).range(0.f, 100.f)
+                    .property("noise_scale", [](Mat &m) { return m.fx.noise_scale; },
+                              [](Mat &m, float v) { m.fx.noise_scale = std::clamp(v, 0.1f, 64.f); m.touch(); }).range(0.1f, 64.f)
+                    .property("flow_speed", [](Mat &m) { return m.fx.flow_speed; },
+                              [](Mat &m, float v) { m.fx.flow_speed = std::clamp(v, -8.f, 8.f); m.touch(); }).range(-8.f, 8.f)
+                    .property("edge_color", [](Mat &m) { return m.fx.edge_color; },
+                              [](Mat &m, Math::Color c) {
+                                  m.fx.edge_color = {std::clamp(c.r, 0.f, 16.f), std::clamp(c.g, 0.f, 16.f),
+                                                     std::clamp(c.b, 0.f, 16.f), 1.f};
+                                  m.touch();
+                              })
                     .property("transmission", [](Mat &m) { return m.transmission; }, [](Mat &m, float v) { m.transmission = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("ior", [](Mat &m) { return m.ior; }, [](Mat &m, float v) { m.ior = v; m.touch(); }).range(1.0f, 3.0f)
                     .property("anisotropy", [](Mat &m) { return m.anisotropy; }, [](Mat &m, float v) { m.anisotropy = v; m.touch(); }).range(0.0f, 1.0f)
@@ -1439,7 +1461,7 @@ namespace Genesis
                     .property("thickness", [](Mat &m) { return m.thickness; }, [](Mat &m, float v) { m.thickness = v; m.touch(); }).range(0.05f, 4.0f)
                     .property("uv_scale", [](Mat &m) { return m.uv_scale; }, [](Mat &m, Math::Vec2 v) { m.uv_scale = v; m.touch(); })
                     .property("uv_offset", [](Mat &m) { return m.uv_offset; }, [](Mat &m, Math::Vec2 v) { m.uv_offset = v; m.touch(); })
-                    .enumProperty("shading", names({"default", "cook_torrance", "blinn_phong", "unlit", "subsurface", "cloth"}), [](Mat &m) { return (int)m.shading; },
+                    .enumProperty("shading", names({"default", "cook_torrance", "blinn_phong", "unlit", "subsurface", "cloth", "surface_fx"}), [](Mat &m) { return (int)m.shading; },
                                   [](Mat &m, int v) { m.shading = (Render::MaterialShading)v; m.touch(); })
                     .enumProperty("blend", names({"opaque", "masked", "transparent", "additive"}), [](Mat &m) { return (int)m.blend; },
                                   [](Mat &m, int v) { m.blend = (Render::MaterialBlend)v; m.touch(); })
@@ -1795,6 +1817,7 @@ namespace Genesis
                                     else if (s == "blinn_phong") m->shading = Render::MaterialShading::BlinnPhong;
                                     else if (s == "subsurface" || s == "sss") m->shading = Render::MaterialShading::Subsurface;
                                     else if (s == "cloth" || s == "sheen") m->shading = Render::MaterialShading::Cloth;
+                                    else if (s == "surface_fx") m->shading = Render::MaterialShading::SurfaceFx;
                                     else if (s == "cook_torrance" || s == "lit" || s == "pbr") m->shading = Render::MaterialShading::CookTorrance;
                                 }
                                 return m;

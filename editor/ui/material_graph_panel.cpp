@@ -76,7 +76,7 @@ namespace Genesis::Editor
             else if (usesModelMaterials(*mesh))
                 ImGui::TextWrapped("Original model materials are preserved. Use Override all slots in the Inspector to edit a copy.");
             else if (!material->isLit() && material->shading != MaterialShading::Unlit)
-                ImGui::TextWrapped("The graph is bypassed for Cloth and Subsurface. Choose Lit or Unlit in the Inspector.");
+                ImGui::TextWrapped("Cloth, Subsurface and Surface FX bypass the graph. Choose Cook-Torrance, Blinn-Phong or Unlit in the Inspector.");
             else
             {
                 editing = true;

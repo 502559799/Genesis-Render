@@ -202,6 +202,7 @@ namespace Genesis::Render
                               !modes.empty() && (modes.front().second & SceneOpaque);
         std::map<std::pair<GpuMesh *, Material *>, uint32_t> instances;
         std::unordered_set<const Material *> materials;
+        bool particles_share_fx_depth = false;
         if (!modes.empty()) world.each<ECS::MeshComponent>([&](ECS::Entity e, const auto &mc)
         {
             if (!mc.visible || !mc.model || warmup_.limited) return;
@@ -237,6 +238,19 @@ namespace Genesis::Render
                 for (auto [mode, layers] : modes)
                 {
                     if (!(layers & (m->isTransparent(mode) ? SceneTransparent : SceneOpaque))) continue;
+                    if (m->shading == MaterialShading::SurfaceFx)
+                    {
+                        if (!surfaceFxLayout()) continue;
+                        if (m->fx.distortion > 0.f) effect("post/effects.frag", post_layout_);
+                        auto target = camera;
+                        if (m->depth_test && m->fx.depth_fade > 0.f)
+                        {
+                            target.depth_format = Format::Undefined;
+                            particles_share_fx_depth |= (layers & SceneParticles) != 0;
+                        }
+                        add(meshKey(*m, mode, false, target, false));
+                        continue;
+                    }
                     const bool glass = m->transmits(mode) && transmission_layout_;
                     if (glass) effect("post/effects.frag", post_layout_);
                     if (!m->usesPhysicalLayout() || physical_layout_) variants([&](const EffectQuality &q) {
@@ -248,7 +262,7 @@ namespace Genesis::Render
 
         if (std::any_of(modes.begin(), modes.end(), [](const auto &m) { return m.second & SceneParticles; }))
         {
-            bool has_soft = false;
+            bool has_soft = particles_share_fx_depth;
             world.each<ECS::ParticleEmitterComponent>([&](ECS::Entity, const auto &e) {
                 has_soft |= e.enabled && e.soft_distance > 0;
             });
@@ -264,7 +278,7 @@ namespace Genesis::Render
                     if (key.layout) add(key);
                 };
                 if (e.soft_distance <= 0) prepare(false);
-                // A hard emitter can also sort into an existing soft pass.
+                // Hard particles can sort into a depth-reading particle or FX pass.
                 if (has_soft) prepare(true);
             });
         }

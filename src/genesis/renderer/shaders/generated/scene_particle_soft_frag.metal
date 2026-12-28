@@ -23,33 +23,39 @@ struct main0_in
 };
 
 static inline __attribute__((always_inline))
-float eyeDistance(thread const float& z, constant ParticleDepth& _16)
+float gsEyeDistance(thread const float& z, thread const float4& coeff)
 {
-    return (-((z * _16.u_depth_coeff.x) + _16.u_depth_coeff.y)) / ((z * _16.u_depth_coeff.z) + _16.u_depth_coeff.w);
+    return (-((z * coeff.x) + coeff.y)) / ((z * coeff.z) + coeff.w);
 }
 
-fragment main0_out main0(main0_in in [[stage_in]], constant ParticleDepth& _16 [[buffer(3)]], texture2d<float> u_batch_texture [[texture(1)]], texture2d<float> u_scene_depth [[texture(2)]], sampler u_batch_textureSmplr [[sampler(1)]], sampler u_scene_depthSmplr [[sampler(2)]], float4 gl_FragCoord [[position]])
+static inline __attribute__((always_inline))
+float gsDepthFade(thread const float& scene, thread const float& fragment0, thread const float& _distance, thread const float4& coeff)
+{
+    if (scene >= 1.0)
+    {
+        return 1.0;
+    }
+    if (_distance <= 0.0)
+    {
+        return float(scene >= fragment0);
+    }
+    float param = scene;
+    float4 param_1 = coeff;
+    float param_2 = fragment0;
+    float4 param_3 = coeff;
+    return fast::clamp((gsEyeDistance(param, param_1) - gsEyeDistance(param_2, param_3)) / _distance, 0.0, 1.0);
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant ParticleDepth& _91 [[buffer(3)]], texture2d<float> u_batch_texture [[texture(1)]], texture2d<float> u_scene_depth [[texture(2)]], sampler u_batch_textureSmplr [[sampler(1)]], sampler u_scene_depthSmplr [[sampler(2)]], float4 gl_FragCoord [[position]])
 {
     main0_out out = {};
-    float scene = u_scene_depth.sample(u_scene_depthSmplr, (gl_FragCoord.xy * _16.u_depth_params.xy), level(0.0)).x;
+    float scene = u_scene_depth.sample(u_scene_depthSmplr, (gl_FragCoord.xy * _91.u_depth_params.xy), level(0.0)).x;
     float4 color = u_batch_texture.sample(u_batch_textureSmplr, in.v_uv) * in.v_color;
-    float fade = float(scene >= gl_FragCoord.z);
-    bool _83 = scene < 1.0;
-    bool _89;
-    if (_83)
-    {
-        _89 = _16.u_depth_params.z > 0.0;
-    }
-    else
-    {
-        _89 = _83;
-    }
-    if (_89)
-    {
-        float param = scene;
-        float param_1 = gl_FragCoord.z;
-        fade = fast::clamp((eyeDistance(param, _16) - eyeDistance(param_1, _16)) / _16.u_depth_params.z, 0.0, 1.0);
-    }
+    float param = scene;
+    float param_1 = gl_FragCoord.z;
+    float param_2 = _91.u_depth_params.z;
+    float4 param_3 = _91.u_depth_coeff;
+    float fade = gsDepthFade(param, param_1, param_2, param_3);
     out.out_color = float4(color.xyz, color.w * fade);
     return out;
 }

@@ -1138,6 +1138,8 @@ namespace
                     {"mesh_particles", s.mesh_particles}, {"particle_mesh_draws", s.particle_mesh_draws},
                     {"particle_mesh_fallbacks", s.particle_mesh_fallbacks}, {"soft_particles", s.soft_particles},
                     {"particle_depth_passes", s.particle_depth_passes}, {"particle_depth_fallbacks", s.particle_depth_fallbacks},
+                    {"surface_fx_draws", s.surface_fx_draws}, {"surface_fx_depth_passes", s.surface_fx_depth_passes},
+                    {"surface_fx_fallbacks", s.surface_fx_fallbacks}, {"background_captures", s.background_captures},
                     {"shadow_atlas", s.shadow_atlas}, {"cascades", s.shadow_cascades},
                     {"reflection_steps", s.reflection_steps}, {"volume_steps", s.volume_steps},
                     {"probe_budget", std::min(rs.settings().probe_budget, q.limits.probes_per_frame)},

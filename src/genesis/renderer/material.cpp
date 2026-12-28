@@ -57,6 +57,7 @@ namespace Genesis
             case MaterialShading::Unlit: return "unlit";
             case MaterialShading::Subsurface: return "subsurface";
             case MaterialShading::Cloth: return "cloth";
+            case MaterialShading::SurfaceFx: return "surface_fx";
             }
             return "default";
         }
@@ -216,6 +217,7 @@ namespace Genesis
         void Material::copyFrom(const Material &o)
         {
             setGraph(o.graph());
+            fx = o.fx;
             base_color = o.base_color;
             emissive = o.emissive;
             emissive_strength = o.emissive_strength;

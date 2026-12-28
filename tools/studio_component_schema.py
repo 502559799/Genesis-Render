@@ -357,7 +357,10 @@ def reference(compact=False):
                                   occlusion_strength="number", alpha_cutoff="number", subsurface="number",
                                   subsurface_color="rgba", sheen="number", sheen_roughness="number",
                                   sheen_color="rgba", thickness="number", uv_scale="vec2", uv_offset="vec2",
-                                  shading="default|cook_torrance|blinn_phong|unlit|subsurface|cloth",
+                                  shading="default|cook_torrance|blinn_phong|unlit|subsurface|cloth|surface_fx",
+                                  distortion="number", dissolve="number", edge_width="number", edge_color="rgb",
+                                  fresnel="number", fresnel_power="number", depth_fade="number",
+                                  noise_scale="number", flow_speed="number",
                                   blend="opaque|masked|transparent|additive", cull="back|front|none",
                                   double_sided="bool", depth_test="bool", depth_write="bool", textures="object")
         result["examples"]["spawn_lua"] = """local root,err=genesis.spawn_prefab("prefabs/mission_row.prefab.json",nil,"Task",{

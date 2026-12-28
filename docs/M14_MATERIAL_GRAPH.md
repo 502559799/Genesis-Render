@@ -21,7 +21,7 @@ cmake --build build --target GenesisEditor GenesisPlayer GenesisTests GenesisEdi
 4. 将 **Scene Geometry → Shading** 设为 **Unlit**，选 **02 / Tidal opal**，确认材质为 **Renderer Default**。**Pass details** 会显示继承的 Unlit，并标明粗糙度和金属度输出被忽略。显式指定 PBR 后恢复光照。多个有效的 Scene Geometry 会按执行顺序逐个列出，并标记被图层过滤的材质。独立的 **3D** 编辑相机沿用渲染器默认着色，最终场景以 **Game** 为准。
 5. 选左球并设为 **Renderer Default**，保持不透明混合，调整 Transmission。在 Unlit 下没有透射背景复制，切回 PBR 后玻璃效果恢复。显式透明和叠加混合仍走透明队列。多个 Scene Geometry 共用首次收集的网格和可合批对象。只有继承的透射材质跨越明暗着色模式时，才需要按另一种模式重排常规绘制队列。主统计和共享阴影输入采用第一个有效几何 Pass。
 
-**节点预览范围**　图需启用并至少连接一个 Surface 输出，可预览图中任意节点，包括未接到 Surface 的分支。预览只编译所选节点的依赖，在现有模型上把正 RGB 值作为无光照颜色显示。负值显示为黑色，曝光、色调映射和后处理仍会作用于结果。共享材质的所有引用同步预览。取消勾选、切换材质或隐藏面板均会退出。预览不会写入场景、材质、撤销记录或导出的包。Hybrid Ray Query 只使用基础材质参数，Cloth 和 Subsurface 仍旁路材质图。
+**节点预览范围**　图需启用并至少连接一个 Surface 输出，可预览图中任意节点，包括未接到 Surface 的分支。预览只编译所选节点的依赖，在现有模型上把正 RGB 值作为无光照颜色显示。负值显示为黑色，曝光、色调映射和后处理仍会作用于结果。共享材质的所有引用同步预览。取消勾选、切换材质或隐藏面板均会退出。预览不会写入场景、材质、撤销记录或导出的包。Hybrid Ray Query 只使用基础材质参数，Cloth、Subsurface 和 [Surface FX](M33_SURFACE_FX.md) 旁路材质图。
 
 **旧场景的亮度**　Visual graph 的 HDR Composite 已完成色调映射，输出仍是线性颜色。此前这条路径漏掉了显示 Gamma。现在 Viewport Output 对线性颜色执行一次 Gamma 编码，已编码的光追图像和独立自定义图像保持原样。曾经手工补偿亮度的旧图可能看起来更亮，可将 Viewport Output 的 Gamma 设为 1 对照旧效果，再调整曝光。Scene Geometry 的 HDR 预览使用独立的亮度压缩，合成后的线性颜色预览采用输出 Gamma。
 
@@ -72,7 +72,7 @@ cmake --build build --target GenesisEditor GenesisPlayer GenesisTests GenesisEdi
 - 27 种节点共用[操作表与编译器](../src/genesis/renderer/material_graph.cpp)。每条连线传递线性 RGB，数字广播到三个通道。表达式里的 `a`、`b` 读取对应输入，未连时为零。Surface 未连接的输出则保留原材质在该通道的采样结果。
 - 可直接读取 `base`、`emission`、`roughness`、`metallic`、`u`、`v`、`time`、`rim`、`normal`、`position`。时间单位为秒，法线和位置位于世界空间，UV 使用材质变换后的 UV0。所有输入都读取节点计算前的值。
 - 支持括号、负号、四则运算、`sin`、`abs`、`fract`、`saturate`、`mix`、`step`、`dot` 和 `red/green/blue`。正弦使用弧度。除零得到零，极小非零分母按绝对值至少 0.00001 计算。数值节点和中间结果限制在 ±65504。
-- 输出名为 `base_color`、`emissive`、`roughness`、`metallic`。底色限制到 0–1，发光允许高于 1。粗糙度和金属度取红通道并限制到 0–1。透明度与裁剪沿用原材质。Unlit 使用底色与发光，Cloth 和 Subsurface 暂时旁路整张图。
+- 输出名为 `base_color`、`emissive`、`roughness`、`metallic`。底色限制到 0–1，发光允许高于 1。粗糙度和金属度取红通道并限制到 0–1。透明度与裁剪沿用原材质。Unlit 使用底色与发光，Cloth、Subsurface 和 Surface FX 旁路整张图。
 - 每图最多 32 个节点，每个表达式最多 256 字节、24 层嵌套。编译器先检查所有节点，拒绝非法输入、循环和缺失引用，再从输出裁剪未使用的计算，合并相同子表达式。最终上限为 24 条指令，含常量与输入读取。面板的 ops 数表示连接后的指令数，关闭 **Enabled** 时保留该数值，绘制跳过整张图。
 
 ## 运行路径与适用范围

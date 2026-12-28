@@ -916,6 +916,15 @@ int main()
         mat_cyl = activeEntityMaterial(engine, meshes[4]);
         ED_CHECK(mat_cyl->transmission == .72f && mat_cyl->clearcoat == .84f && mat_cyl->anisotropy == .56f);
         ED_CHECK(!mat_cap->hasAdvancedLobes());
+        mat_cap->shading = Render::MaterialShading::SurfaceFx;
+        mat_cap->fx.dissolve = .43f;
+        mat_cap->fx.depth_fade = .28f;
+        mat_cap->fx.edge_color = {3, .2f, .1f, 1};
+        const auto fx_snapshot = desc->capture_json(engine, meshes[5]);
+        mat_cap->fx = {};
+        desc->restore_json(engine, meshes[5], fx_snapshot);
+        mat_cap = activeEntityMaterial(engine, meshes[5]);
+        ED_CHECK(mat_cap->fx.dissolve == .43f && mat_cap->fx.edge_color.r == 3);
 
         ED_CHECK(mat_cyl->setTexture(Render::TextureSlot::BaseColor, "textures/checker_albedo.png"));
         ED_CHECK(mat_cyl->setTexture(Render::TextureSlot::MetallicRoughness, "textures/checker_metallic_roughness.png"));
@@ -931,6 +940,9 @@ int main()
         ECS::Entity cyl_after = engine.world().findEntity("Prim_cylinder");
         ECS::Entity cap_after = engine.world().findEntity("Prim_capsule");
         ED_CHECK(cyl_after.valid() && cap_after.valid());
+        auto fx_after = activeEntityMaterial(engine, cap_after);
+        ED_CHECK(fx_after && fx_after->shading == Render::MaterialShading::SurfaceFx &&
+                 fx_after->fx.depth_fade == .28f && fx_after->fx.dissolve == .43f);
         ED_CHECK(engine.world().getComponent<ECS::MeshComponent>(cyl_after)->source_kind == "cylinder");
         ED_CHECK(engine.world().getComponent<ECS::MeshComponent>(cap_after)->source_kind == "capsule");
         auto cyl_mat_after = activeEntityMaterial(engine, cyl_after);

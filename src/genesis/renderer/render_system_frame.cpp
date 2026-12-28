@@ -86,6 +86,22 @@ namespace Genesis
         PipelineKey RenderSystem::meshKey(const Material &m, ShadingMode mode, bool background, const TargetRef &target, bool compact) const
         {
             PipelineKey key;
+            if (m.shading == MaterialShading::SurfaceFx)
+            {
+                key.vertex_shader = "scene/surface_fx.vert";
+                key.fragment_shader = "scene/surface_fx.frag";
+                key.layout = &surface_fx_layout_->desc();
+                key.vertex_layout = VertexLayoutKind::Mesh;
+                key.cull = m.rhiCull();
+                key.polygon = settings_.wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
+                key.blend = m.blend == MaterialBlend::Additive && m.fx.distortion <= 0.f ?
+                    BlendPreset::Additive : BlendPreset::Alpha;
+                key.depth_test = m.depth_test;
+                key.depth_write = false;
+                key.color_format = target.color_format;
+                key.depth_format = target.depth_format;
+                return key;
+            }
             const bool physical = m.usesPhysicalLayout();
             key.vertex_shader = m.usesGraph() ? "scene/pbr_graph.vert" : physical ? "scene/pbr_physical.vert" : "scene/pbr_mesh.vert";
             key.fragment_shader = m.usesGraph() ? "scene/pbr_graph.frag" : physical ? "scene/pbr_physical.frag" : background ? "scene/pbr_transmission.frag" : m.opaqueFragment(mode, compact);
@@ -1351,12 +1367,13 @@ namespace Genesis
             }
 
             // Snapshot the resolved scene once per transparent list, at the first
-            // glass draw. Never bind the live colour attachment as a sampler.
+            // glass or distortion draw. Never sample a live colour attachment.
             RenderTexturePtr captureBackground()
             {
-                if (!target_.color || !rs_.transmission_layout_) return {};
+                if (!target_.color) return {};
                 const TargetRef source = target_;
                 const bool viewport = custom_viewport_, scissor = custom_scissor_;
+                if (pending_clear_) ensurePass();
                 endPass();
                 auto copy = scratchFor(source);
                 if (!copy || !copy->valid() || copy->color() == source.color) return {};
@@ -1373,6 +1390,7 @@ namespace Genesis
                 custom_viewport_ = viewport;
                 custom_scissor_ = scissor;
                 following_main_ = main;
+                if (ok) ++rs_.stats_.background_captures;
                 return ok ? copy : nullptr;
             }
 
@@ -1382,6 +1400,10 @@ namespace Genesis
                               RenderTexturePtr *shared_background = nullptr)
             {
                 if (!mesh || !material || !has_target_) return;
+                const bool fx = material->shading == MaterialShading::SurfaceFx;
+                // A fully dissolved effect contributes no colour or depth. In
+                // particular it must not trigger scene copies or pass breaks.
+                if (fx && material->fx.dissolve >= 1.f) return;
                 if (samplesTarget(*material))
                 {
                     ++rs_.stats_.feedback_skips;
@@ -1389,7 +1411,8 @@ namespace Genesis
                 }
                 flushBatch();
                 RenderTexturePtr background;
-                if (material->transmits(shading_))
+                if ((rs_.transmission_layout_ && material->transmits(shading_)) ||
+                    (fx && material->fx.distortion > 0.f))
                 {
                     if (shared_background && *shared_background) background = *shared_background;
                     else
@@ -1398,8 +1421,28 @@ namespace Genesis
                         if (shared_background) *shared_background = background;
                     }
                 }
+                // Sorted lists share the detached depth until the next unrelated
+                // surface. Standalone command-buffer draws restore it immediately.
+                const bool fade = fx && material->fx.depth_fade > 0.f && material->depth_test;
+                if (fade && !depth_source_.depth && beginDepthSampling())
+                    ++rs_.stats_.surface_fx_depth_passes;
+                drawMeshGeometry(mesh, material, model, normal_matrix, pick_id, vertex_override, vertex_offset,
+                                 cpu_vertices, cpu_vertex_count, background);
+                if (fade && !shared_background) endDepthSampling();
+            }
+
+            void drawMeshGeometry(GpuMesh *mesh, Material *material, const Math::Mat4 &model,
+                                  const Math::Mat4 &normal_matrix, uint32_t pick_id, RHI::RHIBuffer *vertex_override,
+                                  uint64_t vertex_offset, const Vertex *cpu_vertices, size_t cpu_vertex_count,
+                                  const RenderTexturePtr &background)
+            {
+                const bool fx = material->shading == MaterialShading::SurfaceFx;
+                auto *view_set = fx ? rs_.surfaceFxSet(background ? background->color() : nullptr, depth_source_.depth)
+                                    : scene_set_;
+                if (!view_set) return;
                 ensurePass();
-                if (!rs_.scene_->prepareMaterial(*material, background, material->usesPhysicalLayout() ? rs_.physical_layout_ : rs_.transmission_layout_)) return;
+                if (!rs_.scene_->prepareMaterial(*material, fx ? nullptr : background,
+                        material->usesPhysicalLayout() ? rs_.physical_layout_ : rs_.transmission_layout_)) return;
                 auto key = rs_.meshKey(*material, shading_, bool(background), target_, rs_.stats_.quality.compact);
                 RHI::RHIPipeline *pipeline = rs_.pipelines_.get(key, "pbr");
                 if (!pipeline) return;
@@ -1426,9 +1469,28 @@ namespace Genesis
                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
                 bindVertexBufferCached(vertex_buffer, vertex_bind_offset);
                 bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                RHI::RHIDescriptorSet *sets[3] = {scene_set_, material->descriptor_set, rs_.per_draw_set_};
-                const uint32_t offsets[5] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
-                cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 5);
+                RHI::RHIDescriptorSet *sets[3] = {view_set, material->descriptor_set, rs_.per_draw_set_};
+                if (fx)
+                {
+                    const auto &f = material->fx;
+                    const float fade = depth_source_.depth ? f.depth_fade : 0.f;
+                    const float warp = background ? f.distortion : 0.f;
+                    if (f.depth_fade > fade || f.distortion > warp) ++rs_.stats_.surface_fx_fallbacks;
+                    SurfaceFxUBO u;
+                    u.effect = {warp, f.dissolve, f.fresnel, fade};
+                    u.shape = {f.noise_scale, f.flow_speed, f.edge_width, f.fresnel_power};
+                    u.edge = GpuVec4::from(f.edge_color);
+                    u.coefficients = sampled_depth_.coefficients;
+                    u.target = {1.f / target_.width, 1.f / target_.height, float(target_.height) / target_.width, 0.f};
+                    const uint32_t offsets[] = {view_offset_, rs_.frames_.pushUniform(u), mat_offset, draw_offset};
+                    cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 4);
+                    ++rs_.stats_.surface_fx_draws;
+                }
+                else
+                {
+                    const uint32_t offsets[] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset};
+                    cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 5);
+                }
                 cmd_->drawIndexed(mesh->index_count, 0, 0, 1, 0);
                 ++rs_.stats_.draw_calls;
                 rs_.stats_.triangles += mesh->index_count / 3;
@@ -1537,10 +1599,10 @@ namespace Genesis
                 }
             }
 
-            // Detach the scene depth before sampling it. Adjacent particles
+            // Detach the scene depth before sampling it. Adjacent soft particles and effects
             // share a single load pass, including hard particles interleaved
             // by the transparent sort. No fullscreen depth copy or readback.
-            bool beginParticleDepth()
+            bool beginDepthSampling()
             {
                 if (!depth3d_ || !target_.owner || !target_.depth) return false;
                 // Allocate the alternate framebuffer only outside a pass.
@@ -1550,47 +1612,46 @@ namespace Genesis
                 endPass();
                 const auto color_only = target_.owner->colorOnlyTarget();
                 if (!color_only.valid() || color_only.color != target_.color) return false;
-                particle_target_ = target_;
+                depth_source_ = target_;
                 auto *depth = target_.depth;
-                particle_layout_ = depth->currentLayout();
-                transitionParticleDepth(particle_layout_, RHI::TextureLayout::ShaderReadOnlyOptimal);
+                saved_depth_layout_ = depth->currentLayout();
+                transitionSampledDepth(saved_depth_layout_, RHI::TextureLayout::ShaderReadOnlyOptimal);
                 target_ = color_only;
                 const auto inv = view_.projection.inversed();
                 const float scale = view_.depth_zero_to_one ? 1.f : 2.f;
                 const float bias = view_.depth_zero_to_one ? 0.f : -1.f;
-                particle_depth_.coefficients = GpuVec4(inv.m[10] * scale, inv.m[14] + inv.m[10] * bias,
+                sampled_depth_.coefficients = GpuVec4(inv.m[10] * scale, inv.m[14] + inv.m[10] * bias,
                                                        inv.m[11] * scale, inv.m[15] + inv.m[11] * bias);
-                particle_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0);
-                ++rs_.stats_.particle_depth_passes;
+                sampled_depth_.params = GpuVec4(1.f / target_.width, 1.f / target_.height, -1.f, 0);
                 return true;
             }
 
-            void transitionParticleDepth(RHI::TextureLayout from, RHI::TextureLayout to)
+            void transitionSampledDepth(RHI::TextureLayout from, RHI::TextureLayout to)
             {
                 if (from == to || to == RHI::TextureLayout::Undefined) return;
                 RHI::TextureBarrier barrier;
-                barrier.texture = particle_target_.depth;
+                barrier.texture = depth_source_.depth;
                 barrier.old_layout = from;
                 barrier.new_layout = to;
                 cmd_->pipelineBarrier(&barrier, 1);
             }
 
-            void endParticleDepth()
+            void endDepthSampling()
             {
-                if (!particle_target_.depth) return;
+                if (!depth_source_.depth) return;
                 flushBatch();
                 endPass();
-                transitionParticleDepth(RHI::TextureLayout::ShaderReadOnlyOptimal, particle_layout_);
-                target_ = particle_target_;
-                particle_target_ = {};
+                transitionSampledDepth(RHI::TextureLayout::ShaderReadOnlyOptimal, saved_depth_layout_);
+                target_ = depth_source_;
+                depth_source_ = {};
             }
 
             uint32_t particleDepthOffset(float distance)
             {
-                if (particle_depth_.params.z != distance)
+                if (sampled_depth_.params.z != distance)
                 {
-                    particle_depth_.params.z = distance;
-                    particle_depth_offset_ = rs_.frames_.pushUniform(particle_depth_);
+                    sampled_depth_.params.z = distance;
+                    particle_depth_offset_ = rs_.frames_.pushUniform(sampled_depth_);
                 }
                 return particle_depth_offset_;
             }
@@ -1610,7 +1671,7 @@ namespace Genesis
                 auto &e = *entries->particle_emitter;
                 auto &mesh = *entries->particle_mesh;
                 const bool gpu = e.gpu.id != 0;
-                const bool soft = particle_target_.depth != nullptr;
+                const bool soft = depth_source_.depth != nullptr;
                 const RenderSystem::ParticleVariant variant{soft, true, gpu};
                 auto key = rs_.particleKey(target_, depth3d_, entries->particle_blend, variant);
                 if (!key.layout) { if (gpu) e.gpu_failed = true; return; }
@@ -1619,7 +1680,7 @@ namespace Genesis
                 auto *pipeline = rs_.pipelines_.get(key, "particles.mesh");
                 auto *instances = gpu ? rs_.gpu_particles_.meshInstances(e.gpu.id, rs_.device_, rs_.particleLayout(variant))
                                       : rs_.particle_chunk_;
-                auto *textures = rs_.particleDepthSet(rs_.white_, rs_.linear_clamp_, particle_target_.depth);
+                auto *textures = rs_.particleDepthSet(rs_.white_, rs_.linear_clamp_, depth_source_.depth);
                 if (!pipeline || !instances || !textures)
                 {
                     if (gpu) e.gpu_failed = true;
@@ -1675,11 +1736,11 @@ namespace Genesis
                 if (!instances || !has_target_) return;
                 flushBatch();
                 ensurePass();
-                const bool soft = particle_target_.depth != nullptr;
+                const bool soft = depth_source_.depth != nullptr;
                 auto key = rs_.particleKey(target_, depth3d_, BlendPreset::Additive, {soft, false, true});
                 if (!key.layout) { emitter.gpu_failed = true; return; }
                 auto *pipeline = rs_.pipelines_.get(key, "particles.billboard");
-                auto *set = rs_.particleDepthSet(tex ? tex : rs_.white_, sampler, particle_target_.depth);
+                auto *set = rs_.particleDepthSet(tex ? tex : rs_.white_, sampler, depth_source_.depth);
                 if (!pipeline || !set)
                 {
                     emitter.gpu_failed = true;
@@ -1709,7 +1770,7 @@ namespace Genesis
             {
                 const size_t old_segments = segments_.size();
                 beginSegment(tex, sampler, true, blend, emitter.soft_distance);
-                if (particle_target_.depth && emitter.soft_distance > 0.f) ++rs_.stats_.soft_particles;
+                if (depth_source_.depth && emitter.soft_distance > 0.f) ++rs_.stats_.soft_particles;
                 if (segments_.size() != old_segments) ++rs_.stats_.particle_batches;
                 if (emitter.trail_enabled)
                     drawParticleTrailRibbon(emitter, particle_index, particle);
@@ -1876,6 +1937,8 @@ namespace Genesis
                 for (const RenderItem &item : items)
                 {
                     if (!(layers & SceneTransparent)) break;
+                    if (item.material && item.material->shading == MaterialShading::SurfaceFx &&
+                        item.material->fx.dissolve >= 1.f) continue;
                     TransparentEntry e;
                     e.depth = item.depth;
                     e.item = &item;
@@ -2016,11 +2079,18 @@ namespace Genesis
                 {
                     const auto &entry = transparent_entries_[i];
                     auto *emitter = entry.particle_emitter;
-                    if (!emitter) endParticleDepth();
-                    else if (emitter->soft_distance > 0 && !particle_target_.depth && !depth_unavailable && !beginParticleDepth())
+                    const auto *m = entry.item ? entry.item->material : nullptr;
+                    const bool fx_depth = m && m->shading == MaterialShading::SurfaceFx &&
+                                          m->depth_test && m->fx.depth_fade > 0.f;
+                    if (!emitter && !fx_depth) endDepthSampling();
+                    if (emitter && emitter->soft_distance > 0 && !depth_source_.depth && !depth_unavailable)
                     {
-                        depth_unavailable = true;
-                        ++rs_.stats_.particle_depth_fallbacks;
+                        if (beginDepthSampling()) ++rs_.stats_.particle_depth_passes;
+                        else
+                        {
+                            depth_unavailable = true;
+                            ++rs_.stats_.particle_depth_fallbacks;
+                        }
                     }
                     if (entry.particle_mesh)
                     {
@@ -2066,7 +2136,7 @@ namespace Genesis
                         quad3D(m, sprite.size, sprite.tint, sprite.billboard, &sprite);
                     }
                 }
-                endParticleDepth();
+                endDepthSampling();
                 flushBatch();
             }
 
@@ -2525,12 +2595,12 @@ namespace Genesis
                         for (const Segment &s : segments_)
                         {
                             if (!s.index_count) continue;
-                            const bool soft = particle_target_.depth != nullptr;
+                            const bool soft = depth_source_.depth != nullptr;
                             auto key = soft ? rs_.particleKey(target_, s.depth_test, s.blend, {true, false, false})
                                             : rs_.batchKey(target_, s.depth_test, s.blend);
                             if (!key.layout) continue;
                             RHI::RHIPipeline *p = rs_.pipelines_.get(key, "batch");
-                            auto *set = rs_.particleDepthSet(s.texture, s.sampler, particle_target_.depth);
+                            auto *set = rs_.particleDepthSet(s.texture, s.sampler, depth_source_.depth);
                             if (!p || !set) continue;
                             bindPipelineCached(p);
                             bindVertexBufferCached(vb.buffer, vb.offset);
@@ -3517,9 +3587,9 @@ namespace Genesis
             uint64_t serial_;
 
             TargetRef target_;
-            TargetRef particle_target_;
-            RHI::TextureLayout particle_layout_ = RHI::TextureLayout::Undefined;
-            ParticleDepthUBO particle_depth_{};
+            TargetRef depth_source_;
+            RHI::TextureLayout saved_depth_layout_ = RHI::TextureLayout::Undefined;
+            ParticleDepthUBO sampled_depth_{};
             uint32_t particle_depth_offset_ = 0;
             bool has_target_ = false;
             bool graph_screen_text_ = false;

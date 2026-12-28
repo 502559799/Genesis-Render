@@ -200,6 +200,12 @@ namespace Genesis
         };
         static_assert(sizeof(BatchParamsUBO) == 80, "BatchParamsUBO must match the GLSL layout");
 
+        struct SurfaceFxUBO
+        {
+            GpuVec4 effect, shape, edge, coefficients, target;
+        };
+        static_assert(sizeof(SurfaceFxUBO) == 80);
+
         struct ParticleDepthUBO
         {
             GpuVec4 coefficients;
