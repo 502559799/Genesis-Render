@@ -361,7 +361,8 @@ namespace Genesis
                     if (layout) device_->destroyResourceLayout(layout);
                     layout = nullptr;
                 }
-            for (RHI::RHIResourceLayout **l : {&mesh_layout_, &physical_layout_, &surface_fx_layout_, &transmission_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
+            for (RHI::RHIResourceLayout **l : {&mesh_layout_, &physical_layout_, &surface_fx_layout_, &surface_layer_layout_,
+                                               &shadow_layer_layout_, &transmission_layout_, &skybox_layout_, &post_layout_, &ibl_layout_, &line_layout_,
                                                &shadow_layout_, &batch_layout_, &ui_layout_, &fg_single_layout_,
                                                &fg_nearest_layout_, &fg_composite_layout_, &fg_color_depth_layout_, &atmosphere_layout_})
             {
@@ -571,8 +572,53 @@ namespace Genesis
             return set;
         }
 
-        // Effects share the mesh material and per-draw descriptors. Set 0
-        // is view-dependent, so neither depth nor scene colour lives on a material.
+        // Keep scene and material descriptor sets compatible with the physical
+        // mesh path. Only the per-draw set adds the layer and detached depth.
+        RHI::RHIResourceLayout *RenderSystem::surfaceLayerLayout(bool shadow)
+        {
+            auto &layout = shadow ? shadow_layer_layout_ : surface_layer_layout_;
+            auto *base = shadow ? shadow_layout_ : physical_layout_;
+            if (layout || !base) return layout;
+            auto desc = base->desc();
+            desc.name = shadow ? "shadow.layer" : "mesh.layer";
+            desc.bindings.push_back(ubo(shadow ? 0 : 2, shadow ? 0 : 1, "SurfaceFx"));
+            if (!shadow)
+            {
+                auto depth = tex(2, 2, "u_scene_depth");
+                depth.unfilterable_float = true;
+                desc.bindings.push_back(depth);
+            }
+            layout = device_->createResourceLayout(desc);
+            return layout;
+        }
+
+        RHI::RHIDescriptorSet *RenderSystem::surfaceLayerSet(bool shadow, RHI::RHITexture *depth)
+        {
+            auto *layout = surfaceLayerLayout(shadow);
+            if (!layout) return nullptr;
+            if (!depth) depth = white_;
+            uint64_t key = 1469598103934665603ull;
+            for (uintptr_t p : {(uintptr_t)layout, (uintptr_t)depth})
+                key = (key ^ p) * 1099511628211ull;
+            auto it = fg_sets_.find(key);
+            if (it != fg_sets_.end()) return it->second.set;
+            auto *set = device_->createDescriptorSet(layout, shadow ? 0 : 2);
+            if (!set) return nullptr;
+            RHI::DescriptorBufferInfo draw{frames_.uniformBuffer(), 0, sizeof(PerDrawUBO)};
+            RHI::DescriptorBufferInfo fx{frames_.uniformBuffer(), 0, sizeof(SurfaceFxUBO)};
+            RHI::DescriptorImageInfo z{depth, nearest_clamp_, RHI::TextureLayout::ShaderReadOnlyOptimal, 0, 0, 1};
+            RHI::WriteDescriptorSet writes[] = {
+                {0, 0, 1, RHI::ResourceType::UniformBufferDynamic, shadow ? &fx : &draw, nullptr},
+                {1, 0, 1, RHI::ResourceType::UniformBufferDynamic, &fx, nullptr},
+                {2, 0, 1, RHI::ResourceType::CombinedImageSampler, nullptr, &z}
+            };
+            set->write(writes, shadow ? 1 : 3);
+            fg_sets_[key] = FgSetEntry{set, {depth, nullptr, nullptr}};
+            return set;
+        }
+
+        // Standalone effects share mesh material and per-draw sets. Set 0
+        // carries the view-dependent scene color and detached depth.
         RHI::RHIResourceLayout *RenderSystem::surfaceFxLayout()
         {
             if (surface_fx_layout_) return surface_fx_layout_;

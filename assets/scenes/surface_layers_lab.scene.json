@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "name": "M3-4 / Surface FX Layers",
+  "editor": {"viewport": {"orbit_target": [0, 3, 0], "orbit_distance": 7.8, "orbit_yaw": 0, "orbit_pitch": 0, "fov": 42}},
+  "render": {"pipeline": "forward", "framegraph": false, "tonemap": "aces", "exposure": 1, "gamma": 2.2, "ambient": [0.1, 0.13, 0.22, 1], "ambient_intensity": 0.55, "shading": "cook_torrance", "shadows": false, "taa": false, "bloom": false, "ssao": false, "dynamic_resolution": false, "render_scale": 1, "prewarm_pipelines": true},
+  "environment": {"skybox": false, "ibl": false},
+  "materials": [
+    {"name": "Cobalt", "shading": "cook_torrance", "base_color": [0.105, 0.28, 0.56, 1], "metallic": 0.84, "roughness": 0.28, "clearcoat": 0.42, "clearcoat_roughness": 0.14},
+    {"name": "Velvet", "shading": "cloth", "base_color": [0.29, 0.041, 0.22, 1], "metallic": 0, "roughness": 0.41, "sheen": 1, "sheen_color": [0.84, 0.43, 1, 1], "sheen_roughness": 0.55},
+    {"name": "Amber", "shading": "subsurface", "base_color": [0.68, 0.15, 0.06, 1], "metallic": 0, "roughness": 0.41, "subsurface": 0.68, "subsurface_color": [0.86, 0.23, 0.06, 1], "thickness": 0.92},
+    {"name": "Cobalt FX", "shading": "cook_torrance", "base_color": [0.105, 0.28, 0.56, 1], "metallic": 0.84, "roughness": 0.28, "clearcoat": 0.42, "clearcoat_roughness": 0.14, "dissolve": 0.51, "edge_width": 0.068, "edge_color": [0.05, 1.34, 2.7], "noise_scale": 8.6, "flow_speed": 0.14, "fx_duration": 4, "fx_loop": true, "fx_curve": [[0, 0.68], [0.42, 1], [1, 0.68]], "fx_layer": true},
+    {"name": "Velvet FX", "shading": "cloth", "base_color": [0.29, 0.041, 0.22, 1], "metallic": 0, "roughness": 0.41, "sheen": 1, "sheen_color": [0.84, 0.43, 1, 1], "sheen_roughness": 0.55, "dissolve": 0.42, "edge_width": 0.083, "edge_color": [3.25, 0.55, 0.036], "noise_scale": 8.1, "flow_speed": 0.21, "fresnel": 0.39, "fresnel_power": 3.2, "fx_layer": true},
+    {"name": "Amber FX", "shading": "subsurface", "base_color": [0.68, 0.15, 0.06, 1], "metallic": 0, "roughness": 0.41, "subsurface": 0.68, "subsurface_color": [0.86, 0.23, 0.06, 1], "thickness": 0.92, "fresnel": 2.8, "fresnel_power": 3.4, "edge_color": [0.07, 1.25, 0.87], "fx_duration": 2, "fx_loop": true, "fx_curve": [[0, 0.18], [0.33, 1], [0.6, 0.83], [1, 0.18]], "fx_layer": true},
+    {"name": "Ink", "shading": "unlit", "base_color": [0.005, 0.008, 0.017, 1]}
+  ],
+  "entities": [
+    {"name": "Cobalt FX / Dissolve", "mesh": {"kind": "sphere", "detail": 64}, "material": "Cobalt FX", "transform": {"position": [-2.82, 1.92, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Velvet FX / Burn", "mesh": {"kind": "sphere", "detail": 64}, "material": "Velvet FX", "transform": {"position": [0, 1.92, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Amber FX / Rim pulse", "mesh": {"kind": "sphere", "detail": 64}, "material": "Amber FX", "transform": {"position": [2.82, 1.92, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Cobalt / Coated metal", "mesh": {"kind": "sphere", "detail": 64}, "material": "Cobalt", "transform": {"position": [-2.82, 4.54, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Velvet / Cloth", "mesh": {"kind": "sphere", "detail": 64}, "material": "Velvet", "transform": {"position": [0, 4.54, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Amber / Subsurface", "mesh": {"kind": "sphere", "detail": 64}, "material": "Amber", "transform": {"position": [2.82, 4.54, 0], "scale": [1.89, 1.89, 1.89]}},
+    {"name": "Game Camera", "transform": {"position": [0, 3, 60]}, "components": {"camera": {"active": true, "fov": 5.36, "near": 0.5, "far": 100, "clear_color": [0.006, 0.009, 0.023, 1]}}},
+    {"name": "Key", "transform": {"euler": [-33, -39, 0]}, "components": {"light": {"type": "directional", "color": [1, 0.96, 0.92, 1], "intensity": 3.2}}},
+    {"name": "Rim", "transform": {"euler": [-9, 115, 0]}, "components": {"light": {"type": "directional", "color": [0.68, 0.8, 1, 1], "intensity": 2.5}}},
+    {"name": "Bounce", "transform": {"euler": [10, 39, 0]}, "components": {"light": {"type": "directional", "color": [0.75, 0.78, 1, 1], "intensity": 0.38}}},
+    {"name": "Label 1", "transform": {"position": [-2.82, 3.326, 0]}, "components": {"text": {"text": "Coated metal", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [0.62, 0.78, 1, 1]}}},
+    {"name": "Label 2", "transform": {"position": [0, 3.326, 0]}, "components": {"text": {"text": "Cloth", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [0.62, 0.78, 1, 1]}}},
+    {"name": "Label 3", "transform": {"position": [2.82, 3.326, 0]}, "components": {"text": {"text": "Subsurface", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [0.62, 0.78, 1, 1]}}},
+    {"name": "Label 4", "transform": {"position": [-2.82, 0.706, 0]}, "components": {"text": {"text": "Dissolve", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [0.25, 0.94, 1, 1]}}},
+    {"name": "Label 5", "transform": {"position": [0, 0.706, 0]}, "components": {"text": {"text": "Burn", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [1, 0.64, 0.24, 1]}}},
+    {"name": "Label 6", "transform": {"position": [2.82, 0.706, 0]}, "components": {"text": {"text": "Rim pulse", "size": 0.202, "screen_space": false, "billboard": true, "outline": 0.02, "color": [0.26, 1, 0.78, 1]}}},
+    {"name": "Backdrop", "transform": {"position": [0, 3, -2], "scale": [60, 35, 0.01]}, "mesh": {"kind": "box"}, "material": "Ink"}
+  ]
+}

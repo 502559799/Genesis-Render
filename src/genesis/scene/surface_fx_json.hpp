@@ -12,6 +12,11 @@ namespace Genesis::Scene
     inline void writeSurfaceFx(nlohmann::json &j, const Render::SurfaceFx &fx)
     {
         const Render::SurfaceFx defaults;
+        if (fx.layer) j["fx_layer"] = true;
+        if (fx.strength != defaults.strength) j["fx_strength"] = fx.strength;
+        if (fx.duration != defaults.duration) j["fx_duration"] = fx.duration;
+        if (fx.loop) j["fx_loop"] = true;
+        for (const auto &k : fx.curve) j["fx_curve"].push_back({k.time, k.value});
         if (fx.distortion != defaults.distortion) j["distortion"] = fx.distortion;
         if (fx.dissolve != defaults.dissolve) j["dissolve"] = fx.dissolve;
         if (fx.edge_width != defaults.edge_width) j["edge_width"] = fx.edge_width;
@@ -34,6 +39,27 @@ namespace Genesis::Scene
             const float value = it->get<float>();
             if (std::isfinite(value)) out = std::clamp(value, lo, hi);
         };
+        fx.layer = j.contains("fx_layer") && j["fx_layer"] == true;
+        fx.loop = j.contains("fx_loop") && j["fx_loop"] == true;
+        read("fx_strength", fx.strength, 0.f, 1.f);
+        read("fx_duration", fx.duration, 0.01f, 30.f);
+        auto curve = j.find("fx_curve");
+        if (curve != j.end() && curve->is_array())
+        {
+            for (const auto &key : *curve)
+            {
+                if (fx.curve.size() == fx.max_keys) break;
+                if (!key.is_array() || key.size() != 2 || !key[0].is_number() || !key[1].is_number()) continue;
+                float t = key[0].get<float>(), v = key[1].get<float>();
+                if (!std::isfinite(t) || !std::isfinite(v)) continue;
+                t = std::clamp(t, 0.f, 1.f);
+                v = std::clamp(v, 0.f, 1.f);
+                auto it = std::lower_bound(fx.curve.begin(), fx.curve.end(), t,
+                                           [](auto k, float time) { return k.time < time; });
+                if (it != fx.curve.end() && it->time == t) it->value = v;
+                else fx.curve.insert(it, {t, v});
+            }
+        }
         read("distortion", fx.distortion, 0.f, 0.25f);
         read("dissolve", fx.dissolve, 0.f, 1.f);
         read("edge_width", fx.edge_width, 0.f, 0.5f);

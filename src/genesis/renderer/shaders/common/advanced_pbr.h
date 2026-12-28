@@ -35,6 +35,10 @@ float gsAnisotropicDV(PbrSurface s, vec3 L, vec3 H, float nl, float nv, float nh
 
 vec3 gsLayeredLight(PbrSurface s, vec3 L, vec3 radiance, vec4 ext, vec4 optical)
 {
+#ifdef GS_SURFACE_LAYER
+    if (s.shading_mode > GS_SHADING_BLINN_PHONG)
+        return gsEvaluateDirectLight(s, L, radiance, ext, optical);
+#endif
     // With equal indices the base has no interface, even at grazing angles.
     bool matched = optical.x == 1.0 && s.metallic == 0.0;
 #ifdef GS_PHYSICAL_MAPS

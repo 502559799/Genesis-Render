@@ -132,6 +132,7 @@ namespace Genesis::Mobile
                         "capture_bytes=%llu post_output=%s gpu_particles=%u particle_dispatches=%u "
                         "particle_fallbacks=%u particle_upload_bytes=%llu mesh_particles=%u particle_mesh_draws=%u "
                         "soft_particles=%u particle_depth_passes=%u particle_depth_fallbacks=%u particle_mesh_fallbacks=%u "
+                        "surface_layer_draws=%u surface_layer_shadow_draws=%u "
                         "surface_fx_draws=%u surface_fx_depth_passes=%u surface_fx_fallbacks=%u background_captures=%u",
                         engine.fps(), width_, height_, output_width_, output_height_, source_,
                         sample_->wall_ms, cpu[Profile::Render].ms, cpu[Profile::Upload].ms,
@@ -140,6 +141,7 @@ namespace Genesis::Mobile
                         (unsigned long long)post_.capture_bytes, post_.output, gpu_particles_, particle_dispatches_,
                         particle_fallbacks_, (unsigned long long)particle_upload_bytes_, mesh_particles_, particle_mesh_draws_,
                         soft_particles_, particle_depth_passes_, particle_depth_fallbacks_, particle_mesh_fallbacks_,
+                        surface_layer_draws_, surface_layer_shadow_draws_,
                         surface_fx_draws_, surface_fx_depth_passes_, surface_fx_fallbacks_, background_captures_);
                 sample_.reset();
             }
@@ -167,6 +169,8 @@ namespace Genesis::Mobile
                 soft_particles_ = stats.soft_particles;
                 particle_depth_passes_ = stats.particle_depth_passes;
                 particle_depth_fallbacks_ = stats.particle_depth_fallbacks;
+                surface_layer_draws_ = stats.surface_layer_draws;
+                surface_layer_shadow_draws_ = stats.surface_layer_shadow_draws;
                 surface_fx_draws_ = stats.surface_fx_draws;
                 surface_fx_depth_passes_ = stats.surface_fx_depth_passes;
                 surface_fx_fallbacks_ = stats.surface_fx_fallbacks;
@@ -188,6 +192,7 @@ namespace Genesis::Mobile
         uint64_t particle_upload_bytes_ = 0;
         uint32_t mesh_particles_ = 0, particle_mesh_draws_ = 0, particle_mesh_fallbacks_ = 0;
         uint32_t soft_particles_ = 0, particle_depth_passes_ = 0, particle_depth_fallbacks_ = 0;
+        uint32_t surface_layer_draws_ = 0, surface_layer_shadow_draws_ = 0;
         uint32_t surface_fx_draws_ = 0, surface_fx_depth_passes_ = 0, surface_fx_fallbacks_ = 0, background_captures_ = 0;
         Render::PostStats post_;
     };

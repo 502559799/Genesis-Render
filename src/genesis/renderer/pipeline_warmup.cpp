@@ -238,10 +238,13 @@ namespace Genesis::Render
                 for (auto [mode, layers] : modes)
                 {
                     if (!(layers & (m->isTransparent(mode) ? SceneTransparent : SceneOpaque))) continue;
-                    if (m->shading == MaterialShading::SurfaceFx)
+                    if (m->usesSurfaceFx())
                     {
-                        if (!surfaceFxLayout()) continue;
-                        if (m->fx.distortion > 0.f) effect("post/effects.frag", post_layout_);
+                        const bool layer = m->usesSurfaceLayer();
+                        if (!(layer ? surfaceLayerLayout(false) : surfaceFxLayout())) continue;
+                        if (shadow && layer && !m->isTransparent(mode) && m->fx.dissolve > 0.f && surfaceLayerLayout(true))
+                            add(shadowKey(camera, true));
+                        if (m->fx.distortion > 0.f || m->transmits(mode)) effect("post/effects.frag", post_layout_);
                         auto target = camera;
                         if (m->depth_test && m->fx.depth_fade > 0.f)
                         {

@@ -12,6 +12,8 @@
 #include "navigation/bt_components.hpp"
 #include "navigation/nav_components.hpp"
 
+#include "editor/ui/vfx_editor_widgets.hpp"
+
 #include <functional>
 #include <string>
 
@@ -82,6 +84,7 @@ namespace Genesis
 
             std::string add_comp_search_;
             std::string tex_picker_search_;
+            SurfaceFxEditor surface_fx_editor_;
             int vfx_grad_sel_ = 0;
             int vfx_size_sel_ = 0;
             int vfx_vel_sel_ = 0;

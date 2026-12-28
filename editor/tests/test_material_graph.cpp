@@ -4,7 +4,9 @@
 #include "editor/ui/pipeline_canvas.hpp"
 #include "editor/ui/material_pass_info.hpp"
 #include "renderer/render_system.hpp"
+#include "editor/ui/vfx_editor_widgets.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include <cstdio>
 
@@ -12,6 +14,75 @@ using namespace Genesis;
 
 namespace
 {
+    bool exerciseSurfaceFx()
+    {
+        Editor::SurfaceFxEditor panel;
+        Editor::UndoRedoManager history;
+        auto mat = std::make_shared<Render::Material>("Coated metal");
+        mat->shading = Render::MaterialShading::CookTorrance;
+        mat->clearcoat = .5f;
+        auto &io = ImGui::GetIO();
+        io.DisplaySize = {360, 800};
+        io.MousePos = {-100, -100};
+        auto frame = [&](const char *action = nullptr, bool curve = false) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize(io.DisplaySize);
+            ImGui::Begin("FX", nullptr, ImGuiWindowFlags_NoDecoration);
+            panel.draw(mat, &history, 1.f);
+            if (action)
+            {
+                const bool layer = std::string(action) == "Surface FX Layer";
+                if (!layer) ImGui::PushID("surface_fx");
+                if (curve)
+                {
+                    ImGui::PushID("Strength Curve");
+                    ImGui::PushID("##strength");
+                }
+                ImGui::ActivateItem(ImGui::GetID(action));
+                if (curve) { ImGui::PopID(); ImGui::PopID(); }
+                if (!layer) ImGui::PopID();
+            }
+            ImGui::End();
+            ImGui::Render();
+        };
+        auto press = [&](const char *label, bool curve = false) { frame(label, curve); frame(); frame(); };
+        bool ok = true;
+        auto check = [&](bool condition, const char *label) {
+            if (!condition) std::printf("  FAIL Surface FX: %s\n", label);
+            ok &= condition;
+        };
+        press("Surface FX Layer");
+        check(mat->fx.layer && !mat->usesSurfaceLayer(), "opt in without changing the render path");
+        press("Pulse");
+        check(mat->usesSurfaceLayer() && mat->fx.loop && mat->fx.curve.size() == 3 && !mat->isTransparent(), "pulse");
+        press("+ Key", true);
+        check(mat->fx.curve.size() == 4 && history.size() == 3, "add a key");
+        check(history.undo() && mat->fx.curve.size() == 3 && history.redo() && mat->fx.curve.size() == 4, "undo curve");
+        press("X##del_k", true);
+        check(mat->fx.curve.size() == 3 && history.undo() && mat->fx.curve.size() == 4, "delete and restore a key");
+        press("Copy FX");
+        press("Warp");
+        check(mat->isTransparent() && mat->fx.distortion > 0 && mat->fx.curve.empty(), "warp");
+        press("Reset FX");
+        check(mat->fx.layer && !mat->usesSurfaceLayer(), "reset");
+        press("Paste FX");
+        check(mat->fx.curve.size() == 4 && mat->clearcoat == .5f, "paste");
+        press("Surface FX Layer");
+        check(!mat->fx.layer && !mat->usesSurfaceLayer() && mat->fx.curve.size() == 4, "disable without losing keys");
+        mat = std::make_shared<Render::Material>("Cloth");
+        mat->shading = Render::MaterialShading::Cloth;
+        press("Surface FX Layer");
+        press("Paste FX");
+        check(mat->usesSurfaceLayer() && mat->fx.curve.size() == 4 && mat->shading == Render::MaterialShading::Cloth, "reuse");
+        press("Burn");
+        check(mat->fx.dissolve > 0 && !mat->isTransparent(), "burn");
+        press("Fade");
+        check(mat->fx.depth_fade > 0 && mat->isTransparent(), "depth fade");
+        std::printf("Surface FX UI: %s\n", ok ? "PASS" : "FAIL");
+        return ok;
+    }
+
     bool exercisePipeline()
     {
         using namespace Render;
@@ -292,6 +363,7 @@ namespace
         check(!mat->usesGraph() && history.size() == 1, "closest port at small zoom");
         std::printf("Material graph UI (%s+A): %s\n", mac_shortcuts ? "Cmd" : "Ctrl", ok ? "PASS" : "FAIL");
         ok &= exercisePipeline();
+        ok &= exerciseSurfaceFx();
         ImGui::DestroyContext();
         return ok;
     }

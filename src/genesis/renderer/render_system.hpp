@@ -312,6 +312,7 @@ namespace Genesis
             uint64_t particle_upload_bytes = 0;
             uint32_t mesh_particles = 0, particle_mesh_draws = 0, particle_mesh_fallbacks = 0;
             uint32_t soft_particles = 0, particle_depth_passes = 0, particle_depth_fallbacks = 0;
+            uint32_t surface_layer_draws = 0, surface_layer_shadow_draws = 0;
             uint32_t surface_fx_draws = 0, surface_fx_depth_passes = 0, surface_fx_fallbacks = 0;
             uint32_t background_captures = 0; // shared by transmission and distortion
             uint32_t trails = 0;
@@ -429,6 +430,10 @@ namespace Genesis
             bool renderAndCapture(ECS::World &world, float delta_time,
                                   std::vector<uint8_t> &rgba_out, uint32_t &width, uint32_t &height);
 
+            // Negative preview time restores the runtime clock. Never change global shader time when scrubbing.
+            void previewSurfaceFx(float seconds) { surface_preview_ = seconds; }
+            void resetSurfaceFx() { surface_start_ = time_; surface_preview_ = -1.f; }
+            float surfaceTime() const { return surface_preview_ >= 0.f ? surface_preview_ : float(time_ - surface_start_); }
             RenderSettings &settings() { return settings_; }
             const RenderSettings &settings() const { return settings_; }
             RenderScene &scene() { return *scene_; }
@@ -650,6 +655,8 @@ namespace Genesis
 
         private:
             friend class FrameExecutor;
+            RHI::RHIResourceLayout *surfaceLayerLayout(bool shadow);
+            RHI::RHIDescriptorSet *surfaceLayerSet(bool shadow, RHI::RHITexture *depth = nullptr);
             RHI::RHIResourceLayout *surfaceFxLayout();
             RHI::RHIDescriptorSet *surfaceFxSet(RHI::RHITexture *background, RHI::RHITexture *depth);
 
@@ -659,7 +666,7 @@ namespace Genesis
             PipelineKey particleKey(const TargetRef &target, bool test, BlendPreset blend, ParticleVariant variant);
             RHI::RHIDescriptorSet *particleDepthSet(RHI::RHITexture *color, RHI::RHISampler *sampler,
                                                      RHI::RHITexture *depth);
-            PipelineKey shadowKey(const TargetRef &target) const;
+            PipelineKey shadowKey(const TargetRef &target, bool layer = false) const;
             PipelineKey meshKey(const Material &material, ShadingMode mode, bool background, const TargetRef &target, bool compact) const;
             Material *meshMaterial(const ECS::MeshComponent &mc, const EntityMeshBinding &binding,
                                    size_t slot, const GpuMesh &mesh) const;
@@ -695,7 +702,8 @@ namespace Genesis
             ECS::World *world_ = nullptr;
             bool initialized_ = false;
             bool ibl_ready_ = false;
-            double time_ = 0.0;
+            double time_ = 0.0, surface_start_ = 0.0;
+            float surface_preview_ = -1.f;
             double wind_offset_ = 0.0;
             uint64_t wind_revision_ = 0;
             uint64_t exec_serial_ = 0;       // unique per executed frame (material UBO caching)
@@ -703,6 +711,7 @@ namespace Genesis
 
             // Resource layouts
             RHI::RHIResourceLayout *physical_layout_ = nullptr;
+            RHI::RHIResourceLayout *surface_layer_layout_ = nullptr, *shadow_layer_layout_ = nullptr;
             RHI::RHIResourceLayout *surface_fx_layout_ = nullptr;
             RHI::RHIResourceLayout *transmission_layout_ = nullptr;
             RHI::RHIResourceLayout *mesh_layout_ = nullptr;   // sets 0..2 of the mesh pipelines

@@ -5,6 +5,7 @@
 #include "assets/asset_pipeline.hpp"
 #include "editor/bridge/scene_io_bridge.hpp"
 #include "editor/core/editor_meta.hpp"
+#include "editor/core/component_registry.hpp"
 #include "editor/ui/editor_theme.hpp"
 #include "particles/particle_system.hpp"
 #include "particles/vfx_asset.hpp"
@@ -172,15 +173,27 @@ namespace Genesis
             timeline_time_ = target_seconds;
 
             ECS::World &world = engine_->world();
-            applyParametricMotionsAt(0.0f);
-            for (ECS::Entity e : world.entities())
+            // Surface curves and analytic motions can seek directly. Only
+            // particle/trail state depends on the intervening simulation steps.
+            bool replay = false;
+            if (engine_->hasParticles())
             {
-                if (world.hasComponent<ECS::ParticleEmitterComponent>(e) ||
-                    world.hasComponent<ECS::TrailRendererComponent>(e))
+                for (ECS::Entity e : world.entities())
+                {
+                    if (!world.hasComponent<ECS::ParticleEmitterComponent>(e) &&
+                        !world.hasComponent<ECS::TrailRendererComponent>(e)) continue;
+                    if (!replay) applyParametricMotionsAt(0.0f);
+                    replay = true;
                     engine_->particles().restart(world, e);
+                }
             }
-
             auto *transforms = world.scheduler().find("TransformSystem");
+            if (!replay)
+            {
+                applyParametricMotionsAt(target_seconds);
+                if (transforms) transforms->update(world, 0.f);
+                return;
+            }
             const float kStep = 1.0f / 60.0f;
             float sim_t = 0.0f;
             while (sim_t + 1e-5f < target_seconds)
@@ -366,6 +379,45 @@ namespace Genesis
             ImGui::BeginChild("##tl_tracks", ImVec2(0, 0), false);
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const float dur_safe = std::max(0.1f, timeline_duration_);
+            engine_->world().each<ECS::MeshComponent>([&](ECS::Entity e, const ECS::MeshComponent &) {
+                const auto mat = activeEntityMaterial(*engine_, e);
+                if (!mat || !mat->usesSurfaceFx()) return;
+                const auto &fx = mat->fx;
+                const float width = ImGui::GetContentRegionAvail().x;
+                const float label = std::min(256.f, width * .42f);
+                ImGui::PushID(int(e.id));
+                const std::string name = "FX / " + engine_->world().entityName(e);
+                bool selected = selection_ && selection_->containsEntity(engine_->world(), e);
+                if (ImGui::Selectable((name + "##surface").c_str(), selected, 0, ImVec2(label - 8.f, 21.f)) && selection_)
+                    selection_->selectEntity(engine_->world(), e, false);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s | %s | %.0f%% strength\nSelect to edit the material in the Inspector.",
+                                      mat->name.c_str(), mat->usesSurfaceLayer() ? "Layer" : "Standalone",
+                                      100.f * fx.sample(timeline_time_));
+                ImGui::SameLine(label);
+                const auto p = ImGui::GetCursorScreenPos();
+                const float w = std::max(1.f, ImGui::GetContentRegionAvail().x - 4.f);
+                ImGui::InvisibleButton("##fx_seek", ImVec2(w, 21.f));
+                if (ImGui::IsItemActive() && (ImGui::IsItemActivated() || ImGui::GetIO().MouseDelta.x != 0.f))
+                {
+                    io_playing = false;
+                    scrubTimelineTo(dur_safe * std::clamp((ImGui::GetIO().MousePos.x - p.x) / w, 0.f, 1.f));
+                }
+                dl->AddRectFilled(p, {p.x + w, p.y + 21.f}, Theme::kBgDarkest, 3.f);
+                if (ImGui::IsItemVisible())
+                {
+                    const int samples = fx.curve.empty() ? 1 : std::clamp(int(w / 2), 24, 512);
+                    for (int i = 0; i <= samples; ++i)
+                    {
+                        const float t = float(i) / samples;
+                        dl->PathLineTo({p.x + w * t, p.y + 19.f - 17.f * fx.sample(t * dur_safe)});
+                    }
+                    dl->PathStroke(Theme::kNodeVfx, 0, 1.7f);
+                    const float x = p.x + w * std::clamp(timeline_time_ / dur_safe, 0.f, 1.f);
+                    dl->AddLine({x, p.y}, {x, p.y + 21.f}, Theme::kAccentBright, 2.f);
+                }
+                ImGui::PopID();
+            });
             engine_->world().each<ECS::ParticleEmitterComponent>([&](ECS::Entity e, ECS::ParticleEmitterComponent &pe) {
                 const std::string nm = engine_->world().entityName(e);
                 const ImVec2 rpos = ImGui::GetCursorScreenPos();

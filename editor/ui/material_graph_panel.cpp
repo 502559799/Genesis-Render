@@ -241,7 +241,7 @@ namespace Genesis::Editor
                     ImGui::EndDisabled();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         ImGui::SetTooltip("%s", mat->usesGraph() ?
-                            "Show this node as unlit RGB on all meshes sharing this material. Negative values display as black. Post effects still apply." :
+                            "Show this node as unlit RGB on all meshes sharing this material. Preview bypasses Surface FX Layer. Negative values display as black. Post effects still apply." :
                             "Enable the graph and connect a Surface output first.");
                     ImGui::SameLine();
                 }

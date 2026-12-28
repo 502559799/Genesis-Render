@@ -17,6 +17,9 @@ GS_OUT(1, vec3, v_normal);
 GS_OUT(2, vec4, v_tangent);
 GS_OUT(3, vec2, v_uv0);
 GS_OUT(4, vec2, v_uv1);
+#ifdef GS_SURFACE_LAYER
+GS_OUT(5, vec3, v_local);
+#endif
 
 void main()
 {
@@ -32,6 +35,9 @@ void main()
 
     v_uv0 = a_uv0 * u_uv_transform.xy + u_uv_transform.zw;
     v_uv1 = a_uv1;
+#ifdef GS_SURFACE_LAYER
+    v_local = a_position;
+#endif
 
     gl_Position = u_view_projection * world_position;
 }

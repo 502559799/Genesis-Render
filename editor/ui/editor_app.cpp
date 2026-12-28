@@ -776,6 +776,10 @@ namespace Genesis
                 const auto start = options.benchmark_frames ? Clock::now() : Clock::time_point{};
                 auto sample = history_.enabled ? std::make_shared<FrameSample>() : nullptr;
                 Profile::Capture capture(sample);
+                // Authoring views share one playhead, including Game view for a
+                // component-only scene. Scripted games own their runtime clock.
+                engine_.render().previewSurfaceFx(game_scene_ && workspace_ != WorkspaceTab::Space3D
+                                                   ? -1.f : bottom_panels_.timelineTime());
                 if (!engine_.tick()) break;
                 std::optional<Profile::Scope> editor_tasks;
                 if (Profile::current && Profile::current->index)

@@ -62,8 +62,8 @@ P6-1 之后先完成以下四个阶段，再回到 P6-2。每行单独开发和�
 | M2-5 | [模块裁剪、包体、内存和启动性能](M25_MOBILE_MODULES.md) | 已验收。iPhone 14 真机和两端模拟器已测，Redmi 安装被系统取消 |
 | M3-1 | [GPU 粒子模拟](M31_GPU_PARTICLES.md) | 已验收，`62c917b` |
 | M3-2 | [网格粒子和软粒子](M32_PARTICLE_SURFACES.md) | 已验收，`7908ff6` |
-| M3-3 | [扭曲、溶解、菲涅耳效果和深度淡化](M33_SURFACE_FX.md) | 已验收 |
-| M3-4 | 特效材质与可视化 VFX 编辑 | 待开始 |
+| M3-3 | [扭曲、溶解、菲涅耳效果和深度淡化](M33_SURFACE_FX.md) | 已验收，`d18ad4d` |
+| M3-4 | [特效材质与可视化 VFX 编辑](M34_SURFACE_LAYERS.md) | 已验收 |
 | M3-5 | 透明物体过度绘制分析与优化 | 待开始 |
 | M4-1 | Android AAR 与 iOS XCFramework | 待开始 |
 | M4-2 | 宿主 Surface、UIView、透明背景和离屏输出 | 待开始 |

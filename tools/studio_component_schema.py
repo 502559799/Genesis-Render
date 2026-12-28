@@ -358,6 +358,8 @@ def reference(compact=False):
                                   subsurface_color="rgba", sheen="number", sheen_roughness="number",
                                   sheen_color="rgba", thickness="number", uv_scale="vec2", uv_offset="vec2",
                                   shading="default|cook_torrance|blinn_phong|unlit|subsurface|cloth|surface_fx",
+                                  fx_layer="bool", fx_strength="number", fx_duration="number", fx_loop="bool",
+                                  fx_curve="[[time01, strength01], ...] (max 16)",
                                   distortion="number", dissolve="number", edge_width="number", edge_color="rgb",
                                   fresnel="number", fresnel_power="number", depth_fade="number",
                                   noise_scale="number", flow_speed="number",

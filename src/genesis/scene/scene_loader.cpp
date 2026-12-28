@@ -1374,6 +1374,7 @@ namespace Genesis
                     if (!node.asset.empty()) node.asset = resolve(root, node.asset);
             }
             render.pipelineGraph() = std::move(graph);
+            render.resetSurfaceFx();
             render.resetTaaHistory();
             render.resetResolution();
             settings.pipeline_mode = Render::PipelineMode::Forward;

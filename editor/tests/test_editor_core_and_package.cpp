@@ -909,12 +909,18 @@ int main()
         mat_cyl->transmission_thickness = .24f;
         mat_cyl->anisotropy = .56f;
         mat_cyl->anisotropy_rotation = -.87f;
+        mat_cyl->fx.layer = mat_cyl->fx.loop = true;
+        mat_cyl->fx.fresnel = 2.f;
+        mat_cyl->fx.duration = 4.f;
+        mat_cyl->fx.curve = {{0, 0}, {.5f, 1}, {1, 0}};
         const auto *desc = findComponentDescriptor("mesh");
         const auto snapshot = desc->capture_json(engine, meshes[4]);
         mat_cyl->transmission = mat_cyl->clearcoat = mat_cyl->anisotropy = 0.f;
+        mat_cyl->fx = {};
         desc->restore_json(engine, meshes[4], snapshot);
         mat_cyl = activeEntityMaterial(engine, meshes[4]);
         ED_CHECK(mat_cyl->transmission == .72f && mat_cyl->clearcoat == .84f && mat_cyl->anisotropy == .56f);
+        ED_CHECK(mat_cyl->usesSurfaceLayer() && mat_cyl->fx.curve.size() == 3 && mat_cyl->fx.sample(5.f) == .5f);
         ED_CHECK(!mat_cap->hasAdvancedLobes());
         mat_cap->shading = Render::MaterialShading::SurfaceFx;
         mat_cap->fx.dissolve = .43f;
@@ -946,6 +952,8 @@ int main()
         ED_CHECK(engine.world().getComponent<ECS::MeshComponent>(cyl_after)->source_kind == "cylinder");
         ED_CHECK(engine.world().getComponent<ECS::MeshComponent>(cap_after)->source_kind == "capsule");
         auto cyl_mat_after = activeEntityMaterial(engine, cyl_after);
+        ED_CHECK(cyl_mat_after && cyl_mat_after->usesSurfaceLayer() && cyl_mat_after->fx.loop &&
+                 cyl_mat_after->fx.duration == 4.f && cyl_mat_after->fx.sample(5.f) == .5f);
         ED_CHECK(cyl_mat_after && cyl_mat_after->hasTexture(Render::TextureSlot::BaseColor));
         ED_CHECK(cyl_mat_after && cyl_mat_after->hasTexture(Render::TextureSlot::Emissive));
         ED_CHECK(cyl_mat_after && cyl_mat_after->transmission == .72f && cyl_mat_after->ior == 1.33f &&
@@ -1466,6 +1474,17 @@ int main()
         preview.sync(engine, true, WorkspaceTab::GameStudio);
         SceneTemplates::resetSceneClean(engine, uids);
         preview.onGameReplaced(engine);
+        BottomPanels timeline;
+        SelectionManager fx_selection;
+        UndoRedoManager fx_history;
+        timeline.initialize(&engine, &fx_selection, &fx_history);
+        timeline.scrubTimelineTo(23.5f);
+        timeline.tick(.1f, false);
+        ED_CHECK(timeline.timelineTime() == 23.5f);
+        timeline.scrubTimelineTo(0.f);
+        timeline.tick(.25f, true);
+        ED_CHECK(timeline.timelineTime() == .25f);
+        timeline.shutdown();
         const auto next = world.createEntity("Editor effect");
         auto &effect = world.addComponent<ECS::SpriteAnimationComponent>(next);
         effect.fps = 60.f;

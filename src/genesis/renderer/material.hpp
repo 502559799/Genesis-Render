@@ -29,6 +29,7 @@
 #include "rhi/rhi.hpp"
 
 #include <cstdint>
+#include <vector>
 #include <memory>
 #include <string>
 
@@ -108,6 +109,14 @@ namespace Genesis
             float depth_fade = 0.f;       // view-space distance in world units
             float noise_scale = 4.f;      // cells per local unit
             float flow_speed = 0.f;       // noise cells per second
+            bool layer = false;           // opt in without replacing the base shading model
+            float strength = 1.f;
+            float duration = 1.f;
+            bool loop = false;
+            struct Key { float time, value; };
+            static constexpr size_t max_keys = 16;
+            std::vector<Key> curve;       // normalized time / strength, empty = constant
+            float sample(float seconds) const;
         };
 
         class Material
@@ -204,7 +213,13 @@ namespace Genesis
             void setGraph(std::shared_ptr<const MaterialProgram> program);
             const std::shared_ptr<const MaterialProgram> &graph() const { return graph_; }
             bool usesGraph() const { return graph_active_ && (isLit() || shading == MaterialShading::Unlit); }
-            bool usesPhysicalLayout() const { return usesGraph() || usesPhysicalMaps(); }
+            bool usesSurfaceLayer() const
+            {
+                return fx.layer && shading != MaterialShading::SurfaceFx &&
+                       (fx.dissolve > 0.f || fx.fresnel > 0.f || fx.distortion > 0.f || fx.depth_fade > 0.f);
+            }
+            bool usesSurfaceFx() const { return shading == MaterialShading::SurfaceFx || usesSurfaceLayer(); }
+            bool usesPhysicalLayout() const { return usesGraph() || usesPhysicalMaps() || usesSurfaceLayer(); }
             bool usesPhysicalMaps() const
             {
                 return isLit() && (sheen > 0.f || attenuation_distance > 0.f ||
@@ -229,7 +244,8 @@ namespace Genesis
             bool isTransparent(ShadingMode fallback = ShadingMode::CookTorrance) const
             {
                 return shading == MaterialShading::SurfaceFx || blend == MaterialBlend::Transparent ||
-                       blend == MaterialBlend::Additive || transmits(fallback);
+                       blend == MaterialBlend::Additive || transmits(fallback) ||
+                       (usesSurfaceLayer() && (fx.distortion > 0.f || fx.depth_fade > 0.f));
             }
             RHI::CullMode rhiCull() const
             {

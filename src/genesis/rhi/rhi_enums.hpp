@@ -361,6 +361,8 @@ namespace Genesis
         // Keep in sync with GS_MATERIAL_TEX in physical_maps.h.
         inline uint32_t flatTextureUnit(uint32_t set, uint32_t binding)
         {
+            // Surface layers use the material UBO's otherwise free texture unit.
+            if (set == 2 && binding == 2) return 8;
             if (set == 1 && binding >= 8 && binding <= 10) return binding - 8;
             return set * GL_BINDING_STRIDE + binding;
         }

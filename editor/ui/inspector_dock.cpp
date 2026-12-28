@@ -1834,41 +1834,11 @@ namespace Genesis
                 ImGui::EndDisabled();
                 if (f.distortion > 0.f)
                     ImGui::TextWrapped("Distortion uses alpha blending. Lower Base Color alpha to reveal the background.");
-                auto slider = [&](const char *label, float &value, float lo, float hi, const char *help,
-                                  ImGuiSliderFlags flags = 0) {
-                    float next = value;
-                    bool changed = ImGui::SliderFloat(label, &next, lo, hi, "%.3f", ImGuiSliderFlags_AlwaysClamp | flags);
-                    beginCompEditIfActivated(*mesh_desc, entity);
-                    if (changed) { value = next; mat->touch(); }
-                    commitCompEditIfDeactivated(*mesh_desc, entity, label);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
-                };
-                ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Fresnel Power  ").x));
-                slider("Distortion", f.distortion, 0, .25f, "Bend the scene behind the mesh. Measured as a fraction of image height.");
-                slider("Dissolve", f.dissolve, 0, 1, "Remove the surface along a noise threshold. 0 is intact, 1 is gone.");
-                slider("Edge Width", f.edge_width, 0, .5f, "Width of the glowing band along the dissolve threshold.");
-                slider("Fresnel", f.fresnel, 0, 16, "Brighten the silhouette at grazing view angles.");
-                slider("Fresnel Power", f.fresnel_power, .1f, 16, "Higher values make the rim narrower.");
-                auto edge = f.edge_color;
-                bool edited = ImGui::ColorEdit3("Edge Color", &edge.r, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
-                beginCompEditIfActivated(*mesh_desc, entity);
-                if (edited)
-                {
-                    f.edge_color = {std::clamp(edge.r, 0.f, 16.f), std::clamp(edge.g, 0.f, 16.f),
-                                    std::clamp(edge.b, 0.f, 16.f), 1.f};
-                    mat->touch();
-                }
-                commitCompEditIfDeactivated(*mesh_desc, entity, "Surface FX Edge Color");
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shared HDR tint for Fresnel and the dissolve edge.");
-                slider("Depth Fade", f.depth_fade, 0, 100, "Soften intersections with opaque surfaces over this distance in world units.",
-                       ImGuiSliderFlags_Logarithmic);
-                if (f.depth_fade > 0 && !mat->depth_test) ImGui::TextWrapped("Depth Fade requires depth testing.");
-                slider("Noise Scale", f.noise_scale, .1f, 64, "Noise cells per local unit. Larger values make finer patterns.");
-                slider("Flow Speed", f.flow_speed, -8, 8, "Animate distortion and dissolve in noise cells per second. Zero freezes the noise.");
-                ImGui::PopItemWidth();
             }
             else if (ImGui::Combo("Blend Mode", &bm, bmodes, 4))
             { mat->blend = (Render::MaterialBlend)bm; mat->touch(); }
+
+            surface_fx_editor_.draw(mat, undo_redo_, engine_->render().surfaceTime());
 
             if (ImGui::ColorEdit4("Base Color", &mat->base_color.r)) mat->touch();
             trackMat("Edit Base Color");

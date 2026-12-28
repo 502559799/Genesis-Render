@@ -103,15 +103,26 @@ namespace Genesis
                 return key;
             }
             const bool physical = m.usesPhysicalLayout();
-            key.vertex_shader = m.usesGraph() ? "scene/pbr_graph.vert" : physical ? "scene/pbr_physical.vert" : "scene/pbr_mesh.vert";
-            key.fragment_shader = m.usesGraph() ? "scene/pbr_graph.frag" : physical ? "scene/pbr_physical.frag" : background ? "scene/pbr_transmission.frag" : m.opaqueFragment(mode, compact);
-            key.layout = &(physical ? physical_layout_ : background ? transmission_layout_ : mesh_layout_)->desc();
+            if (m.usesSurfaceLayer())
+            {
+                key.vertex_shader = m.usesGraph() ? "scene/pbr_layer_graph.vert" : "scene/pbr_layer.vert";
+                key.fragment_shader = m.usesGraph() ? "scene/pbr_layer_graph.frag" : "scene/pbr_layer.frag";
+                key.layout = &surface_layer_layout_->desc();
+            }
+            else
+            {
+                key.vertex_shader = m.usesGraph() ? "scene/pbr_graph.vert" : physical ? "scene/pbr_physical.vert" : "scene/pbr_mesh.vert";
+                key.fragment_shader = m.usesGraph() ? "scene/pbr_graph.frag" : physical ? "scene/pbr_physical.frag" : background ? "scene/pbr_transmission.frag" : m.opaqueFragment(mode, compact);
+                key.layout = &(physical ? physical_layout_ : background ? transmission_layout_ : mesh_layout_)->desc();
+            }
             key.vertex_layout = VertexLayoutKind::Mesh;
             key.cull = m.rhiCull();
             key.polygon = settings_.wireframe ? RHI::PolygonMode::Line : RHI::PolygonMode::Fill;
             key.depth_test = m.depth_test;
             key.depth_write = m.depth_write && !m.isTransparent(mode);
+            const bool screen = m.usesSurfaceLayer() && (m.fx.distortion > 0.f || m.fx.depth_fade > 0.f);
             key.blend = !background && m.transmits(mode) ? BlendPreset::Premultiplied
+                        : screen && (m.fx.distortion > 0.f || m.blend != MaterialBlend::Additive) ? BlendPreset::Alpha
                         : m.blend == MaterialBlend::Transparent ? BlendPreset::Alpha
                         : m.blend == MaterialBlend::Additive  ? BlendPreset::Additive
                                                               : BlendPreset::Opaque;
@@ -159,12 +170,12 @@ namespace Genesis
             return key;
         }
 
-        PipelineKey RenderSystem::shadowKey(const TargetRef &target) const
+        PipelineKey RenderSystem::shadowKey(const TargetRef &target, bool layer) const
         {
             PipelineKey key;
-            key.vertex_shader = "scene/shadow_depth.vert";
-            key.fragment_shader = "scene/shadow_depth.frag";
-            key.layout = &shadow_layout_->desc();
+            key.vertex_shader = layer ? "scene/shadow_layer.vert" : "scene/shadow_depth.vert";
+            key.fragment_shader = layer ? "scene/shadow_layer.frag" : "scene/shadow_depth.frag";
+            key.layout = &(layer ? shadow_layer_layout_ : shadow_layout_)->desc();
             key.vertex_layout = VertexLayoutKind::MeshPositionOnly;
             key.cull = RHI::CullMode::Back;
             key.depth_test = true;
@@ -1394,16 +1405,34 @@ namespace Genesis
                 return ok ? copy : nullptr;
             }
 
+            SurfaceFxUBO surfaceParams(const SurfaceFx &f, bool background, bool depth) const
+            {
+                const float t = rs_.surfaceTime(), strength = f.sample(t);
+                SurfaceFxUBO u{};
+                u.effect = {background ? f.distortion * strength : 0.f, f.dissolve * strength,
+                            f.fresnel * strength, depth ? f.depth_fade : 0.f};
+                u.shape = {f.noise_scale, f.flow_speed, f.edge_width, f.fresnel_power};
+                u.edge = GpuVec4::from(f.edge_color);
+                u.coefficients = sampled_depth_.coefficients;
+                u.target = {1.f / target_.width, 1.f / target_.height, float(target_.height) / target_.width, t};
+                return u;
+            }
+
+            bool dissolved(const Material &m) const
+            {
+                return m.fx.dissolve >= 1.f && m.fx.sample(rs_.surfaceTime()) * m.fx.dissolve >= 1.f;
+            }
+
             void drawMeshItem(GpuMesh *mesh, Material *material, const Math::Mat4 &model, const Math::Mat4 &normal_matrix,
                               uint32_t pick_id, RHI::RHIBuffer *vertex_override = nullptr, uint64_t vertex_offset = 0,
                               const Vertex *cpu_vertices = nullptr, size_t cpu_vertex_count = 0,
                               RenderTexturePtr *shared_background = nullptr)
             {
                 if (!mesh || !material || !has_target_) return;
-                const bool fx = material->shading == MaterialShading::SurfaceFx;
+                const bool fx = material->usesSurfaceFx() && preview_.get() != material;
                 // A fully dissolved effect contributes no colour or depth. In
                 // particular it must not trigger scene copies or pass breaks.
-                if (fx && material->fx.dissolve >= 1.f) return;
+                if (fx && dissolved(*material)) return;
                 if (samplesTarget(*material))
                 {
                     ++rs_.stats_.feedback_skips;
@@ -1411,8 +1440,8 @@ namespace Genesis
                 }
                 flushBatch();
                 RenderTexturePtr background;
-                if ((rs_.transmission_layout_ && material->transmits(shading_)) ||
-                    (fx && material->fx.distortion > 0.f))
+                if ((rs_.transmission_layout_ && material->transmits(shading_) && preview_.get() != material) ||
+                    (fx && material->fx.distortion > 0.f && material->fx.sample(rs_.surfaceTime()) > 0.f))
                 {
                     if (shared_background && *shared_background) background = *shared_background;
                     else
@@ -1437,6 +1466,9 @@ namespace Genesis
                                   const RenderTexturePtr &background)
             {
                 const bool fx = material->shading == MaterialShading::SurfaceFx;
+                const bool layer = material->usesSurfaceLayer();
+                auto *draw_set = layer ? rs_.surfaceLayerSet(false, depth_source_.depth) : rs_.per_draw_set_;
+                if (!draw_set) return;
                 auto *view_set = fx ? rs_.surfaceFxSet(background ? background->color() : nullptr, depth_source_.depth)
                                     : scene_set_;
                 if (!view_set) return;
@@ -1469,21 +1501,28 @@ namespace Genesis
                         ? mesh->animated_vertex_buffer : mesh->vertex_buffer;
                 bindVertexBufferCached(vertex_buffer, vertex_bind_offset);
                 bindIndexBufferCached(mesh->index_buffer, mesh->index_type, 0);
-                RHI::RHIDescriptorSet *sets[3] = {view_set, material->descriptor_set, rs_.per_draw_set_};
-                if (fx)
+                RHI::RHIDescriptorSet *sets[3] = {view_set, material->descriptor_set, draw_set};
+                if (fx || layer)
                 {
+                    // Graph node preview shows the selected output before the FX layer.
+                    const bool preview = preview_.get() == material;
                     const auto &f = material->fx;
-                    const float fade = depth_source_.depth ? f.depth_fade : 0.f;
-                    const float warp = background ? f.distortion : 0.f;
-                    if (f.depth_fade > fade || f.distortion > warp) ++rs_.stats_.surface_fx_fallbacks;
-                    SurfaceFxUBO u;
-                    u.effect = {warp, f.dissolve, f.fresnel, fade};
-                    u.shape = {f.noise_scale, f.flow_speed, f.edge_width, f.fresnel_power};
-                    u.edge = GpuVec4::from(f.edge_color);
-                    u.coefficients = sampled_depth_.coefficients;
-                    u.target = {1.f / target_.width, 1.f / target_.height, float(target_.height) / target_.width, 0.f};
-                    const uint32_t offsets[] = {view_offset_, rs_.frames_.pushUniform(u), mat_offset, draw_offset};
-                    cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 4);
+                    if (!preview && ((f.depth_fade > 0.f && !depth_source_.depth) ||
+                        (f.distortion > 0.f && !background && f.sample(rs_.surfaceTime()) > 0.f)))
+                        ++rs_.stats_.surface_fx_fallbacks;
+                    const auto offset = rs_.frames_.pushUniform(preview ? SurfaceFxUBO{} :
+                        surfaceParams(f, bool(background), depth_source_.depth != nullptr));
+                    if (layer)
+                    {
+                        const uint32_t offsets[] = {view_offset_, lights_offset_, env_offset_, mat_offset, draw_offset, offset};
+                        cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 6);
+                        ++rs_.stats_.surface_layer_draws;
+                    }
+                    else
+                    {
+                        const uint32_t offsets[] = {view_offset_, offset, mat_offset, draw_offset};
+                        cmd_->bindDescriptorSets(pipeline, sets, 3, offsets, 4);
+                    }
                     ++rs_.stats_.surface_fx_draws;
                 }
                 else
@@ -1937,8 +1976,8 @@ namespace Genesis
                 for (const RenderItem &item : items)
                 {
                     if (!(layers & SceneTransparent)) break;
-                    if (item.material && item.material->shading == MaterialShading::SurfaceFx &&
-                        item.material->fx.dissolve >= 1.f) continue;
+                    if (item.material && item.material != preview_.get() && item.material->usesSurfaceFx() &&
+                        dissolved(*item.material)) continue;
                     TransparentEntry e;
                     e.depth = item.depth;
                     e.item = &item;
@@ -2080,7 +2119,7 @@ namespace Genesis
                     const auto &entry = transparent_entries_[i];
                     auto *emitter = entry.particle_emitter;
                     const auto *m = entry.item ? entry.item->material : nullptr;
-                    const bool fx_depth = m && m->shading == MaterialShading::SurfaceFx &&
+                    const bool fx_depth = m && m != preview_.get() && m->usesSurfaceFx() &&
                                           m->depth_test && m->fx.depth_fade > 0.f;
                     if (!emitter && !fx_depth) endDepthSampling();
                     if (emitter && emitter->soft_distance > 0 && !depth_source_.depth && !depth_unavailable)
@@ -2946,7 +2985,6 @@ namespace Genesis
                         }
                         const std::vector<RenderItem> &rem = use_ind ? gpu_plan_.fallback_items : items;
                         if (rem.empty()) continue;
-                        bindPipelineCached(p);
                         std::memcpy(pc.vp, csm.matrices[c].m, sizeof(pc.vp));
                         const Math::Frustum cascade_frustum = Math::Frustum::fromViewProjection(csm.matrices[c]);
                         for (const RenderItem &it : rem)
@@ -2954,6 +2992,19 @@ namespace Genesis
                             GpuMesh *mesh = it.mesh;
                             if (!mesh) continue;
                             if (it.world_bounds.valid && !cascade_frustum.intersectsAABB(it.world_bounds)) continue;
+                            const Material *m = it.material;
+                            if (m && m != preview_.get() && m->usesSurfaceLayer() && m->fx.dissolve > 0.f)
+                            {
+                                if (dissolved(*m)) continue;
+                                auto *set = rs_.surfaceLayerSet(true);
+                                auto *layer = set ? rs_.pipelines_.get(rs_.shadowKey(target, true), "shadow-layer") : nullptr;
+                                if (!layer) continue;
+                                bindPipelineCached(layer);
+                                const auto offset = rs_.frames_.pushUniform(surfaceParams(m->fx, false, false));
+                                cmd_->bindDescriptorSets(layer, &set, 1, &offset, 1);
+                                ++rs_.stats_.surface_layer_shadow_draws;
+                            }
+                            else bindPipelineCached(p);
                             std::memcpy(pc.model, it.model.m, sizeof(pc.model));
                             RHI::RHIBuffer *vb = it.vertex_buffer_override;
                             uint64_t vb_offset = it.vertex_buffer_offset;

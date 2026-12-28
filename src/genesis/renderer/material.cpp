@@ -165,6 +165,22 @@ namespace Genesis
             return s.enabled && (s.texture.valid() || (s.render_texture && s.render_texture->valid()));
         }
 
+        float SurfaceFx::sample(float seconds) const
+        {
+            const float weight = std::clamp(strength, 0.f, 1.f);
+            if (curve.empty()) return weight;
+            float t = std::max(0.f, seconds) / std::max(0.01f, duration);
+            t = loop ? t - std::floor(t) : std::min(t, 1.f);
+            if (t <= curve.front().time) return weight * curve.front().value;
+            for (size_t i = 1; i < curve.size(); ++i)
+            {
+                const Key &a = curve[i-1], &b = curve[i];
+                if (t <= b.time && b.time > a.time)
+                    return weight * (a.value + (b.value - a.value) * ((t - a.time) / (b.time - a.time)));
+            }
+            return weight * curve.back().value;
+        }
+
         MaterialUBO Material::buildUBO(ShadingMode renderer_default) const
         {
             MaterialUBO u;

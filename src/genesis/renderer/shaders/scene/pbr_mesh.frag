@@ -66,6 +66,11 @@ vec3 gsProceduralSky(vec3 dir)
 #endif
 
 //----------------------------------------------------------------------
+#ifdef GS_SURFACE_LAYER
+GS_IN(5, vec3, v_local);
+#include "common/surface_effect.h"
+#endif
+
 // Cascaded directional shadows (CSM, 1..4 cascades packed in a 2x2 atlas).
 // The shadow map stores light-space gl_FragCoord.z in its red channel
 // (RGBA16F colour target), avoiding depth-compare sampler differences across
@@ -343,6 +348,9 @@ void main()
     {
         // Unlit: base colour (x texture) + emissive, no lights, no IBL.
         out_color = vec4(max(base_color.rgb * occlusion + emissive, vec3(0.0)), alpha);
+#ifdef GS_SURFACE_LAYER
+        out_color = gsSurfaceEffect(out_color, N, v_local, v_world_position);
+#endif
         return;
     }
 
@@ -351,6 +359,17 @@ void main()
 
 #ifdef GS_ADVANCED
 #ifdef GS_PHYSICAL_MAPS
+#ifdef GS_SURFACE_LAYER
+    // Cloth / SSS reuse the lit extension fields for their own parameters.
+    if (shading_model > GS_SHADING_BLINN_PHONG)
+    {
+        gsExt = u_material_extra;
+        gsOptical = u_material_color2;
+        gsCoatN = N;
+        gsSheen = vec4(0.0);
+    }
+    else
+#endif
     gsGatherPhysical(N, V);
     vec4 optical = gsOptical;
     vec4 lobes = gsExt;
@@ -646,4 +665,7 @@ void main()
     }
 #endif
     out_color = vec4(max(color, vec3(0.0)), alpha);
+#ifdef GS_SURFACE_LAYER
+    out_color = gsSurfaceEffect(out_color, N, v_local, v_world_position);
+#endif
 }

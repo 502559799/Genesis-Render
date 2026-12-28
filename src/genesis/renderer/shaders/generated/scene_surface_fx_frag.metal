@@ -5,18 +5,6 @@
 
 using namespace metal;
 
-struct Material
-{
-    float4 u_base_color_factor;
-    float4 u_emissive_factor;
-    float4 u_material_params0;
-    float4 u_material_params1;
-    float4 u_texture_mask;
-    float4 u_material_extra;
-    float4 u_uv_transform;
-    float4 u_material_color2;
-};
-
 struct SurfaceFx
 {
     float4 u_fx;
@@ -37,6 +25,18 @@ struct PerFrame
     float4 u_frame_params;
     float4 u_viewport_params;
     float4 u_backend_params;
+};
+
+struct Material
+{
+    float4 u_base_color_factor;
+    float4 u_emissive_factor;
+    float4 u_material_params0;
+    float4 u_material_params1;
+    float4 u_texture_mask;
+    float4 u_material_extra;
+    float4 u_uv_transform;
+    float4 u_material_color2;
 };
 
 struct GpuLight
@@ -113,7 +113,13 @@ float gsDepthFade(thread const float& scene, thread const float& fragment0, thre
 }
 
 static inline __attribute__((always_inline))
-float cell(thread const int3& p)
+float3 gsFxPosition(thread const float3& localPos, constant SurfaceFx& _237)
+{
+    return (localPos * _237.u_shape.x) + (float3(0.37000000476837158203125, -1.0, 0.2899999916553497314453125) * (_237.u_target.w * _237.u_shape.y));
+}
+
+static inline __attribute__((always_inline))
+float gsFxCell(thread const int3& p)
 {
     uint3 q = uint3(p);
     uint h = ((q.x * 1597334677u) ^ (q.y * 3812015801u)) ^ (q.z * 2798796415u);
@@ -122,123 +128,163 @@ float cell(thread const int3& p)
 }
 
 static inline __attribute__((always_inline))
-float valueNoise(thread const float3& p)
+float gsFxNoise(thread const float3& p)
 {
     int3 i = int3(floor(p));
     float3 f = fract(p);
     f = (f * f) * (float3(3.0) - (f * 2.0));
     int3 param = i;
     int3 param_1 = i + int3(1, 0, 0);
-    float a = mix(cell(param), cell(param_1), f.x);
+    float a = mix(gsFxCell(param), gsFxCell(param_1), f.x);
     int3 param_2 = i + int3(0, 1, 0);
     int3 param_3 = i + int3(1, 1, 0);
-    float b = mix(cell(param_2), cell(param_3), f.x);
+    float b = mix(gsFxCell(param_2), gsFxCell(param_3), f.x);
     int3 param_4 = i + int3(0, 0, 1);
     int3 param_5 = i + int3(1, 0, 1);
-    float c = mix(cell(param_4), cell(param_5), f.x);
+    float c = mix(gsFxCell(param_4), gsFxCell(param_5), f.x);
     int3 param_6 = i + int3(0, 1, 1);
     int3 param_7 = i + int3(1);
-    float d = mix(cell(param_6), cell(param_7), f.x);
+    float d = mix(gsFxCell(param_6), gsFxCell(param_7), f.x);
     return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
 }
 
-fragment main0_out main0(main0_in in [[stage_in]], constant PerFrame& _335 [[buffer(0)]], constant SurfaceFx& _274 [[buffer(3)]], constant Material& _222 [[buffer(8)]], texture2d<float> u_background [[texture(4)]], texture2d<float> u_scene_depth [[texture(5)]], texture2d<float> u_base_color [[texture(9)]], texture2d<float> u_emissive [[texture(13)]], sampler u_backgroundSmplr [[sampler(4)]], sampler u_scene_depthSmplr [[sampler(5)]], sampler u_base_colorSmplr [[sampler(9)]], sampler u_emissiveSmplr [[sampler(13)]], float4 gl_FragCoord [[position]])
+static inline __attribute__((always_inline))
+float gsFxEdge(thread const float& field, constant SurfaceFx& _237)
 {
-    main0_out out = {};
-    float4 base = _222.u_base_color_factor;
-    if (_222.u_texture_mask.x > 0.5)
+    float delta = field - _237.u_fx.y;
+    bool _262 = delta < 0.0;
+    bool _269;
+    if (!_262)
     {
-        base *= u_base_color.sample(u_base_colorSmplr, in.v_uv);
+        _269 = _237.u_fx.y >= 1.0;
     }
-    float3 emission = _222.u_emissive_factor.xyz * _222.u_emissive_factor.w;
-    if (_222.u_material_extra.x > 0.5)
+    else
     {
-        emission *= u_emissive.sample(u_emissiveSmplr, in.v_uv).xyz;
+        _269 = _262;
     }
-    float2 screen = gl_FragCoord.xy * _274.u_target.xy;
+    if (_269)
+    {
+        discard_fragment();
+    }
+    float _276;
+    if (_237.u_shape.z > 0.0)
+    {
+        _276 = 1.0 - smoothstep(0.0, _237.u_shape.z, delta);
+    }
+    else
+    {
+        _276 = 0.0;
+    }
+    return _276;
+}
+
+static inline __attribute__((always_inline))
+float4 gsSurfaceEffect(thread const float4& base, thread const float3& normal, thread const float3& localPos, thread const float3& worldPos, constant SurfaceFx& _237, thread float4& gl_FragCoord, texture2d<float> u_scene_depth, sampler u_scene_depthSmplr, constant PerFrame& _381, texture2d<float> u_background, sampler u_backgroundSmplr)
+{
+    float2 screen = gl_FragCoord.xy * _237.u_target.xy;
     float coverage = 1.0;
-    if (_274.u_fx.w > 0.0)
+    if (_237.u_fx.w > 0.0)
     {
         float z = u_scene_depth.sample(u_scene_depthSmplr, screen, level(0.0)).x;
         float param = z;
         float param_1 = gl_FragCoord.z;
-        float param_2 = _274.u_fx.w;
-        float4 param_3 = _274.u_depth_coeff;
+        float param_2 = _237.u_fx.w;
+        float4 param_3 = _237.u_depth_coeff;
         coverage = gsDepthFade(param, param_1, param_2, param_3);
     }
-    bool _306 = coverage <= 0.0;
-    bool _313;
-    if (!_306)
+    bool _330 = coverage <= 0.0;
+    bool _337;
+    if (!_330)
     {
-        _313 = _274.u_fx.y >= 1.0;
+        _337 = _237.u_fx.y >= 1.0;
     }
     else
     {
-        _313 = _306;
+        _337 = _330;
     }
-    if (_313)
+    if (_337)
     {
         discard_fragment();
     }
-    float3 normal = fast::normalize(in.v_normal);
-    float3 p = (in.v_local * _274.u_shape.x) + (float3(0.37000000476837158203125, -1.0, 0.2899999916553497314453125) * (_335.u_frame_params.x * _274.u_shape.y));
+    float3 param_4 = localPos;
+    float3 p = gsFxPosition(param_4, _237);
     float _noise = 0.5;
-    bool _347 = _274.u_fx.x > 0.0;
-    bool _354;
-    if (!_347)
+    bool _349 = _237.u_fx.x > 0.0;
+    bool _356;
+    if (!_349)
     {
-        _354 = _274.u_fx.y > 0.0;
+        _356 = _237.u_fx.y > 0.0;
     }
     else
     {
-        _354 = _347;
+        _356 = _349;
     }
-    if (_354)
+    if (_356)
     {
-        float3 param_4 = p;
-        _noise = valueNoise(param_4);
+        float3 param_5 = p;
+        _noise = gsFxNoise(param_5);
     }
     float edge = 0.0;
-    if (_274.u_fx.y > 0.0)
+    if (_237.u_fx.y > 0.0)
     {
-        float delta = _noise - _274.u_fx.y;
-        if (delta < 0.0)
-        {
-            discard_fragment();
-        }
-        if (_274.u_shape.z > 0.0)
-        {
-            edge = 1.0 - smoothstep(0.0, _274.u_shape.z, delta);
-        }
+        float param_6 = _noise;
+        float _370 = gsFxEdge(param_6, _237);
+        edge = _370;
     }
     float rim = 0.0;
-    if (_274.u_fx.z > 0.0)
+    if (_237.u_fx.z > 0.0)
     {
-        float3 _397;
-        if (abs(_335.u_projection[3].w) > 0.5)
+        float3 _386;
+        if (abs(_381.u_projection[3].w) > 0.5)
         {
-            _397 = _335.u_inv_view[2].xyz;
+            _386 = _381.u_inv_view[2].xyz;
         }
         else
         {
-            _397 = fast::normalize(_335.u_camera_position.xyz - in.v_world);
+            _386 = fast::normalize(_381.u_camera_position.xyz - worldPos);
         }
-        float3 view = _397;
-        rim = _274.u_fx.z * powr(1.0 - fast::clamp(abs(dot(normal, view)), 0.0, 1.0), _274.u_shape.w);
+        float3 view = _386;
+        rim = _237.u_fx.z * powr(1.0 - fast::clamp(abs(dot(normal, view)), 0.0, 1.0), _237.u_shape.w);
     }
     float3 color = base.xyz;
     float alpha = base.w;
-    if (_274.u_fx.x > 0.0)
+    if (_237.u_fx.x > 0.0)
     {
-        float3 param_5 = p + float3(17.1000003814697265625, 8.3999996185302734375, 11.69999980926513671875);
-        float2 field = float2(_noise, valueNoise(param_5)) - float2(0.5);
-        float2 shift = ((field + (float3x3(_335.u_view[0].xyz, _335.u_view[1].xyz, _335.u_view[2].xyz) * normal).xy) * _274.u_fx.x) * float2(_274.u_target.z, 1.0);
+        float3 param_7 = p + float3(17.1000003814697265625, 8.3999996185302734375, 11.69999980926513671875);
+        float2 field = float2(_noise, gsFxNoise(param_7)) - float2(0.5);
+        float2 shift = ((field + (float3x3(_381.u_view[0].xyz, _381.u_view[1].xyz, _381.u_view[2].xyz) * normal).xy) * _237.u_fx.x) * float2(_237.u_target.z, 1.0);
         float2 margin = fast::min(screen, float2(1.0) - screen);
-        shift *= smoothstep(0.0, _274.u_fx.x * 1.5, fast::min(margin.x, margin.y));
+        shift *= smoothstep(0.0, _237.u_fx.x * 1.5, fast::min(margin.x, margin.y));
         float3 warped = u_background.sample(u_backgroundSmplr, fast::clamp(screen + shift, float2(0.0), float2(1.0)), level(0.0)).xyz;
         color = mix(warped, base.xyz, float3(base.w));
         alpha = 1.0;
     }
-    out.out_color = float4((color + emission) + (_274.u_edge.xyz * (edge + rim)), alpha * coverage);
+    return float4(color + (_237.u_edge.xyz * (edge + rim)), alpha * coverage);
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant PerFrame& _381 [[buffer(0)]], constant SurfaceFx& _237 [[buffer(3)]], constant Material& _519 [[buffer(8)]], texture2d<float> u_background [[texture(4)]], texture2d<float> u_scene_depth [[texture(5)]], texture2d<float> u_base_color [[texture(9)]], texture2d<float> u_emissive [[texture(13)]], sampler u_backgroundSmplr [[sampler(4)]], sampler u_scene_depthSmplr [[sampler(5)]], sampler u_base_colorSmplr [[sampler(9)]], sampler u_emissiveSmplr [[sampler(13)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    float4 base = _519.u_base_color_factor;
+    if (_519.u_texture_mask.x > 0.5)
+    {
+        base *= u_base_color.sample(u_base_colorSmplr, in.v_uv);
+    }
+    float3 emission = _519.u_emissive_factor.xyz * _519.u_emissive_factor.w;
+    if (_519.u_material_extra.x > 0.5)
+    {
+        emission *= u_emissive.sample(u_emissiveSmplr, in.v_uv).xyz;
+    }
+    float4 param = base;
+    float3 param_1 = fast::normalize(in.v_normal);
+    float3 param_2 = in.v_local;
+    float3 param_3 = in.v_world;
+    float4 _569 = gsSurfaceEffect(param, param_1, param_2, param_3, _237, gl_FragCoord, u_scene_depth, u_scene_depthSmplr, _381, u_background, u_backgroundSmplr);
+    out.out_color = _569;
+    float4 _571 = out.out_color;
+    float3 _573 = _571.xyz + emission;
+    out.out_color.x = _573.x;
+    out.out_color.y = _573.y;
+    out.out_color.z = _573.z;
     return out;
 }

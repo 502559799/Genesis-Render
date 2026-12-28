@@ -1,5 +1,6 @@
 #include "editor/ui/vfx_editor_widgets.hpp"
 #include "editor/ui/editor_theme.hpp"
+#include "editor/core/undo_redo_manager.hpp"
 
 #include "imgui.h"
 
@@ -269,12 +270,172 @@ namespace Genesis::Editor
         return res;
     }
 
+    void SurfaceFxEditor::draw(const Render::MaterialPtr &mat, UndoRedoManager *undo, float seconds)
+    {
+        // Record only the effect, once per gesture. Undo keeps the existing
+        // mesh, animation bindings and shared material identity intact.
+        const bool standalone = mat->shading == Render::MaterialShading::SurfaceFx;
+        Render::SurfaceFx f = mat->fx;
+        auto update = [&](const char *label, bool changed, bool start, bool finish) {
+            if (start || (changed && (!before_fx_ || editing_fx_.lock() != mat)))
+            {
+                changed_ = false;
+                before_fx_ = mat->fx;
+                editing_fx_ = mat;
+            }
+            if (changed) { changed_ = true; mat->fx = f; mat->touch(); }
+            if (!finish || !before_fx_ || editing_fx_.lock() != mat) return;
+            auto restore = [weak = editing_fx_](const Render::SurfaceFx &fx) {
+                auto m = weak.lock();
+                if (!m) return false;
+                m->fx = fx;
+                m->touch();
+                return true;
+            };
+            if (undo && changed_)
+                undo->pushChecked(label, [restore, old = *before_fx_]() { return restore(old); },
+                                         [restore, f]() { return restore(f); });
+            before_fx_.reset();
+        };
+        auto apply = [&](const char *label) { update(label, true, true, true); };
+        if (!standalone)
+        {
+            if (ImGui::Checkbox("Surface FX Layer", &f.layer)) apply("Toggle Surface FX Layer");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Apply effects after shading. Disabling keeps all settings.");
+            if (!f.layer) return;
+        }
+        ImGui::PushID("surface_fx");
+        auto reset = [&] {
+            f = {};
+            f.layer = mat->fx.layer;
+            fx_key_ = 0;
+        };
+        if (ImGui::SmallButton("Burn"))
+        {
+            reset();
+            f.dissolve = .44f; f.edge_width = .08f; f.flow_speed = .25f;
+            f.edge_color = {3.f, .38f, .025f, 1.f};
+            apply("Burn Preset");
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace effect settings with a moving, hot dissolve edge.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Pulse"))
+        {
+            reset();
+            f.fresnel = 3.f; f.duration = 2.f; f.loop = true;
+            f.curve = {{0.f, 0.f}, {.3f, 1.f}, {1.f, 0.f}};
+            apply("Pulse Preset");
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace effect settings with a repeating rim light.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Warp"))
+        {
+            reset();
+            f.distortion = .035f; f.flow_speed = .5f;
+            apply("Warp Preset");
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bend a copy of the scene behind the surface.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Fade"))
+        {
+            reset();
+            f.depth_fade = .5f;
+            apply("Depth Fade Preset");
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Soften intersections with opaque geometry.");
+        if (ImGui::SmallButton("Copy FX")) copied_fx_ = f;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!copied_fx_);
+        if (ImGui::SmallButton("Paste FX"))
+        {
+            f = *copied_fx_;
+            f.layer = mat->fx.layer;
+            apply("Paste Surface FX");
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset FX"))
+        {
+            reset();
+            apply("Reset Surface FX");
+        }
+        if (!standalone)
+        {
+            if (!mat->usesSurfaceLayer()) ImGui::TextWrapped("Choose a preset or increase an effect below.");
+            else if (f.distortion > 0 || f.depth_fade > 0)
+                ImGui::TextWrapped("Transparent queue, no depth writes. %s%s",
+                                   f.distortion > 0 ? "Samples scene color. " : "",
+                                   f.depth_fade > 0 ? "Samples depth." : "");
+            else ImGui::TextWrapped("Keeps base shading, blend and depth settings.");
+        }
+        auto slider = [&](const char *label, float &value, float lo, float hi, const char *help,
+                          ImGuiSliderFlags flags = 0) {
+            bool changed = ImGui::SliderFloat(label, &value, lo, hi, "%.3f", ImGuiSliderFlags_AlwaysClamp | flags);
+            update(label, changed, ImGui::IsItemActivated(), ImGui::IsItemDeactivatedAfterEdit());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+        };
+        ImGui::PushItemWidth(std::max(60.f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Fresnel Power  ").x));
+        slider("FX Strength", f.strength, 0, 1, "Scales dissolve, Fresnel and distortion. Depth Fade stays in world units.");
+        if (ImGui::TreeNodeEx("Strength Curve", f.curve.empty() ? 0 : ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            slider("Seconds", f.duration, .01f, 30, "Curve length in seconds. Non-looping curves hold their final value.");
+            if (ImGui::Checkbox("Repeat", &f.loop)) apply("Loop Surface FX");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear Keys")) { f.curve.clear(); apply("Clear FX Curve"); }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Timeline")) ImGui::SetWindowFocus("VFX Timeline");
+            ImGui::TextDisabled("Now %.0f%%  |  %zu / %zu keys", 100.f * f.sample(seconds),
+                                f.curve.size(), f.max_keys);
+            std::vector<ECS::ParticleSizeStop> stops;
+            stops.reserve(f.curve.size());
+            for (const auto &k : f.curve) stops.push_back({k.time, k.value});
+            const auto result = drawVfxCurveEditor("##strength", "Double-click + / Right-click -", stops, 0.f, 1.f,
+                                                   fx_key_, int(f.max_keys));
+            if (result.changed)
+            {
+                f.curve.clear();
+                for (auto k : stops)
+                {
+                    const float t = std::clamp(k.time, 0.f, 1.f), v = std::clamp(k.size, 0.f, 1.f);
+                    if (!f.curve.empty() && t == f.curve.back().time) f.curve.back().value = v;
+                    else f.curve.push_back({t, v});
+                }
+            }
+            update("Edit Surface FX Curve", result.changed, result.started, result.finished);
+            ImGui::TreePop();
+        }
+        slider("Distortion", f.distortion, 0, .25f, "Bend the scene behind the mesh. Measured as a fraction of image height.");
+        slider("Dissolve", f.dissolve, 0, 1, "Remove the surface along a noise threshold. 0 is intact, 1 is gone.");
+        slider("Edge Width", f.edge_width, 0, .5f, "Width of the glowing band along the dissolve threshold.");
+        slider("Fresnel", f.fresnel, 0, 16, "Brighten the silhouette at grazing view angles.");
+        slider("Fresnel Power", f.fresnel_power, .1f, 16, "Higher values make the rim narrower.");
+        auto edge = f.edge_color;
+        bool edited = ImGui::ColorEdit3("Edge Color", &edge.r, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
+        const bool color_started = ImGui::IsItemActivated();
+        if (edited)
+        {
+            f.edge_color = {std::clamp(edge.r, 0.f, 16.f), std::clamp(edge.g, 0.f, 16.f),
+                            std::clamp(edge.b, 0.f, 16.f), 1.f};
+        }
+        update("Surface FX Edge Color", edited, color_started, ImGui::IsItemDeactivatedAfterEdit());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shared HDR tint for Fresnel and the dissolve edge.");
+        slider("Depth Fade", f.depth_fade, 0, 100, "Soften intersections with opaque surfaces over this distance in world units.",
+               ImGuiSliderFlags_Logarithmic);
+        if (f.depth_fade > 0 && !mat->depth_test) ImGui::TextWrapped("Depth Fade requires depth testing.");
+        slider("Noise Scale", f.noise_scale, .1f, 64, "Noise cells per local unit. Larger values make finer patterns.");
+        slider("Flow Speed", f.flow_speed, -8, 8, "Animate distortion and dissolve in noise cells per second. Zero freezes the noise.");
+        ImGui::PopItemWidth();
+        ImGui::PopID();
+    }
+
     VfxWidgetEditResult drawVfxCurveEditor(const char *id,
                                            const char *label,
                                            std::vector<ECS::ParticleSizeStop> &stops,
                                            float min_val,
                                            float max_val,
-                                           int &selected_index)
+                                           int &selected_index,
+                                           int key_limit)
     {
         VfxWidgetEditResult res;
         ImGui::PushID(id);
@@ -336,7 +497,8 @@ namespace Genesis::Editor
             return hit;
         };
 
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        const bool can_add = key_limit <= 0 || int(stops.size()) < key_limit;
+        if (hovered && can_add && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
         {
             res.started = true;
             stops.push_back({mouse_t, mouse_v});
@@ -419,22 +581,36 @@ namespace Genesis::Editor
             {
                 res.started = true;
                 stops = kPresets[i].stops;
+                if (max_val == 1.f && i == 3) stops = {{0.f, 0.f}, {1.f, 1.f}};
                 selected_index = 0;
                 res.changed = true;
                 res.finished = true;
             }
         }
-        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x > 220.f) ImGui::SameLine();
+        ImGui::BeginDisabled(!can_add);
         if (ImGui::SmallButton("+ Key"))
         {
             res.started = true;
-            stops.push_back({0.5f, evalCurveLocal(stops, 0.5f)});
+            float at = .5f;
+            if (key_limit > 0)
+            {
+                float widest = 0.f, left = 0.f;
+                for (size_t j = 0; j <= stops.size(); ++j)
+                {
+                    const float right = j == stops.size() ? 1.f : stops[j].time;
+                    if (right - left > widest) { at = (left + right) * .5f; widest = right - left; }
+                    left = right;
+                }
+            }
+            stops.push_back({at, evalCurveLocal(stops, at)});
             selected_index = (int)stops.size() - 1;
             sortCurveKeepingSelection(stops, selected_index);
             res.changed = true;
             res.finished = true;
         }
 
+        ImGui::EndDisabled();
         if (selected_index >= 0 && selected_index < (int)stops.size())
         {
             auto &k = stops[(size_t)selected_index];

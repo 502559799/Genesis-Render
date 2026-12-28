@@ -1428,6 +1428,12 @@ namespace Genesis
                     .property("subsurface_color", [](Mat &m) { return m.subsurface_color; }, [](Mat &m, Math::Color c) { m.subsurface_color = c; m.touch(); })
                     .property("clearcoat", [](Mat &m) { return m.clearcoat; }, [](Mat &m, float v) { m.clearcoat = v; m.touch(); }).range(0.0f, 1.0f)
                     .property("clearcoat_roughness", [](Mat &m) { return m.clearcoat_roughness; }, [](Mat &m, float v) { m.clearcoat_roughness = v; m.touch(); }).range(0.0f, 1.0f)
+                    .property("fx_layer", [](Mat &m) { return m.fx.layer; }, [](Mat &m, bool v) { m.fx.layer = v; m.touch(); })
+                    .property("fx_loop", [](Mat &m) { return m.fx.loop; }, [](Mat &m, bool v) { m.fx.loop = v; m.touch(); })
+                    .property("fx_strength", [](Mat &m) { return m.fx.strength; },
+                              [](Mat &m, float v) { m.fx.strength = std::clamp(v, 0.f, 1.f); m.touch(); }).range(0.f, 1.f)
+                    .property("fx_duration", [](Mat &m) { return m.fx.duration; },
+                              [](Mat &m, float v) { m.fx.duration = std::clamp(v, 0.01f, 30.f); m.touch(); }).range(0.01f, 30.f)
                     .property("distortion", [](Mat &m) { return m.fx.distortion; },
                               [](Mat &m, float v) { m.fx.distortion = std::clamp(v, 0.f, 0.25f); m.touch(); }).range(0.f, 0.25f)
                     .property("dissolve", [](Mat &m) { return m.fx.dissolve; },

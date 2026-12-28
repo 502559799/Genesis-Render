@@ -1,6 +1,6 @@
 # M3-3 网格表面特效
 
-**Surface FX** 是 MeshInstance3D 材质上的一项 Shading Model。可以在同一网格上组合背景扭曲、溶解、菲涅耳轮廓光和深度淡化。适合热浪、护盾、消失中的道具和贴地能量场。需要大量独立运动的碎片或烟雾时，使用 [ParticleEmitter3D](M32_PARTICLE_SURFACES.md)。本项没有新增发射器、单独的特效资产或节点编辑器。
+**Surface FX** 是 MeshInstance3D 材质上的一项 Shading Model。可以在同一网格上组合背景扭曲、溶解、菲涅耳轮廓光和深度淡化。适合热浪、护盾、消失中的道具和贴地能量场。需要大量独立运动的碎片或烟雾时，使用 [ParticleEmitter3D](M32_PARTICLE_SURFACES.md)。需要保留原有材质受光时，使用 [M3-4 Surface FX Layer](M34_SURFACE_LAYERS.md)。
 
 ## 在 Editor 中验收
 
