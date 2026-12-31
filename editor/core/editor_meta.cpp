@@ -382,6 +382,7 @@ namespace Genesis
         {
             if (!root.valid() || !world.isAlive(root)) return;
             const bool vis = isVisibleInTree(world, root);
+            if (auto *gs = world.getComponent<ECS::GaussianSplatComponent>(root)) gs->tree_visible = vis;
             if (auto *mesh = world.getComponent<ECS::MeshComponent>(root)) mesh->visible = vis;
             if (auto *light = world.getComponent<ECS::LightComponent>(root)) light->active = vis;
             if (auto *pe = world.getComponent<ECS::ParticleEmitterComponent>(root)) pe->enabled = vis;

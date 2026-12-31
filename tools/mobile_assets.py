@@ -11,10 +11,12 @@ from pathlib import Path
 if __package__:
     from .genesis_pack import BUILTIN_GAME_FORMAT, read_package, validate_builtin_game, write_package
     from .mobile_formats import adapt_formats
+    from .mobile_splats import adapt_splats, collect_splats
     from .mobile_video import adapt_videos, video_source
 else:
     from genesis_pack import BUILTIN_GAME_FORMAT, read_package, validate_builtin_game, write_package
     from mobile_formats import adapt_formats
+    from mobile_splats import adapt_splats, collect_splats
     from mobile_video import adapt_videos, video_source
 
 
@@ -152,17 +154,22 @@ def inspect_lua_package(source: Path, player: str, visit_scene, modules=None):
     return meta, project, scene_name, index, read
 
 
-def prepare_package(source: Path, destination: Path, modules=None):
+def prepare_package(source: Path, destination: Path, modules=None, *, splat_lod=None):
     """Write only a migrated, private copy if needed."""
     changes, updated, videos = [], {}, {}
+    splats = set()
 
     def migrate(scene, name, read):
         count = len(changes)
         _migrate_scene(scene, name, read, changes, videos)
+        if splat_lod is not None:
+            collect_splats(scene, name, splats)
         if count != len(changes):
             updated[name] = json.dumps(scene, ensure_ascii=False, allow_nan=False).encode()
 
     meta, project, scene_name, index, read = inspect_lua_package(source, "native mobile", migrate, modules)
+    if splat_lod is not None:
+        adapt_splats(index, read, splats, updated, changes, splat_lod)
     if meta.get("format") != BUILTIN_GAME_FORMAT:
         adapt_videos(index, read, videos, updated, changes)
         adapt_formats(index, read, updated, changes)

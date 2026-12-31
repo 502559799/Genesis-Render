@@ -1,0 +1,22 @@
+// Run once after the first histogram scan. Keep metadata separate from
+// indirect arguments: WebGPU cannot bind the latter as storage in their consumers.
+#include "common/genesis_shader.h"
+layout(local_size_x = 1) in;
+GS_SSBO_RO(0, 0, RadixHistBuffer) { uint data[]; } hist_in;
+GS_SSBO_WO(0, 1, VisibleRange) { uvec4 range; } compact;
+GS_SSBO_WO(0, 2, IndirectArgs) { uvec4 commands[4]; } args_out;
+GS_PUSH(PushConstants) { uvec4 u_params; };
+
+void main()
+{
+    uint count = hist_in.data[u_params.x];
+    // One empty compute group is portable even when no instance survives.
+    uint tiles = max(1u, (count + 255u) / 256u);
+    uint blocks = (tiles * 64u + 511u) / 512u;
+    uint top = (blocks + 511u) / 512u;
+    compact.range = uvec4(count, tiles, blocks, top);
+    args_out.commands[0] = uvec4(4u, count, 0u, 0u);
+    args_out.commands[1] = uvec4(tiles, 1u, 1u, 0u);
+    args_out.commands[2] = uvec4(blocks, 1u, 1u, 0u);
+    args_out.commands[3] = uvec4(top, 1u, 1u, 0u);
+}

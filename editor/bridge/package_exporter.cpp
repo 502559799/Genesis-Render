@@ -63,7 +63,7 @@ namespace Genesis
             {
                 const std::string ext = toLower(fs::path(path).extension().string());
                 return ext == ".gvt" || ext == ".png" || ext == ".ktx2" || ext == ".jpg" || ext == ".jpeg" || ext == ".mp3" || ext == ".ogg" ||
-                       ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv";
+                       ext == ".spz" || ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv";
             }
 
             // Resolves a texture/model/script/audio path via AssetPipeline or `asset_root`,
@@ -274,6 +274,7 @@ namespace Genesis
                 std::map<std::string, std::string> paths;
                 std::map<std::string, std::string> sequences;
                 std::set<std::string> scanned_scripts;
+                std::set<std::string> checked_splats;
 
                 // Keep the exact path the sandbox will request. Don't let a missing
                 // dependency fall through to the editor's mounted assets or cwd.
@@ -604,6 +605,36 @@ namespace Genesis
                     return error.empty();
                 }
 
+                bool splat(Json &path)
+                {
+                    if (!path.is_string() || path.get_ref<const std::string &>().empty())
+                    {
+                        error = "Missing Gaussian splat asset path";
+                        return false;
+                    }
+                    // Validate the actual staged bytes, never a possibly stale live renderer cache.
+                    const auto file = resolve(path.get<std::string>(), root);
+                    if (Assets::defaultImportTypeForPath(file) != Assets::ImportResourceType::GaussianSplat)
+                    {
+                        error = "Invalid Gaussian splat asset: " + file;
+                        return false;
+                    }
+                    path = fs::absolute(file).lexically_normal().string();
+                    if (!resource(path, "splats")) return false;
+                    const auto rel = path.get<std::string>();
+                    if (!checked_splats.insert(rel).second) return true;
+                    Gaussian::GaussianSplatCloud check;
+                    return check.load((stage / rel).string(), &error);
+                }
+
+                bool stageSplatComponent(Json &comps)
+                {
+                    if (!comps.contains("gaussian_splat") && !comps.contains("gaussian")) return true;
+                    auto &gs = comps[comps.contains("gaussian_splat") ? "gaussian_splat" : "gaussian"];
+                    if (!gs.is_object()) { error = "Invalid Gaussian splat component"; return false; }
+                    return splat(gs[gs.contains("path") ? "path" : "source_path"]);
+                }
+
                 bool stageEntityAssets(Json &ej)
                 {
                     if (ej.contains("prefab") && ej["prefab"].is_object() && ej["prefab"].contains("source") &&
@@ -633,6 +664,7 @@ namespace Genesis
                     }
                     if (!ej.contains("components") || !ej["components"].is_object()) return true;
                     Json &comps = ej["components"];
+                    if (!stageSplatComponent(comps)) return false;
                     if (comps.contains("prefab") && comps["prefab"].is_object() && comps["prefab"].contains("source") &&
                         comps["prefab"]["source"].is_string())
                     {
@@ -1080,7 +1112,7 @@ namespace Genesis
             }
 
             std::set<std::string> copied_rel_paths;
-            MediaStager media{engine, stage_dir, asset_root, copied_rel_paths, res.error, {}, {}, {}};
+            MediaStager media{engine, stage_dir, asset_root, copied_rel_paths, res.error, {}, {}, {}, {}};
 
             if (scene_doc.contains("render") && scene_doc["render"].contains("pipeline_graph"))
             {
@@ -1088,7 +1120,11 @@ namespace Genesis
                 {
                     if (!node.contains("asset")) continue;
                     const bool lut = node.value("type", "") == "color_lut";
-                    if (!media.resource(node["asset"], lut ? "textures" : "splats")) return res;
+                    if (node.value("type", "") == "gaussian_splats")
+                    {
+                        if (!media.splat(node["asset"])) return res;
+                    }
+                    else if (!media.resource(node["asset"], lut ? "textures" : "splats")) return res;
                 }
             }
 
@@ -1151,6 +1187,7 @@ namespace Genesis
                     }
                     if (!ej.contains("components") || !ej["components"].is_object()) continue;
                     Json &comps = ej["components"];
+                    if (!media.stageSplatComponent(comps)) return res;
                     if (comps.contains("environment") && comps["environment"].contains("hdr") &&
                         !media.resource(comps["environment"]["hdr"])) return res;
                     if (comps.contains("particle_emitter") && comps["particle_emitter"].contains("texture") &&

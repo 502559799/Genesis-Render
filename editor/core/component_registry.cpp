@@ -10,6 +10,7 @@
 #include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "scene/skeleton_json.hpp"
+#include "scene/gaussian_splat_json.hpp"
 #include "scene/nav_json.hpp"
 #include "navigation/bt_components.hpp"
 #include "navigation/navigation_system.hpp"
@@ -1546,6 +1547,9 @@ namespace Genesis
                     }
                 });
 
+                list.push_back(worldComponent<ECS::GaussianSplatComponent>(
+                    "gaussian_splat", "3D Gaussian cloud from a PLY, SPLAT or SPZ asset.", "Rendering"));
+
                 // 18. TagComponent
                 list.push_back({
                     "tag", "Tag & Layer", "Metadata",
@@ -1586,6 +1590,8 @@ namespace Genesis
             if (id == "sprite_animation" || id == "sequence" || id == "sequence_animation") canonical = "sprite";
             else if (id == "sequence_frame_animation" || id == "sequence_frame" || id == "frame_animation")
                 canonical = "sprite";
+            else if (id == "gaussian" || id == ECS::GaussianSplatComponent::kComponentName || id == "GaussianSplatComponent")
+                canonical = "gaussian_splat";
             else if (id == "video_player" || id == "video_component")
                 canonical = "video";
             else if (id == ECS::CameraCaptureComponent::kComponentName || id == "CameraCaptureComponent")

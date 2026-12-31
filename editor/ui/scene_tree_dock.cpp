@@ -2,6 +2,7 @@
  * Genesis Render Editor - Godot 4 Style Scene Hierarchy Dock
  */
 #include "editor/ui/scene_tree_dock.hpp"
+#include "assets/asset_types.hpp"
 #include "game/world_2d.hpp"
 #include "game/ui_layout.hpp"
 #include "scene/prefab.hpp"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 
 namespace Genesis
 {
@@ -53,10 +55,29 @@ namespace Genesis
             open_add_modal_ = true;
         }
 
+        ECS::Entity SceneTreeDock::createGaussianSplat(const std::string &path, const Math::Vec3 &position)
+        {
+            if (!engine_ || Assets::defaultImportTypeForPath(path) != Assets::ImportResourceType::GaussianSplat)
+                return ECS::nullEntity();
+            std::string error;
+            if (!engine_->render().getOrLoadGaussianCloud(path, &error))
+            {
+                if (onLog) onLog("Cannot import point cloud " + path + " / " + error);
+                return ECS::nullEntity();
+            }
+            return createNodeInteractive(EditorNodeKind::Node3D, std::filesystem::path(path).stem().string(),
+                                         "gaussian_splat", ECS::nullEntity(), [&](ECS::Entity e) {
+                auto &world = engine_->world();
+                world.getComponent<ECS::GaussianSplatComponent>(e)->source_path = path;
+                world.getComponent<ECS::TransformComponent>(e)->setPosition(position);
+            });
+        }
+
         ECS::Entity SceneTreeDock::createNodeInteractive(EditorNodeKind kind,
                                                          const std::string &custom_name,
                                                          const std::string &extra_preset,
-                                                         ECS::Entity parent)
+                                                         ECS::Entity parent,
+                                                         const std::function<void(ECS::Entity)> &setup)
         {
             if (!engine_ || !uids_ || !undo_redo_ || !selection_) return ECS::nullEntity();
             ECS::World &world = engine_->world();
@@ -74,7 +95,8 @@ namespace Genesis
             switch (kind)
             {
             case EditorNodeKind::Node3D:
-                if (extra_preset == "terrain3d") findComponentDescriptor("terrain3d")->add_default(*engine_,e);
+                if (extra_preset == "terrain3d" || extra_preset == "gaussian_splat")
+                    findComponentDescriptor(extra_preset)->add_default(*engine_, e);
                 break;
             case EditorNodeKind::MeshInstance3D:
             {
@@ -267,6 +289,8 @@ namespace Genesis
                 break;
             }
 
+            // Snapshot the completed node, including the dropped resource and its placement.
+            if (setup) setup(e);
             if (parent.valid() && world.isAlive(parent))
             {
                 world.setParent(e, parent);
@@ -283,13 +307,14 @@ namespace Genesis
 
             undo_redo_->push(
                 "Create " + base_name,
-                [eng, sel, created_uid]() {
+                [eng, sel, created_uid, previous = sel->uids()]() {
                     ECS::Entity cur = findEntityByUid(eng->world(), created_uid);
                     if (cur.valid())
                     {
                         removeEntityMesh(*eng, cur);
-                        sel->removeUid(created_uid);
                         eng->world().destroyEntity(cur);
+                        sel->setUids(previous);
+                        sel->pruneDead(eng->world());
                     }
                 },
                 [eng, ug, sel, snap, parent_uid, root]() {
@@ -298,6 +323,7 @@ namespace Genesis
                     {
                         ECS::Entity p = parent_uid ? findEntityByUid(eng->world(), parent_uid) : ECS::nullEntity();
                         if (p.valid()) eng->world().setParent(restored, p);
+                        syncVisibilityRecursive(eng->world(), restored);
                         sel->selectEntity(eng->world(), restored, false);
                     }
                 });
@@ -760,6 +786,7 @@ namespace Genesis
             };
             static const CreateChoice kChoices[] = {
                 {"3D Spatial & Primitives", "Node3D", "Empty 3D grouping pivot", EditorNodeKind::Node3D, ""},
+                {"3D Spatial & Primitives", "GaussianSplat3D", "Render a PLY, SPLAT or SPZ point cloud", EditorNodeKind::Node3D, "gaussian_splat"},
                 {"3D Spatial & Primitives", "Terrain3D", "Stream hills, vegetation and Jolt collision", EditorNodeKind::Node3D, "terrain3d"},
                 {"3D Spatial & Primitives", "Box Mesh", "Unit cube mesh with unique PBR material", EditorNodeKind::MeshInstance3D, "box"},
                 {"3D Spatial & Primitives", "Sphere Mesh", "UV sphere mesh with unique PBR material", EditorNodeKind::MeshInstance3D, "sphere"},

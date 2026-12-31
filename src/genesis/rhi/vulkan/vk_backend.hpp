@@ -48,6 +48,7 @@ namespace Genesis
         public:
             VkBuffer buffer = VK_NULL_HANDLE;
             void *allocation = nullptr; // VmaAllocation
+            void *allocator = nullptr; // owning VmaAllocator, for non-coherent readback
             BufferDesc desc_;
             void *mapped = nullptr;
             bool persistently_mapped = false;

@@ -89,7 +89,7 @@ namespace Genesis
                 if (ext == "wav" || ext == "mp3" || ext == "ogg") return "Audio";
                 if (ext == "mp4" || ext == "mov" || ext == "webm" || ext == "mkv" || ext == "avi") return "Video";
                 if (ext == "ttf" || ext == "otf") return "Font";
-                if (ext == "ply" || ext == "splat") return "Splat";
+                if (ext == "ply" || ext == "splat" || ext == "spz") return "Splat";
                 if (ext == "gpkg") return "Package";
                 if (!hint_key.empty()) return hint_key;
                 return "Asset";
@@ -113,7 +113,7 @@ namespace Genesis
                     "mp4", "mov", "webm", "mkv", "avi",
                     "lua", "js",
                     "ttf", "otf",
-                    "ply", "splat",
+                    "ply", "splat", "spz",
                     "gpkg"
                 };
                 return kExts.count(ext) > 0;

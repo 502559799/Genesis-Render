@@ -197,6 +197,7 @@ namespace Genesis::Editor
             char output[4097]{}, app_id[256]{}, app_name[256]{}, icon[4097]{}, device[256]{}, build[4097]{};
             char signing_config[4097]{}, version[32] = "1.0.0";
             int build_number = 1;
+            int splat_lod = 0;
             int platform = 0, quality = 0, tier = 0;
             bool open = false, profile = false, confirm = false, custom_output = false;
             bool web = false, preview = false, trim_modules = false;
@@ -284,6 +285,12 @@ namespace Genesis::Editor
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip(
                         "Applies to scenes set to Inherit Player. Caps shadow, reflection, cloud, fog and DDGI work.");
                     ImGui::Combo("Resolution", &quality, "Default (adaptive)\0Adaptive\0Scene\0Quality\0Performance\0");
+                    if (ImGui::InputInt("SPZ LOD cap", &splat_lod, 10000, 50000))
+                        splat_lod = std::max(0, splat_lod);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("0 keeps the original assets. A positive limit orders and caps each scene SPZ for mobile.");
+                    if (splat_lod > 0)
+                        ImGui::TextWrapped("Requires NumPy and depth-sorted SPZ clouds. Set LOD distance in the Inspector for camera-based switching.");
                     ImGui::Checkbox("Auto trim unused modules", &trim_modules);
                     ImGui::TextWrapped(trim_modules ?
                         "Fixed package only. Checks all bundled assets for built-in games, Draco, Meshopt and KTX2. "
@@ -340,6 +347,7 @@ namespace Genesis::Editor
                     options.quality = qualities[quality];
                     options.tier = tiers[tier];
                     options.trim_modules = trim_modules;
+                    options.splat_lod = splat_lod;
                     options.profile = profile;
                     options.build_dir = build;
                     options.install_confirmed = confirm && !release();

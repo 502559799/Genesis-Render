@@ -293,6 +293,9 @@ namespace Genesis
                                      info_.min_uniform_buffer_offset_alignment;
 #endif
             info_.supports_compute = true;
+            info_.max_storage_buffer_range = std::min(limits_.maxStorageBufferBindingSize, limits_.maxBufferSize);
+            info_.max_compute_threads_x = std::min(limits_.maxComputeWorkgroupSizeX, limits_.maxComputeInvocationsPerWorkgroup);
+            info_.max_compute_storage_buffers = limits_.maxStorageBuffersPerShaderStage;
             // Describe the WebGPU API requested by Genesis, never the underlying
             // Metal, Vulkan or D3D adapter hidden behind that API.
             auto &probes = info_.probes;

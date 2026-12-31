@@ -1114,7 +1114,7 @@ namespace Genesis::Editor
                     ImGui::NewLine();
                 }
                 if (selected->kind == GraphNodeKind::GaussianSplats && engine_.hasAssets() &&
-                    ImGui::BeginCombo("Point cloud", selected->asset.empty() ? "Select PLY" : std::filesystem::path(selected->asset).filename().string().c_str()))
+                    ImGui::BeginCombo("Point cloud", selected->asset.empty() ? "Select PLY / SPLAT / SPZ" : std::filesystem::path(selected->asset).filename().string().c_str()))
                 {
                     for (const auto &asset : engine_.assets().listAssets())
                         if (asset.import_type == Assets::ImportResourceType::GaussianSplat &&

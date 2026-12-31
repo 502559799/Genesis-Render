@@ -25,7 +25,7 @@
 #include "framegraph/framegraph.h"
 #include "renderer/command_buffer.hpp"
 #include "renderer/frame_resources.hpp"
-#include "renderer/gaussian_splat.hpp"
+#include "renderer/gaussian_splat_gpu.hpp"
 #include "renderer/forward_plus.hpp"
 #include "renderer/gpu_driven.hpp"
 #include "renderer/virtual_texture.hpp"
@@ -73,8 +73,12 @@ namespace Genesis
         static_assert(sizeof(BatchVertex) == 68, "BatchVertex: 12 + 8 + 16 + 16 + 16");
 #endif
         //==================================================================
+        enum class GaussianComputeMode { Auto, Gpu, Cpu };
+
         struct RenderSettings
         {
+            GaussianComputeMode gaussian_compute_mode = GaussianComputeMode::Auto;
+            uint64_t gaussian_gpu_budget_bytes = 0; // 0: 128 MiB mobile, 512 MiB desktop.
             ShadingMode shading_mode = ShadingMode::CookTorrance;
             TonemapMode tonemap_mode = TonemapMode::Aces;
             SkyMode sky_mode = SkyMode::Procedural;
@@ -303,6 +307,7 @@ namespace Genesis
 
         struct RenderStats
         {
+            Gaussian::SplatRenderStats gaussian;
             uint32_t draw_calls = 0;
             uint32_t triangles = 0;
             uint32_t opaque_items = 0;
@@ -470,6 +475,18 @@ namespace Genesis
             void prewarmPipelines(ECS::World &world, bool headless);
             Text::Font *font() { return font_.ready() ? &font_ : nullptr; }
             const GpuSkinning &skinning() const { return skinning_; }
+            // Submissions are consumed once per frame. The caller owns the cloud
+            // and must keep it alive and unchanged until rendering finishes.
+            void submitGaussianCloud(const Gaussian::GaussianSplatCloud *cloud,
+                                     const Gaussian::SplatSettings &settings = Gaussian::SplatSettings::gsplatExact());
+            bool supportsGaussianGpuCompute();
+            void setGaussianAssetRoot(const std::string &root);
+            // Borrowed until cache eviction or shutdown. A failed reload keeps the last valid cloud.
+            const Gaussian::GaussianSplatCloud *getOrLoadGaussianCloud(const std::string &path,
+                                                                       std::string *error = nullptr);
+            bool reloadGaussianCloud(const std::string &path, std::string *error = nullptr);
+            void invalidateGaussianCloud(const std::string &path);
+            const Gaussian::SplatRenderStats &lastGaussianStats() const { return stats_.gaussian; }
             const GpuParticles &gpuParticles() const { return gpu_particles_; }
             const RenderTexturePtr &hdrTarget() const { return hdr_target_; }
             // Compiled FrameGraph of the last FG-mode frame (may be null).
@@ -778,8 +795,20 @@ namespace Genesis
             unsigned missing_timings_ = 0;
             RenderTexturePtr hdr_target_;     // camera HDR scene colour + depth
             Gaussian::GaussianSplatRenderer graph_splat_renderer_;
-            struct SplatSource { Gaussian::GaussianSplatCloud cloud; std::string path, error; };
-            std::unordered_map<uint32_t, SplatSource> graph_splats_;
+            Gaussian::GaussianGpuPipeline gaussian_gpu_;
+            bool gaussian_gpu_checked_ = false;
+            std::vector<Gaussian::CloudBatchEntry> gaussian_submissions_;
+            struct SplatSource
+            {
+                Gaussian::GaussianSplatCloud cloud;
+                std::string error;
+                uint64_t last_used = 0, next_check = 0;
+                int64_t modified = 0;
+                bool dirty = true;
+            };
+            std::string gaussian_root_;
+            std::string gaussianPath(const std::string &path) const;
+            std::unordered_map<std::string, SplatSource> gaussian_sources_;
             std::string source_error_;
             bool inspect_routes_ = false;
             std::vector<PassRoute> pass_routes_;

@@ -22,6 +22,8 @@
 #include "renderer/render_internal.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
+#include "resource/resource_types.hpp"
+#include <filesystem>
 #include <algorithm>
 #include <cstdlib>
 #include <cmath>
@@ -307,6 +309,10 @@ namespace Genesis
             terrain_.shutdown(frames_);
             skinning_.shutdown(device_, frames_);
             gpu_particles_.shutdown(device_, frames_);
+            gaussian_gpu_.shutdown();
+            gaussian_sources_.clear();
+            gaussian_gpu_checked_ = false;
+            gaussian_submissions_.clear();
             meshlet_.shutdown();
             gpu_driven_.shutdown();
             if (scene_) scene_->releaseAll();
@@ -668,6 +674,91 @@ namespace Genesis
 
         // Set 0 is shared by all particle primitives. Only meshes need a
         // second set, with a dynamic CPU chunk or the live compute stream.
+        void RenderSystem::submitGaussianCloud(const Gaussian::GaussianSplatCloud *cloud,
+                                               const Gaussian::SplatSettings &settings)
+        {
+            if (cloud && cloud->loaded()) gaussian_submissions_.push_back({cloud, settings});
+        }
+
+        void RenderSystem::setGaussianAssetRoot(const std::string &root)
+        {
+            gaussian_root_ = ResourceIO::canonicalPathIdentity(root);
+        }
+
+        std::string RenderSystem::gaussianPath(const std::string &path) const
+        {
+            if (path.empty()) return {};
+            auto file = std::filesystem::u8path(path.rfind("res://", 0) == 0 ? path.substr(6) : path);
+            if (file.is_relative()) file = std::filesystem::u8path(gaussian_root_) / file;
+            return file.lexically_normal().generic_string();
+        }
+
+        const Gaussian::GaussianSplatCloud *RenderSystem::getOrLoadGaussianCloud(const std::string &path,
+                                                                                 std::string *error)
+        {
+            const std::string key = gaussianPath(path);
+            if (key.empty())
+            {
+                if (error) *error = "Choose a PLY, SPLAT or SPZ point cloud";
+                return nullptr;
+            }
+            auto &src = gaussian_sources_[key];
+            src.last_used = stats_.frame_index;
+            // Watch loose or external files too, including failed first imports.
+            if (src.dirty || src.last_used >= src.next_check)
+            {
+                std::error_code ec;
+                const auto stamp = std::filesystem::last_write_time(key, ec).time_since_epoch().count();
+                src.next_check = src.last_used + 30;
+                if (src.dirty || stamp != src.modified)
+                {
+                    src.dirty = false;
+                    src.modified = stamp;
+                    Gaussian::GaussianSplatCloud candidate;
+                    src.error.clear();
+                    if (candidate.load(key, &src.error))
+                    {
+                        gaussian_gpu_.invalidateCloud(&src.cloud);
+                        src.cloud = std::move(candidate);
+                    }
+                    else
+                    {
+                        if (src.error.empty()) src.error = "Invalid point cloud";
+                        GEN_LOG_WARN("[3DGS] %s: %s", key.c_str(), src.error.c_str());
+                    }
+                }
+            }
+            if (error) *error = src.error;
+            return src.cloud.loaded() ? &src.cloud : nullptr;
+        }
+
+        void RenderSystem::invalidateGaussianCloud(const std::string &path)
+        {
+            const auto key = gaussianPath(path);
+            for (auto &entry : gaussian_sources_)
+                if (ResourceIO::samePhysicalFile(entry.first, key)) entry.second.dirty = true;
+        }
+
+        bool RenderSystem::reloadGaussianCloud(const std::string &path, std::string *error)
+        {
+            invalidateGaussianCloud(path);
+            std::string message;
+            const auto *cloud = getOrLoadGaussianCloud(path, &message);
+            if (error) *error = message;
+            return cloud && message.empty();
+        }
+
+        bool RenderSystem::supportsGaussianGpuCompute()
+        {
+            if (!initialized_) return false;
+            if (!gaussian_gpu_checked_)
+            {
+                gaussian_gpu_checked_ = true;
+                gaussian_gpu_.initialize(device_, &frames_);
+            }
+            return gaussian_gpu_.available();
+        }
+
         RHI::RHIResourceLayout *RenderSystem::particleLayout(ParticleVariant variant)
         {
             const auto [soft, mesh, gpu] = variant;
@@ -872,7 +963,8 @@ namespace Genesis
             out_render_targets.peak_bytes = out_render_targets.used_bytes;
 
             out_transient_rings.name = "GPU Transient Rings";
-            const uint64_t gpu_driven_bytes = gpu_driven_.gpuMemoryBytes() + meshlet_.gpuMemoryBytes();
+            const uint64_t gpu_driven_bytes = gpu_driven_.gpuMemoryBytes() + meshlet_.gpuMemoryBytes() +
+                                              gaussian_gpu_.gpuMemoryBytes();
             const uint64_t ring_bytes = (kUniformRingPerFrame + kVertexRingPerFrame) * std::max(1u, frames_.slotCount()) +
                                         gpu_driven_bytes;
             out_transient_rings.used_bytes = ring_bytes;
@@ -1531,6 +1623,7 @@ namespace Genesis
         {
             for (auto &list : injected_) list.clear();
             once_.clear();
+            gaussian_submissions_.clear();
             custom_.clear();
         }
 

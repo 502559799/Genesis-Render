@@ -23,7 +23,7 @@ namespace Genesis
                 if (e.resource_type == Assets::ImportResourceType::JsonScene) return EditorIcon::SceneFile;
                 if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return EditorIcon::Sprite2D;
                 if (Assets::isImageImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::Ktx2) return EditorIcon::TextureFile;
-                if (Assets::isModelImportType(e.resource_type)) return EditorIcon::Mesh;
+                if (Assets::isModelImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::GaussianSplat) return EditorIcon::Mesh;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return EditorIcon::ScriptFile;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return EditorIcon::Audio;
                 if (e.resource_type == Assets::ImportResourceType::VideoStream) return EditorIcon::Sprite2D;
@@ -36,7 +36,7 @@ namespace Genesis
                 if (e.resource_type == Assets::ImportResourceType::AssetPackage) return Theme::kAccentBright;
                 if (e.resource_type == Assets::ImportResourceType::SpriteSequence) return IM_COL32(255, 190, 120, 255);
                 if (Assets::isImageImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::Ktx2) return IM_COL32(130, 215, 165, 255);
-                if (Assets::isModelImportType(e.resource_type)) return Theme::kNode3D;
+                if (Assets::isModelImportType(e.resource_type) || e.resource_type == Assets::ImportResourceType::GaussianSplat) return Theme::kNode3D;
                 if (e.resource_type == Assets::ImportResourceType::ScriptAsset) return Theme::kWarning;
                 if (e.resource_type == Assets::ImportResourceType::AudioStream) return Theme::kNodeAudio;
                 if (e.resource_type == Assets::ImportResourceType::VideoStream) return IM_COL32(150, 190, 255, 255);
@@ -195,6 +195,10 @@ namespace Genesis
                                  (entry.name.size() >= 5 && entry.name.substr(entry.name.size() - 5) == ".gpkg"))
                         {
                             if (onImportGpkgRequested) onImportGpkgRequested(entry.physical_path);
+                        }
+                        else if (entry.resource_type == Assets::ImportResourceType::GaussianSplat)
+                        {
+                            if (onInstantiateSplatRequested) onInstantiateSplatRequested(entry.physical_path);
                         }
                         else if (Assets::isModelImportType(entry.resource_type))
                         {

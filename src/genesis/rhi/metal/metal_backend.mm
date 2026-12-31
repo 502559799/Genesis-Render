@@ -757,6 +757,9 @@ namespace Genesis
                 info_.max_uniform_buffer_range = 64 * 1024;
                 info_.min_uniform_buffer_offset_alignment = 256;
                 info_.max_push_constant_size = 4096;
+                if (@available(macOS 10.14, iOS 12.0, *))
+                    info_.max_storage_buffer_range = device.maxBufferLength;
+                info_.max_compute_threads_x = (uint32_t)device.maxThreadsPerThreadgroup.width;
                 if (@available(macOS 10.15, iOS 13.0, *))
                 {
                     info_.supports_astc_ldr = [device supportsFamily:MTLGPUFamilyApple2];

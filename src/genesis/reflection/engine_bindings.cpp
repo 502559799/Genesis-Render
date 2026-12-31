@@ -657,6 +657,28 @@ namespace Genesis
                     .property("move_speed", &CC::move_speed).range(0.1f, 50.0f);
                 bindComponent<CC>();
 
+                using GS = ECS::GaussianSplatComponent;
+                registerClass<GS>("GaussianSplat", "3D Gaussian Splatting point cloud (anisotropic EWA)")
+                    .property("path", &GS::source_path, "path to a 3DGS asset (.ply / .splat / .spz)")
+                    .property("visible", &GS::visible)
+                    .property("size_scale", &GS::size_scale).range(0.05f, 10.0f)
+                    .property("opacity_scale", &GS::opacity_scale).range(0.0f, 4.0f)
+                    .property("max_screen_radius", &GS::max_screen_radius).range(2.0f, 8192.0f)
+                    .property("max_splats", &GS::max_splats)
+                    .property("lod_distance", &GS::lod_distance).range(0.0f, 1e6f)
+                    .property("sort", &GS::sort)
+                    .property("colored", &GS::colored)
+                    .property("anisotropic", &GS::anisotropic)
+                    .property("evaluate_sh", &GS::evaluate_sh)
+                    .property("depth_test", &GS::depth_test)
+                    .property("srgb_to_linear", &GS::srgb_to_linear)
+                    .property("eps2d", &GS::eps2d).range(0.001f, 4.0f)
+                    .property("near_plane", &GS::near_plane).range(0.0001f, 10.0f)
+                    .property("alpha_cutoff", &GS::alpha_cutoff).range(0.0001f, 0.5f)
+                    .property("max_alpha", &GS::max_alpha).range(0.05f, 1.0f)
+                    .property("tint", &GS::tint);
+                bindComponent<GS>();
+
                 using Tag = ECS::TagComponent;
                 registerClass<Tag>("Tag", "Free-form tag / layer")
                     .property("tag", &Tag::tag)
@@ -1645,6 +1667,9 @@ namespace Genesis
                     .property("gamma", &S::gamma).range(1.0f, 3.0f)
                     .property("saturation", &S::saturation).range(0.0f, 2.0f)
                     .property("vignette", &S::vignette).range(0.0f, 1.0f)
+                    .enumProperty("gaussian_compute_mode", names({"auto", "gpu", "cpu"}),
+                                  [](S &s) { return (int)s.gaussian_compute_mode; },
+                                  [](S &s, int v) { s.gaussian_compute_mode = (Render::GaussianComputeMode)v; })
                     .enumProperty("post_effect", names({"none", "invert", "grayscale", "sepia", "blur", "edge", "pixelate", "vignette",
                                                         "scanline", "chromatic", "tint", "posterize"}),
                                   [](S &s) { return (int)s.post_effect; }, [](S &s, int v) { s.post_effect = (Render::PostEffect)v; })

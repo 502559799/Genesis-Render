@@ -1,0 +1,2 @@
+#define GS_FINAL_SCATTER
+#include "common/gsplat_scatter.h"

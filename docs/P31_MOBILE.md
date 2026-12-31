@@ -12,6 +12,8 @@ C++ 均为 Release 构建。APK 名称中的 debug 指签名用途。默认命�
 
 接入已有 Android 应用时，CLI 可使用 `--platform android --format aar`。固定游戏与宿主自带资源两种方式见 [M4-1 Android AAR](M41_ANDROID_AAR.md)。
 
+对于场景中的 3DGS 扫描资产，可选 **SPZ LOD cap** 或 `--splat-lod 200000` 在导出副本中分层选点。Inspector 的 **LOD distance** 控制运行时降档。设置、适用范围和双端实测见[移动端分层 LOD](GAUSSIAN_SPLATTING.md#移动端分层-lod)。
+
 含视频、音频或 WebP 的工程见 [P3-5 媒体转换、体积与验收](P35_MOBILE_MEDIA.md)。设备不依赖 FFmpeg；构建主机负责短视频与额外音频格式的离线转换。`--check-only` 也会执行临时转换并报告实际包大小。
 
 ## 在 Game Center 导出

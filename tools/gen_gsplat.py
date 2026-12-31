@@ -8,7 +8,7 @@ Produces a binary little-endian PLY with the standard 3DGS attributes:
 The sample is a double helix + torus knot + star field, which makes the
 anisotropic scale and depth sorting easy to judge in the viewer.
 
-    python3 tools/gen_gsplat.py assets/splats/genesis_gaussians.ply --count 16000
+    python3 tools/gen_gsplat.py assets/splats/genesis_gaussians.ply --count 12000
 """
 from __future__ import annotations
 
@@ -106,7 +106,8 @@ def write_ply(path: Path, splats: list[tuple[float, ...]]) -> None:
     with path.open("wb") as handle:
         handle.write(header.encode("ascii"))
         for splat in splats:
-            handle.write(struct.pack("<17f", *splat))
+            # Standard 3DGS PLY stores log standard deviations.
+            handle.write(struct.pack("<17f", *splat[:10], *map(math.log, splat[10:13]), *splat[13:]))
     print(f"wrote {path} ({path.stat().st_size} bytes, {len(splats)} splats)")
 
 

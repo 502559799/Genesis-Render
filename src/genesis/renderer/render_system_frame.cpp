@@ -602,6 +602,7 @@ namespace Genesis
                 c.depth_zero_to_one = rs_.device_->info().clip_depth_zero_to_one;
                 c.view = view;
                 c.projection = proj;
+                c.orthographic = proj.m[15] != 0.f;
                 c.view_projection = proj * view;
                 c.inv_view_projection = c.view_projection.inversed();
                 c.inv_view = view.inversed();
@@ -2712,17 +2713,205 @@ namespace Genesis
                 items_valid_ = true;
             }
 
-            void drawScene()
+            struct GaussianDraw
+            {
+                RHI::RHIBuffer *instances = nullptr;
+                uint64_t offset = 0;
+                uint32_t count = 0;
+                RHI::RHIBuffer *indirect = nullptr;
+                uint32_t bucket = 0;
+            };
+            struct GaussianBatch { GaussianDraw draws[2]; };
+            GaussianBatch main_gaussians_;
+            uint32_t gaussian_bucket_ = 0;
+            bool collected_gaussians_ = false;
+            bool prepared_main_gaussians_ = false;
+
+            const std::vector<Gaussian::CloudBatchEntry> &sceneGaussians()
+            {
+                if (collected_gaussians_ || !world_) return rs_.gaussian_submissions_;
+                collected_gaussians_ = true;
+                world_->each<ECS::GaussianSplatComponent>([&](ECS::Entity e, const ECS::GaussianSplatComponent &gs)
+                {
+                    if (!gs.visible || !gs.tree_visible || gs.source_path.empty()) return;
+                    std::string error;
+                    const auto *cloud = rs_.getOrLoadGaussianCloud(gs.source_path, &error);
+                    if (!error.empty()) rs_.stats_.gaussian.diagnostic = error;
+                    if (!cloud) return;
+                    Gaussian::SplatSettings s;
+                    s.size_scale = gs.size_scale;
+                    s.opacity_scale = gs.opacity_scale;
+                    s.max_screen_radius = gs.max_screen_radius;
+                    s.max_splats = gs.max_splats;
+                    s.lod_distance = gs.lod_distance;
+                    s.sort = gs.sort;
+                    s.colored = gs.colored;
+                    s.anisotropic = gs.anisotropic;
+                    s.evaluate_sh = gs.evaluate_sh;
+                    s.depth_test = gs.depth_test;
+                    s.srgb_to_linear = gs.srgb_to_linear;
+                    s.eps2d = gs.eps2d;
+                    s.near_plane = gs.near_plane;
+                    s.alpha_cutoff = gs.alpha_cutoff;
+                    s.max_alpha = gs.max_alpha;
+                    s.tint = gs.tint;
+                    if (auto *t = world_->getComponent<ECS::TransformComponent>(e)) s.model_matrix = t->world_matrix;
+                    rs_.submitGaussianCloud(cloud, s);
+                });
+                return rs_.gaussian_submissions_;
+            }
+
+            void prepareGaussianClouds(const CameraState &camera, float w, float h,
+                                       const std::vector<Gaussian::CloudBatchEntry> &sources, GaussianBatch &output)
+            {
+                if (sources.empty()) return;
+                GS_ZONE_N("Gaussian/project and sort");
+                flushBatch();
+                endPass();
+
+                const auto mode = rs_.settings_.gaussian_compute_mode;
+                const bool gpu = mode != GaussianComputeMode::Cpu && rs_.supportsGaussianGpuCompute();
+                auto &stats = rs_.stats_.gaussian;
+                // Only the depth state requires separate draws. Opacity limits travel
+                // with each instance so they cannot partition the depth ordering.
+                for (uint32_t i = 0; i < 2; ++i)
+                {
+                    std::vector<Gaussian::CloudBatchEntry> entries;
+                    bool sort = false;
+                    for (const auto &e : sources)
+                    {
+                        if (e.settings.depth_test != (i == 0)) continue;
+                        entries.push_back(e);
+                        sort |= e.settings.sort;
+                    }
+                    if (entries.empty()) continue;
+                    const char *failure = "Gaussian compute unavailable on this device";
+                    if (gpu)
+                    {
+                        const uint32_t bucket = gaussian_bucket_++;
+                        stats.gpu_budget_bytes = rs_.settings_.gaussian_gpu_budget_bytes;
+                        if (!stats.gpu_budget_bytes)
+                            stats.gpu_budget_bytes = (rs_.quality_device_.mobile ? 128ull : 512ull) << 20;
+                        const auto batch = rs_.gaussian_gpu_.prepareBucket(cmd_, camera, w, h,
+                            entries.data(), entries.size(), sort, bucket, rs_.stats_.frame_index, stats.gpu_budget_bytes, &stats);
+                        failure = batch.diagnostic ? batch.diagnostic : "Gaussian GPU resource or dispatch failure";
+                        if (batch.instances)
+                        {
+                            output.draws[i] = {batch.instances, 0, 0, batch.indirect, bucket};
+                            continue;
+                        }
+                    }
+                    if (mode != GaussianComputeMode::Cpu)
+                    {
+                        const std::string reason = failure;
+                        if (mode == GaussianComputeMode::Gpu)
+                        {
+                            stats.failed = true;
+                            stats.diagnostic = reason;
+                            return;
+                        }
+                        if (stats.diagnostic.empty()) stats.diagnostic = reason + " (CPU fallback)";
+                    }
+
+                    std::vector<Gaussian::ProjectedSplat> projected;
+                    auto &cpu = rs_.graph_splat_renderer_;
+                    cpu.projectAndSortBatch(camera, w, h, entries.data(), entries.size(), projected, sort);
+                    stats.total += cpu.stats().total;
+                    stats.selected += cpu.stats().selected;
+                    stats.visible += cpu.stats().visible;
+                    stats.project_ms += cpu.stats().project_ms;
+                    stats.sort_ms += cpu.stats().sort_ms;
+                    if (projected.empty()) continue;
+                    const auto vb = rs_.frames_.uploadVertices(projected.data(), projected.size() * sizeof(projected[0]));
+                    if (!vb.valid())
+                    {
+                        stats.failed = true;
+                        stats.diagnostic = "Gaussian instance upload failed";
+                        return;
+                    }
+                    output.draws[i] = {vb.buffer, vb.offset, (uint32_t)projected.size()};
+                }
+            }
+
+            void prepareMainGaussians()
+            {
+                // A graph with only an independent splat source must not load or project the ECS scene.
+                if (!prepared_main_gaussians_)
+                {
+                    prepareGaussianClouds(main_view_, rs_.stats_.scene_width, rs_.stats_.scene_height,
+                                          sceneGaussians(), main_gaussians_);
+                    prepared_main_gaussians_ = true;
+                }
+            }
+
+            void drawGaussianClouds()
+            {
+                prepareMainGaussians();
+                drawGaussianClouds(main_gaussians_);
+            }
+
+            void drawGaussianClouds(const GaussianBatch &batch)
+            {
+                auto &stats = rs_.stats_.gaussian;
+                if (stats.failed || !has_target_) return;
+                for (uint32_t i = 0; i < 2; ++i)
+                {
+                    const auto &draw = batch.draws[i];
+                    if (!draw.count && !draw.indirect) continue;
+                    flushBatch();
+                    ensurePass();
+                    PipelineKey key;
+                    key.vertex_shader = "scene/gaussian_splat.vert";
+                    key.fragment_shader = "scene/gaussian_splat.frag";
+                    key.vertex_layout = VertexLayoutKind::GaussianSplat;
+                    key.topology = RHI::PrimitiveTopology::TriangleStrip;
+                    key.cull = RHI::CullMode::None;
+                    key.depth_test = i == 0;
+                    key.depth_write = false;
+                    key.blend = BlendPreset::Premultiplied;
+                    key.color_format = target_.color_format;
+                    key.depth_format = target_.depth_format;
+                    auto *pipeline = rs_.pipelines_.get(key, "gaussian.ewa");
+                    if (!pipeline)
+                    {
+                        stats.failed = true;
+                        stats.diagnostic = "Gaussian raster pipeline unavailable";
+                        return;
+                    }
+                    bindPipelineCached(pipeline);
+                    bindVertexBufferCached(draw.instances, draw.offset);
+                    if (draw.indirect)
+                    {
+                        cmd_->drawIndirect(draw.indirect, 0, 1, sizeof(RHI::DrawIndirectCommand));
+                        rs_.gaussian_gpu_.recordDraw(draw.bucket);
+                        ++stats.indirect_draws;
+                    }
+                    else
+                    {
+                        cmd_->draw(4, 0, draw.count, 0);
+                        stats.drawn += draw.count;
+                        rs_.stats_.triangles += 2 * draw.count;
+                    }
+                    ++rs_.stats_.draw_calls;
+                }
+            }
+
+            void drawScene(const GaussianBatch *prepared_gaussians = nullptr)
             {
                 if (following_main_ && main_items_)
                 {
                     drawOpaqueList(mainOpaque(), true);
                     drawTransparentScene(mainTransparent());
+                    drawGaussianClouds();
                     return;
                 }
                 ensureItems();
+                GaussianBatch batch;
+                if (!prepared_gaussians)
+                    prepareGaussianClouds(view_, target_.width, target_.height, sceneGaussians(), batch);
                 drawOpaqueList(view_opaque_, gpu_prepared_for_editor_);
                 drawTransparentScene(view_transparent_);
+                drawGaussianClouds(prepared_gaussians ? *prepared_gaussians : batch);
             }
 
             void drawEntity(ECS::Entity e)
@@ -3243,7 +3432,15 @@ namespace Genesis
                 const std::string *previous_buffer = buffer_name_;
                 if (inspecting_) endPass();
                 if (inspecting_ || Profile::current) buffer_name_ = &cb.name();
-                if (!prepared_view)
+                GaussianBatch editor_gaussians;
+                if (prepared_view)
+                {
+                    // editorViewportCamera validated one scene draw and its target.
+                    // Keep compute outside the pass that clears and draws the viewport.
+                    const auto &rt = cb.commands().front().target.texture;
+                    prepareGaussianClouds(*prepared_view, rt->width(), rt->height(), sceneGaussians(), editor_gaussians);
+                }
+                else
                 {
                     setTarget(default_target);
                     setMainView();
@@ -3262,6 +3459,8 @@ namespace Genesis
                         setView(*prepared_view, false);
                         items_valid_ = true;
                     }
+                    else if (prepared_view && c.type == DrawCommand::Type::DrawScene)
+                        drawScene(&editor_gaussians);
                     else run(c);
                 }
                 flushBatch();
@@ -3784,6 +3983,7 @@ namespace Genesis
                 setTarget(camera);
                 setMainView();
                 drawTransparentScene(mainTransparent());
+                drawGaussianClouds();
                 drawDebugLines();
                 drawTextComponents(false);
                 runEvent(CameraEvent::AfterTransparent, camera);
@@ -4004,6 +4204,9 @@ namespace Genesis
                     setMainView();
                     depth3d_ = true;
                 }
+                // Schedule compute before starting opaque rendering so depth and color stay in the same pass.
+                if (!rs_.settings_.use_pipeline_graph && rs_.settings_.pipeline_mode == PipelineMode::Forward)
+                    prepareMainGaussians();
                 if (rs_.settings_.pipeline_mode == PipelineMode::Custom) { GS_ZONE_N("Pipeline/custom"); custom(); }
                 else if (rs_.settings_.use_pipeline_graph) { GS_ZONE_N("Pipeline/visual_graph"); executePipelineGraph(); }
                 else if (rs_.settings_.framegraph) { GS_ZONE_N("Pipeline/framegraph"); frameGraph(); }
@@ -4024,13 +4227,6 @@ namespace Genesis
                 rs_.stats_.requested_pipeline = rs_.settings_.pipeline_mode == PipelineMode::Custom ? "custom" :
                     rs_.settings_.use_pipeline_graph ? "visual_graph" : rs_.settings_.framegraph ? "framegraph" : "forward";
                 rs_.stats_.effective_pipeline = rs_.stats_.requested_pipeline;
-                for (auto it = rs_.graph_splats_.begin(); it != rs_.graph_splats_.end();)
-                {
-                    const auto *node = rs_.pipeline_graph_.findNode(it->first);
-                    if (!rs_.settings_.use_pipeline_graph || !node || node->kind != GraphNodeKind::GaussianSplats)
-                        it = rs_.graph_splats_.erase(it);
-                    else ++it;
-                }
                 const TargetRef host_target = present_;
                 if (rs_.game_view_target_ && rs_.game_view_target_->valid())
                     present_ = rs_.game_view_target_->target();
@@ -4341,6 +4537,7 @@ namespace Genesis
                     setTarget(camera);
                     setMainView();
                     drawTransparentScene(mainTransparent());
+                    drawGaussianClouds();
                     drawDebugLines();
                     drawTextComponents(false);
                     runEvent(CameraEvent::AfterTransparent, camera);
@@ -4779,6 +4976,7 @@ namespace Genesis
                     if (sh_in.fg_rid != fg::INVALID_RESOURCE) b.read(sh_in.fg_rid, fg::Access::Sample);
                     b.execute([this, camera, show_sky, node, &scene_count](const fg::ExecuteContext &)
                     {
+                        if (node->scene_layers & SceneTransparent) prepareMainGaussians();
                         if (scene_count > 1) uploadSharedUniforms(node);
                         const ShadingMode prev_shading = shading_;
                         setPassShading(node->sceneShading());
@@ -4789,6 +4987,7 @@ namespace Genesis
                         setTarget(camera);
                         setMainView();
                         drawTransparentScene(mainTransparent(), node->scene_layers);
+                        if (node->scene_layers & SceneTransparent) drawGaussianClouds();
                         if (node->scene_layers & SceneDebug) drawDebugLines();
                         if (node->scene_layers & SceneWorldText) drawTextComponents(false);
                         runEvent(CameraEvent::AfterTransparent, camera);
@@ -5151,7 +5350,8 @@ namespace Genesis
 
                     PostEffect fx = PostEffect::None;
                     Math::Vec4 fx_params = node->params;
-                    Math::Color fx_tint = node->tint;
+                    // A cloud tint applies to its instances only, never to the background.
+                    Math::Color fx_tint = node->kind == GraphNodeKind::GaussianSplats ? Math::Color::white() : node->tint;
                     float vig = 0.0f;
                     float sat = 1.0f;
 
@@ -5181,6 +5381,26 @@ namespace Genesis
                     if (src_in.fg_rid != fg::INVALID_RESOURCE) pb.read(src_in.fg_rid, fg::Access::Sample);
                     pb.execute([this, dst_rt, src_tex, sw, sh, fx, fx_params, fx_tint, auto_tm, vig, sat, node, src_in](const fg::ExecuteContext &)
                     {
+                        GaussianBatch splats;
+                        if (node->kind == GraphNodeKind::GaussianSplats)
+                        {
+                            std::string error;
+                            const auto *cloud = rs_.getOrLoadGaussianCloud(node->asset, &error);
+                            if (cloud)
+                            {
+                                auto settings = Gaussian::SplatSettings::gsplatExact();
+                                settings.size_scale = node->params.x;
+                                settings.opacity_scale = node->params.y;
+                                settings.max_screen_radius = node->params.z;
+                                settings.tint = node->tint;
+                                settings.srgb_to_linear = src_in.tex && src_in.encoding != Encoding::Display;
+                                prepareGaussianClouds(main_view_, dst_rt->width(), dst_rt->height(), {{cloud, settings}}, splats);
+                            }
+                            if (!error.empty()) rs_.stats_.gaussian.diagnostic = error;
+                            recordRoute(*node, {"gaussian_splats", "Gaussian splats", RHI::Support::Full, "raster", "",
+                                        RHI::Implementation::Native, cloud ? RHI::Cause::None : RHI::Cause::SceneInput},
+                                        {}, cloud ? "" : error);
+                        }
                         setTarget(dst_rt->target());
                         clearTarget(true, Math::Color(0, 0, 0, 1), false, 1.0f);
                         const bool commands = node->kind == GraphNodeKind::CameraCommands || node->kind == GraphNodeKind::CustomCommands ||
@@ -5199,30 +5419,7 @@ namespace Genesis
                                 else runEvent(event, *graph_backbuffer_, true);
                             }
                             else if (node->kind == GraphNodeKind::GaussianSplats)
-                            {
-                                auto &src = rs_.graph_splats_[node->id];
-                                if (src.path != node->asset)
-                                {
-                                    src.path = node->asset;
-                                    src.error.clear();
-                                    src.cloud.loadPly(src.path, &src.error);
-                                }
-                                if (src.cloud.loaded())
-                                {
-                                    Gaussian::SplatSettings settings;
-                                    settings.size_scale = node->params.x;
-                                    settings.opacity_scale = node->params.y;
-                                    settings.max_screen_radius = node->params.z;
-                                    settings.tint = node->tint;
-                                    CommandBuffer cb("Gaussian splats");
-                                    rs_.graph_splat_renderer_.record(rs_, cb, src.cloud, settings);
-                                    execute(cb, dst_rt->target());
-                                }
-                                recordRoute(*node, {"gaussian_splats", "Gaussian splats", RHI::Support::Full, "raster", "",
-                                            RHI::Implementation::Native, src.cloud.loaded() ? RHI::Cause::None : RHI::Cause::SceneInput},
-                                            {}, !src.cloud.loaded() ?
-                                                (src.error.empty() ? "Choose a PLY point cloud" : src.error) : "");
-                            }
+                                drawGaussianClouds(splats);
                             else if (node->kind == GraphNodeKind::ScreenText)
                             {
                                 drawThroughScreenText(*graph_backbuffer_);
@@ -5618,6 +5815,20 @@ namespace Genesis
 
         void RenderSystem::finishFrame()
         {
+            gaussian_submissions_.clear();
+            if (stats_.frame_index % 60u == 0u)
+            {
+                for (auto it = gaussian_sources_.begin(); it != gaussian_sources_.end();)
+                {
+                    if (stats_.frame_index <= it->second.last_used + 180) { ++it; continue; }
+                    gaussian_gpu_.invalidateCloud(&it->second.cloud);
+                    it = gaussian_sources_.erase(it);
+                }
+            }
+            if (gaussian_gpu_.available() && stats_.frame_index % 60u == 0u)
+                gaussian_gpu_.gcStaleClouds(stats_.frame_index);
+            stats_.gaussian.gpu_buffer_bytes = gaussian_gpu_.gpuMemoryBytes();
+            if (stats_.gaussian.failed) GEN_LOG_ERROR("[3DGS] %s", stats_.gaussian.diagnostic.c_str());
             setEditorViewportOutput({}, false);
             for (auto &cb : immediate_) cb.clear();
             world_2d_.clear();
@@ -5717,7 +5928,16 @@ namespace Genesis
             cmd->end();
             device_->submitAndWait(cmd);
             device_->destroyCommandBuffer(cmd);
+            const size_t cpu_drawn = stats_.gaussian.drawn;
+            gaussian_gpu_.resolveCapture(stats_.frame_index, stats_.gaussian);
+            stats_.triangles += uint32_t(2 * (stats_.gaussian.drawn - cpu_drawn));
             finishFrame();
+            if (stats_.gaussian.failed)
+            {
+                rgba_out.clear();
+                width = height = 0;
+                return false;
+            }
 
             width = capture_target_->width();
             height = capture_target_->height();

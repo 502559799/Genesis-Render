@@ -15,6 +15,7 @@ namespace Genesis::Editor
         bool signing_confirmed = false;
         bool release() const { return platform == "aab" || platform == "ipa"; }
         bool trim_modules = false;
+        int splat_lod = 0; // 0 preserves the original SPZ files.
         bool profile = false;
         bool preview_web = false;
         // Only set by the final confirmation action, never by selecting a platform.

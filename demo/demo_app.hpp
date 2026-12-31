@@ -99,6 +99,8 @@ namespace Demo
         std::string script; // extra script file attached as a script entity (.lua / .js)
         std::string package; // .gpkg loaded by --scene package / game
         std::string model;   // initial GLB/glTF for the PBR viewer
+        std::string splat;
+        Render::GaussianComputeMode gaussian_compute = Render::GaussianComputeMode::Auto;
         std::string lab;    // pre-enabled lab: material | commandbuffer | custom | text | physics | gaussian | package | ai | graph
         std::string ai_prompt;    // optional startup prompt for AiSceneStudio
         std::string graph_preset; // optional startup preset or .graph.json path for GraphStudio
@@ -353,9 +355,8 @@ namespace Demo
 
         // Gaussian splat lab
         Gaussian::GaussianSplatCloud gaussian_cloud_;
-        Gaussian::GaussianSplatRenderer gaussian_renderer_;
-        Gaussian::SplatSettings gaussian_settings_;
-        Render::CommandBufferPtr gaussian_cb_;
+        Gaussian::SplatSettings gaussian_settings_ = Gaussian::SplatSettings::gsplatExact();
+        std::string gaussian_load_error_;
         std::string gaussian_path_;
         char gaussian_path_input_[512] = "";
         bool gaussian_auto_orbit_ = true;

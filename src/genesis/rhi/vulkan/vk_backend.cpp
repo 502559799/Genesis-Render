@@ -310,9 +310,13 @@ namespace Genesis
         //==================================================================
         void *VkBufferRHI::map(uint64_t offset, uint64_t size)
         {
-            (void)offset;
-            (void)size;
-            return mapped;
+            if (!mapped || offset > desc_.size) return nullptr;
+            if (size == ~0ull) size = desc_.size - offset;
+            if (size > desc_.size - offset) return nullptr;
+            if (!host_coherent && desc_.memory_usage == MemoryUsage::GpuToCpu &&
+                vmaInvalidateAllocation(vmaAlloc(allocator), vmaAllocOf(allocation), offset, size) != VK_SUCCESS)
+                return nullptr;
+            return static_cast<uint8_t *>(mapped) + offset;
         }
         void VkBufferRHI::unmap() {}
 
@@ -392,6 +396,9 @@ namespace Genesis
             info_.non_coherent_atom_size = props.limits.nonCoherentAtomSize;
             unified_memory_ = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
             info_.max_push_constant_size = props.limits.maxPushConstantsSize;
+            info_.max_storage_buffer_range = props.limits.maxStorageBufferRange;
+            info_.max_compute_threads_x = std::min(props.limits.maxComputeWorkGroupSize[0], props.limits.maxComputeWorkGroupInvocations);
+            info_.max_compute_storage_buffers = props.limits.maxPerStageDescriptorStorageBuffers;
             VkPhysicalDeviceFeatures device_features{};
             vkGetPhysicalDeviceFeatures(physical_device_, &device_features);
             info_.supports_compute = info_.probes.compute.state == ProbeState::Exposed;
@@ -1616,6 +1623,7 @@ namespace Genesis
             VkResult res = vmaCreateBuffer(vmaAlloc(vma_allocator_), &bci, &aci,
                                            &buf->buffer, &buffer_allocation, &alloc_info);
             buf->allocation = buffer_allocation;
+            buf->allocator = vma_allocator_;
             if (res != VK_SUCCESS)
             {
                 GEN_LOG_ERROR("[VK] createBuffer('%s') failed: %d", desc.name.c_str(), (int)res);

@@ -305,7 +305,8 @@ namespace Genesis
                             (ej["components"].contains("sprite") || ej["components"].contains("video"));
                         world_content |= ej.contains("mesh") ||
                             (ej.contains("components") &&
-                             (ej["components"].contains("particle_emitter") || ej["components"].contains("trail_renderer")));
+                             (ej["components"].contains("gaussian_splat") || ej["components"].contains("particle_emitter") ||
+                              ej["components"].contains("trail_renderer")));
                         if (has_media)
                             for (const char *key : {"sprite", "video"})
                                 if (ej["components"].contains(key))
@@ -321,6 +322,12 @@ namespace Genesis
                         // The standalone loader has no editor tree. Bake the effective
                         // visibility into the package only, retaining local switches for re-import.
                         const bool visible_in_tree = isVisibleInTree(world, e);
+                        if (!visible_in_tree && ej.contains("components") && ej["components"].contains("gaussian_splat"))
+                        {
+                            auto &gs = ej["components"]["gaussian_splat"];
+                            nodes_meta[ename]["media_visible"]["gaussian_splat"] = gs.at("visible");
+                            gs["visible"] = false;
+                        }
                         if (!visible_in_tree && ej.contains("components") && ej["components"].contains("camera_capture"))
                         {
                             auto &capture = ej["components"]["camera_capture"];
@@ -678,6 +685,9 @@ namespace Genesis
                         if (node.contains("media_visible"))
                         {
                             const auto &local = node["media_visible"];
+                            if (auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e);
+                                gs && local.contains("gaussian_splat") && local["gaussian_splat"].is_boolean())
+                                gs->visible = local["gaussian_splat"].get<bool>();
                             if (auto *sp = world.getComponent<ECS::SpriteAnimationComponent>(e);
                                 sp && local.contains("sprite") && local["sprite"].is_boolean())
                                 sp->visible = local["sprite"].get<bool>();

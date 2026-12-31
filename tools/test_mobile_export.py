@@ -1,8 +1,11 @@
 """Mobile packaging regression tests; no SDK or connected device required."""
 import contextlib
+import gzip
+import importlib.util
 import io
 import json
 import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,6 +27,56 @@ except ImportError:
 import genesis_mobile as mobile
 from genesis_pack import read_package, write_package
 from mobile_assets import prepare_package
+from mobile_splats import progressive_spz
+
+
+def _spz(version, degree):
+    # Duplicate positions compete on alpha. Two distant cells must both
+    # survive before a redundant third point, regardless of file ordering.
+    xs = [-8, -8, -8, 8, 8, 8, 0]
+    n = len(xs)
+    header = struct.pack("<4sIIBBBB", b"NGSP", version, n, degree, 0, 1, 0)
+    positions = [struct.pack("<3e", x, 0, 0) if version == 1 else
+                 x.to_bytes(3, "little", signed=True) + bytes(6) for x in xs]
+    attrs = [positions, [bytes([v]) for v in (10, 40, 90, 20, 70, 50, 0)],
+             [bytes([i, 120, 128]) for i in range(n)], [bytes([102] * 3)] * n,
+             [bytes([i] * (4 if version == 3 else 3)) for i in range(n)],
+             [bytes([i + 10] * (3 * degree * (degree + 2))) for i in range(n)]]
+    return header, attrs
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional mobile SPZ LOD requires NumPy")
+class MobileSplatTest(unittest.TestCase):
+    def test_nested_prefix_and_all_fields_across_versions(self):
+        for version in (1, 2, 3):
+            for degree in range(4):
+                header, attrs = _spz(version, degree)
+                def payload(order):
+                    return (header[:8] + struct.pack("<I", len(order)) + header[12:] +
+                            b"".join(attr[i] for attr in attrs for i in order))
+                raw = payload(range(7))
+                for source in (raw, gzip.compress(raw)):
+                    for cap, ids in [(1, [2]), (2, [2, 4]), (5, [2, 4, 5, 1, 3]), (9, [2, 4, 5, 1, 3, 0])]:
+                        with self.subTest(version=version, degree=degree, cap=cap):
+                            blob, before, after = progressive_spz(source, cap)
+                            self.assertEqual((before, after), (7, len(ids)))
+                            self.assertEqual(gzip.decompress(blob) if source != raw else blob, payload(ids))
+                            self.assertEqual(progressive_spz(source, cap)[0], blob)
+
+    def test_degenerate_input_and_invalid_streams(self):
+        header, attrs = _spz(1, 0)
+        attrs[0] = [bytes(6)] * 6 + [struct.pack("<3e", float("inf"), 0, 0)]
+        attrs[1] = [bytes([255])] * 7
+        raw = header + b"".join(x for attr in attrs for x in attr)
+        self.assertEqual(progressive_spz(raw, 9)[2], 6)
+        for cap in (0, -1, True, 1 << 32):
+            with self.assertRaises(ValueError):
+                progressive_spz(raw, cap)
+        for bad in (b"", raw[:-1], raw + b"x", gzip.compress(raw)[:-1], gzip.compress(raw) * 2,
+                    raw[:4] + bytes([4]) + raw[5:], raw[:12] + bytes([4]) + raw[13:],
+                    raw[:14] + bytes([2]) + raw[15:], header + bytes(len(raw) - 16)):
+            with self.assertRaises(ValueError):
+                progressive_spz(bad, 3)
 
 
 class MobileExportTest(unittest.TestCase):
@@ -109,6 +162,43 @@ class MobileExportTest(unittest.TestCase):
         result = self.cli("--tier", "low", "--quality", "quality")
         self.assertEqual((result["quality"], result["tier"]), ("quality", "low"))
         self.assertEqual(original, self.package.read_bytes())
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional mobile SPZ LOD requires NumPy")
+    def test_progressive_export_is_opt_in_and_preserves_sources(self):
+        header, attrs = _spz(3, 3)
+        cloud = gzip.compress(header + b"".join(x for attr in attrs for x in attr))
+        scene = "scenes/main.scene.json"
+        name = "splats/cloud.SPZ"
+        nodes = [{"components": {"gaussian": {"source_path": "res://" + name, "lod_distance": 4}}},
+                 {"components": {"gaussian_splat": {"path": name, "max_splats": 2}}}]
+        def pack():
+            files = {scene: json.dumps({"entities": nodes}).encode(), name: cloud, "other.spz": b"unreferenced"}
+            with contextlib.redirect_stdout(io.StringIO()):
+                write_package(self.package, {"scene": scene, "files": [{"path": name, "size": len(cloud)}]},
+                              files.items())
+            return files
+        original = pack()
+        source = self.package.read_bytes()
+        self.assertEqual(prepare_package(self.package, self.copy)[0], self.package)
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(len(self.cli("--splat-lod", "3")["migrations"]), 1)
+        self.assertIn("positive", self.cli("--splat-lod", "0", success=False))
+        path, _, _, changes = prepare_package(self.package, self.copy, splat_lod=3)
+        self.assertEqual((path, len(changes)), (self.copy, 1))
+        self.assertEqual(self.package.read_bytes(), source)
+        manifest, entries, payload = read_package(path)
+        original[name] = progressive_spz(cloud, 3)[0]
+        self.assertEqual(json.loads(manifest)["files"][0]["size"], len(original[name]))
+        for key, off, size, _, crc, method in entries:
+            data = payload[off:off + size]
+            data = zlib.decompress(data) if method else data
+            self.assertEqual(data, original[key])
+            self.assertEqual(zlib.crc32(data), crc)
+        nodes[1]["components"]["gaussian_splat"]["sort"] = False
+        pack()
+        self.assertIn("file order", self.cli("--splat-lod", "3", success=False))
+        self.make({})
+        self.assertIn("referencing an SPZ", self.cli("--splat-lod", "3", success=False))
 
     def test_migration_is_lossless_and_idempotent(self):
         self.make({"sprite_animation": {"size": [10, 20], "columns": 2, "texture": "res://textures/sheet.png"},

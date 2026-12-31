@@ -179,6 +179,12 @@ namespace Genesis
                         continue;
                     }
                 }
+                if (const auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e))
+                    if (const auto *cloud = engine_->render().getOrLoadGaussianCloud(gs->source_path))
+                    {
+                        combined.expand(cloud->bounds().transformed(wm));
+                        continue;
+                    }
                 const Math::Vec3 p = wm.translation();
                 combined.expand(p - Math::Vec3(0.75f));
                 combined.expand(p + Math::Vec3(0.75f));
@@ -600,6 +606,9 @@ namespace Genesis
                             mc && mc->model && mc->model->bounds.valid)
                             box = mc->model->bounds.transformed(wm);
                     }
+                    if (const auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e))
+                        if (const auto *cloud = engine_->render().getOrLoadGaussianCloud(gs->source_path))
+                            box = cloud->bounds().transformed(wm);
                     cb.drawBox3D(box, Math::Color(1.0f, 0.76f, 0.22f, 0.92f), lw);
                 }
 
@@ -857,6 +866,18 @@ namespace Genesis
                         (void)hit_tri;
                         continue;
                     }
+                }
+
+                if (const auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e))
+                {
+                    const auto *cloud = gs->visible ? engine_->render().getOrLoadGaussianCloud(gs->source_path) : nullptr;
+                    float t = 0.f;
+                    if (cloud && rayAABB(ray, cloud->bounds().transformed(wm), t) && t < best_t)
+                    {
+                        best_t = t;
+                        best_entity = e;
+                    }
+                    continue;
                 }
 
                 // Non-mesh spatial nodes (Lights, Cameras, Particle Emitters, Audio3D): screen-icon proximity pick

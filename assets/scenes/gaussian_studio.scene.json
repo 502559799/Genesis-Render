@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "name": "Gaussian Studio",
+  "editor": {
+    "viewport": {
+      "orbit_target": [0.0, 1.8, 0.0],
+      "orbit_distance": 6.0,
+      "orbit_yaw": 0.0,
+      "orbit_pitch": 0.0,
+      "fov": 45.0
+    }
+  },
+  "render": {
+    "skybox": false,
+    "ibl": false,
+    "shadows": false,
+    "exposure": 1.15
+  },
+  "entities": [
+    {
+      "name": "MainCamera",
+      "transform": { "position": [0.0, 1.8, 6.0] },
+      "components": {
+        "camera": { "fov": 45.0, "active": true, "clear_color": [0.008, 0.012, 0.025, 1.0] }
+      }
+    },
+    {
+      "name": "Double Helix",
+      "transform": { "position": [0.0, 0.0, 0.0] },
+      "components": {
+        "gaussian_splat": { "path": "splats/genesis_gaussians.ply" }
+      }
+    }
+  ]
+}

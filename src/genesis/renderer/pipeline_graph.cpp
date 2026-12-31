@@ -161,7 +161,7 @@ namespace Genesis
                      "Raster GBuffer, ray queries and denoise on scene geometry.", {0.2f,0.6f,0.6f,1},
                      {}, {{"Image", GraphPinType::ColorImage}}},
                     {GraphNodeKind::GaussianSplats, "gaussian_splats", "Gaussian Splats", "Sources & Geometry",
-                     "Projects and depth-sorts a PLY point cloud.", {0.25f,0.55f,0.7f,1},
+                     "Projects and composites one PLY, SPLAT or SPZ cloud using EWA.", {0.25f,0.55f,0.7f,1},
                      {{"Background", GraphPinType::ColorImage, true}}, {{"Image", GraphPinType::ColorImage}}},
                     {GraphNodeKind::ScreenText, "screen_text", "Screen Text", "Compositing & Output",
                      "Draws screen-space ECS labels at this point in the frame.", {0.2f,0.55f,0.6f,1},
@@ -323,7 +323,7 @@ namespace Genesis
                 n.params = Math::Vec4(0.52f, 2.5f, 0.0f, 0.0f);
                 break;
             case GraphNodeKind::GaussianSplats:
-                n.params = Math::Vec4(0.6f, 0.35f, 96.f, 0.f);
+                n.params = Math::Vec4(1.f, 1.f, 4096.f, 0.f);
                 n.tint = Math::Color::white();
                 break;
             case GraphNodeKind::CameraCommands:

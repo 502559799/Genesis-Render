@@ -294,6 +294,10 @@ namespace Genesis
                     bottom_panels_.addLog(LogSeverity::Error, "Load Audio Bus Layout failed: " + err);
                 }
             };
+            fs_dock_.onInstantiateSplatRequested = [this](const std::string &path) {
+                if (scene_tree_.createGaussianSplat(path, Math::Vec3(0.f)).valid())
+                    viewport_3d_.focusSelection();
+            };
             fs_dock_.onInstantiateModelRequested = [this](const std::string &vpath) {
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "ModelInstance");
                 if (e.valid()) setEntityModelMesh(engine_, e, vpath, false);
@@ -323,6 +327,11 @@ namespace Genesis
                 if (vpath.size() >= 8 && vpath.substr(vpath.size() - 8) == ".bt.json")
                 {
                     applyBehaviorTreeFromPath(asset_bridge_.toPhysical(vpath), selection_.primaryEntity(engine_.world()));
+                    return;
+                }
+                if (Assets::defaultImportTypeForPath(vpath) == Assets::ImportResourceType::GaussianSplat)
+                {
+                    scene_tree_.createGaussianSplat(asset_bridge_.toPhysical(vpath), drop_pos);
                     return;
                 }
                 ECS::Entity e = scene_tree_.createNodeInteractive(EditorNodeKind::MeshInstance3D, "DroppedModel");

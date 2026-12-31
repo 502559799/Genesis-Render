@@ -141,8 +141,7 @@ Tracy v0.14.1 性能分析、HDR 色调映射与后处理、ImGui UI，
     （限位/电机）、触发器、射线检测，以及独立 Physics lab 页面；
   - **完整小游戏 Cascade**：资产全部打包进 `.gpkg` 运行时加载，包含刚体/碰撞/铰链、JS 玩法脚本、
     HUD、计分/计时/胜负/重开；
-  - **3D Gaussian Splatting**：PLY（3DGS 属性）解析、深度排序、屏幕空间高斯泼溅渲染，
-    独立功能页与扩展文档 `docs/GAUSSIAN_SPLATTING.md`。
+  - [**3D Gaussian Splatting**](docs/GAUSSIAN_SPLATTING.md) 支持 PLY、SPLAT、SPZ、0–3 阶球谐、各向异性投影、跨点云深度排序与实例绘制，提供 GPU 计算和 CPU 回退。可在 Editor [拖放点云、编辑场景并导出 GPKG](docs/GAUSSIAN_SPLATTING.md#gs-2-场景和编辑器验收)。
 - **v5 新增能力**
   - **动画系统**：屏幕与世界空间序列帧（规则图集、`.sprite.json` 或 `.seq.json`）、异步视频（可选音轨）与 3D 顶点动画
     （compute shader 写入顶点流，支持 OpenGL 4.3+ / Vulkan / Metal 三端）；
@@ -424,6 +423,8 @@ for b in metal gl vulkan webgpu; do ./build/bin/genesis_editor --backend "$b" --
 |---|---|
 | `--backend gl\|vulkan\|metal\|webgpu` | 渲染后端（默认 gl；macOS 默认同时启用 OpenGL / Vulkan / Metal / WebGPU 四后端） |
 | `--scene result\|audio\|vision\|framegraph\|webgpu\|showcase\|lua\|commandbuffer\|physics\|game\|gaussian\|package\|animation\|animation3d\|particles\|raytracing\|media\|video_sprite\|empty` | 初始场景（默认 result；`audio` 为引擎音频系统 + DAW 混音器 + 3D 音画同步粒子工作台，`vision` 为摄像头 + MediaPipe 视觉粒子动效工作台，`animation3d` 为关键帧/骨架/ragdoll，`particles` 为 3D 粒子；菜单 Scene 可切换） |
+| `--splat PATH` | 加载 PLY、SPLAT 或 SPZ，默认进入 Gaussian 场景 |
+| `--gaussian-compute auto\|cpu\|gpu` | 选择点云投影和排序路径。默认自动选择，强制 GPU 失败时截图命令返回非零 |
 | `--audio FILE.mp3\|FILE.wav` | `--scene audio` 启动时直接加载指定的外部或内置 MP3/WAV 音频文件 |
 | `--audio-preset 0..6` | `--scene audio` 选择内置音源预设（电子合成波 MP3 / 水晶环境 MP3 / 重低音 MP3 / 3D 风铃 MP3 / WAV / 程序化合成器） |
 | `--vision-effect gesture\|face\|both` | `--scene vision` 的特效模式：手势握拳聚拢/摊掌扩散、人脸张嘴喷火/眨眼飘音符、或双效同开 |
@@ -512,7 +513,7 @@ Scene/Package     JSON scene loader · .gpkg 运行时挂载/解包 · 材质文
 Renderer          RenderSystem · FrameExecutor(Forward/Custom) · CommandBuffer · Material
                   RenderTexture · FrameAllocator(动态 UBO 环) · PipelineCache · IBL
 Resource          glTF/GLB · FBX · OBJ · stb_image · 程序化网格 · AssetPackage(.gpkg)
-Gaussian          PLY(3DGS) 解析 · 深度排序 · 高斯泼溅（独立功能页）
+Gaussian          PLY / SPLAT / SPZ · CPU / GPU 投影与深度排序 · 各向异性高斯泼溅
 RHI               OpenGL 4.1 core │ Vulkan 1.1 (MoltenVK) │ Metal (Obj-C++/MSL)
 Platform          SDL2 窗口/输入/计时        Foundation: math / log / file
 ```

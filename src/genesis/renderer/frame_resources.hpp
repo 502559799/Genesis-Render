@@ -54,6 +54,11 @@ namespace Genesis
             // Returns the offset to pass as dynamic offset; the data is
             // uploaded immediately.
             TransientAllocation uploadUniform(const void *data, uint64_t size);
+            // Preflight a batch before recording any commands that use its offsets.
+            bool canUploadUniforms(uint64_t size, size_t count) const
+            {
+                return size && count <= (uniform_base() + uniform_region_ - uniform_head_) / RHI::alignUp(size, alignment_);
+            }
             template <typename T>
             uint32_t pushUniform(const T &value)
             {

@@ -41,6 +41,7 @@ namespace Genesis::Editor
                            !fs::path(signing_config).is_absolute() || (platform == "ipa" && icon.empty()))) ||
             (install_confirmed && (platform == "ios" || platform == "web")) ||
             (preview_web && platform != "web") ||
+            splat_lod < 0 ||
             (!tier.empty() && tier != "scene" && tier != "auto" && tier != "low" &&
              tier != "medium" && tier != "high") ||
             (!quality.empty() && quality != "adaptive" && quality != "scene" &&
@@ -75,6 +76,7 @@ namespace Genesis::Editor
         add("--quality", quality);
         add("--tier", tier);
         if (trim_modules) add("--modules", "auto");
+        if (splat_lod > 0) add("--splat-lod", std::to_string(splat_lod));
         if (profile) args.emplace_back("--profile");
         if (install_confirmed)
         {

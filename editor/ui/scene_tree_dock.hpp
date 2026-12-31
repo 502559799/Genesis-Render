@@ -34,7 +34,9 @@ namespace Genesis
             ECS::Entity createNodeInteractive(EditorNodeKind kind,
                                               const std::string &custom_name = "",
                                               const std::string &extra_preset = "",
-                                              ECS::Entity parent = ECS::nullEntity());
+                                              ECS::Entity parent = ECS::nullEntity(),
+                                              const std::function<void(ECS::Entity)> &setup = {});
+            ECS::Entity createGaussianSplat(const std::string &path, const Math::Vec3 &position);
 
             void duplicateSelection();
             void deleteSelection();

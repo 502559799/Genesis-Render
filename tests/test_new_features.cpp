@@ -609,7 +609,9 @@ TEST_GPU(gaussian, splats_render_on_every_backend)
     Gaussian::SplatSettings settings;
     settings.size_scale = 1.0f;
     settings.opacity_scale = 0.6f;
-    settings.max_splats = 4000;
+    // The standard log-scale sample uses subpixel splats. Include both
+    // helices, the orbit and the surrounding stars in the coverage test.
+    settings.max_splats = 12000;
     auto cb = std::make_shared<Render::CommandBuffer>("test_splats");
     splats.record(te.engine.render(), *cb, cloud, settings);
     CHECK(cb->size() > 1000);
@@ -619,6 +621,7 @@ TEST_GPU(gaussian, splats_render_on_every_backend)
     CHECK(te.capture(image));
     CHECK(image.valid());
     CHECK(image.countAbove(0.03f) > (size_t)image.width * image.height / 20);
+    CHECK(image.countAbove(0.03f) < (size_t)image.width * image.height / 2);
     CHECK(image.averageLuminance() > 0.005f);
 }
 

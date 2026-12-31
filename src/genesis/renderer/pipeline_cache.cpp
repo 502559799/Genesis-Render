@@ -2,6 +2,7 @@
  * Genesis Render - graphics pipeline cache implementation.
  */
 #include "renderer/pipeline_cache.hpp"
+#include "renderer/gaussian_splat.hpp"
 #include "renderer/render_internal.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -107,6 +108,15 @@ namespace Genesis
             case VertexLayoutKind::Fullscreen: return detail::quadVertexLayout();
             case VertexLayoutKind::Line: return detail::lineVertexLayout();
             case VertexLayoutKind::Batch: return detail::batchVertexLayout();
+            case VertexLayoutKind::GaussianSplat:
+            {
+                RHI::VertexLayout layout;
+                layout.per_instance = true;
+                layout.stride = sizeof(Gaussian::ProjectedSplat);
+                layout.attributes = {{0, RHI::VertexFormat::Float4, 0}, {1, RHI::VertexFormat::Float4, 16},
+                                     {2, RHI::VertexFormat::Float4, 32}, {3, RHI::VertexFormat::Float2, 48}};
+                return layout;
+            }
             case VertexLayoutKind::Particle:
             {
                 RHI::VertexLayout layout;

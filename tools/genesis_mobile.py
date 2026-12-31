@@ -188,6 +188,8 @@ def export(args):
             raise ValueError("An AAR with host-provided assets requires --modules full")
     elif not args.target:
         raise ValueError("Specify a Genesis project directory or .gpkg")
+    if args.splat_lod is not None and not args.target:
+        raise ValueError("--splat-lod requires a bundled project or .gpkg")
     if args.device and not args.install:
         raise ValueError("--device requires --install")
     if args.install and (args.check_only or args.platform == "ios"):
@@ -223,7 +225,8 @@ def export(args):
         plan = ModulePlan(args.modules)
         gpkg, changes = None, []
         if package:
-            gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg", plan)
+            gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg", plan,
+                                                         splat_lod=args.splat_lod)
         result = {"ok": True, "platform": args.platform,
                   "quality": args.quality, "tier": args.tier, "profile": args.profile, "migrations": changes,
                   "modules": plan.report(),

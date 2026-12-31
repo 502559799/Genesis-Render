@@ -15,6 +15,7 @@
 #include "animation/animation_io.hpp"
 #include "animation/skeleton.hpp"
 #include "scene/skeleton_json.hpp"
+#include "scene/gaussian_splat_json.hpp"
 #include "engine/engine.hpp"
 #include "audio/audio.hpp"
 #include "foundation_layer/genesis_log.hpp"
@@ -166,6 +167,8 @@ namespace Genesis
                     if (c == node.end() || !c->is_object()) continue;
                     try
                     {
+                        if (c->contains("gaussian_splat") || c->contains("gaussian"))
+                            (void)c->at(c->contains("gaussian_splat") ? "gaussian_splat" : "gaussian").get<ECS::GaussianSplatComponent>();
                         if (c->contains("terrain3d")) (void)c->at("terrain3d").get<ECS::Terrain3DComponent>();
                         if (c->contains("tilemap")) (void)c->at("tilemap").get<ECS::TileMapComponent>();
                         if (c->contains("camera2d")) (void)c->at("camera2d").get<ECS::Camera2DComponent>();
@@ -642,6 +645,14 @@ namespace Genesis
                                 }
                             }
                         }
+                    }
+                    if (c.contains("gaussian_splat") || c.contains("gaussian"))
+                    {
+                        auto gs = c.at(c.contains("gaussian_splat") ? "gaussian_splat" : "gaussian").get<ECS::GaussianSplatComponent>();
+                        gs.source_path = resolve(root, gs.source_path);
+                        if (!root.empty() && !gs.source_path.empty())
+                            gs.source_path = std::filesystem::absolute(gs.source_path).lexically_normal().string();
+                        world.addComponent<ECS::GaussianSplatComponent>(entity, std::move(gs));
                     }
                     if (c.contains("terrain3d"))
                         world.addComponent<ECS::Terrain3DComponent>(entity, c.at("terrain3d").get<ECS::Terrain3DComponent>());
@@ -1437,7 +1448,12 @@ namespace Genesis
                     return result;
                 }
                 for (auto &node : graph.nodes())
-                    if (!node.asset.empty()) node.asset = resolve(root, node.asset);
+                    if (!node.asset.empty())
+                    {
+                        node.asset = resolve(root, node.asset);
+                        if (node.kind == Render::GraphNodeKind::GaussianSplats && !root.empty())
+                            node.asset = std::filesystem::absolute(node.asset).lexically_normal().string();
+                    }
             }
             if (before_apply) before_apply();
             const bool fresh_world = world.entityCount() == 0;
@@ -2469,6 +2485,11 @@ namespace Genesis
                         {"apply_root_motion", ap->apply_root_motion},
                         {"clips", std::move(clips_arr)}
                     };
+                }
+                if (const auto *gs = world.getComponent<ECS::GaussianSplatComponent>(e))
+                {
+                    comps["gaussian_splat"] = *gs;
+                    comps["gaussian_splat"]["path"] = makeRelative(gs->source_path, asset_root);
                 }
                 if (const auto *terrain = world.getComponent<ECS::Terrain3DComponent>(e))
                     comps["terrain3d"] = *terrain;

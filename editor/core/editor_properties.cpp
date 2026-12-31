@@ -22,6 +22,7 @@ namespace Genesis::Editor
         using Transform = ECS::TransformComponent;
         using Light = ECS::LightComponent;
         using Camera = ECS::CameraComponent;
+        using GS = ECS::GaussianSplatComponent;
         using Capture = ECS::CameraCaptureComponent;
         namespace Limits = Scene::VisionJson;
 
@@ -81,6 +82,24 @@ namespace Genesis::Editor
             field("light.range", &Light::range, number(0.1, 250)),
             field("light.color", &Light::color, vectorRule(4, 0, 1)),
             field("light.cast_shadow", &Light::cast_shadow),
+            field("gaussian_splat.path", &GS::source_path, {{"type", "string"}, {"maxBytes", 4095}}),
+            field("gaussian_splat.visible", &GS::visible),
+            field("gaussian_splat.size_scale", &GS::size_scale, number(0, 1e6)),
+            field("gaussian_splat.opacity_scale", &GS::opacity_scale, number(0, 1e6)),
+            field("gaussian_splat.max_screen_radius", &GS::max_screen_radius, number(0, 1e6)),
+            field("gaussian_splat.max_splats", &GS::max_splats, number(0, UINT32_MAX, "integer")),
+            field("gaussian_splat.lod_distance", &GS::lod_distance, number(0, 1e6)),
+            field("gaussian_splat.sort", &GS::sort),
+            field("gaussian_splat.colored", &GS::colored),
+            field("gaussian_splat.anisotropic", &GS::anisotropic),
+            field("gaussian_splat.evaluate_sh", &GS::evaluate_sh),
+            field("gaussian_splat.depth_test", &GS::depth_test),
+            field("gaussian_splat.srgb_to_linear", &GS::srgb_to_linear),
+            field("gaussian_splat.eps2d", &GS::eps2d, number(0, 1e6)),
+            field("gaussian_splat.near_plane", &GS::near_plane, number(0, 1e6)),
+            field("gaussian_splat.alpha_cutoff", &GS::alpha_cutoff, number(0, 1)),
+            field("gaussian_splat.max_alpha", &GS::max_alpha, number(0, 1)),
+            field("gaussian_splat.tint", &GS::tint, vectorRule(4, 0, 1)),
             field("camera.fov", &Camera::fov_degrees, number(15, 130)),
             field("camera.orthographic", &Camera::orthographic),
             field("camera.ortho_size", &Camera::ortho_size, number(0.1, 500)),

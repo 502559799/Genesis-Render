@@ -236,7 +236,7 @@ def cmd_export_api(args: argparse.Namespace) -> int:
 
 
 def resolve_asset(asset_root: Path, rel: str) -> Path:
-    p = Path(rel)
+    p = Path(rel.removeprefix("res://"))
     if p.is_absolute():
         return p
     return (asset_root / p).resolve()
@@ -303,9 +303,41 @@ def validate_media_fields(scene_doc, scene_name, errors):
                     errors.append(prefix + "screen_position: expected top-left [x,y] or [x,y,z].")
 
 
+def validate_gaussian_fields(scene_doc, scene_name, errors):
+    for index, entity in enumerate(scene_doc["entities"]):
+        comps = entity.get("components") if isinstance(entity, dict) else None
+        if not isinstance(comps, dict):
+            continue
+        name = "gaussian_splat" if "gaussian_splat" in comps else "gaussian"
+        if name not in comps:
+            continue
+        prefix = f"[SCENE_SCHEMA] {scene_name} entities[{index}] components.{name}"
+        cloud = comps[name]
+        if not isinstance(cloud, dict):
+            errors.append(prefix + " must be an object")
+            continue
+        path = cloud.get("path", cloud.get("source_path"))
+        if not isinstance(path, str) or Path(path).suffix.lower() not in (".ply", ".splat", ".spz"):
+            errors.append(prefix + ".path must reference a PLY, SPLAT or SPZ file")
+        limit = cloud.get("max_splats", 0)
+        if type(limit) is not int or not 0 <= limit <= 4294967295:
+            errors.append(prefix + ".max_splats must be an integer in 0..4294967295")
+        distance = cloud.get("lod_distance", 0)
+        if type(distance) not in (int, float) or not 0 <= distance <= 1e6:
+            errors.append(prefix + ".lod_distance must be a number in 0..1000000")
+
+
 def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
     """Returns list of (category, relative_path) referenced by a Schema v2 .scene.json."""
     refs: List[Tuple[str, str]] = []
+    render = scene_doc.get("render")
+    graph = render.get("pipeline_graph") if isinstance(render, dict) else None
+    if isinstance(graph, dict) and isinstance(graph.get("nodes"), list):
+        for node in graph["nodes"]:
+            if isinstance(node, dict) and node.get("type") == "gaussian_splats":
+                asset = node.get("asset")
+                if isinstance(asset, str) and asset:
+                    refs.append(("pipeline_graph.gaussian_splats.asset", asset))
     aud = scene_doc.get("audio")
     if isinstance(aud, dict):
         bl = aud.get("bus_layout")
@@ -357,6 +389,11 @@ def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:
         env = comps.get("environment")
         if isinstance(env, dict) and isinstance(env.get("hdr"), str) and env["hdr"]:
             refs.append(("components.environment.hdr", env["hdr"]))
+        cloud = comps.get("gaussian_splat", comps.get("gaussian"))
+        if isinstance(cloud, dict):
+            path = cloud.get("path", cloud.get("source_path"))
+            if isinstance(path, str) and path:
+                refs.append(("components.gaussian_splat.path", path))
         sc = comps.get("script")
         if isinstance(sc, dict) and isinstance(sc.get("path"), str) and sc["path"]:
             refs.append(("components.script.path", sc["path"]))
@@ -637,6 +674,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             continue
         validate_media_fields(sdoc, sf.name, errors)
         validate_multiplayer_fields(sdoc, sf.name, errors)
+        validate_gaussian_fields(sdoc, sf.name, errors)
         for cat, rel in collect_scene_asset_refs(sdoc):
             resolved = resolve_asset(asset_root, rel)
             if not resolved.is_file():
@@ -1263,6 +1301,8 @@ def main() -> int:
     mobile.add_argument("--modules", choices=("full", "auto"), default="full",
                         help="Keep all modules (default), or omit unused built-in games and decoders for a fixed package")
     mobile.add_argument("--profile", action="store_true", help="Log frame pacing, thermal, memory and CPU/GPU samples")
+    mobile.add_argument("--splat-lod", type=int, metavar="POINTS",
+                        help="Progressively order and cap each scene-referenced SPZ for mobile (requires NumPy)")
     mobile.add_argument("--sdl-source", help="SDL2 2.32.10 source directory")
     mobile.add_argument("--build-dir", help="Per-platform CMake build cache")
     mobile.set_defaults(func=cmd_export_mobile)

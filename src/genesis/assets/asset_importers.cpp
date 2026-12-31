@@ -9,6 +9,7 @@
 #include "foundation_layer/genesis_log.hpp"
 #include "media/media_player.hpp"
 #include "resource/asset_package.hpp"
+#include "renderer/gaussian_splat.hpp"
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -1981,21 +1982,13 @@ namespace Genesis
             }
             else if (type == ImportResourceType::GaussianSplat)
             {
-                std::vector<uint8_t> data;
-                if (!ResourceIO::readFileDirect(record.source_path, data))
-                {
-                    res.error = "Cannot read Gaussian splat file: " + record.source_path;
-                    return res;
-                }
-                res.metadata["byte_size"] = data.size();
-                // Parse PLY `element vertex N` header if present
-                const size_t hdr_len = std::min<size_t>(data.size(), 2048);
-                std::string hdr(reinterpret_cast<const char *>(data.data()), hdr_len);
-                const size_t pos = hdr.find("element vertex ");
-                if (pos != std::string::npos)
-                {
-                    res.metadata["splat_count"] = (uint64_t)std::strtoull(hdr.c_str() + pos + 15, nullptr, 10);
-                }
+                Gaussian::GaussianSplatCloud cloud;
+                if (!cloud.load(record.source_path, &res.error)) return res;
+                res.metadata["byte_size"] = record.source_size;
+                res.metadata["splat_count"] = cloud.count();
+                res.metadata["format"] = cloud.stats().format;
+                res.metadata["sh_degree"] = cloud.shDegree();
+                res.metadata["skipped"] = cloud.stats().skipped;
             }
             else if (type == ImportResourceType::AssetPackage)
             {

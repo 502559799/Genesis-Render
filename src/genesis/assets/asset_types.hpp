@@ -71,7 +71,7 @@ namespace Genesis
             AudioBusLayout, // AudioServer bus DAG layout JSON
             ScriptAsset,    // Lua / JavaScript source with BOM & LF sanitization
             ShaderSource,   // GLSL / WGSL / MSL shader source
-            GaussianSplat,  // 3D Gaussian Splatting point cloud (.ply / .splat)
+            GaussianSplat,  // 3D Gaussian Splatting point cloud (.ply / .splat / .spz)
             AssetPackage,   // Packed .gpkg archive
             SpriteSequence,  // Numbered frame sequence / sprite manifest -> atlas + .gseq.json
 

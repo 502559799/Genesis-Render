@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from PIL import Image
 
-from genesis_cli import collect_scene_asset_refs, validate_media_fields
+from genesis_cli import collect_scene_asset_refs, validate_media_fields, validate_gaussian_fields, resolve_asset
 from studio_agent import api_reference, required_art
 from studio_asset_jobs import asset_spec
 from studio_checks import validate_assets
@@ -57,6 +57,30 @@ class ScreenTest(unittest.TestCase):
         server.call_tool.return_value = dict(ok=True, schema=schema)
         self.assertEqual(api_reference(server)["types"]["SpriteAnimation"]["property_types"],
                          {"size": "number", "screen_position": "vec3"})
+
+    def test_gaussian_scene_and_graph_references(self):
+        comps = dict(gaussian_splat=dict(path="res://splats/a.spz"), gaussian=dict(path="unused.ply"))
+        graph = dict(nodes=[dict(type="gaussian_splats", asset="splats/b.splat")])
+        scene = dict(entities=[dict(components=comps)], render=dict(pipeline_graph=graph))
+        errors = []
+        validate_gaussian_fields(scene, "main", errors)
+        self.assertEqual(errors, [])
+        self.assertCountEqual(collect_scene_asset_refs(scene), [
+            ("pipeline_graph.gaussian_splats.asset", "splats/b.splat"),
+            ("components.gaussian_splat.path", "res://splats/a.spz")])
+        self.assertEqual(resolve_asset(Path("/project"), "res://splats/a.spz"), Path("/project/splats/a.spz"))
+        comps.clear()
+        comps["gaussian"] = dict(source_path="legacy.ply", max_splats=-1)
+        validate_gaussian_fields(scene, "main", errors)
+        self.assertIn(("components.gaussian_splat.path", "legacy.ply"), collect_scene_asset_refs(scene))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("max_splats", errors[0])
+        for value in (-1, True, 1000001, "2", float("nan")):
+            comps["gaussian"] = dict(source_path="legacy.ply", lod_distance=value)
+            errors.clear()
+            validate_gaussian_fields(scene, "main", errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("lod_distance", errors[0])
 
     def test_only_effective_media_aliases_are_checked(self):
         errors = []

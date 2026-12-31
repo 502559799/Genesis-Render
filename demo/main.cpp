@@ -54,6 +54,7 @@ namespace
             "usage: genesis_demo [--backend gl|vulkan|metal|webgpu] [--scene NAME] [--package FILE.gpkg]\n"
             "                    [--script file.lua|file.js] [--model FILE.glb|FILE.gltf]\n"
             "                    [--lab model|material|commandbuffer|custom|text|inspector|physics|gaussian|package|game|animation|animation3d|particles|raytracing|media|codec|apis|framegraph|profiler|filesystem|import]\n"
+            "                    [--splat FILE.ply|FILE.splat|FILE.spz] [--gaussian-compute auto|cpu|gpu]\n"
             "                    [--reimport-all] [--import-asset res://PATH]\n"
             "                    [--headless] [--frames N] [--screenshot out.png] [--showcase DIR]\n"
             "                    [--width W] [--height H] [--validation] [--no-ui] [--no-script]\n"
@@ -133,6 +134,20 @@ namespace
             else if (a == "--script") o.script = next("");
             else if (a == "--package") o.package = next("");
             else if (a == "--model") o.model = next("");
+            else if (a == "--splat")
+            {
+                o.splat = next("");
+                if (o.splat.empty()) { GEN_LOG_ERROR("--splat requires a file"); parse_error = exit_now = true; }
+                if (!scene_explicit) o.scene = Demo::SceneKind::Gaussian;
+            }
+            else if (a == "--gaussian-compute")
+            {
+                const auto value = next("");
+                if (value == "auto") o.gaussian_compute = Render::GaussianComputeMode::Auto;
+                else if (value == "cpu") o.gaussian_compute = Render::GaussianComputeMode::Cpu;
+                else if (value == "gpu") o.gaussian_compute = Render::GaussianComputeMode::Gpu;
+                else { GEN_LOG_ERROR("--gaussian-compute expects auto, cpu or gpu"); parse_error = exit_now = true; }
+            }
             else if (a == "--lab") o.lab = next("");
             else if (a == "--reimport-all") o.reimport_all_on_start = true;
             else if (a == "--import-asset") o.import_asset_on_start = next("");
@@ -721,6 +736,7 @@ int main(int argc, char **argv)
         const uint32_t count = options.frames ? options.frames
                                               : (uint32_t)(Demo::DemoApp::kTourSeconds * std::max(1.0f, options.record_fps));
         for (int i = 0; i < 3; ++i) app.engine.tick(); // IBL bake, script start
+        if (options.scene == Demo::SceneKind::Gaussian) app.tick(0.0f);
         uint32_t written = 0;
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -741,7 +757,15 @@ int main(int argc, char **argv)
             app.tick(options.fixed_delta_time > 0.0f ? options.fixed_delta_time : (float)timer.tick());
         }
         if (app.engine.saveScreenshot(options.screenshot))
+        {
+            if (options.scene == Demo::SceneKind::Gaussian)
+            {
+                const auto &stats = app.engine.render().lastGaussianStats();
+                GEN_LOG_INFO("[3DGS] %s, %zu inputs, %zu submitted %s", stats.used_gpu_compute ? "GPU" : "CPU",
+                             stats.total, stats.drawn, stats.diagnostic.c_str());
+            }
             GEN_LOG_INFO("screenshot written to %s", options.screenshot.c_str());
+        }
         else
             GEN_LOG_ERROR("screenshot capture failed");
     }

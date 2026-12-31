@@ -24,6 +24,7 @@
 #include "editor/core/selection_manager.hpp"
 #include "editor/core/undo_redo_manager.hpp"
 #include "editor/ui/editor_app.hpp"
+#include "editor/ui/scene_tree_dock.hpp"
 #include "debug/profiler.hpp"
 #include "animation/animation_system.hpp"
 #include "animation/animation_io.hpp"
@@ -278,6 +279,121 @@ int main()
         ED_CHECK(!undo.isDirty());
     }
 
+    // GS-2. Use the same VFS import and create command as a drop into the 3D viewport.
+    {
+        using GS = ECS::GaussianSplatComponent;
+        SceneTemplates::resetSceneClean(engine, uids);
+        const auto previous_dir = engine.config().asset_dir;
+        const auto previous_settings = engine.render().settings();
+        const auto temp = fs::temp_directory_path() / ("genesis_gs2_" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+        const auto root = (temp / "project").string();
+        fs::create_directories(root);
+        engine.setAssetDir(root);
+        engine.assets().mountRoot(root);
+        std::string error;
+        const auto path = vfs.importExternalFile(ResourceIO::joinPath(asset_root, "splats/genesis_gaussians.ply"),
+                                                 true, "", &error);
+        ED_CHECK(path == "res://splats/genesis_gaussians.ply");
+        const auto source = vfs.toPhysical(path);
+        ED_CHECK(engine.assets().reimport(path, &error));
+        const auto *record = engine.assets().findAsset(path);
+        ED_CHECK(record && record->import_type == Assets::ImportResourceType::GaussianSplat &&
+                 record->metadata.value("splat_count", 0) == 12000);
+
+        auto &world = engine.world();
+        const auto camera = world.createEntity("MainCamera");
+        world.addComponent<ECS::TransformComponent>(camera).setPosition({0, 1.8f, 6});
+        world.addComponent<EditorMetaComponent>(camera).uid = uids.next();
+        world.addComponent<ECS::CameraComponent>(camera);
+        engine.render().settings().show_skybox = false;
+        selection.selectEntity(world, camera);
+        SceneTreeDock tree;
+        tree.initialize(&engine, &uids, &selection, &undo);
+        tree.setAssetRoot(root);
+        undo.clear();
+        auto e = tree.createGaussianSplat(source, {.25f, 0, 0});
+        const auto uid = uidOf(world, e);
+        ED_CHECK(uid && selection.primaryUid() == uid && undo.size() == 1);
+        ED_CHECK(undo.undo() && !world.isAlive(e) && selection.primaryEntity(world) == camera);
+        ED_CHECK(undo.redo());
+        e = selection.primaryEntity(world);
+        auto component = [&] { return world.getComponent<GS>(e); };
+        ED_CHECK(uidOf(world, e) == uid && component() && component()->source_path == source);
+        ED_CHECK(world.getComponent<ECS::TransformComponent>(e) &&
+                 world.getComponent<ECS::TransformComponent>(e)->position.x == .25f);
+        ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.size_scale", 1.25, true));
+        ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.size_scale", 1.5, true));
+        undo.endGesture();
+        ED_CHECK(undo.size() == 2 && undo.undo() && component() && component()->size_scale == 1.f);
+        ED_CHECK(undo.redo() && component() && component()->size_scale == 1.5f);
+        ED_CHECK(!editProperty(engine, undo, e, "gaussian_splat.max_splats", -1));
+        ED_CHECK(!editProperty(engine, undo, e, "gaussian_splat.lod_distance", -1));
+        ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.lod_distance", 3.5));
+        ED_CHECK(component()->lod_distance == 3.5f);
+        ED_CHECK(undo.undo() && component()->lod_distance == 0.f);
+        ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.path", "missing.spz"));
+        ED_CHECK(undo.undo() && component() && component()->source_path == source);
+        ED_CHECK(editProperty(engine, undo, e, "node.visible", false));
+        ED_CHECK(component() && !component()->tree_visible && component()->visible);
+        const auto baked = SceneIoBridge::serializeSceneToText(engine, "GS visibility", root, nullptr, true);
+        ED_CHECK(baked.find("media_visible") != std::string::npos);
+        ED_CHECK(undo.undo() && component() && component()->tree_visible);
+        tree.duplicateSelection();
+        auto dup = selection.primaryEntity(world);
+        ED_CHECK(dup != e && world.hasComponent<GS>(dup));
+        tree.deleteSelection();
+        ED_CHECK(!world.isAlive(dup) && undo.undo() && world.hasComponent<GS>(selection.primaryEntity(world)));
+        ED_CHECK(undo.redo());
+
+        const auto scene = (temp / "studio.scene.json").string();
+        ED_CHECK(SceneIoBridge::saveSceneToFile(engine, scene, "GS Studio", root, nullptr, &error));
+        ED_CHECK(SceneIoBridge::loadSceneFromFile(engine, scene, root, uids, nullptr, nullptr, &error));
+        e = findEntityByUid(world, uid);
+        ED_CHECK(component() && component()->size_scale == 1.5f && ResourceIO::samePhysicalFile(component()->source_path, source));
+        uint32_t width = 0, height = 0;
+        std::vector<uint8_t> before, after, hidden;
+        ED_CHECK(engine.captureFrame(before, width, height) && engine.render().lastGaussianStats().drawn > 0);
+        PackageExportOptions opts;
+        opts.asset_root = root;
+        opts.package_name = "GS2_Standalone";
+        opts.package_path = (temp / "studio.gpkg").string();
+        const auto result = PackageExporter::exportSceneToGpkg(engine, opts);
+        ED_CHECK(result.ok);
+        // The package cannot depend on either the original file or the renderer's warm cache.
+        std::error_code ec;
+        fs::rename(source, temp / "moved.ply", ec);
+        ED_CHECK(!ec && !fs::exists(source));
+        auto missing = opts;
+        missing.package_path = (temp / "broken.gpkg").string();
+        const auto failed = PackageExporter::exportSceneToGpkg(engine, missing);
+        ED_CHECK(!failed.ok && !failed.error.empty() && !fs::exists(missing.package_path));
+        SceneTemplates::resetSceneClean(engine, uids);
+        if (auto pkg = result.ok ? engine.loadAssetPackage(opts.package_path) : nullptr)
+        {
+            const auto manifest = nlohmann::json::parse(pkg->manifestJson());
+            std::string text;
+            ED_CHECK(pkg->readText(manifest.at("scene").get<std::string>(), text));
+            ED_CHECK(text.find(root) == std::string::npos);
+            ED_CHECK(Scene::loadFromText(engine, text, engine.packageRoot(), "gs2_package").ok);
+            e = world.findEntity("genesis_gaussians");
+            ED_CHECK(component() && component()->source_path.find(engine.packageRoot()) == 0 &&
+                     fs::is_regular_file(component()->source_path));
+            ED_CHECK(engine.captureFrame(after, width, height) && !after.empty() && before == after);
+            if (component()) component()->visible = false;
+            ED_CHECK(engine.captureFrame(hidden, width, height) && hidden != after);
+            engine.unloadAssetPackage();
+        }
+        else ED_CHECK(false);
+        undo.clear();
+        selection.clear();
+        SceneTemplates::resetSceneClean(engine, uids);
+        engine.render().settings() = previous_settings;
+        engine.setAssetDir(previous_dir);
+        engine.assets().mountRoot(asset_root);
+        fs::remove_all(temp, ec);
+    }
+
     // UI and remote edits share one timeline, including a multi-frame drag.
     {
         using Json = nlohmann::json;
@@ -349,7 +465,8 @@ int main()
         engine.world().addComponent<EditorMetaComponent>(host).uid = uids.next();
 
         const auto &descs = allComponentDescriptors();
-        ED_CHECK(descs.size() == 38);
+        ED_CHECK(descs.size() == 39);
+        ED_CHECK(findComponentDescriptor("GaussianSplat") == findComponentDescriptor("gaussian_splat"));
         ED_CHECK(findComponentDescriptor("multiplayer_sync") != nullptr);
         ED_CHECK(findComponentDescriptor("audio_reverb_zone") != nullptr);
         ED_CHECK(findComponentDescriptor("terrain3d") != nullptr);
@@ -1093,7 +1210,8 @@ int main()
             ED_CHECK(engine.render().settings().use_pipeline_graph);
             const auto *stored = graph.findNode(cloud);
             ED_CHECK(stored && ResourceIO::fileExists(stored->asset));
-            ED_CHECK(stored && stored->asset.find(pkg_root) == 0);
+            ED_CHECK(stored && ResourceIO::samePhysicalFile(stored->asset,
+                ResourceIO::joinPath(pkg_root, "splats/genesis_gaussians.ply")));
             engine.render().settings().use_pipeline_graph = false;
             ECS::Entity banner = engine.world().findEntity("HUD Studio Banner");
             ECS::Entity logo = engine.world().findEntity("HUD Corner Logo");

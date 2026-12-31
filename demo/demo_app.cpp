@@ -238,7 +238,7 @@ namespace Demo
         }
 
         if (options.scene == SceneKind::Physics) { show_physics_ = true; show_material_ = false; }
-        if (options.scene == SceneKind::Gaussian) { show_gaussian_ = true; show_material_ = false; }
+        if (options.scene == SceneKind::Gaussian) { show_gaussian_ = true; show_engine_ = show_material_ = false; }
         if (options.scene == SceneKind::Game) { show_game_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Package) { show_package_ = true; show_material_ = false; }
         if (options.scene == SceneKind::Animation) { show_animation_ = true; show_material_ = false; }
@@ -278,7 +278,14 @@ namespace Demo
         if (options.scene == SceneKind::AiSceneStudio) { show_ai_studio_ = true; show_material_ = false; show_engine_ = false; }
         if (options.scene == SceneKind::GraphStudio) { show_graph_studio_ = true; show_material_ = false; show_engine_ = false; }
 
+        gaussian_path_ = options.splat;
         loadScene(options.scene);
+        engine.render().settings().gaussian_compute_mode = options.gaussian_compute;
+        if (scene_ == SceneKind::Gaussian)
+        {
+            if (!gaussian_cloud_.loaded()) return false;
+            recordGaussian(); // include single-frame offscreen captures
+        }
         if (!options.script.empty() && engine.hasScript()) attachScript(options.script, "ScriptHost");
         engine.setUiDrawCallback([this](Engine &e) { drawUI(e); });
         return true;
@@ -354,7 +361,6 @@ namespace Demo
         engine.physics().setPaused(false);
         engine.physics().settings().debug_draw = false;
         engine.physics().resetAccumulator();
-        if (gaussian_cb_) gaussian_cb_->clear();
         if (rt_cb_) rt_cb_->clear();
         if (flappy_cb_) flappy_cb_->clear();
         if (gomoku_cb_) gomoku_cb_->clear();
@@ -450,7 +456,6 @@ namespace Demo
         rs.addCommandBuffer(Render::CameraEvent::BeforeScene, preview_cb_);
         rs.addCommandBuffer(Render::CameraEvent::BeforeScene, monitor_cb_);
         rs.addCommandBuffer(Render::CameraEvent::Overlay, hud_cb_);
-        if (gaussian_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, gaussian_cb_);
         if (rt_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, rt_cb_);
         if (media_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, media_cb_);
         if (flappy_cb_) rs.addCommandBuffer(Render::CameraEvent::Overlay, flappy_cb_);
@@ -895,11 +900,20 @@ namespace Demo
         light.intensity = 1.5f;
         world.addComponent<ECS::LightComponent>(sun_, light);
 
-        if (gaussian_path_.empty()) gaussian_path_ = asset("splats/genesis_gaussians.ply");
+        gaussian_settings_.depth_test = true;
+        gaussian_settings_.srgb_to_linear = true;
+        const auto sample = asset("splats/genesis_gaussians.ply");
+        if (gaussian_path_.empty()) gaussian_path_ = sample;
         std::snprintf(gaussian_path_input_, sizeof(gaussian_path_input_), "%s", gaussian_path_.c_str());
-        std::string error;
-        if (!gaussian_cloud_.loadPly(gaussian_path_, &error))
-            GEN_LOG_WARN("[Demo] gaussian splats unavailable: %s", error.c_str());
+        Gaussian::GaussianSplatCloud candidate;
+        gaussian_load_error_.clear();
+        if (candidate.load(gaussian_path_, &gaussian_load_error_))
+            gaussian_cloud_ = std::move(candidate);
+        else
+        {
+            GEN_LOG_WARN("[Demo] gaussian splats unavailable: %s", gaussian_load_error_.c_str());
+            gaussian_path_ = gaussian_cloud_.sourcePath();
+        }
 
         if (gaussian_cloud_.loaded())
         {
@@ -907,12 +921,11 @@ namespace Demo
             const float extent = Math::length(gaussian_cloud_.bounds().maxPoint - gaussian_cloud_.bounds().minPoint);
             if (auto *c = world.getComponent<ECS::CameraControllerComponent>(camera_))
             {
-                c->orbit_target = center;
-                c->orbit_distance = std::max(2.5f, extent * 1.25f);
+                // The sample's outer star field is a backdrop, not the subject.
+                c->orbit_target = gaussian_path_ == sample ? Math::Vec3(0, 2.1f, 0) : center;
+                c->orbit_distance = gaussian_path_ == sample ? 6.0f : std::max(2.5f, extent * 1.25f);
             }
         }
-        if (!gaussian_cb_) gaussian_cb_ = std::make_shared<Render::CommandBuffer>("gaussian_splats");
-        gaussian_cb_->clear();
         GEN_LOG_INFO("[Demo] gaussian scene: %zu splats", gaussian_cloud_.count());
     }
 
@@ -1868,17 +1881,8 @@ namespace Demo
 
     void DemoApp::recordGaussian()
     {
-        if (!gaussian_cb_) return;
-        gaussian_cb_->clear();
-        if (scene_ != SceneKind::Gaussian || !gaussian_cloud_.loaded()) return;
-        gaussian_renderer_.record(engine.render(), *gaussian_cb_, gaussian_cloud_, gaussian_settings_);
-        const auto &stats = gaussian_renderer_.stats();
-        const float s = engine.render().hdrTarget() ? engine.render().hdrTarget()->height() / 720.0f : 1.0f;
-        gaussian_cb_->drawRect(16.0f * s, 16.0f * s, 520.0f * s, 58.0f * s, Math::Color(0.01f, 0.01f, 0.02f, 0.65f));
-        gaussian_cb_->drawText("3D Gaussian Splatting  |  " + std::to_string(stats.drawn) + " splats, depth sorted",
-                               30.0f * s, 24.0f * s, 20.0f * s, Math::Color(0.75f, 0.9f, 1.0f), Text::TextAlign::Left, 0.15f);
-        gaussian_cb_->drawText("CPU projection + sort -> RHI alpha quads (all three backends)",
-                               30.0f * s, 48.0f * s, 15.0f * s, Math::Color(0.65f, 0.75f, 0.9f), Text::TextAlign::Left, 0.1f);
+        if (scene_ == SceneKind::Gaussian && gaussian_cloud_.loaded())
+            engine.render().submitGaussianCloud(&gaussian_cloud_, gaussian_settings_);
     }
 
     void DemoApp::recordRayTracing()

@@ -300,6 +300,7 @@ namespace Genesis
             {
                 const std::string ext = toLower(ResourceIO::pathExtension(os_path));
                 if (ext == "glb" || ext == "gltf" || ext == "obj") subdir = "models";
+                else if (Assets::defaultImportTypeForPath(os_path) == Assets::ImportResourceType::GaussianSplat) subdir = "splats";
                 else if (ext == "ktx2" || ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "hdr") subdir = "textures";
                 else if (ext == "wav" || ext == "mp3" || ext == "ogg") subdir = "audio";
                 else if (ext == "lua" || ext == "js") subdir = "scripts";

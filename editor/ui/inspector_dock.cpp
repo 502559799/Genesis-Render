@@ -651,7 +651,57 @@ namespace Genesis
                 commitCompEditIfDeactivated(desc, entity, lbl);
             };
 
-            if (desc.id == "tilemap" || desc.id == "camera2d" || desc.id == "physics2d" || desc.id == "terrain3d")
+            if (desc.id == "gaussian_splat")
+            {
+                const auto &gs = *world.getComponent<ECS::GaussianSplatComponent>(entity);
+                auto path = gs.source_path;
+                if (mediaText("Point cloud", path, true))
+                {
+                    if (path.empty() || Assets::defaultImportTypeForPath(path) == Assets::ImportResourceType::GaussianSplat)
+                        edit(entity, "gaussian_splat.path", path);
+                    else if (onLog) onLog("Expected a PLY, SPLAT or SPZ file");
+                }
+                auto &rs = engine_->render();
+                if (ImGui::SmallButton("Reload")) rs.reloadGaussianCloud(gs.source_path);
+                std::string error;
+                const auto *cloud = rs.getOrLoadGaussianCloud(gs.source_path, &error);
+                if (cloud)
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%zu points, SH %u", cloud->count(), cloud->shDegree());
+                }
+                if (!error.empty()) ImGui::TextWrapped("%s%s", cloud ? "Using last valid cloud. " : "", error.c_str());
+                auto toggle = [&](const char *label, const char *key, bool value) {
+                    if (ImGui::Checkbox(label, &value)) edit(entity, key, value);
+                };
+                auto scalar = [&](const char *label, const char *key, float value, float step, float hi) {
+                    if (ImGui::DragFloat(label, &value, step, 0.f, hi, "%.4f", ImGuiSliderFlags_AlwaysClamp))
+                        edit(entity, key, value);
+                };
+                toggle("Visible", "gaussian_splat.visible", gs.visible);
+                scalar("Size", "gaussian_splat.size_scale", gs.size_scale, .01f, 100.f);
+                scalar("Opacity", "gaussian_splat.opacity_scale", gs.opacity_scale, .01f, 4.f);
+                scalar("Max radius (px)", "gaussian_splat.max_screen_radius", gs.max_screen_radius, 1.f, 8192.f);
+                auto limit = gs.max_splats;
+                if (mediaNumber("Point limit (0 = all)", limit, 0, UINT32_MAX / 2))
+                    edit(entity, "gaussian_splat.max_splats", limit);
+                scalar("LOD distance (0 = off)", "gaussian_splat.lod_distance", gs.lod_distance, .1f, 1e6f);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Use a progressively ordered cloud. Halve the point limit at 1x, 2x and 4x this distance from the pivot.");
+                auto tint = gs.tint;
+                if (ImGui::ColorEdit4("Tint", &tint.r)) edit(entity, "gaussian_splat.tint", {tint.r, tint.g, tint.b, tint.a});
+                toggle("Depth test", "gaussian_splat.depth_test", gs.depth_test);
+                toggle("Depth sort", "gaussian_splat.sort", gs.sort);
+                toggle("Anisotropic", "gaussian_splat.anisotropic", gs.anisotropic);
+                toggle("Use colors", "gaussian_splat.colored", gs.colored);
+                toggle("Spherical harmonics", "gaussian_splat.evaluate_sh", gs.evaluate_sh);
+                toggle("sRGB to linear", "gaussian_splat.srgb_to_linear", gs.srgb_to_linear);
+                scalar("EWA filter", "gaussian_splat.eps2d", gs.eps2d, .001f, 4.f);
+                scalar("Near plane", "gaussian_splat.near_plane", gs.near_plane, .0001f, 10.f);
+                scalar("Alpha cutoff", "gaussian_splat.alpha_cutoff", gs.alpha_cutoff, .0001f, 1.f);
+                scalar("Max alpha", "gaussian_splat.max_alpha", gs.max_alpha, .001f, 1.f);
+            }
+            else if (desc.id == "tilemap" || desc.id == "camera2d" || desc.id == "physics2d" || desc.id == "terrain3d")
             {
                 const auto uid = uidOf(world, entity);
                 bool pending = active_edit_uid_ == uid && active_comp_id_ == desc.id && !active_before_json_.empty();

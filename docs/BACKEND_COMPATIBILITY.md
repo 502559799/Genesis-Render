@@ -13,7 +13,7 @@ verified natively on **macOS arm64 (Apple M4 Max)** across all four backends.
 | `Lit` / `Subsurface` / `Cloth` / `Unlit` shading | ✅ | ✅ | ✅ | ✅ | Material editor, JSON scenes, FrameGraph PBR showcase |
 | `.gpkg` asset packages + JSON scenes + Lua/JS RTTI | ✅ | ✅ | ✅ | ✅ | `package.*`, `lua.*`, `js.*` |
 | Physics (rigid bodies, colliders, hinge, ball joint, sweep) | ✅ | ✅ | ✅ | ✅ | `physics.*` CPU + Ragdoll & Particle collision GPU tests |
-| 3D Gaussian Splatting | ✅ | ✅ | ✅ | ✅ | `gaussian.splats_render_on_every_backend` |
+| [3D Gaussian Splatting](GAUSSIAN_SPLATTING.md) | CPU projection and sort | GPU compute | GPU compute | GPU compute | `genesis_tests --filter gaussian --all-backends` |
 | 2D Sprite + 3D Compute Vertex Animation | ✅ (GL 4.3+ compute) | ✅ | ✅ | ✅ | `compute.vertex_animation_kernel`, `animation.*` |
 | Ray Tracing API (GPU compute + CPU fallback on GL 4.1) | ✅ (CPU fallback on macOS GL 4.1) | ✅ (GPU compute) | ✅ (GPU compute) | ✅ (GPU compute) | `raytracing.gpu_trace_to_texture` |
 | Clips, Player, `BlendSpace1D`, StateMachine, Root Motion | ✅ | ✅ | ✅ | ✅ | `animation.*` CPU + `animation3d.*` GPU |

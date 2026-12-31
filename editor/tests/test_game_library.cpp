@@ -132,6 +132,9 @@ static void testMobileOptions(const fs::path &home, const GameLibrary::Game &gam
     opts.device = "optional-serial";
     const auto defaults = opts.arguments(game);
     CHECK(defaults.size() == 9 && defaults[4] == opts.target(game) && defaults[8] == opts.output);
+    opts.splat_lod = -1;
+    CHECK(opts.arguments(game).empty());
+    opts.splat_lod = 200000;
     opts.platform = "ios-simulator";
     CHECK(opts.output != opts.defaultOutput(game, home));
     opts.app_id = "com.example.demo";
@@ -148,7 +151,8 @@ static void testMobileOptions(const fs::path &home, const GameLibrary::Game &gam
     const auto args = opts.arguments(package);
     const std::vector<std::string> expected = {"export-mobile", package.path, "--platform", opts.platform,
         "-o", opts.output, "--app-id", opts.app_id, "--app-name", opts.app_name, "--icon", opts.icon,
-        "--quality", opts.quality, "--tier", opts.tier, "--modules", "auto", "--profile", "--install", "--device", opts.device, "--build-dir", opts.build_dir};
+        "--quality", opts.quality, "--tier", opts.tier, "--modules", "auto", "--splat-lod", "200000",
+        "--profile", "--install", "--device", opts.device, "--build-dir", opts.build_dir};
     CHECK(args.size() == expected.size() + 3 && std::equal(expected.begin(), expected.end(), args.begin() + 3));
     opts.platform = "ios";
     CHECK(opts.arguments(package).empty());

@@ -681,25 +681,47 @@ namespace Demo
     //======================================================================
     void DemoApp::drawGaussianPanel()
     {
-        leftColumn();
+        if (show_engine_) leftColumn();
+        else
+        {
+            ImGui::SetNextWindowPos({8, 30}, ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize({350, 430}, ImGuiCond_FirstUseEver);
+        }
         if (!ImGui::Begin("Gaussian splat lab", &show_gaussian_)) { ImGui::End(); return; }
-        ImGui::TextDisabled("screen-space sorted gaussian splats (CPU sort, RHI batch)");
-        ImGui::SetNextItemWidth(-90);
-        ImGui::InputText("##path", gaussian_path_input_, sizeof(gaussian_path_input_));
+        sectionTitle("Point cloud");
+        ImGui::SetNextItemWidth(-53);
+        ImGui::InputTextWithHint("##path", "PLY, SPLAT or SPZ file", gaussian_path_input_, sizeof(gaussian_path_input_));
         ImGui::SameLine();
         if (ImGui::Button("Load"))
         {
+            // Switch after this frame has finished consuming the old cloud.
             gaussian_path_ = gaussian_path_input_;
-            std::string error;
-            if (!gaussian_cloud_.loadPly(gaussian_path_, &error))
-                engine.ui().pushLog("splat load failed: " + error);
-            else
-                pending_scene_ = SceneKind::Gaussian;
+            pending_scene_ = SceneKind::Gaussian;
         }
+        if (!gaussian_load_error_.empty()) ImGui::TextWrapped("%s", gaussian_load_error_.c_str());
+        const auto &load = gaussian_cloud_.stats();
+        if (gaussian_cloud_.loaded())
+        {
+            ImGui::TextWrapped("%s", ResourceIO::pathFilename(gaussian_cloud_.sourcePath()).c_str());
+            ImGui::TextDisabled("%zu points   |   SH degree %u   |   %llu skipped",
+                                gaussian_cloud_.count(), load.sh_degree, (unsigned long long)load.skipped);
+        }
+        sectionTitle("Rendering");
+        auto &mode = engine.render().settings().gaussian_compute_mode;
+        int choice = (int)mode;
+        const char *modes[] = {"Auto", "GPU only", "CPU only"};
+        if (ImGui::Combo("projection", &choice, modes, 3)) mode = (Render::GaussianComputeMode)choice;
+        auto &budget = engine.render().settings().gaussian_gpu_budget_bytes;
+        int budget_mib = int(budget >> 20);
+        if (ImGui::InputInt("GPU MiB (0 = auto)", &budget_mib, 1, 64))
+            budget = uint64_t(std::max(0, budget_mib)) << 20;
+        ImGui::Checkbox("anisotropic", &gaussian_settings_.anisotropic);
+        ImGui::SameLine();
+        ImGui::Checkbox("spherical harmonics", &gaussian_settings_.evaluate_sh);
         ImGui::Checkbox("auto orbit", &gaussian_auto_orbit_);
         ImGui::SliderFloat("size", &gaussian_settings_.size_scale, 0.1f, 4.0f);
         ImGui::SliderFloat("opacity", &gaussian_settings_.opacity_scale, 0.0f, 2.0f);
-        ImGui::SliderFloat("max radius", &gaussian_settings_.max_screen_radius, 2.0f, 400.0f);
+        ImGui::SliderFloat("max radius", &gaussian_settings_.max_screen_radius, 2.0f, 4096.0f, "%.0f px", ImGuiSliderFlags_Logarithmic);
         int max_splats = (int)gaussian_settings_.max_splats;
         if (ImGui::DragInt("max splats", &max_splats, 100.0f, 0, (int)std::max<size_t>(1, gaussian_cloud_.count())))
             gaussian_settings_.max_splats = (uint32_t)std::max(0, max_splats);
@@ -708,18 +730,21 @@ namespace Demo
         ImGui::Checkbox("colour", &gaussian_settings_.colored);
         colorEdit("tint", gaussian_settings_.tint, true);
 
-        const auto &load = gaussian_cloud_.stats();
-        const auto &stats = gaussian_renderer_.stats();
-        ImGui::Separator();
-        ImGui::Text("file    : %s", gaussian_cloud_.sourcePath().c_str());
-        ImGui::Text("load    : %llu vertices (%s, %s), %llu skipped",
-                    (unsigned long long)load.vertices, load.binary ? "binary" : "ascii",
-                    load.has_sh ? "3DGS" : "point cloud", (unsigned long long)load.skipped);
-        ImGui::Text("render  : %zu / %zu visible, %zu drawn", stats.visible, stats.total, stats.drawn);
-        ImGui::Text("timing  : project %.2f ms, sort %.2f ms", stats.project_ms, stats.sort_ms);
-        ImGui::TextWrapped("The page is intentionally self contained: an anisotropic covariance / SH "
-                           "extension can replace the projection and shader without touching the rest of "
-                           "the engine. See docs/GAUSSIAN_SPLATTING.md.");
+        const auto &stats = engine.render().lastGaussianStats();
+        sectionTitle("Last frame");
+        if (!stats.visible_known && !stats.failed)
+            ImGui::Text("GPU   |   %zu inputs   |   %u indirect draws", stats.total, stats.indirect_draws);
+        else
+            ImGui::Text("%s   |   %zu instances submitted",
+                        stats.failed ? "Failed" : !stats.total ? "Idle" : stats.used_gpu_compute ? "GPU" : "CPU", stats.drawn);
+        if (stats.gpu_budget_bytes)
+            ImGui::Text("GPU buffers %.2f / %.2f MiB", stats.gpu_buffer_bytes / 1048576.0, stats.gpu_budget_bytes / 1048576.0);
+        if (stats.visible_known && !stats.failed && stats.total)
+        {
+            ImGui::Text("%zu / %zu visible", stats.visible, stats.total);
+            if (!stats.used_gpu_compute) ImGui::Text("Project %.2f ms   |   Sort %.2f ms", stats.project_ms, stats.sort_ms);
+        }
+        if (!stats.diagnostic.empty()) ImGui::TextWrapped("%s", stats.diagnostic.c_str());
         ImGui::End();
     }
 

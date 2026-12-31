@@ -178,6 +178,7 @@ namespace Genesis
             std::string candidate = ResourceIO::joinPath(config_.asset_dir, "fonts/DejaVuSans.ttf");
             if (ResourceIO::fileExists(candidate)) font_path = std::move(candidate);
         }
+        render_->setGaussianAssetRoot(config_.asset_dir);
         if (!render_->initialize(window_.drawableWidth(), window_.drawableHeight(), font_path))
         {
             GEN_LOG_ERROR("[Engine] render system initialisation failed");
@@ -926,6 +927,12 @@ namespace Genesis
             }
             if (render_) render_->reloadImportedTexture(record.source_path);
             if (animation_) animation_->invalidateSpriteTexture(record.source_path);
+            return;
+        }
+
+        if (record.import_type == Assets::ImportResourceType::GaussianSplat)
+        {
+            if (render_) render_->invalidateGaussianCloud(record.source_path);
             return;
         }
 

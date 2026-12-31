@@ -1,0 +1,45 @@
+/*
+ * Genesis Render - GPU 6-bit (64-bin) Radix Sort histogram pass (digit-major layout).
+ *
+ * Portable across OpenGL 4.3+, Vulkan 1.1, Metal 2.1, and WebGPU (WGSL).
+ */
+#include "common/genesis_shader.h"
+
+layout(local_size_x = 256) in;
+
+GS_SSBO_RO(0, 0, SortPairsIn) { uvec2 data[]; } pairs_in;
+GS_SSBO_WO(0, 1, RadixHistBuffer) { uint data[]; } hist_out;
+GS_SSBO_RO(0, 2, VisibleRange) { uvec4 range; } compact;
+
+GS_PUSH(PushConstants)
+{
+    uvec4 u_params; // input count (0 = compacted), shift, input tiles, digit mask
+};
+
+shared uint s_hist[64];
+
+void main()
+{
+    uint tid = gl_LocalInvocationID.x;
+    uint tile_id = gl_WorkGroupID.x;
+    if (tid < 64u) s_hist[tid] = 0u;
+    barrier();
+
+    uint idx = tile_id * 256u + tid;
+    uint count = u_params.x != 0u ? u_params.x : compact.range.x;
+    uint tiles = u_params.x != 0u ? u_params.z : compact.range.y;
+    if (idx < count)
+    {
+        uint key = pairs_in.data[idx].x;
+        if (key != 0xFFFFFFFFu)
+            atomicAdd(s_hist[(key >> u_params.y) & u_params.w], 1u);
+    }
+    barrier();
+
+    if (tid < 64u)
+    {
+        hist_out.data[tid * tiles + tile_id] = s_hist[tid];
+    }
+    // The exclusive prefix of this extra element is the number of survivors.
+    if (idx == 0u && u_params.x != 0u) hist_out.data[64u * tiles] = 0u;
+}
