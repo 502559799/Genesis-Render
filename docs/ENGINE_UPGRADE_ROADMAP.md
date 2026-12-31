@@ -66,7 +66,7 @@ P6-1 之后先完成以下四个阶段，再回到 P6-2。每行单独开发和�
 | M3-4 | [特效材质与可视化 VFX 编辑](M34_SURFACE_LAYERS.md) | 已验收，`09a1857` |
 | M3-5 | [透明物体过度绘制分析与优化](M35_TRANSPARENT_OVERDRAW.md) | 已实现，待人工验收 |
 | 核心稳定性 | [场景层级、实体句柄、脚本清理、UBO 布局与 Android 恢复尺寸](ENGINE_REVIEW_2026-12-28.md#核心稳定性修复与验收) | 已验收，桌面、Web 和 [Redmi 真机复测](ENGINE_REVIEW_2026-12-28.md#android-真机复测)通过 |
-| M4-1 | [Android AAR](M41_ANDROID_AAR.md) 与 iOS XCFramework | Android 1.0.1 已通过宿主重复进入与退出验收。iOS XCFramework 和宿主集成待开发 |
+| M4-1 | [Android AAR](M41_ANDROID_AAR.md) 与 iOS XCFramework | Android 1.0.1 已通过宿主重复进入与退出验收。iPhone 已完成独立 Player 真机测试，XCFramework 和 iOS 宿主集成待开发 |
 | M4-2 | 宿主 Surface、UIView、透明背景和离屏输出 | 待 M4-1 双端 SDK 验收 |
 | M4-3 | 生命周期、资源释放、多实例和资源共享 | 待 M4-2 验收 |
 | M4-4 | 运行时加载与宿主交互 API | 待 M4-3 验收 |
@@ -80,8 +80,8 @@ P6-1 之后先完成以下四个阶段，再回到 P6-2。每行单独开发和�
 |---|---|---|
 | GS-1 | [桌面 3DGS 加载、CPU 参考、GPU 投影排序与实例绘制](GAUSSIAN_SPLATTING.md) | 已通过人工验收 |
 | GS-2 | [ECS 组件、独立图节点、Editor 导入与撤销、热更新和 GPKG 独立交付](GAUSSIAN_SPLATTING.md#gs-2-场景和编辑器验收) | 已通过人工验收 |
-| GS-3 | [可见性压紧、间接绘制、设备预算及真实扫描场景性能](GAUSSIAN_SPLATTING.md#gs-3-可见性与性能验收) | 已实现，桌面四后端与实扫验证通过，待人工验收 |
-| GS-3 移动端优化 | [SPZ 分层导出与运行时距离 LOD](GAUSSIAN_SPLATTING.md#移动端分层-lod) | 已实现，Redmi 和 iPhone 真机复测通过，待人工验收 |
+| GS-3 | [可见性压紧、间接绘制、设备预算及真实扫描场景性能](GAUSSIAN_SPLATTING.md#gs-3-可见性与性能验收) | 桌面四后端与实扫验证通过，已通过人工验收 |
+| GS-3 移动端优化 | [SPZ 分层导出与运行时距离 LOD](GAUSSIAN_SPLATTING.md#移动端分层-lod)、[大点裁剪](GAUSSIAN_SPLATTING.md#移动端大点裁剪) | 双端真机已复测，已通过人工验收。Redmi 原生 10 万点在 1.8σ 下由 18.47 提升至 30.74 FPS，iPhone 建议保留默认画质 |
 | GS-4 | GLB 无窗口离线工具、棚拍预设与按时长重采样 | 待启动 |
 
 ## 原路线与后续阶段

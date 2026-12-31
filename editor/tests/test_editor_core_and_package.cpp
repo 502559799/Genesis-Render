@@ -332,6 +332,11 @@ int main()
         ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.lod_distance", 3.5));
         ED_CHECK(component()->lod_distance == 3.5f);
         ED_CHECK(undo.undo() && component()->lod_distance == 0.f);
+        ED_CHECK(!editProperty(engine, undo, e, "gaussian_splat.large_splat_sigma", 1.49));
+        ED_CHECK(!editProperty(engine, undo, e, "gaussian_splat.large_splat_sigma", 3.34));
+        ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.large_splat_sigma", 2.2));
+        ED_CHECK(component()->large_splat_sigma == 2.2f);
+        ED_CHECK(undo.undo() && component()->large_splat_sigma == 3.33f);
         ED_CHECK(editProperty(engine, undo, e, "gaussian_splat.path", "missing.spz"));
         ED_CHECK(undo.undo() && component() && component()->source_path == source);
         ED_CHECK(editProperty(engine, undo, e, "node.visible", false));

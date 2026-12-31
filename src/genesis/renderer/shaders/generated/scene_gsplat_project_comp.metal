@@ -274,47 +274,65 @@ kernel void main0(const device SplatInputBuffer& splat_in [[buffer(0)]], const d
     float max_rad = _356.u_clip_params.w;
     float r1 = fast::min(max_rad, k * sqrt(lambda1));
     float r2 = fast::min(max_rad, k * sqrt(lambda2));
+    bool _909 = r2 > 12.0;
+    bool _916;
+    if (_909)
+    {
+        _916 = k > _356.u_cam_eye.w;
+    }
+    else
+    {
+        _916 = _909;
+    }
+    if (_916)
+    {
+        float scale = fast::max(_356.u_cam_eye.w / k, 12.0 / r2);
+        r1 *= scale;
+        r2 *= scale;
+        k *= scale;
+        alpha_cut = fast::max(alpha_cut, op * exp(((-0.5) * k) * k));
+    }
     float bound_r = fast::max(r1, r2);
     float width = _356.u_viewport_op.x;
     float height = _356.u_viewport_op.y;
-    bool _919 = bound_r < 0.25;
-    bool _927;
-    if (!_919)
+    bool _958 = bound_r < 0.25;
+    bool _966;
+    if (!_958)
     {
-        _927 = (sx + bound_r) < 0.0;
+        _966 = (sx + bound_r) < 0.0;
     }
     else
     {
-        _927 = _919;
+        _966 = _958;
     }
-    bool _936;
-    if (!_927)
+    bool _975;
+    if (!_966)
     {
-        _936 = (sx - bound_r) > width;
+        _975 = (sx - bound_r) > width;
     }
     else
     {
-        _936 = _927;
+        _975 = _966;
     }
-    bool _944;
-    if (!_936)
+    bool _983;
+    if (!_975)
     {
-        _944 = (sy + bound_r) < 0.0;
+        _983 = (sy + bound_r) < 0.0;
     }
     else
     {
-        _944 = _936;
+        _983 = _975;
     }
-    bool _953;
-    if (!_944)
+    bool _992;
+    if (!_983)
     {
-        _953 = (sy - bound_r) > height;
+        _992 = (sy - bound_r) > height;
     }
     else
     {
-        _953 = _944;
+        _992 = _983;
     }
-    if (_953)
+    if (_992)
     {
         uint param_5 = dst;
         writeCulled(param_5, pairs);
@@ -338,6 +356,44 @@ kernel void main0(const device SplatInputBuffer& splat_in [[buffer(0)]], const d
         }
     }
     float2 e2 = float2(-e1.y, e1.x);
+    if ((((sx < 0.0) || (sx > width)) || (sy < 0.0)) || (sy > height))
+    {
+        float2 extent = ((abs(e1) * r1) + (abs(e2) * r2)) + float2(0.5);
+        bool _1071 = (sx + extent.x) < 0.0;
+        bool _1081;
+        if (!_1071)
+        {
+            _1081 = (sx - extent.x) > width;
+        }
+        else
+        {
+            _1081 = _1071;
+        }
+        bool _1090;
+        if (!_1081)
+        {
+            _1090 = (sy + extent.y) < 0.0;
+        }
+        else
+        {
+            _1090 = _1081;
+        }
+        bool _1100;
+        if (!_1090)
+        {
+            _1100 = (sy - extent.y) > height;
+        }
+        else
+        {
+            _1100 = _1090;
+        }
+        if (_1100)
+        {
+            uint param_6 = dst;
+            writeCulled(param_6, pairs);
+            return;
+        }
+    }
     float inv_w2 = 2.0 / width;
     float inv_h2 = 2.0 / height;
     if ((flags & 8u) == 0u)
@@ -354,35 +410,35 @@ kernel void main0(const device SplatInputBuffer& splat_in [[buffer(0)]], const d
             float3 vdir;
             if (ortho)
             {
-                float3 _1042;
+                float3 _1148;
                 if ((flags & 64u) != 0u)
                 {
-                    _1042 = _356.u_eye_local_eps2d.xyz;
+                    _1148 = _356.u_eye_local_eps2d.xyz;
                 }
                 else
                 {
-                    _1042 = _356.u_cam_r2_cap.xyz;
+                    _1148 = _356.u_cam_r2_cap.xyz;
                 }
-                vdir = _1042;
+                vdir = _1148;
             }
             else
             {
-                float3 _1057;
+                float3 _1163;
                 if ((flags & 64u) != 0u)
                 {
-                    _1057 = fast::normalize(sp_pos - _356.u_eye_local_eps2d.xyz);
+                    _1163 = fast::normalize(sp_pos - _356.u_eye_local_eps2d.xyz);
                 }
                 else
                 {
-                    _1057 = fast::normalize(rel);
+                    _1163 = fast::normalize(rel);
                 }
-                vdir = _1057;
+                vdir = _1163;
             }
-            float3 param_6 = v1.xyz;
-            uint param_7 = i * sh_stride;
-            uint param_8 = sh_deg;
-            float3 param_9 = vdir;
-            rgb = evalSH(param_6, param_7, param_8, param_9, sh_in);
+            float3 param_7 = v1.xyz;
+            uint param_8 = i * sh_stride;
+            uint param_9 = sh_deg;
+            float3 param_10 = vdir;
+            rgb = evalSH(param_7, param_8, param_9, param_10, sh_in);
         }
         else
         {
@@ -392,8 +448,8 @@ kernel void main0(const device SplatInputBuffer& splat_in [[buffer(0)]], const d
     rgb = fast::clamp(rgb * _356.u_tint.xyz, float3(0.0), float3(1.0));
     if ((flags & 16u) != 0u)
     {
-        float3 param_10 = rgb;
-        rgb = gsSrgbToLinear(param_10);
+        float3 param_11 = rgb;
+        rgb = gsSrgbToLinear(param_11);
     }
     float2 axis1 = float2((e1.x * r1) * inv_w2, (-(e1.y * r1)) * inv_h2);
     float2 axis2 = float2((e2.x * r2) * inv_w2, (-(e2.y * r2)) * inv_h2);

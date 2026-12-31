@@ -20,7 +20,7 @@ GS_UBO(0, 4, GsplatProjParams)
     vec4 u_cam_r0_fx;        // xyz = R0 (camera right), w = fx
     vec4 u_cam_r1_fy;        // xyz = R1 (-camera up),   w = fy
     vec4 u_cam_r2_cap;       // xyz = R2 (camera fwd),   w = max_alpha
-    vec4 u_cam_eye;          // xyz = camera eye
+    vec4 u_cam_eye;          // xyz = camera eye, w = large splat sigma
     vec4 u_w0_limx;          // xyz = w0 (R0 * M3x3),    w = lim_x
     vec4 u_w1_limy;          // xyz = w1 (R1 * M3x3),    w = lim_y
     vec4 u_w2_scale2;        // xyz = w2 (R2 * M3x3),    w = size_scale^2
@@ -187,6 +187,15 @@ void main()
     float max_rad = u_clip_params.w;
     float r1 = min(max_rad, k * sqrt(lambda1));
     float r2 = min(max_rad, k * sqrt(lambda2));
+    // Match projectAndSort: trim tails without changing the Gaussian or thin splats.
+    if (r2 > 12.0 && k > u_cam_eye.w)
+    {
+        float scale = max(u_cam_eye.w / k, 12.0 / r2);
+        r1 *= scale;
+        r2 *= scale;
+        k *= scale;
+        alpha_cut = max(alpha_cut, op * exp(-0.5 * k * k));
+    }
     float bound_r = max(r1, r2);
     float width = u_viewport_op.x;
     float height = u_viewport_op.y;
@@ -208,6 +217,15 @@ void main()
         e1 = vec2(0.0, 1.0);
     }
     vec2 e2 = vec2(-e1.y, e1.x);
+    if (sx < 0.0 || sx > width || sy < 0.0 || sy > height)
+    {
+        vec2 extent = abs(e1) * r1 + abs(e2) * r2 + vec2(0.5);
+        if (sx + extent.x < 0.0 || sx - extent.x > width || sy + extent.y < 0.0 || sy - extent.y > height)
+        {
+            writeCulled(dst);
+            return;
+        }
+    }
 
     float inv_w2 = 2.0 / width;
     float inv_h2 = 2.0 / height;

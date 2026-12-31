@@ -2744,6 +2744,7 @@ namespace Genesis
                     s.max_screen_radius = gs.max_screen_radius;
                     s.max_splats = gs.max_splats;
                     s.lod_distance = gs.lod_distance;
+                    s.large_splat_sigma = gs.large_splat_sigma;
                     s.sort = gs.sort;
                     s.colored = gs.colored;
                     s.anisotropic = gs.anisotropic;

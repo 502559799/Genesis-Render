@@ -688,6 +688,11 @@ namespace Genesis
                 scalar("LOD distance (0 = off)", "gaussian_splat.lod_distance", gs.lod_distance, .1f, 1e6f);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Use a progressively ordered cloud. Halve the point limit at 1x, 2x and 4x this distance from the pivot.");
+                float sigma = gs.large_splat_sigma;
+                if (ImGui::DragFloat("Large splat sigma", &sigma, .01f, 1.5f, 3.33f, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+                    edit(entity, "gaussian_splat.large_splat_sigma", sigma);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("3.33 keeps full quality. Lower values trim large splat edges to reduce overdraw. Small and thin splats are preserved.");
                 auto tint = gs.tint;
                 if (ImGui::ColorEdit4("Tint", &tint.r)) edit(entity, "gaussian_splat.tint", {tint.r, tint.g, tint.b, tint.a});
                 toggle("Depth test", "gaussian_splat.depth_test", gs.depth_test);

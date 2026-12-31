@@ -666,6 +666,7 @@ namespace Genesis
                     .property("max_screen_radius", &GS::max_screen_radius).range(2.0f, 8192.0f)
                     .property("max_splats", &GS::max_splats)
                     .property("lod_distance", &GS::lod_distance).range(0.0f, 1e6f)
+                    .property("large_splat_sigma", &GS::large_splat_sigma).range(1.5f, 3.33f)
                     .property("sort", &GS::sort)
                     .property("colored", &GS::colored)
                     .property("anisotropic", &GS::anisotropic)

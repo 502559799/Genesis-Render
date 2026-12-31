@@ -140,6 +140,8 @@ namespace Genesis
             Math::Mat4 model_matrix = Math::Mat4::identity();
             // Requires a progressively ordered asset. Keep the existing prefix semantics by default.
             float lod_distance = 0.0f;
+            // Shrink only the tails of wide splats, preserving the original Gaussian inside.
+            float large_splat_sigma = 3.33f;
             size_t inputCount(size_t available, const Render::CameraState &camera) const;
 
             static SplatSettings gsplatExact()

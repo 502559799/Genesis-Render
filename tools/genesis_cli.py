@@ -325,6 +325,9 @@ def validate_gaussian_fields(scene_doc, scene_name, errors):
         distance = cloud.get("lod_distance", 0)
         if type(distance) not in (int, float) or not 0 <= distance <= 1e6:
             errors.append(prefix + ".lod_distance must be a number in 0..1000000")
+        sigma = cloud.get("large_splat_sigma", 3.33)
+        if type(sigma) not in (int, float) or not 1.5 <= sigma <= 3.33:
+            errors.append(prefix + ".large_splat_sigma must be a number in 1.5..3.33")
 
 
 def collect_scene_asset_refs(scene_doc: Dict) -> List[Tuple[str, str]]:

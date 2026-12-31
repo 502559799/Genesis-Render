@@ -18,13 +18,14 @@ namespace Genesis::ECS
              {"depth_test", s.depth_test}, {"srgb_to_linear", s.srgb_to_linear},
              {"eps2d", s.eps2d}, {"near_plane", s.near_plane}, {"alpha_cutoff", s.alpha_cutoff},
              {"max_alpha", s.max_alpha}, {"tint", {s.tint.r, s.tint.g, s.tint.b, s.tint.a}}};
+        if (s.large_splat_sigma != 3.33f) j["large_splat_sigma"] = s.large_splat_sigma;
     }
 
     inline void from_json(const nlohmann::json &j, GaussianSplatComponent &out)
     {
         if (!j.is_object()) throw std::invalid_argument("gaussian_splat requires an object");
         GaussianSplatComponent s;
-        auto number = [&](const char *key, float fallback, float lo, float hi) {
+        auto number = [&](const char *key, float fallback, float lo, double hi) {
             if (!j.contains(key)) return fallback;
             const auto &v = j.at(key);
             if (v.is_number() && v.get<double>() >= lo && v.get<double>() <= hi) return v.get<float>();
@@ -43,6 +44,7 @@ namespace Genesis::ECS
             s.max_splats = limit.get<uint32_t>();
         }
         s.lod_distance = number("lod_distance", s.lod_distance, 0.f, 1e6f);
+        s.large_splat_sigma = number("large_splat_sigma", s.large_splat_sigma, 1.5f, 3.33);
         s.sort = j.value("sort", s.sort);
         s.colored = j.value("colored", s.colored);
         s.anisotropic = j.value("anisotropic", s.anisotropic);

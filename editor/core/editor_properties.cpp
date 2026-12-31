@@ -89,6 +89,7 @@ namespace Genesis::Editor
             field("gaussian_splat.max_screen_radius", &GS::max_screen_radius, number(0, 1e6)),
             field("gaussian_splat.max_splats", &GS::max_splats, number(0, UINT32_MAX, "integer")),
             field("gaussian_splat.lod_distance", &GS::lod_distance, number(0, 1e6)),
+            field("gaussian_splat.large_splat_sigma", &GS::large_splat_sigma, number(1.5, 3.33)),
             field("gaussian_splat.sort", &GS::sort),
             field("gaussian_splat.colored", &GS::colored),
             field("gaussian_splat.anisotropic", &GS::anisotropic),

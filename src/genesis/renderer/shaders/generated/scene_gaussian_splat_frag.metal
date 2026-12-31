@@ -23,11 +23,12 @@ fragment main0_out main0(main0_in in [[stage_in]])
     {
         discard_fragment();
     }
-    float a = fast::min(in.v_alpha_limits.y, in.v_color.w * exp((-0.5) * r2));
-    if (a < in.v_alpha_limits.x)
+    float raw_alpha = in.v_color.w * exp((-0.5) * r2);
+    if (raw_alpha < in.v_alpha_limits.x)
     {
         discard_fragment();
     }
+    float a = fast::min(in.v_alpha_limits.y, raw_alpha);
     out.out_color = float4(in.v_color.xyz * a, a);
     return out;
 }

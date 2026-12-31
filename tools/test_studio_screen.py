@@ -81,6 +81,13 @@ class ScreenTest(unittest.TestCase):
             validate_gaussian_fields(scene, "main", errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("lod_distance", errors[0])
+        for value in (1.5, 2, 3.33, 1.49, 3.331, True, "2", float("nan"), float("inf")):
+            comps["gaussian"] = dict(source_path="legacy.ply", large_splat_sigma=value)
+            errors.clear()
+            validate_gaussian_fields(scene, "main", errors)
+            self.assertEqual(len(errors), 0 if value in (1.5, 2, 3.33) else 1)
+            if errors:
+                self.assertIn("large_splat_sigma", errors[0])
 
     def test_only_effective_media_aliases_are_checked(self):
         errors = []

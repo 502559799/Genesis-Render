@@ -1322,6 +1322,7 @@ namespace Genesis
                 const float eps2d = std::max(1e-4f, settings.eps2d);
                 const float near_clip = std::max({1e-5f, settings.near_plane, camera.near_plane});
                 const float alpha_cut = std::max(1e-5f, settings.alpha_cutoff);
+                const float large_sigma = std::clamp(settings.large_splat_sigma, 1.5f, 3.33f);
                 const float max_rad = settings.max_screen_radius;
                 const bool do_sh = settings.evaluate_sh && settings.colored &&
                                    cloud->shDegree() > 0 && !cloud->shRest().empty();
@@ -1438,10 +1439,21 @@ namespace Genesis
                         const float lambda1 = std::max(0.1f, mid + disc);
                         const float lambda2 = std::max(0.1f, mid - disc);
 
-                        const float k = std::min(3.33f, std::sqrt(std::max(0.0f, 2.0f * std::log(op / alpha_cut))));
+                        float k = std::min(3.33f, std::sqrt(std::max(0.0f, 2.0f * std::log(op / alpha_cut))));
                         if (k <= 1e-3f) continue;
-                        const float r1 = std::min(max_rad, k * std::sqrt(lambda1));
-                        const float r2 = std::min(max_rad, k * std::sqrt(lambda2));
+                        float r1 = std::min(max_rad, k * std::sqrt(lambda1));
+                        float r2 = std::min(max_rad, k * std::sqrt(lambda2));
+                        float cutoff = alpha_cut;
+                        // Scale the capped axes and UV domain together. Keep at least 12 px
+                        // on the minor axis to protect fine detail and thin silhouettes.
+                        if (r2 > 12.f && k > large_sigma)
+                        {
+                            const float scale = std::max(large_sigma / k, 12.f / r2);
+                            r1 *= scale;
+                            r2 *= scale;
+                            k *= scale;
+                            cutoff = std::max(alpha_cut, op * std::exp(-0.5f * k * k));
+                        }
                         const float bound_r = std::max(r1, r2);
                         if (bound_r < 0.25f) continue;
                         if (sx + bound_r < 0.0f || sx - bound_r > width || sy + bound_r < 0.0f || sy - bound_r > height)
@@ -1461,6 +1473,14 @@ namespace Genesis
                         }
                         const float e2x = -e1y;
                         const float e2y = e1x;
+                        // For offscreen centers, bound the rotated quad before SH and sorting.
+                        if (sx < 0.f || sx > width || sy < 0.f || sy > height)
+                        {
+                            const float ex = std::abs(e1x) * r1 + std::abs(e2x) * r2 + .5f;
+                            const float ey = std::abs(e1y) * r1 + std::abs(e2y) * r2 + .5f;
+                            if (sx + ex < 0.f || sx - ex > width || sy + ey < 0.f || sy - ey > height)
+                                continue;
+                        }
 
                         const float ndc_z = settings.depth_test ? clip.z / clip.w : 0.5f;
                         Math::Vec3 rgb(1.0f, 1.0f, 1.0f);
@@ -1502,7 +1522,7 @@ namespace Genesis
                         ps.color[1] = rgb.y;
                         ps.color[2] = rgb.z;
                         ps.color[3] = op;
-                        ps.alpha_cutoff = alpha_cut;
+                        ps.alpha_cutoff = cutoff;
                         ps.max_alpha = Math::saturate(settings.max_alpha);
                         local.push_back(ps);
                     }

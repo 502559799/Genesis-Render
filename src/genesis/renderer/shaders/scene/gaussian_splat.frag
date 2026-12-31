@@ -9,7 +9,10 @@ void main()
 {
     float r2 = dot(v_sigma_uv, v_sigma_uv);
     if (r2 > 11.1) discard;
-    float a = min(v_alpha_limits.y, v_color.a * exp(-0.5 * r2));
-    if (a < v_alpha_limits.x) discard;
+    // Projection checks the authored cap. The optional tail cutoff is relative
+    // to the uncapped peak and can exceed the cap even for a visible point.
+    float raw_alpha = v_color.a * exp(-0.5 * r2);
+    if (raw_alpha < v_alpha_limits.x) discard;
+    float a = min(v_alpha_limits.y, raw_alpha);
     out_color = vec4(v_color.rgb * a, a);
 }

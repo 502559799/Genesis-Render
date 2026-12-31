@@ -49,19 +49,27 @@ TEST(gaussian, component_aliases_parameters_and_validation)
     for (const auto &file : {"a.PLY", "abc.splat", "demo.SpZ"})
         CHECK(Assets::defaultImportTypeForPath(file) == Assets::ImportResourceType::GaussianSplat);
     Json source = {{"source_path", "res://splats/a.spz"}, {"max_splats", 19}, {"tint", {.4f, .3f, .2f}},
-                   {"depth_test", false}, {"evaluate_sh", false}, {"opacity_scale", 0.5f}, {"lod_distance", 2.5f}};
+                   {"depth_test", false}, {"evaluate_sh", false}, {"opacity_scale", 0.5f}, {"lod_distance", 2.5f},
+                   {"large_splat_sigma", 2.2}};
     auto gs = source.get<ECS::GaussianSplatComponent>();
     CHECK(gs.source_path == "res://splats/a.spz" && gs.max_splats == 19);
     CHECK(gs.lod_distance == 2.5f);
     CHECK(Json::object().get<ECS::GaussianSplatComponent>().lod_distance == 0.f);
+    CHECK(gs.large_splat_sigma == 2.2f);
+    CHECK(Json::object().get<ECS::GaussianSplatComponent>().large_splat_sigma == 3.33f);
+    const Json full = {{"large_splat_sigma", 3.33}};
+    CHECK(!Json(full.get<ECS::GaussianSplatComponent>()).contains("large_splat_sigma"));
     CHECK(!gs.depth_test && !gs.evaluate_sh && gs.srgb_to_linear && gs.tint.a == 1);
     gs.tree_visible = false;
     Json saved = gs;
     CHECK(saved.at("path") == gs.source_path && !saved.contains("tree_visible"));
     CHECK(saved.get<ECS::GaussianSplatComponent>().tree_visible);
+    CHECK(saved.get<ECS::GaussianSplatComponent>().large_splat_sigma == 2.2f);
     CHECK(Json(saved.get<ECS::GaussianSplatComponent>()) == saved);
     for (const Json &invalid : {Json{{"max_splats", -1}}, Json{{"max_splats", 4294967296ull}},
                                 Json{{"lod_distance", -1}}, Json{{"lod_distance", "1"}}, Json{{"lod_distance", 1000001}},
+                                Json{{"large_splat_sigma", 1.49}}, Json{{"large_splat_sigma", 3.331}},
+                                Json{{"large_splat_sigma", true}}, Json{{"large_splat_sigma", "2"}},
                                 Json{{"alpha_cutoff", -1}}, Json{{"tint", {1, 0}}}})
     {
         bool rejected = false;

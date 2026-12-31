@@ -806,6 +806,7 @@ namespace Genesis
                 ubo.cam_r1_fy[0] = R1.x; ubo.cam_r1_fy[1] = R1.y; ubo.cam_r1_fy[2] = R1.z; ubo.cam_r1_fy[3] = fy;
                 ubo.cam_r2_cap[0] = R2.x; ubo.cam_r2_cap[1] = R2.y; ubo.cam_r2_cap[2] = R2.z; ubo.cam_r2_cap[3] = Math::saturate(s.max_alpha);
                 ubo.cam_eye[0] = eye.x; ubo.cam_eye[1] = eye.y; ubo.cam_eye[2] = eye.z;
+                ubo.cam_eye[3] = std::clamp(s.large_splat_sigma, 1.5f, 3.33f);
                 ubo.w0_limx[0] = w0.x; ubo.w0_limx[1] = w0.y; ubo.w0_limx[2] = w0.z; ubo.w0_limx[3] = lim_x;
                 ubo.w1_limy[0] = w1.x; ubo.w1_limy[1] = w1.y; ubo.w1_limy[2] = w1.z; ubo.w1_limy[3] = lim_y;
                 ubo.w2_scale2[0] = w2.x; ubo.w2_scale2[1] = w2.y; ubo.w2_scale2[2] = w2.z; ubo.w2_scale2[3] = s.size_scale * s.size_scale;

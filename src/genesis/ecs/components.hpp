@@ -511,6 +511,7 @@ namespace Genesis
             float max_screen_radius = 4096.0f;
             uint32_t max_splats = 0; // 0 = all
             float lod_distance = 0.0f; // First halving distance from the entity pivot in world units. 0 = off.
+            float large_splat_sigma = 3.33f; // Tail radius for large splats only. 3.33 = full support.
             bool sort = true;
             bool colored = true;
             bool anisotropic = true;
