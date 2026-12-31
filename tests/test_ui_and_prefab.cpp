@@ -144,6 +144,53 @@ TEST(ui_prefab, json_validation_rtti_and_patch_diff)
     CHECK(Reflect::Registry::instance().find("PrefabInstance") != nullptr);
 }
 
+TEST_GPU(ui_prefab, hierarchy_preflight_and_scene_replacement)
+{
+    gpu_test::TestEngine te;
+    if (!te.init(128, 128)) return;
+    auto &engine = te.engine;
+    auto &world = engine.world();
+    const auto keep = world.createEntity("keep");
+    const auto revision = world.hierarchyRevision();
+    const auto initial_exposure = engine.render().settings().exposure;
+    const auto cyclic = R"({"render":{"exposure":8},"entities":[
+        {"name":"A","parent":"C"},{"name":"B","parent":"A"},{"name":"C","parent":"B"}]})";
+    const auto failed = Scene::loadFromText(engine, cyclic, GENESIS_ASSET_DIR);
+    CHECK(!failed.ok && failed.error.find("cyclic parent") != std::string::npos);
+    CHECK(!Scene::loadFromText(engine, R"({"entities":[{"name":"A","parent":"A"}]})", GENESIS_ASSET_DIR).ok);
+    CHECK_EQ(world.hierarchyRevision(), revision);
+    CHECK_EQ(engine.render().settings().exposure, initial_exposure);
+
+    const auto path = fs::temp_directory_path() /
+        ("genesis_parent_cycle_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".scene.json");
+    std::ofstream(path) << cyclic;
+    engine.requestLoadScene(path.string());
+    CHECK(engine.tick());
+    CHECK(engine.lastSceneError().find("cyclic parent") != std::string::npos);
+    CHECK(world.isAlive(keep) && world.entityCount() == 1);
+    CHECK_EQ(world.hierarchyRevision(), revision);
+    // A forward reference and a parent in the existing world must still resolve.
+    const auto good = R"({"entities":[{"name":"C","parent":"B"},{"name":"B","parent":"keep"}]})";
+    CHECK(Scene::loadFromText(engine, good, GENESIS_ASSET_DIR).ok);
+    const auto b = world.findEntity("B");
+    CHECK(world.parentOf(b) == keep && world.parentOf(world.findEntity("C")) == b);
+    CHECK(Scene::saveToFile(engine, path.string(), GENESIS_ASSET_DIR));
+    // Name-based references would resolve B's parent to itself on reload.
+    world.setEntityName(b, "keep");
+    std::string error;
+    CHECK(!Scene::saveToFile(engine, path.string(), GENESIS_ASSET_DIR, "ambiguous", &error));
+    CHECK(error.find("cyclic parent") != std::string::npos);
+    world.clear();
+    CHECK(Scene::loadFromFile(engine, path.string(), GENESIS_ASSET_DIR).ok);
+    fs::remove(path);
+    CHECK(!world.isAlive(keep) && !world.isAlive(b));
+    const auto restored = world.findEntity("keep");
+    CHECK(restored.valid() && world.parentOf(world.findEntity("B")) == restored);
+    CHECK(world.parentOf(world.findEntity("C")) == world.findEntity("B"));
+    world.destroyEntity(restored);
+    CHECK_EQ(world.entityCount(), (size_t)0);
+}
+
 TEST_GPU(ui_prefab, scene_rejects_invalid_ui_and_prefab_before_mutation)
 {
     gpu_test::TestEngine te;
@@ -151,6 +198,7 @@ TEST_GPU(ui_prefab, scene_rejects_invalid_ui_and_prefab_before_mutation)
     auto &world = te.engine.world();
     const auto keep = world.createEntity("keep");
     for (const char *bad : {
+        "null", R"({"entities":{}})", R"({"entities":[null]})",
         R"({"version":2,"entities":[{"name":"x","components":{"ui_layout":{"anchor_min":[0.9,0],"anchor_max":[0.1,1]}}}]})",
         R"({"version":2,"entities":[{"name":"x","components":{"ui_layout":{"layout":"bogus"}}}]})",
         R"({"version":2,"entities":[{"name":"x","components":{"ui_widget":{"kind":"not_a_widget"}}}]})",
@@ -158,8 +206,9 @@ TEST_GPU(ui_prefab, scene_rejects_invalid_ui_and_prefab_before_mutation)
         R"({"version":2,"entities":[{"name":"x","prefab":{"source":""}}]})",
         R"({"version":2,"entities":[{"name":"x","prefab":{"source":"prefabs/does_not_exist.prefab.json","overrides":123}}]})"})
     {
-        CHECK(!Scene::loadFromText(te.engine, bad, GENESIS_ASSET_DIR).ok);
-        CHECK(world.findEntity("keep").id == keep.id);
+        bool applied = false;
+        CHECK(!Scene::loadFromText(te.engine, bad, GENESIS_ASSET_DIR, "invalid", [&] { applied = true; }).ok);
+        CHECK(!applied && world.isAlive(keep));
     }
 }
 

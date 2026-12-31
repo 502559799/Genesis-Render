@@ -437,6 +437,9 @@ namespace Genesis
             uint32_t current_frame_ = 0;
             uint32_t image_index_ = 0;
             uint64_t frame_number_ = 0;
+#if defined(__ANDROID__)
+            uint64_t surface_attach_frame_ = 0;
+#endif
             IRHIRayTracing *ray_tracing_ = nullptr;
             IRHIRayTracing *software_ray_tracing_ = nullptr;
             uint32_t api_version_ = VK_API_VERSION_1_1;

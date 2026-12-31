@@ -8,6 +8,41 @@
 
 using namespace Genesis;
 
+TEST(script_scene_cleanup, parent_cycles_and_references_across_reload)
+{
+    ECS::World world;
+    Script::ScriptSystem script;
+    const auto saved = Reflect::context();
+    Reflect::context() = {nullptr, &world, nullptr, nullptr};
+    Reflect::registerEngineTypes();
+    CHECK(script.initialize(&world, nullptr, nullptr));
+    CHECK(script.executeString(R"(
+        old = world:create("A")
+        old_transform = old.Transform
+        local b = world:create("B")
+        local c = world:create("C")
+        b.parent = old
+        genesis.set_parent(c.id, b.id)
+        assert(c.parent == b and b.parent == old)
+        old.parent = c
+        genesis.set_parent(old.id, b.id)
+        assert(old.parent == nil and c.parent == b and b.parent == old)
+        assert(reflect.valid(old) and reflect.valid(old_transform))
+        delayed = function() old.name = "wrong" end
+    )"));
+    world.clear();
+    script.onWorldCleared();
+    CHECK(script.executeString(R"(
+        local current = world:create("new")
+        assert(not reflect.valid(old) and not reflect.valid(old_transform))
+        assert(not pcall(delayed))
+        assert(not pcall(function() old_transform.position = vec3(9, 8, 7) end))
+        assert(current.name == "new" and current.Transform.position.x == 0)
+    )"));
+    script.shutdown();
+    Reflect::context() = saved;
+}
+
 TEST(script_scene_cleanup, unload_preserves_host_and_sibling_commands)
 {
     ECS::World world;

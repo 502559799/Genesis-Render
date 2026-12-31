@@ -410,16 +410,7 @@ namespace Genesis
 
         bool wouldCreateCycle(const ECS::World &world, ECS::Entity node, ECS::Entity candidate_parent)
         {
-            if (!candidate_parent.valid()) return false;
-            if (node == candidate_parent) return true;
-            ECS::Entity cur = candidate_parent;
-            int guard = 0;
-            while (cur.valid() && guard++ < 512)
-            {
-                if (cur == node) return true;
-                cur = world.parentOf(cur);
-            }
-            return false;
+            return world.wouldCreateCycle(node, candidate_parent);
         }
 
         static Math::Mat4 computeEntityWorldMatrixImpl(const ECS::World &world, ECS::Entity e, uint64_t &revision)

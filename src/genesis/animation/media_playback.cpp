@@ -467,7 +467,7 @@ namespace Genesis
             if (slot) releaseVideoRuntime(*slot);
             slot = std::make_unique<VideoRuntime>();
             auto &rt = *slot;
-            // World::clear can recycle both the id and generation on scene reload.
+            // A video component can be replaced on the same live entity.
             video.playback_id = rt.playback_id = ++next_playback_id_;
             video.uploaded_frames = 0;
             video.position = video.duration = 0;

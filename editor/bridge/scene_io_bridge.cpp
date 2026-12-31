@@ -39,7 +39,6 @@ namespace Genesis
 
             bool validateDocument(const Json &doc, const std::string &root, std::string *error)
             {
-                if (!Scene::validateMaterialGraphs(doc, root, error)) return false;
                 if (doc.contains("render") && doc["render"].contains("pipeline_graph"))
                 {
                     Render::PipelineGraph graph;
@@ -524,7 +523,10 @@ namespace Genesis
                 const std::filesystem::path tmp = target.string() + ".tmp";
                 const std::string payload = serializeSceneToText(engine, scene_name, asset_root, view_state, false);
                 const auto &root = asset_root.empty() ? engine.config().asset_dir : asset_root;
-                if (!validateDocument(Json::parse(payload), root, error)) return false;
+                const auto doc = Json::parse(payload);
+                if (!Scene::validateEntityHierarchy(doc, error) ||
+                    !Scene::validateMaterialGraphs(doc, root, error) ||
+                    !validateDocument(doc, root, error)) return false;
                 {
                     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
                     if (!out.is_open())
@@ -621,16 +623,17 @@ namespace Genesis
                 if (error) *error = ex.what();
                 return false;
             }
-            if (before_replace) before_replace();
-            // Document restore (including undo) must not rewind UID allocation.
-            const uint64_t last_uid = uids.current();
-            SceneTemplates::resetSceneClean(engine, uids);
-            uids.reset(last_uid);
-            // Relative script assets prefer the mounted package over the project.
-            if (!engine.packageRoot().empty() && !ResourceIO::samePhysicalFile(root, engine.packageRoot()))
-                engine.unloadAssetPackage();
-
-            Scene::LoadResult loaded = Scene::loadFromText(engine, json_text, root, "editor_scene");
+            Scene::LoadResult loaded = Scene::loadFromText(engine, json_text, root, "editor_scene", [&] {
+                // Wait for the runtime's component, hierarchy and material checks too.
+                if (before_replace) before_replace();
+                // Document restore (including undo) must not rewind UID allocation.
+                const uint64_t last_uid = uids.current();
+                SceneTemplates::resetSceneClean(engine, uids);
+                uids.reset(last_uid);
+                // Relative script assets prefer the mounted package over the project.
+                if (!engine.packageRoot().empty() && !ResourceIO::samePhysicalFile(root, engine.packageRoot()))
+                    engine.unloadAssetPackage();
+            });
             if (!loaded.ok)
             {
                 if (error) *error = loaded.error;

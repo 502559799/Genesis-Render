@@ -16,6 +16,7 @@
 #include "genesis_shaders_generated.h"
 
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -176,6 +177,82 @@ TEST(ecs, entity_lifecycle_and_generation)
     world.destroyEntity(b);
     world.destroyEntity(c);
     CHECK_EQ(world.entityCount(), (size_t)0);
+}
+
+TEST(ecs, clear_invalidates_handles_including_previously_recycled_slots)
+{
+    ECS::World world;
+    const auto first = world.createEntity("first");
+    auto recycled = world.createEntity("old");
+    for (int i = 0; i < 5; ++i)
+    {
+        world.destroyEntity(recycled);
+        recycled = world.createEntity("recycled");
+    }
+    world.addComponent<ECS::TagComponent>(recycled).tag = "old";
+    world.clear();
+    const auto small = world.createEntity("small");
+    CHECK_EQ(first.id, small.id);
+    CHECK(!world.isAlive(first));
+    world.clear();
+    const auto root = world.createEntity("root");
+    const auto current = world.createEntity("current");
+    world.addComponent<ECS::TagComponent>(current).tag = "new";
+    CHECK_EQ(recycled.id, current.id);
+    CHECK(!world.isAlive(small) && !world.isAlive(recycled));
+    CHECK(recycled < current || current < recycled);
+    CHECK(world.entityFromId(current.id) == current);
+    CHECK(!world.getComponent<ECS::TagComponent>(recycled));
+    CHECK(!world.setParent(root, recycled));
+    CHECK(!world.setParent(recycled, root));
+    world.setEntityName(recycled, "stale");
+    world.removeComponent<ECS::TagComponent>(recycled);
+    world.destroyEntity(recycled);
+    CHECK(world.isAlive(current) && world.entityName(current) == "current");
+    const auto *tag = world.getComponent<ECS::TagComponent>(current);
+    CHECK(tag && tag->tag == "new");
+}
+
+TEST(ecs, rejected_reparent_preserves_tree_and_revision)
+{
+    ECS::World world;
+    const auto root = world.createEntity("root");
+    const auto a = world.createEntity("a");
+    const auto b = world.createEntity("b");
+    const auto c = world.createEntity("c");
+    const auto sibling = world.createEntity("sibling");
+    CHECK(world.setParent(a, root));
+    CHECK(world.setParent(b, a));
+    CHECK(world.setParent(c, b));
+    CHECK(world.setParent(sibling, root));
+    const auto revision = world.hierarchyRevision();
+    const auto children = world.childrenOf(root);
+    CHECK(!world.setParent(a, a));
+    CHECK(!world.setParent(a, b));
+    CHECK(!world.setParent(a, c));
+    CHECK(!world.setParent(root, c));
+    CHECK(world.setParent(a, root)); // identical assignment does not reorder siblings
+    CHECK_EQ(world.hierarchyRevision(), revision);
+    CHECK(world.childrenOf(root) == children);
+    CHECK(world.parentOf(a) == root && world.parentOf(b) == a && world.parentOf(c) == b);
+    CHECK(world.childrenOf(c).empty());
+    CHECK(world.setParent(b, sibling));
+    CHECK(world.setParent(a, {}));
+    world.destroyEntity(root);
+    CHECK(world.isAlive(a) && !world.isAlive(b) && !world.isAlive(c));
+    CHECK_EQ(world.entityCount(), (size_t)1);
+
+    // A long ancestry must not bypass the old editor-only 512-level guard.
+    auto leaf = a;
+    for (int i = 0; i < 600; ++i)
+    {
+        const auto next = world.createEntity();
+        world.setParent(next, leaf);
+        leaf = next;
+    }
+    CHECK(world.wouldCreateCycle(a, leaf));
+    CHECK(!world.setParent(a, leaf));
+    CHECK(!world.parentOf(a).valid());
 }
 
 TEST(ecs, components_sparse_set_integrity)
@@ -867,7 +944,29 @@ TEST(render_ubo, struct_sizes_match_glsl)
     CHECK_EQ(sizeof(Render::IblParamsUBO), (size_t)32);
     CHECK_EQ(sizeof(Render::PostParamsUBO), (size_t)80);
     CHECK_EQ(sizeof(Render::FgParamsUBO), (size_t)224);
-    CHECK_EQ(sizeof(Render::BatchParamsUBO), (size_t)80);
+    CHECK_EQ(sizeof(Render::BatchParamsUBO), (size_t)112);
+    CHECK_EQ(offsetof(Render::BatchParamsUBO, view_proj), (size_t)0);
+    CHECK_EQ(offsetof(Render::BatchParamsUBO, params), (size_t)64);
+    CHECK_EQ(offsetof(Render::BatchParamsUBO, cutout), (size_t)80);
+    CHECK_EQ(offsetof(Render::BatchParamsUBO, extra), (size_t)96);
+    for (const char *name : {"ui/batch.vert", "scene/particle_billboard.vert",
+                             "scene/particle_mesh.vert", "scene/particle_mesh_gpu.vert"})
+    {
+        const auto *shader = Shaders::findShader(name);
+        CHECK_MSG(shader != nullptr, name);
+        if (!shader || !shader->glsl) continue; // GLSL stripped on non-GL builds
+        const std::string source(shader->glsl, shader->glsl_size);
+        const auto block = source.find("GS_UBO(0, 0, BatchParams)");
+        const auto end = source.find("};", block);
+        CHECK_MSG(end != std::string::npos, name);
+        auto pos = block;
+        for (const char *field : {"mat4 u_batch_view_proj;", "vec4 u_batch_params;",
+                                  "vec4 u_batch_cutout;", "vec4 u_batch_extra;"})
+        {
+            pos = source.find(field, pos);
+            CHECK_MSG(pos < end, std::string(name) + ": " + field);
+        }
+    }
     CHECK_EQ(sizeof(Render::GpuLight), (size_t)64);
     CHECK_EQ(Render::kMaxLights, 128u);
 }

@@ -15,6 +15,7 @@
 #include "ecs/ecs.hpp"
 #include "external/json.hpp"
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,10 +39,11 @@ namespace Genesis
 
         // `asset_root` is prepended to every relative path (textures, models,
         // shaders, scripts).  The loader adds entities to the current world;
-        // callers that want a clean scene should reset it first.
-        LoadResult loadFromFile(Engine &engine, const std::string &scene_path, const std::string &asset_root);
+        // before_apply can reset it after document validation, before any mutations.
+        LoadResult loadFromFile(Engine &engine, const std::string &scene_path, const std::string &asset_root,
+                                const std::function<void()> &before_apply = {});
         LoadResult loadFromText(Engine &engine, const std::string &json, const std::string &asset_root,
-                                const std::string &debug_name = "scene");
+                                const std::string &debug_name = "scene", const std::function<void()> &before_apply = {});
 
         // Serializes the active world, materials, physics, lighting, particles
         // and render/FrameGraph configuration into a portable `.scene.json`
@@ -49,6 +51,7 @@ namespace Genesis
         std::string saveToText(Engine &engine, const std::string &asset_root = "",
                                const std::string &scene_name = "Genesis Scene", int indent = 2);
         // Editor preflight must finish before replacing the current scene.
+        bool validateEntityHierarchy(const nlohmann::json &document, std::string *error);
         bool validateMaterialGraphs(const nlohmann::json &document, const std::string &asset_root, std::string *error);
         // Solo is editor-only. Check the actual sink before writing the scene.
         bool validatePipelineForSave(Engine &engine, std::string *error);

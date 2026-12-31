@@ -5,10 +5,34 @@
 #include "platform_layer/mobile_viewport.hpp"
 #include "reflection/engine_bindings.hpp"
 #include "rhi/vulkan/vk_upload.hpp"
+#include "rhi/vulkan/vk_surface_extent.hpp"
 #include "scene/scene_loader.hpp"
 #include "script/script_system.hpp"
 
 using Genesis::Platform::MobileViewport;
+
+TEST(p31_mobile, android_surface_settles_to_fullscreen_after_reattach)
+{
+    using namespace Genesis::RHI;
+    unsigned queries = 0, resizes = 0;
+    uint32_t width = 2168, height = 978;
+    for (uint64_t frame = 0; frame < 300; ++frame)
+    {
+        if (!checkAndroidSurfaceExtent(frame)) continue;
+        ++queries;
+        const uint32_t w = frame < 8 ? 2168 : 2400;
+        const uint32_t h = frame < 8 ? 978 : 1080;
+        if (!surfaceExtentChanged(w, h, width, height)) continue;
+        width = w;
+        height = h;
+        ++resizes;
+    }
+    CHECK(queries == 4 && resizes == 1 && width == 2400 && height == 1080);
+    CHECK(!surfaceExtentChanged(0, 1080, width, height));
+    CHECK(!surfaceExtentChanged(UINT32_MAX, UINT32_MAX, width, height));
+    CHECK(surfaceExtentChanged(2400, 978, width, height));
+    CHECK(surfaceExtentChanged(2168, 1080, width, height));
+}
 
 TEST(p31_mobile, reference_canvas_and_drawable_are_independent)
 {

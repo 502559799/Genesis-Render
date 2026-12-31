@@ -128,6 +128,11 @@ namespace Genesis
 
             bool validateComponents(const Json &document, const std::string &scene, std::string &error)
             {
+                if (!validateEntityHierarchy(document, &error))
+                {
+                    error = scene + ": " + error;
+                    return false;
+                }
                 if (document.contains("physics") && document["physics"].is_object() &&
                     document["physics"].contains("backend") && document["physics"]["backend"] != "builtin" &&
                     document["physics"]["backend"] != "jolt")
@@ -1311,6 +1316,68 @@ namespace Genesis
             return true;
         }
 
+        bool validateEntityHierarchy(const Json &document, std::string *error)
+        {
+            if (!document.is_object())
+            {
+                if (error) *error = "scene must be an object";
+                return false;
+            }
+            const auto entities = document.find("entities");
+            if (entities == document.end()) return true;
+            if (!entities->is_array())
+            {
+                if (error) *error = "entities must be an array";
+                return false;
+            }
+            const size_t count = entities->size();
+            // Match loadPreparedDocument: local names take precedence, last name wins.
+            // Unresolved parents may belong to the existing world in an additive load.
+            std::unordered_map<std::string, size_t> by_name;
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto &node = (*entities)[i];
+                if (!node.is_object())
+                {
+                    if (error) *error = "entities[" + std::to_string(i) + "] must be an object";
+                    return false;
+                }
+                const bool prefab = node.contains("prefab") ||
+                    (node.contains("components") && node["components"].contains("prefab"));
+                const auto name = s(node, "name", prefab ? "" : "Entity");
+                if (!name.empty()) by_name[name] = i;
+            }
+
+            // Each node has at most one parent. Mark each chain iteratively so deep
+            // hierarchies cost linear time without using the call stack.
+            enum class Mark : uint8_t { New, Visiting, Done };
+            std::vector<Mark> marks(count);
+            std::vector<size_t> chain;
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (marks[i] != Mark::New) continue;
+                chain.clear();
+                size_t current = i;
+                while (marks[current] != Mark::Done)
+                {
+                    const auto &node = (*entities)[current];
+                    if (marks[current] == Mark::Visiting)
+                    {
+                        if (error) *error = "cyclic parent hierarchy at entities[" + std::to_string(current) +
+                                            "] (" + s(node, "name", "Entity") + ")";
+                        return false;
+                    }
+                    marks[current] = Mark::Visiting;
+                    chain.push_back(current);
+                    const auto parent = by_name.find(s(node, "parent"));
+                    if (parent == by_name.end()) break;
+                    current = parent->second;
+                }
+                for (size_t index : chain) marks[index] = Mark::Done;
+            }
+            return true;
+        }
+
         bool validateMaterialGraphs(const Json &document, const std::string &asset_root, std::string *error)
         {
             PreparedMaterials prepared;
@@ -1326,7 +1393,7 @@ namespace Genesis
                                                std::vector<std::string> *prefab_stack);
 
         LoadResult loadFromText(Engine &engine, const std::string &json_text, const std::string &asset_root,
-                                const std::string &debug_name)
+                                const std::string &debug_name, const std::function<void()> &before_apply)
         {
             LoadResult result;
             Json document;
@@ -1354,7 +1421,6 @@ namespace Genesis
             Render::RenderSettings &settings = render.settings();
             ECS::World &world = engine.world();
             const std::string root = asset_root;
-            const bool fresh_world = world.entityCount() == 0;
 
             Render::PipelineGraph graph;
             if (document.contains("render") && document["render"].contains("pipeline_graph"))
@@ -1373,6 +1439,8 @@ namespace Genesis
                 for (auto &node : graph.nodes())
                     if (!node.asset.empty()) node.asset = resolve(root, node.asset);
             }
+            if (before_apply) before_apply();
+            const bool fresh_world = world.entityCount() == 0;
             render.pipelineGraph() = std::move(graph);
             render.resetSurfaceFx();
             render.resetTaaHistory();
@@ -1787,19 +1855,22 @@ namespace Genesis
             }
             for (const auto &link : parent_links)
             {
-                auto it = by_name.find(link.first);
-                if (it != by_name.end()) world.setParent(link.second, it->second);
-                else
+                const auto it = by_name.find(link.first);
+                const auto parent = it != by_name.end() ? it->second : world.findEntity(link.first);
+                // An unnamed prefab may only acquire its actual name during instantiation.
+                if (parent.valid() && !world.setParent(link.second, parent))
                 {
-                    ECS::Entity existing = world.findEntity(link.first);
-                    if (existing.valid()) world.setParent(link.second, existing);
+                    result.error = debug_name + ": invalid parent '" + link.first + "' for '" +
+                                   world.entityName(link.second) + "'";
+                    return result;
                 }
             }
             result.ok = true;
             return result;
         }
 
-        LoadResult loadFromFile(Engine &engine, const std::string &scene_path, const std::string &asset_root)
+        LoadResult loadFromFile(Engine &engine, const std::string &scene_path, const std::string &asset_root,
+                                const std::function<void()> &before_apply)
         {
             LoadResult result;
             std::string text;
@@ -1809,7 +1880,7 @@ namespace Genesis
                 GEN_LOG_ERROR("[Scene] %s", result.error.c_str());
                 return result;
             }
-            return loadFromText(engine, text, asset_root, ResourceIO::pathFilename(scene_path));
+            return loadFromText(engine, text, asset_root, ResourceIO::pathFilename(scene_path), before_apply);
         }
 
         namespace
@@ -1897,8 +1968,7 @@ namespace Genesis
             }
         } // namespace
 
-        std::string saveToText(Engine &engine, const std::string &asset_root,
-                               const std::string &scene_name, int indent)
+        static Json serializeScene(Engine &engine, const std::string &asset_root, const std::string &scene_name)
         {
             Json doc;
             doc["name"] = scene_name;
@@ -2062,7 +2132,13 @@ namespace Genesis
             for (ECS::Entity e : top_entities)
                 ents.push_back(serializeEntityToJson(engine, e, asset_root, exported, false));
             doc["entities"] = std::move(ents);
-            return doc.dump(indent);
+            return doc;
+        }
+
+        std::string saveToText(Engine &engine, const std::string &asset_root,
+                               const std::string &scene_name, int indent)
+        {
+            return serializeScene(engine, asset_root, scene_name).dump(indent);
         }
 
         Json exportMaterialsForEntities(Engine &engine, const std::vector<ECS::Entity> &entities,
@@ -2682,7 +2758,11 @@ namespace Genesis
                         const std::string &scene_name, std::string *error)
         {
             if (!validatePipelineForSave(engine, error)) return false;
-            const std::string content = saveToText(engine, asset_root, scene_name, 2);
+            const auto doc = serializeScene(engine, asset_root, scene_name);
+            // A valid in-memory tree can become cyclic when duplicate names
+            // are resolved on reload. Never truncate a good file in that case.
+            if (!validateEntityHierarchy(doc, error)) return false;
+            const std::string content = doc.dump(2);
             std::ofstream out(scene_path, std::ios::binary | std::ios::trunc);
             if (!out.is_open())
             {

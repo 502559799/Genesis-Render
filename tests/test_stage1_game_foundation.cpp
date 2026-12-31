@@ -295,11 +295,23 @@ TEST_GPU(stage1_foundation, script_physics_input_audio_and_scene_transition)
     if (tag) CHECK_EQ(tag->tag, std::string("STAGE1_OK"));
     CHECK_EQ(engine.collectScriptErrors().size(), (size_t)0);
 
+    // A removed component is no longer enumerable at replacement time. Its
+    // environment must not supply callbacks to the next scene.
+    auto removed = world.createEntity("removed");
+    auto &temporary = world.addComponent<ECS::ScriptComponent>(removed);
+    temporary.inline_code = "function from_old_scene() return true end";
+    CHECK(engine.script().loadComponentScript(removed, temporary));
+    CHECK_EQ(engine.script().callBehaviorCallback(driver, "from_old_scene"), 2);
+    world.destroyEntity(removed);
+
     // Tick 13: deferred scene load executes cleanly and replaces the world
     CHECK(engine.tick());
     CHECK(!engine.hasPendingSceneLoad());
     CHECK(engine.lastSceneError().empty());
     CHECK(world.findEntity("LoadedMarker").valid());
+    CHECK(!world.isAlive(floor_ent));
+    CHECK_EQ(engine.script().loadedScripts(), (size_t)0);
+    CHECK_EQ(engine.script().callBehaviorCallback(world.findEntity("LoadedMarker"), "from_old_scene"), 3);
     CHECK(!world.findEntity("Ball").valid());
     CHECK_EQ(engine.collectScriptErrors().size(), (size_t)0);
 

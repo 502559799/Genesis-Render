@@ -7,6 +7,7 @@
 #include "rhi/vulkan/vk_raytracing.hpp"
 #include "rhi/vulkan/vk_rt_negotiation.hpp"
 #include "rhi/vulkan/vk_compute_queue.hpp"
+#include "rhi/vulkan/vk_surface_extent.hpp"
 #include "rhi/rhi_raytracing.hpp"
 #include "foundation_layer/genesis_log.hpp"
 
@@ -1021,6 +1022,9 @@ namespace Genesis
                 // queues selection if the surface appeared after device creation.
             }
             if (!createSwapchainObjects(width, height)) return false;
+#if defined(__ANDROID__)
+            surface_attach_frame_ = frame_number_;
+#endif
             swapchain_valid_ = true;
             initialized_ = true;
 
@@ -1029,8 +1033,9 @@ namespace Genesis
 
         bool VkDeviceRHI::createSwapchainObjects(uint32_t width, uint32_t height)
         {
-            VkSurfaceCapabilitiesKHR caps;
-            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps);
+            VkSurfaceCapabilitiesKHR caps{};
+            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps) != VK_SUCCESS)
+                return false;
 
             uint32_t format_count = 0;
             vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &format_count, nullptr);
@@ -1341,6 +1346,22 @@ namespace Genesis
             }
 
             if (!surface_) return false;
+#if defined(__ANDROID__)
+            if (swapchain_valid_ && !swapchain_minimized_ &&
+                checkAndroidSurfaceExtent(frame_number_ - surface_attach_frame_))
+            {
+                VkSurfaceCapabilitiesKHR caps{};
+                const auto &extent = caps.currentExtent;
+                if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps) == VK_SUCCESS &&
+                    surfaceExtentChanged(extent.width, extent.height, swapchain_extent_.width, swapchain_extent_.height))
+                {
+                    SDL_Log("Genesis surface resize %ux%u -> %ux%u", swapchain_extent_.width, swapchain_extent_.height,
+                            extent.width, extent.height);
+                    resizeSwapchain(extent.width, extent.height);
+                    if (!swapchain_valid_ || swapchain_minimized_) return false;
+                }
+            }
+#endif
             if (swapchain_minimized_ || !swapchain_valid_)
             {
                 int w = 0, h = 0;

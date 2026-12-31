@@ -855,27 +855,17 @@ namespace Genesis
             return;
         }
 
-        if (req.clear_world)
-        {
-            if (script_ || js_)
-            {
-                world_->each<ECS::ScriptComponent>([this](ECS::Entity, ECS::ScriptComponent &sc)
-                                                   {
-                    if (script_ && sc.language == ECS::ScriptLanguage::Lua)
-                        script_->unloadComponentScript(sc);
-                    if (js_ && sc.language == ECS::ScriptLanguage::JavaScript)
-                        js_->unloadComponentScript(sc);
-                });
-                if (script_) script_->clearModuleCache();
-                if (js_) js_->clearModuleCache();
-            }
+        // Preserve the running scene (including scripts) if preflight rejects the replacement.
+        Scene::LoadResult res = Scene::loadFromFile(*this, resolved_path, root, [&] {
+            if (!req.clear_world) return;
             world_->clear();
+            // Components removed before the transition can still own script environments.
+            if (script_) script_->onWorldCleared();
+            if (js_) js_->onWorldCleared();
             if (game_ui_) game_ui_->clear();
             render_->clearCommandBuffers();
             render_->clearDebugLines();
-        }
-
-        Scene::LoadResult res = Scene::loadFromFile(*this, resolved_path, root);
+        });
         if (!res.ok)
         {
             last_scene_error_ = res.error;

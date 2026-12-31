@@ -995,6 +995,15 @@ int main()
                                                     &error, [&] { switched = true; }));
         ED_CHECK(!switched && error.find("Viewport Output") != std::string::npos);
         ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
+            R"({"entities":[{"name":"A","parent":"B"},{"name":"B","parent":"A"}]})",
+            asset_root, uids, nullptr, nullptr, &error, [&] { switched = true; }));
+        ED_CHECK(!switched && error.find("cyclic parent") != std::string::npos);
+        ED_CHECK(engine.world().isAlive(sentinel));
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
+            R"({"entities":[{"components":{"ui_widget":{"kind":"not_a_widget"}}}]})",
+            asset_root, uids, nullptr, nullptr, &error, [&] { switched = true; }));
+        ED_CHECK(!switched && engine.world().isAlive(sentinel));
+        ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,
             R"({"render":{"pipeline":"graph","pipeline_graph":{"solo_node":1,"nodes":[{"id":1,"type":"hybrid_trace"}]}}})",
             asset_root, uids));
         ED_CHECK(!SceneIoBridge::loadSceneFromText(engine,

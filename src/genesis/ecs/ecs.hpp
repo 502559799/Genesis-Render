@@ -58,7 +58,7 @@ namespace Genesis
             bool valid() const { return id != kInvalidEntityId; }
             bool operator==(const Entity &o) const { return id == o.id && generation == o.generation; }
             bool operator!=(const Entity &o) const { return !(*this == o); }
-            bool operator<(const Entity &o) const { return id < o.id; }
+            bool operator<(const Entity &o) const { return id != o.id ? id < o.id : generation < o.generation; }
         };
 
         static inline Entity nullEntity() { return Entity{kInvalidEntityId, 0}; }
@@ -266,6 +266,7 @@ namespace Genesis
                 {
                     id = (EntityId)records_.size();
                     records_.push_back(EntityRecord());
+                    records_.back().generation = generation_base_;
                 }
                 EntityRecord &rec = records_[id];
                 rec.alive = true;
@@ -353,19 +354,24 @@ namespace Genesis
             }
 
             // ---- hierarchy --------------------------------------------
-            void setParent(Entity child, Entity parent, bool keep_world_transform = false)
+            bool wouldCreateCycle(Entity child, Entity parent) const
+            {
+                if (!isAlive(child) || !isAlive(parent)) return false;
+                if (child == parent) return true;
+                if (records_[child.id].children.empty()) return false;
+                // Walk the proposed ancestry before detaching from the old parent.
+                for (EntityId p = parent.id; p != kInvalidEntityId; p = records_[p].parent)
+                    if (p == child.id) return true;
+                return false;
+            }
+
+            bool setParent(Entity child, Entity parent, bool keep_world_transform = false)
             {
                 (void)keep_world_transform;
-                if (!isAlive(child)) return;
-                if (parent.valid() && !isAlive(parent)) return;
-                if (child == parent) return;
-                // Prevent cycles
-                for (EntityId p = records_[child.id].parent; p != kInvalidEntityId;)
-                {
-                    if (p == child.id) return;
-                    p = (p < (EntityId)records_.size()) ? records_[p].parent : kInvalidEntityId;
-                }
-                EntityId old_parent = records_[child.id].parent;
+                if (!isAlive(child) || (parent.valid() && !isAlive(parent))) return false;
+                const EntityId old_parent = records_[child.id].parent;
+                if (old_parent == parent.id) return true;
+                if (wouldCreateCycle(child, parent)) return false;
                 if (old_parent != kInvalidEntityId && old_parent < (EntityId)records_.size())
                 {
                     auto &siblings = records_[old_parent].children;
@@ -374,9 +380,10 @@ namespace Genesis
                 records_[child.id].parent = parent.valid() ? parent.id : kInvalidEntityId;
                 if (parent.valid()) records_[parent.id].children.push_back(child.id);
                 ++hierarchy_revision_;
+                return true;
             }
 
-            // A clear can recycle an entity id and generation in one frame.
+            // Scene-wide caches keyed by raw ids still need a reset signal.
             uint64_t clearRevision() const { return clear_revision_; }
             uint64_t hierarchyRevision() const { return hierarchy_revision_; }
 
@@ -562,6 +569,14 @@ namespace Genesis
                 pools_.clear();
                 pool_order_.clear();
                 ++clear_revision_;
+                // Reused slots may have advanced many times since the previous clear.
+                // Start above all of them, even if the next scene has fewer entities.
+                if (!records_.empty())
+                {
+                    for (const auto &record : records_)
+                        generation_base_ = std::max(generation_base_, record.generation);
+                    ++generation_base_;
+                }
                 records_.clear();
                 free_ids_.clear();
                 alive_count_ = 0;
@@ -594,6 +609,7 @@ namespace Genesis
             std::string name_;
             std::vector<EntityRecord> records_;
             std::vector<EntityId> free_ids_;
+            uint32_t generation_base_ = 0;
             size_t alive_count_ = 0;
             uint64_t hierarchy_revision_ = 1;
             std::unordered_map<std::type_index, std::unique_ptr<IComponentPool>> pools_;
