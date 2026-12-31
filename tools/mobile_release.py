@@ -26,8 +26,8 @@ def release_options(args, source):
     kind = args.format
     # Scope credentials to JDK signing tools, not project packing, CMake or bundletool.
     passwords = {k: os.environ.pop(k) for k in (STORE_PASSWORD, KEY_PASSWORD) if k in os.environ}
-    if not kind:
-        if args.signing_config or args.version or args.build_number is not None:
+    if not kind or kind == "aar":
+        if args.signing_config is not None or args.version is not None or args.build_number is not None:
             raise ValueError("Signing and version options require --format aab or ipa")
         return None
     if args.platform != {"aab": "android", "ipa": "ios"}[kind] or args.install or args.profile:

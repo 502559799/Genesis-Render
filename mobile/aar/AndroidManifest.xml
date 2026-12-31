@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.genesis.player">
+    <uses-sdk android:minSdkVersion="28"/>
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="false"/>
+    <application>
+        <activity android:name="org.genesis.player.GenesisActivity" android:exported="false"
+            android:process=":genesis" android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"/>
+    </application>
+</manifest>

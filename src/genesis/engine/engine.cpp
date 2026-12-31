@@ -469,6 +469,9 @@ namespace Genesis
                 if (event.type == SDL_APP_DIDENTERFOREGROUND && in_background_)
                 {
 #if defined(__ANDROID__)
+                    // SDL's nativeSendQuit wakes a paused event pump. It emits
+                    // foreground events after QUIT even though the Surface is gone.
+                    if (window_.shouldClose() || quit_requested_) return;
                     window_.refreshDrawableSize();
                     if (!device_->createSwapchain(window_.handle(), window_.drawableWidth(), window_.drawableHeight()))
                     {

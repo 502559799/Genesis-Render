@@ -10,6 +10,8 @@
 
 C++ 均为 Release 构建。APK 名称中的 debug 指签名用途。默认命令不获取开发者证书、不生成 IPA 或 AAB。显式选择 `--format aab` 或 `--format ipa` 的签名发布流程见 [P3-4](P34_RELEASE.md)。
 
+接入已有 Android 应用时，CLI 可使用 `--platform android --format aar`。固定游戏与宿主自带资源两种方式见 [M4-1 Android AAR](M41_ANDROID_AAR.md)。
+
 含视频、音频或 WebP 的工程见 [P3-5 媒体转换、体积与验收](P35_MOBILE_MEDIA.md)。设备不依赖 FFmpeg；构建主机负责短视频与额外音频格式的离线转换。`--check-only` 也会执行临时转换并报告实际包大小。
 
 ## 在 Game Center 导出

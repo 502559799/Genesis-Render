@@ -14,6 +14,20 @@ namespace Genesis::Mobile
 {
     namespace
     {
+#if defined(__ANDROID__)
+        std::string storageRoot()
+        {
+            const char *dir = SDL_AndroidGetInternalStoragePath();
+            if (!dir) return {};
+#if defined(GENESIS_ANDROID_AAR)
+            // Keep the library's font, staging area and saves out of the host's files root.
+            return std::string(dir) + "/genesis-player";
+#else
+            return dir;
+#endif
+        }
+#endif
+
         // SDL_RWFromFile reads both Android AssetManager entries and normal iOS bundle files.
         bool copyAsset(const std::string &source, const std::string &destination)
         {
@@ -45,13 +59,12 @@ namespace Genesis::Mobile
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
         std::string base;
 #if defined(__ANDROID__)
-        const char *dir = SDL_AndroidGetInternalStoragePath();
-        if (!dir) return false;
+        root = storageRoot();
+        if (root.empty()) return false;
         // SDL looks in filesDir *before* APK assets. A separate namespace
         // prevents a previous staged package from shadowing an app update.
         base = "genesis/";
         package = "apk://genesis/boot.gpkg";
-        root = dir;
 #else
         std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("Genesis", "Player"), SDL_free);
         std::unique_ptr<char, decltype(&SDL_free)> bundle(SDL_GetBasePath(), SDL_free);
@@ -122,9 +135,9 @@ namespace Genesis::Platform
             }
         }
         asset.reset();
-        const char *root = SDL_AndroidGetInternalStoragePath();
-        if (!root) return {};
-        const auto path = std::string(root) + "/boot.gpkg";
+        const auto root = Mobile::storageRoot();
+        if (root.empty()) return {};
+        const auto path = root + "/boot.gpkg";
         if (Mobile::copyAsset(name, path)) staged = path;
         return {};
     }

@@ -78,11 +78,38 @@ def ios_resources(bundle, title, icon):
     path.write_bytes(plistlib.dumps(info))
 
 
-def android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release=None):
+AAR_SOURCE = ROOT / "mobile/aar"
+
+
+def android_library(tmp, sdl, payload, out, bundled):
+    """Only include the selected SDK inputs, even when reusing an APK build cache."""
+    jar = tmp / "classes.jar"
+    with zipfile.ZipFile(jar, "w", compression=zipfile.ZIP_DEFLATED) as classes:
+        for path in sorted((tmp / "classes").rglob("*.class")):
+            classes.write(path, path.relative_to(tmp / "classes").as_posix())
+        for name in ("org/genesis/player/GenesisActivity.class", "org/libsdl/app/SDLActivity.class"):
+            if name not in classes.namelist():
+                raise ValueError(f"Missing Android class: {name}")
+    product = tmp / "GenesisPlayer.aar"
+    with zipfile.ZipFile(product, "w", compression=zipfile.ZIP_DEFLATED) as aar:
+        aar.write(AAR_SOURCE / "AndroidManifest.xml", "AndroidManifest.xml")
+        aar.write(AAR_SOURCE / "proguard.txt", "proguard.txt")
+        aar.write(jar, "classes.jar")
+        aar.write(tmp / "libgenesis_player.so", "jni/arm64-v8a/libgenesis_player.so")
+        aar.write(tmp / "libSDL2.so", "jni/arm64-v8a/libSDL2.so")
+        aar.write(payload / "DejaVuSans.ttf", "assets/genesis/DejaVuSans.ttf")
+        aar.write(AAR_SOURCE / "DejaVuSans-LICENSE.txt", "assets/genesis/licenses/DejaVuSans.txt")
+        aar.write(sdl / "LICENSE.txt", "assets/genesis/licenses/SDL2.txt")
+        if bundled:
+            aar.write(payload / "boot.gpkg", "assets/genesis/boot.gpkg", zipfile.ZIP_STORED)
+    return Path(shutil.copy2(product, out / product.name))
+
+
+def android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release=None, *, aar=False, bundled=True):
     tools = latest(sdk / "build-tools", "*")
     jar = sdk / "platforms/android-35/android.jar"
     strip = next((ndk / "toolchains/llvm/prebuilt").glob("*/bin/llvm-strip"), None)
-    if not strip or not jar.is_file() or not (tools / "d8").is_file():
+    if not strip or not jar.is_file() or (not aar and not (tools / "d8").is_file()):
         raise ValueError("Install Android SDK platform 35, build tools 35 and NDK r27 or later")
     java = sdl / "android-project/app/src/main/java/org/libsdl/app"
     with tempfile.TemporaryDirectory(dir=build) as work:
@@ -91,14 +118,16 @@ def android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release=None
         classes.mkdir()
         run("javac", "-encoding", "UTF-8", "-source", "8", "-target", "8",
             "-bootclasspath", os.pathsep.join(map(str, [jar, tools / "core-lambda-stubs.jar"])),
-            "-d", classes, *sorted(java.glob("*.java")))
+            "-d", classes, *sorted(java.glob("*.java")), *([AAR_SOURCE / "GenesisActivity.java"] if aar else []))
+        for lib in ("libgenesis_player.so" if aar else "libmain.so", "libSDL2.so"):
+            run(strip, "--strip-unneeded", "-o", tmp / lib, build / "lib" / lib)
+        if aar:
+            return android_library(tmp, sdl, build / "mobile/payload", out, bundled)
         run(tools / "d8", "--min-api", 28, "--lib", jar, "--output", tmp, *sorted(classes.rglob("*.class")))
         unsigned = tmp / "unsigned.apk"
         resources = android_resources(tmp, tools, title, icon, release)
         run(tools / "aapt2", "link", "-I", jar, "--manifest", tmp / "AndroidManifest.xml",
             "--rename-manifest-package", app_id, "-o", unsigned, *(["--proto-format"] if release else []), *resources)
-        for lib in ("libmain.so", "libSDL2.so"):
-            run(strip, "--strip-unneeded", "-o", tmp / lib, build / "lib" / lib)
         if release:
             return mobile_release.android_bundle(unsigned, tmp, build / "mobile/payload", out, release)
         with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
@@ -149,50 +178,67 @@ def install(platform, sdk, device, product, app_id):
 
 
 def export(args):
+    aar = args.format == "aar"
+    if aar:
+        if args.platform != "android":
+            raise ValueError("--format aar requires --platform android")
+        if args.install or args.device or any(v is not None for v in (args.app_id, args.app_name, args.icon)):
+            raise ValueError("AAR host controls --app-id, --app-name, --icon, --install and --device")
+        if not args.target and args.modules != "full":
+            raise ValueError("An AAR with host-provided assets requires --modules full")
+    elif not args.target:
+        raise ValueError("Specify a Genesis project directory or .gpkg")
     if args.device and not args.install:
         raise ValueError("--device requires --install")
     if args.install and (args.check_only or args.platform == "ios"):
         raise ValueError("--install requires an Android or iOS simulator build; iOS devices need provisioning")
     if not args.check_only and not args.output:
         raise ValueError("Specify an output directory with -o")
-    source = Path(args.target).expanduser().resolve()
-    if source.name == "genesis.project.json":
+    source = Path(args.target).expanduser().resolve() if args.target else None
+    if source and source.name == "genesis.project.json":
         source = source.parent
     release = mobile_release.release_options(args, source)
     out = Path(args.output).expanduser().resolve() if args.output else None
     build = (Path(args.build_dir).expanduser() if args.build_dir else ROOT / "build-mobile" / args.platform).resolve()
-    if source.is_dir() and any(d and (d == source or source in d.parents) for d in (build, out)):
+    if source and source.is_dir() and any(d and (d == source or source in d.parents) for d in (build, out)):
         raise ValueError("Keep mobile builds and products outside the packaged project")
-    if source.is_file() and not args.check_only and source in (
+    if source and source.is_file() and not args.check_only and source in (
             (build / "game.gpkg").resolve(), (build / "mobile/payload/boot.gpkg").resolve(),
-            (out / "GenesisMobile.app/boot.gpkg").resolve()):
+            (out / "GenesisMobile.app/boot.gpkg").resolve(), (out / "GenesisPlayer.aar").resolve()):
         raise ValueError("Choose separate build and output paths to preserve the input package")
     icon = load_icon(args.icon)
     if args.format == "ipa" and (icon is None or icon.size != (1024, 1024)):
         raise ValueError("Signed IPA requires --icon with a 1024x1024 PNG")
     with tempfile.TemporaryDirectory(prefix="genesis-mobile-") as work:
         package = source
-        if source.is_dir():
+        if source and source.is_dir():
             package = Path(work) / "game.gpkg"
             run(sys.executable, ROOT / "tools/genesis_cli.py", "pack", source, "-o", package)
-        elif args.modules == "auto" and not args.check_only:
+        elif source and args.modules == "auto" and not args.check_only:
             # Scan a private snapshot. A simultaneous Editor save must not mix the
             # previous package's decoder selection with a newly written payload.
             package = Path(work) / "input" / source.name
             package.parent.mkdir()
             shutil.copyfile(source, package)
         plan = ModulePlan(args.modules)
-        gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg", plan)
-        app_id = args.app_id if args.app_id is not None else app_id
-        title = (args.app_name if args.app_name is not None else title).strip()
-        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+", app_id) or len(app_id) > 155:
-            raise ValueError("Invalid application ID")
-        if not title or title.startswith(("@", "?")) or not title.isprintable():
-            raise ValueError("Invalid application name")
-        result = {"ok": True, "platform": args.platform, "app_id": app_id, "app_name": title,
+        gpkg, changes = None, []
+        if package:
+            gpkg, title, app_id, changes = prepare_package(package, Path(work) / "converted.gpkg", plan)
+        result = {"ok": True, "platform": args.platform,
                   "quality": args.quality, "tier": args.tier, "profile": args.profile, "migrations": changes,
                   "modules": plan.report(),
-                  "source_package_bytes": package.stat().st_size, "mobile_package_bytes": gpkg.stat().st_size}
+                  "source_package_bytes": package.stat().st_size if package else 0,
+                  "mobile_package_bytes": gpkg.stat().st_size if gpkg else 0}
+        if aar:
+            result.update(format="aar", game_asset="bundled" if gpkg else "host", abi="arm64-v8a", min_sdk=28)
+        else:
+            app_id = args.app_id if args.app_id is not None else app_id
+            title = (args.app_name if args.app_name is not None else title).strip()
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+", app_id) or len(app_id) > 155:
+                raise ValueError("Invalid application ID")
+            if not title or title.startswith(("@", "?")) or not title.isprintable():
+                raise ValueError("Invalid application name")
+            result.update(app_id=app_id, app_name=title)
         if release:
             result.update(format=args.format, version=args.version, build_number=args.build_number,
                           distribution=release.get("method", "android-upload"), signature_verified=False)
@@ -214,7 +260,8 @@ def export(args):
 
 
 def build_mobile(args, gpkg, build, out, result, icon, release=None):
-    platform, app_id, title = args.platform, result["app_id"], result["app_name"]
+    aar = args.format == "aar"
+    platform, app_id, title = args.platform, result.get("app_id", "org.genesis.player"), result.get("app_name")
     # GUI launches on macOS often do not inherit a developer's shell environment.
     config = ROOT / "build-mobile/toolchain.local.json"
     local = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
@@ -227,8 +274,8 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
     sdk = Path(os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME") or
                local.get("android_sdk") or "~/Library/Android/sdk").expanduser().resolve()
     device = installation_target(platform, args.device, sdk) if args.install else None
-    staged = build / "game.gpkg"
-    if staged.resolve() != gpkg:
+    staged = build / "game.gpkg" if gpkg else None
+    if gpkg and staged.resolve() != gpkg:
         shutil.copyfile(gpkg, staged)
     removed = result["modules"]["removed"]
     digest = ""
@@ -243,7 +290,8 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
                f"-DGENESIS_MOBILE_TRIM_SHA256={digest}", f"-DGENESIS_SDL_SOURCE={sdl}",
                f"-DGENESIS_MOBILE_QUALITY={args.quality}", f"-DGENESIS_MOBILE_TIER={args.tier}",
                f"-DGENESIS_MOBILE_PROFILE={'ON' if args.profile else 'OFF'}",
-               f"-DGENESIS_MOBILE_PACKAGE={staged}", f"-DGENESIS_MOBILE_ID={app_id}"]
+               f"-DGENESIS_MOBILE_PACKAGE={staged or ''}", f"-DGENESIS_MOBILE_ID={app_id}",
+               f"-DGENESIS_ANDROID_AAR={'ON' if aar else 'OFF'}"]
     if platform == "android":
         studio_jdk = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
         if not os.getenv("JAVA_HOME") and (studio_jdk / "bin/javac").is_file():
@@ -265,10 +313,11 @@ def build_mobile(args, gpkg, build, out, result, icon, release=None):
     run("cmake", "-S", ROOT, "-B", build, "-G", "Ninja", *options)
     run("cmake", "--build", build, "--target", "GenesisMobile", "-j", os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or "8")
     if platform == "android":
-        if (build / "mobile/payload/boot.gpkg").read_bytes() != gpkg.read_bytes():
+        if gpkg and (build / "mobile/payload/boot.gpkg").read_bytes() != gpkg.read_bytes():
             raise ValueError("Android package mismatch")
-        product = android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release)
-        signing = "upload-key" if release else "debug"
+        product = android_package(sdk, ndk, sdl, build, out, app_id, title, icon, release,
+                                  aar=aar, bundled=gpkg is not None)
+        signing = "host" if aar else ("upload-key" if release else "debug")
     else:
         product = out / "GenesisMobile.app"
         bundle = build / "bin/GenesisMobile.app"

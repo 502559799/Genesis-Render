@@ -58,6 +58,10 @@ def product_sizes(product):
         with zipfile.ZipFile(product) as archive:
             files = {e.filename: e.file_size for e in archive.infolist()}
         prefix = "Payload/GenesisMobile.app/"
+    if product.suffix == ".aar":
+        native = sum(files["jni/arm64-v8a/" + lib] for lib in ("libgenesis_player.so", "libSDL2.so"))
+        return dict(product=total, native=native, package=files.get("assets/genesis/boot.gpkg", 0),
+                    font=files["assets/genesis/DejaVuSans.ttf"])
     if product.suffix in (".apk", ".aab"):
         prefix = "base/" if product.suffix == ".aab" else ""
         native = sum(files[prefix + "lib/arm64-v8a/" + lib] for lib in ("libmain.so", "libSDL2.so"))

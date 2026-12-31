@@ -66,11 +66,11 @@ P6-1 之后先完成以下四个阶段，再回到 P6-2。每行单独开发和�
 | M3-4 | [特效材质与可视化 VFX 编辑](M34_SURFACE_LAYERS.md) | 已验收，`09a1857` |
 | M3-5 | [透明物体过度绘制分析与优化](M35_TRANSPARENT_OVERDRAW.md) | 已实现，待人工验收 |
 | 核心稳定性 | [场景层级、实体句柄、脚本清理、UBO 布局与 Android 恢复尺寸](ENGINE_REVIEW_2026-12-28.md#核心稳定性修复与验收) | 已验收，桌面、Web 和 [Redmi 真机复测](ENGINE_REVIEW_2026-12-28.md#android-真机复测)通过 |
-| M4-1 | Android AAR 与 iOS XCFramework | 待开始 |
-| M4-2 | 宿主 Surface、UIView、透明背景和离屏输出 | 待开始 |
-| M4-3 | 生命周期、资源释放、多实例和资源共享 | 待开始 |
-| M4-4 | 运行时加载与宿主交互 API | 待开始 |
-| M4-5 | 多档真机性能与稳定性验证 | 待开始 |
+| M4-1 | [Android AAR](M41_ANDROID_AAR.md) 与 iOS XCFramework | Android 1.0.1 已通过宿主重复进入与退出验收。iOS XCFramework 和宿主集成待开发 |
+| M4-2 | 宿主 Surface、UIView、透明背景和离屏输出 | 待 M4-1 双端 SDK 验收 |
+| M4-3 | 生命周期、资源释放、多实例和资源共享 | 待 M4-2 验收 |
+| M4-4 | 运行时加载与宿主交互 API | 待 M4-3 验收 |
+| M4-5 | 多档真机性能与稳定性验证 | 待 M4-4 验收 |
 
 ## 原路线与后续阶段
 

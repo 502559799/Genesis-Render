@@ -169,6 +169,62 @@ class MobileExportTest(unittest.TestCase):
         self.assertIn("--install", self.cli("--install", success=False))
         self.assertIn("--device", self.cli("--device", "serial", success=False))
 
+    def test_aar_preflight_and_host_options(self):
+        self.make({})
+        bundled = self.cli("--format", "aar", "--profile", "--modules", "auto")
+        self.assertEqual(bundled["game_asset"], "bundled")
+        self.assertGreater(bundled["mobile_package_bytes"], 0)
+        self.assertNotIn("app_id", bundled)
+        self.assertTrue(bundled["profile"])
+        for options in (("--platform", "ios"), ("--install",), ("--app-id", "org.other.host"),
+                        ("--app-name", "Host"), ("--icon", self.icon), ("--signing-config", "unused"),
+                        ("--version", "1"), ("--build-number", "1")):
+            self.assertIn("Mobile export failed", self.cli("--format", "aar", *options, success=False))
+        self.make({}, script_language="javascript")
+        self.assertIn("V8", self.cli("--format", "aar", success=False))
+
+    def test_only_a_full_aar_can_omit_the_game(self):
+        cli = [sys.executable, "-B", mobile.ROOT / "tools/genesis_cli.py",
+               "export-mobile", "--platform", "android", "--check-only"]
+        sdk = json.loads(subprocess.check_output([*cli, "--format", "aar"]))
+        self.assertEqual(sdk["game_asset"], "host")
+        self.assertEqual(sdk["mobile_package_bytes"], 0)
+        self.assertEqual(sdk["modules"]["removed"], [])
+        for options in ([], ["--format", "aar", "--modules", "auto"], ["--format", "aab"]):
+            run = subprocess.run([*cli, *options], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("Mobile export failed", run.stderr)
+
+    def test_aar_contents_and_cached_payload_isolation(self):
+        for name in ("org/genesis/player/GenesisActivity", "org/libsdl/app/SDLActivity"):
+            path = self.root / "classes" / (name + ".class")
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"class")
+        for name in ("libSDL2.so", "libgenesis_player.so", "libmain.so", "classes.dex", "genesis-debug.p12",
+                     "LICENSE.txt", "DejaVuSans.ttf", "boot.gpkg"):
+            (self.root / name).write_bytes(name.encode())
+        out = self.root / "out"
+        out.mkdir()
+        ns = "{http://schemas.android.com/apk/res/android}"
+        for bundled in (True, False):
+            product = mobile.android_library(self.root, self.root, self.root, out, bundled)
+            sizes = mobile.product_sizes(product)
+            self.assertEqual(sizes["package"], len("boot.gpkg") if bundled else 0)
+            self.assertEqual(sizes["native"], len("libSDL2.solibgenesis_player.so"))
+            with zipfile.ZipFile(product) as aar:
+                self.assertEqual("assets/genesis/boot.gpkg" in aar.namelist(), bundled)
+                self.assertFalse(any(n.endswith((".dex", ".p12", "libmain.so")) for n in aar.namelist()))
+                self.assertIn(b"org.libsdl.app", aar.read("proguard.txt"))
+                with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
+                    self.assertIn("org/genesis/player/GenesisActivity.class", jar.namelist())
+                manifest = ET.fromstring(aar.read("AndroidManifest.xml"))
+                self.assertEqual(manifest.find("uses-sdk").get(ns + "minSdkVersion"), "28")
+                self.assertIsNone(manifest.find(".//intent-filter"))
+                self.assertFalse(manifest.find("application").attrib)
+                activity = manifest.find("application/activity")
+                self.assertEqual(activity.get(ns + "exported"), "false")
+                self.assertEqual(activity.get(ns + "name"), "org.genesis.player.GenesisActivity")
+
     def test_project_and_package_identity_and_preservation(self):
         project = self.root / "Game #1"
         for folder in ("scenes", "scripts", "textures"):

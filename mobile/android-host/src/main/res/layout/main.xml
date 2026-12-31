@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#0C1222" android:gravity="center" android:orientation="vertical"
+    android:paddingHorizontal="24dp">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="ANDROID  /  AAR" android:textColor="#46E7CD" android:textSize="12sp"
+        android:textStyle="bold" android:letterSpacing="0.14"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" android:text="Genesis Host"
+        android:textColor="#F5F8FF" android:textSize="34sp" android:textStyle="bold"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" android:text="按系统返回键可回到宿主"
+        android:textColor="#B3C2D8" android:textSize="15sp"/>
+    <Button android:id="@+id/play" android:layout_width="216dp" android:layout_height="56dp"
+        android:layout_marginTop="28dp" android:backgroundTint="#46E7CD"
+        android:text="启动游戏" android:textColor="#0C2430" android:textSize="16sp"/>
+</LinearLayout>

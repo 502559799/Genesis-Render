@@ -679,6 +679,9 @@ set_source_files_properties(${IMGUI_SOURCES} ${LUA_SOURCES} PROPERTIES COMPILE_F
 # ---------------------------------------------------------------------------
 if(IOS OR ANDROID)
     add_subdirectory(mobile)
+    if(GENESIS_ANDROID_AAR)
+        set_property(SOURCE mobile/mobile_boot.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_ANDROID_AAR=1)
+    endif()
     if(GENESIS_MOBILE_PROFILE)
         set_property(SOURCE src/genesis/resource/ktx2.cpp APPEND PROPERTY COMPILE_DEFINITIONS GENESIS_MOBILE_PROFILE=1)
     endif()

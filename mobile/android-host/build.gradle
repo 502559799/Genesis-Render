@@ -1,0 +1,35 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.3'
+    }
+}
+
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'org.genesis.aarhost'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'org.genesis.aarhost'
+        minSdk 28
+        targetSdk 35
+        versionCode 2
+        versionName '1.0.1'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    androidResources { noCompress += 'gpkg' }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+}
+
+dependencies {
+    implementation files('libs/GenesisPlayer.aar')
+}
